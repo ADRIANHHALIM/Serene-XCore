@@ -1,0 +1,44 @@
+# Stage 1: Build standalone React + VTK.js frontend
+FROM node:20-alpine AS frontend-builder
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+# Empty base URLs make the SPA call the same origin served by xcore-server
+ENV VITE_API_BASE_URL=""
+ENV VITE_WS_BASE_URL=""
+RUN npm run build
+
+# Stage 2: Build pure Rust xcore-server binary
+FROM rust:1-bookworm AS backend-builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ ./crates/
+COPY migrations/ ./migrations/
+RUN cargo build --release -p xcore-server --bin xcore-server
+
+# Stage 3: Minimal production runtime (single binary serving API + WS + Web SPA)
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /usr/sbin/nologin xcore
+
+WORKDIR /app
+COPY --from=backend-builder /src/target/release/xcore-server /app/xcore-server
+COPY --from=backend-builder /src/migrations /app/migrations
+COPY --from=frontend-builder /src/frontend/dist /app/public
+
+RUN mkdir -p /data/uploads && chown -R xcore:xcore /app /data
+
+USER xcore
+ENV PORT=8080 \
+    STORAGE_ROOT=/data/uploads \
+    FRONTEND_DIST_DIR=/app/public \
+    RUST_LOG=info,xcore_server=info
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
+
+ENTRYPOINT ["/app/xcore-server"]

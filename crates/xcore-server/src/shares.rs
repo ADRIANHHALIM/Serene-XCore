@@ -1,0 +1,414 @@
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::FromRow;
+use uuid::Uuid;
+use xcore_domain::access_policy::StudyAction;
+use xcore_domain::models::ClinicRole;
+
+use crate::access_policy::{
+    require_eligible_share_recipient, require_study_access, validate_public_share_token,
+};
+use crate::auth::AuthenticatedUser;
+use crate::error::ApiError;
+use crate::studies::{list_clinic_studies_rows, ListStudiesQuery, SeriesRowView};
+use crate::AppState;
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct EligibleDentistView {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    #[serde(rename = "avatarUrl")]
+    pub avatar_url: Option<String>,
+    pub title: Option<String>,
+    pub specialization: Option<String>,
+    #[serde(rename = "clinicId")]
+    pub clinic_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct DentistShareView {
+    pub id: i64,
+    #[serde(rename = "studyId")]
+    pub study_id: i64,
+    #[serde(rename = "ownerDentistId")]
+    pub owner_dentist_id: i64,
+    #[serde(rename = "recipientDentistId")]
+    pub recipient_dentist_id: i64,
+    #[serde(rename = "recipientName")]
+    pub recipient_name: String,
+    #[serde(rename = "recipientEmail")]
+    pub recipient_email: String,
+    #[serde(rename = "revokedAt")]
+    pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(rename = "createdAt")]
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PublicShareView {
+    pub id: i64,
+    #[serde(rename = "studyId")]
+    pub study_id: i64,
+    pub token: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: DateTime<Utc>,
+    #[serde(rename = "createdAt")]
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateDentistShareRequest {
+    #[serde(rename = "recipientDentistId", alias = "recipient_dentist_id")]
+    pub recipient_dentist_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePublicShareRequest {
+    #[serde(default, alias = "expiresInHours")]
+    pub expires_in_hours: Option<i64>,
+    #[serde(default, alias = "expiresAt")]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct SharedStudyRow {
+    id: i64,
+    study_date: chrono::NaiveDate,
+    description: Option<String>,
+    modality: String,
+    folder_name: String,
+    original_name: Option<String>,
+    status: String,
+    metadata: Value,
+    created_at: DateTime<Utc>,
+}
+
+pub async fn get_eligible_dentists(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let access = require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let owner_clinic_id = user.active_clinic_id().ok_or_else(|| {
+        ApiError::forbidden(
+            "clinic_membership_required",
+            "Only active clinic dentists can share X-Core studies with same-clinic dentists",
+        )
+    })?;
+
+    if let Some(study_cid) = access.clinic_id {
+        if study_cid != owner_clinic_id {
+            return Err(ApiError::forbidden(
+                "study_clinic_mismatch",
+                "Study is not scoped to your active clinic",
+            ));
+        }
+    }
+
+    let dentists = sqlx::query_as::<_, EligibleDentistView>(
+        r#"
+        SELECT u.id, u.full_name AS name, u.email, u.avatar_url,
+               u.title, u.specialization, m.clinic_id
+        FROM xcore_clinic_members m
+        INNER JOIN xcore_users u ON u.id = m.user_id
+        WHERE m.clinic_id = $1
+          AND m.is_active = TRUE
+          AND u.is_active = TRUE
+          AND u.id <> $2
+        ORDER BY u.full_name ASC, u.id ASC
+        "#,
+    )
+    .bind(owner_clinic_id)
+    .bind(user.id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({ "dentists": dentists })))
+}
+
+pub async fn create_dentist_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+    Json(payload): Json<CreateDentistShareRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_eligible_share_recipient(pool, &user, study_id, payload.recipient_dentist_id).await?;
+
+    let share = sqlx::query_as::<_, DentistShareView>(
+        r#"
+        WITH upserted AS (
+            INSERT INTO study_dentist_shares (
+                study_id, owner_dentist_id, recipient_dentist_id, created_by, revoked_at
+            )
+            VALUES ($1, $2, $3, $2, NULL)
+            ON CONFLICT (study_id, recipient_dentist_id) DO UPDATE SET
+                owner_dentist_id = EXCLUDED.owner_dentist_id,
+                created_by = EXCLUDED.created_by,
+                revoked_at = NULL
+            RETURNING id, study_id, owner_dentist_id, recipient_dentist_id, revoked_at, created_at
+        )
+        SELECT up.id, up.study_id, up.owner_dentist_id, up.recipient_dentist_id,
+               u.full_name AS recipient_name, u.email AS recipient_email,
+               up.revoked_at, up.created_at
+        FROM upserted up
+        INNER JOIN xcore_users u ON u.id = up.recipient_dentist_id
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .bind(payload.recipient_dentist_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(json!({ "share": share })))
+}
+
+pub async fn list_dentist_shares(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let shares = sqlx::query_as::<_, DentistShareView>(
+        r#"
+        SELECT s.id, s.study_id, s.owner_dentist_id, s.recipient_dentist_id,
+               u.full_name AS recipient_name, u.email AS recipient_email,
+               s.revoked_at, s.created_at
+        FROM study_dentist_shares s
+        INNER JOIN xcore_users u ON u.id = s.recipient_dentist_id
+        WHERE s.study_id = $1 AND s.revoked_at IS NULL
+        ORDER BY s.created_at DESC
+        "#,
+    )
+    .bind(study_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({ "shares": shares })))
+}
+
+pub async fn revoke_dentist_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath((study_id, recipient_id)): AxumPath<(i64, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let revoked: Option<i64> = sqlx::query_scalar(
+        r#"
+        UPDATE study_dentist_shares
+        SET revoked_at = NOW()
+        WHERE study_id = $1 AND recipient_dentist_id = $2 AND revoked_at IS NULL
+        RETURNING id
+        "#,
+    )
+    .bind(study_id)
+    .bind(recipient_id)
+    .fetch_optional(pool)
+    .await?;
+
+    if revoked.is_none() {
+        return Err(ApiError::not_found(
+            "share_not_found",
+            "Active dentist share not found",
+        ));
+    }
+
+    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
+}
+
+pub async fn create_public_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+    Json(payload): Json<CreatePublicShareRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let now = Utc::now();
+    let expires_at = match payload.expires_at {
+        Some(ts) => {
+            if ts <= now {
+                return Err(ApiError::bad_request(
+                    "invalid_expiration",
+                    "expires_at must be in the future",
+                ));
+            }
+            ts
+        }
+        None => {
+            let hours = payload.expires_in_hours.unwrap_or(72).clamp(1, 720);
+            now + Duration::hours(hours)
+        }
+    };
+
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+
+    let share = sqlx::query_as::<_, PublicShareView>(
+        r#"
+        INSERT INTO study_shares (study_id, token, expires_at)
+        VALUES ($1, $2, $3)
+        RETURNING id, study_id, token, expires_at, created_at
+        "#,
+    )
+    .bind(study_id)
+    .bind(&token)
+    .bind(expires_at)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "share": share }))))
+}
+
+pub async fn list_public_shares(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let shares = sqlx::query_as::<_, PublicShareView>(
+        r#"
+        SELECT id, study_id, token, expires_at, created_at
+        FROM study_shares
+        WHERE study_id = $1
+        ORDER BY created_at DESC
+        "#,
+    )
+    .bind(study_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({ "shares": shares })))
+}
+
+pub async fn revoke_public_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath((study_id, share_id)): AxumPath<(i64, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let deleted: Option<i64> = sqlx::query_scalar(
+        "DELETE FROM study_shares WHERE id = $1 AND study_id = $2 RETURNING id",
+    )
+    .bind(share_id)
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?;
+
+    if deleted.is_none() {
+        return Err(ApiError::not_found(
+            "share_not_found",
+            "Public share link not found",
+        ));
+    }
+
+    Ok(Json(json!({ "revoked": true, "id": share_id })))
+}
+
+pub async fn validate_public_share(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let share = validate_public_share_token(pool, &token).await?;
+    Ok(Json(json!({
+        "valid": true,
+        "studyId": share.study_id,
+        "expiresAt": share.expires_at,
+    })))
+}
+
+pub async fn get_public_shared_study(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let share = validate_public_share_token(pool, &token).await?;
+
+    let study = sqlx::query_as::<_, SharedStudyRow>(
+        r#"
+        SELECT id, study_date, description, modality, folder_name, original_name,
+               status, COALESCE(metadata, '{}'::jsonb) AS metadata, created_at
+        FROM imaging_studies
+        WHERE id = $1
+        "#,
+    )
+    .bind(share.study_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+
+    let series = sqlx::query_as::<_, SeriesRowView>(
+        r#"
+        SELECT id, study_id, series_number, modality, description, body_part,
+               slice_thickness, pixel_spacing, num_slices, folder_path,
+               preview_image_url, created_at
+        FROM imaging_series
+        WHERE study_id = $1
+        ORDER BY series_number ASC NULLS LAST, id ASC
+        "#,
+    )
+    .bind(study.id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({
+        "study": {
+            "id": study.id,
+            "studyDate": study.study_date,
+            "description": study.description,
+            "modality": study.modality,
+            "folderName": study.folder_name,
+            "originalName": study.original_name,
+            "status": study.status,
+            "metadata": study.metadata,
+            "createdAt": study.created_at,
+            "series": series,
+            "xcoreAccessScope": "public",
+            "readOnly": true,
+        },
+        "expiresAt": share.expires_at,
+    })))
+}
+
+pub async fn get_clinic_studies(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Query(query): Query<ListStudiesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let membership = user.active_membership.as_ref().ok_or_else(|| {
+        ApiError::forbidden(
+            "clinic_access_required",
+            "X-Core clinic access requires an authorized active clinical role",
+        )
+    })?;
+
+    if !ClinicRole::is_clinic_portal_authorized(membership.role) {
+        return Err(ApiError::forbidden(
+            "clinic_role_unauthorized",
+            "X-Core clinic access requires clinic_owner, clinical_director, authorized_clinic_doctor, or clinic_admin_xcore role",
+        ));
+    }
+
+    let pool = state.require_db()?;
+    let studies =
+        list_clinic_studies_rows(pool, membership.clinic_id, user.id, query.q.as_deref()).await?;
+
+    Ok(Json(json!(studies)))
+}

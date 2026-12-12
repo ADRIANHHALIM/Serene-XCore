@@ -1,0 +1,889 @@
+use std::path::{Path, PathBuf};
+
+use axum::extract::{FromRequestParts, Path as AxumPath, Query, State};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{FromRow, PgPool};
+use xcore_domain::access_policy::StudyAction;
+use xcore_domain::models::{SliceAxis, SourceKind};
+use xcore_imaging::dicom::scan_study_directory;
+use xcore_imaging::mmap_slice::{
+    render_2d_instance_png, render_2d_instance_png_with_options, BoneDensityHistogram, MmapVolume,
+    WindowLevel,
+};
+use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
+use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::vti::{convert_series_to_vti, safe_series_uid, QualityPreset};
+
+use crate::access_policy::{require_study_access, validate_public_share_token};
+use crate::auth::{authenticate_token_str, AuthenticatedUser};
+use crate::error::ApiError;
+use crate::AppState;
+
+pub struct OptionalAuthUser(pub Option<AuthenticatedUser>);
+
+fn extract_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == key && !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+impl FromRequestParts<AppState> for OptionalAuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            let user = AuthenticatedUser::from_request_parts(parts, state).await?;
+            return Ok(Self(Some(user)));
+        }
+        if let Some(query) = parts.uri.query() {
+            if let Some(token) = extract_query_param(query, "token") {
+                let user = authenticate_token_str(state, &token).await?;
+                return Ok(Self(Some(user)));
+            }
+        }
+        Ok(Self(None))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImagingQuery {
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub share_token: Option<String>,
+    #[serde(default)]
+    pub sop_instance_uid: Option<String>,
+    #[serde(default)]
+    pub index: Option<usize>,
+    #[serde(default)]
+    pub instance: Option<usize>,
+    #[serde(default)]
+    pub frame: Option<usize>,
+    #[serde(default)]
+    pub wc: Option<f32>,
+    #[serde(default)]
+    pub ww: Option<f32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstanceEntryResponse {
+    pub sop_instance_uid: Option<String>,
+    pub instance_number: Option<i32>,
+    pub frame_index: Option<i32>,
+    pub image_index: i32,
+    pub source_kind: SourceKind,
+    pub source_path: String,
+    pub source_instance_key: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SeriesInstancesResponse {
+    pub study_id: String,
+    pub series_uid: String,
+    pub total: usize,
+    pub instances: Vec<InstanceEntryResponse>,
+}
+
+#[derive(Debug, FromRow)]
+struct StudyFolderRow {
+    id: i64,
+    folder_name: String,
+}
+
+async fn resolve_authorized_study_dir(
+    pool: &PgPool,
+    storage_root: &Path,
+    study_key: &str,
+    auth_user: Option<&AuthenticatedUser>,
+    share_token: Option<&str>,
+) -> Result<(i64, PathBuf), ApiError> {
+    let row = if let Ok(numeric_id) = study_key.parse::<i64>() {
+        sqlx::query_as::<_, StudyFolderRow>(
+            "SELECT id, folder_name FROM imaging_studies WHERE id = $1",
+        )
+        .bind(numeric_id)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, StudyFolderRow>(
+            "SELECT id, folder_name FROM imaging_studies WHERE folder_name = $1 LIMIT 1",
+        )
+        .bind(study_key)
+        .fetch_optional(pool)
+        .await?
+    }
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+
+    if let Some(token) = share_token.map(str::trim).filter(|s| !s.is_empty()) {
+        let share = validate_public_share_token(pool, token).await?;
+        if share.study_id != row.id {
+            return Err(ApiError::forbidden(
+                "share_study_mismatch",
+                "Share token does not grant access to this study",
+            ));
+        }
+    } else if let Some(user) = auth_user {
+        require_study_access(pool, user, row.id, StudyAction::Read).await?;
+    } else {
+        return Err(ApiError::unauthorized(
+            "token_required",
+            "Authentication or a valid share_token is required",
+        ));
+    }
+
+    if row.folder_name.contains("..")
+        || row.folder_name.contains('/')
+        || row.folder_name.contains('\\')
+    {
+        return Err(ApiError::bad_request(
+            "invalid_study_folder",
+            "Invalid study folder name",
+        ));
+    }
+
+    let study_dir = storage_root.join(&row.folder_name);
+    if !study_dir.exists() || !study_dir.is_dir() {
+        return Err(ApiError::not_found(
+            "study_files_not_found",
+            "Study imaging directory not found on disk",
+        ));
+    }
+
+    Ok((row.id, study_dir))
+}
+
+async fn resolve_or_build_volume_meta(
+    state: &AppState,
+    study_id: i64,
+    study_dir: &Path,
+    requested_series_uid: Option<&str>,
+) -> Result<PathBuf, ApiError> {
+    if let Some(uid) = requested_series_uid {
+        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        if meta_path.exists() {
+            return Ok(meta_path);
+        }
+    } else if let Ok(entries) = std::fs::read_dir(study_dir) {
+        let mut metas: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("volume_") && n.ends_with(".meta.json"))
+            })
+            .collect();
+        metas.sort();
+        if let Some(first) = metas.into_iter().next() {
+            return Ok(first);
+        }
+    }
+
+    let study_dir_owned = study_dir.to_path_buf();
+    let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&study_dir_owned))
+        .await
+        .map_err(|e| ApiError::internal(format!("Scan task failed: {e}")))?
+        .map_err(|e| ApiError::bad_request("scan_failed", e.to_string()))?;
+
+    let target_series = match requested_series_uid {
+        Some(uid) => scanned.series.into_iter().find(|s| s.series_uid == uid),
+        None => scanned
+            .series
+            .into_iter()
+            .find(|s| s.classification == SeriesClassification::ThreeD),
+    }
+    .ok_or_else(|| ApiError::not_found("volume_series_not_found", "3D volume series not found"))?;
+
+    let converted = state
+        .conversions
+        .convert_study_series(
+            study_id.to_string(),
+            study_dir.to_path_buf(),
+            target_series,
+            QualityPreset::Standard,
+        )
+        .await
+        .map_err(|e| ApiError::internal(format!("Volume conversion failed: {e}")))?;
+
+    Ok(converted.meta_path)
+}
+
+fn parse_slice_axis(view: &str) -> Result<SliceAxis, ApiError> {
+    match view.trim().to_lowercase().as_str() {
+        "axial" => Ok(SliceAxis::Axial),
+        "coronal" => Ok(SliceAxis::Coronal),
+        "sagittal" => Ok(SliceAxis::Sagittal),
+        _ => Err(ApiError::bad_request(
+            "invalid_view",
+            "view must be axial, coronal, or sagittal",
+        )),
+    }
+}
+
+pub async fn stream_slice(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, view, index)): AxumPath<(String, String, i64)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let axis = parse_slice_axis(&view)?;
+    if index < 0 {
+        return Err(ApiError::bad_request(
+            "slice_index_out_of_bounds",
+            "Slice index must be non-negative",
+        ));
+    }
+
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let meta_path =
+        resolve_or_build_volume_meta(&state, study_id, &study_dir, query.series_uid.as_deref())
+            .await?;
+
+    let wl = WindowLevel {
+        center: query.wc.unwrap_or(0.5),
+        width: query.ww.unwrap_or(1.0),
+    };
+    let idx_usize = index as usize;
+
+    let (jpeg_bytes, spacing, slice_thickness) = tokio::task::spawn_blocking(move || {
+        let vol = MmapVolume::open(&meta_path)?;
+        let jpeg = vol.render_slice_jpeg(axis, idx_usize, wl)?;
+        Ok::<_, xcore_imaging::error::ImagingError>((jpeg, vol.meta.spacing[0], vol.meta.spacing[2]))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Slice task failed: {e}")))?
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("out of bounds") {
+            ApiError::bad_request("slice_index_out_of_bounds", msg)
+        } else {
+            ApiError::internal(msg)
+        }
+    })?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    if let Ok(v) = HeaderValue::from_str(&spacing.to_string()) {
+        headers.insert("X-Pixel-Spacing", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&slice_thickness.to_string()) {
+        headers.insert("X-Slice-Thickness", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&index.to_string()) {
+        headers.insert("X-Slice-Index", v);
+    }
+    headers.insert("X-View-Type", HeaderValue::from_static(axis.as_str()));
+
+    Ok((StatusCode::OK, headers, jpeg_bytes).into_response())
+}
+
+fn find_existing_volume_meta(study_dir: &Path, requested_series_uid: Option<&str>) -> Option<PathBuf> {
+    if let Some(uid) = requested_series_uid {
+        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        if meta_path.exists() {
+            return Some(meta_path);
+        }
+        return None;
+    }
+
+    let entries = std::fs::read_dir(study_dir).ok()?;
+    let mut metas: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("volume_") && n.ends_with(".meta.json"))
+        })
+        .collect();
+    metas.sort();
+    metas.into_iter().next()
+}
+
+pub async fn get_volume_preview(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let requested_uid = query.series_uid.clone();
+    let png_bytes = tokio::task::spawn_blocking(move || {
+        if let Some(meta_path) = find_existing_volume_meta(&study_dir, requested_uid.as_deref()) {
+            if let Ok(vol) = MmapVolume::open(&meta_path) {
+                if let Ok(png) = vol.render_middle_axial_preview_png() {
+                    return Ok::<_, xcore_imaging::error::ImagingError>(png);
+                }
+            }
+        }
+
+        let scanned = scan_study_directory(&study_dir)?;
+        let series = if let Some(ref uid) = requested_uid {
+            scanned.series.iter().find(|s| s.series_uid == *uid)
+        } else {
+            scanned
+                .series
+                .iter()
+                .find(|s| s.classification == SeriesClassification::ThreeD)
+                .or_else(|| {
+                    scanned
+                        .series
+                        .iter()
+                        .find(|s| s.classification == SeriesClassification::TwoD)
+                })
+                .or_else(|| scanned.series.first())
+        }
+        .ok_or_else(|| {
+            xcore_imaging::error::ImagingError::InvalidInput(
+                "No renderable series found in study".to_string(),
+            )
+        })?;
+
+        let mid_idx = if series.classification == SeriesClassification::ThreeD {
+            series.instances.len() / 2
+        } else {
+            0
+        };
+        let instance = series
+            .instances
+            .get(mid_idx)
+            .or_else(|| series.instances.first())
+            .ok_or_else(|| {
+                xcore_imaging::error::ImagingError::InvalidInput(
+                    "No instances found in series".to_string(),
+                )
+            })?;
+
+        render_2d_instance_png(&instance.file_path)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Preview task failed: {e}")))?
+    .map_err(|e| ApiError::not_found("preview_not_found", e.to_string()))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=300"),
+    );
+
+    Ok((StatusCode::OK, headers, png_bytes).into_response())
+}
+
+pub async fn get_series_thumbnail(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let png_bytes = tokio::task::spawn_blocking(move || {
+        if let Some(meta_path) = find_existing_volume_meta(&study_dir, Some(&series_uid)) {
+            if let Ok(vol) = MmapVolume::open(&meta_path) {
+                if let Ok(png) = vol.render_middle_axial_preview_png() {
+                    return Ok::<_, xcore_imaging::error::ImagingError>(png);
+                }
+            }
+        }
+
+        let scanned = scan_study_directory(&study_dir)?;
+        let series = scanned
+            .series
+            .iter()
+            .find(|s| s.series_uid == series_uid)
+            .or_else(|| scanned.series.first())
+            .ok_or_else(|| {
+                xcore_imaging::error::ImagingError::InvalidInput("Series not found".to_string())
+            })?;
+
+        let target_idx = if series.classification == SeriesClassification::ThreeD {
+            series.instances.len() / 2
+        } else {
+            0
+        };
+        let instance = series
+            .instances
+            .get(target_idx)
+            .or_else(|| series.instances.first())
+            .ok_or_else(|| {
+                xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
+            })?;
+
+        let frame_idx = instance.frame_index.map(|f| f.max(0) as usize);
+        render_2d_instance_png_with_options(&instance.file_path, frame_idx, None, None)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Thumbnail task failed: {e}")))?
+    .map_err(|e| ApiError::not_found("thumbnail_not_found", e.to_string()))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
+
+    Ok((StatusCode::OK, headers, png_bytes).into_response())
+}
+
+pub async fn get_density_histogram(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<BoneDensityHistogram>, ApiError> {
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let meta_path =
+        resolve_or_build_volume_meta(&state, study_id, &study_dir, query.series_uid.as_deref())
+            .await?;
+
+    let histogram = tokio::task::spawn_blocking(move || {
+        let vol = MmapVolume::open(&meta_path)?;
+        Ok::<_, xcore_imaging::error::ImagingError>(vol.compute_bone_density_histogram())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Histogram task failed: {e}")))?
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    Ok(Json(histogram))
+}
+
+pub async fn get_series_instances(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<SeriesInstancesResponse>, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let dir_clone = study_dir.clone();
+    let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
+        .await
+        .map_err(|e| ApiError::internal(format!("Scan task failed: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    let series = scanned
+        .series
+        .into_iter()
+        .find(|s| s.series_uid == series_uid)
+        .ok_or_else(|| ApiError::not_found("series_not_found", "Series not found in study"))?;
+
+    let source_kind = series.source_kind;
+    let instances: Vec<InstanceEntryResponse> = series
+        .instances
+        .into_iter()
+        .map(|inst| {
+            let rel = inst
+                .file_path
+                .strip_prefix(&study_dir)
+                .unwrap_or(&inst.file_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            InstanceEntryResponse {
+                sop_instance_uid: inst.sop_instance_uid,
+                instance_number: inst.instance_number,
+                frame_index: inst.frame_index,
+                image_index: inst.image_index,
+                source_kind,
+                source_path: rel,
+                source_instance_key: inst.source_instance_key.0,
+                width: inst.columns,
+                height: inst.rows,
+            }
+        })
+        .collect();
+
+    Ok(Json(SeriesInstancesResponse {
+        study_id: study_key,
+        series_uid,
+        total: instances.len(),
+        instances,
+    }))
+}
+
+pub async fn get_structured_report(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<StructuredReportResponse>, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let report = tokio::task::spawn_blocking(move || extract_structured_reports(&study_dir))
+        .await
+        .map_err(|e| ApiError::internal(format!("SR extraction failed: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    Ok(Json(report))
+}
+
+pub async fn get_study_gallery(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let dir_clone = study_dir.clone();
+    let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
+        .await
+        .map_err(|e| ApiError::internal(format!("Scan task failed: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    let series: Vec<Value> = scanned
+        .series
+        .iter()
+        .map(|s| {
+            let safe_uid = safe_series_uid(&s.series_uid);
+            let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists()
+                || study_dir.join("volume.vti").exists();
+            let series_type = s.classification.series_type_label();
+            let thumbnail_url = match s.classification {
+                SeriesClassification::TwoD => {
+                    Some(format!("/image/{study_key}/{}", s.series_uid))
+                }
+                SeriesClassification::ThreeD => {
+                    Some(format!("/thumbnail/{study_key}/{}", s.series_uid))
+                }
+                _ => None,
+            };
+            json!({
+                "series_uid": s.series_uid,
+                "series_number": s.series_number,
+                "series_description": s.series_description,
+                "description": s.series_description,
+                "title": s.series_description,
+                "modality": s.modality,
+                "dental_modality": s.dental_modality,
+                "classification": s.classification.as_str(),
+                "type": series_type,
+                "slice_count": s.instances.len(),
+                "num_slices": s.instances.len(),
+                "status": "ready",
+                "has_vti": has_vti,
+                "thumbnail_url": thumbnail_url,
+                "spacing": s.spacing,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "study_id": study_key,
+        "total_series": series.len(),
+        "scanning": false,
+        "series": series,
+    })))
+}
+
+pub async fn get_study_metadata(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let dir_clone = study_dir.clone();
+    let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
+        .await
+        .map_err(|e| ApiError::internal(format!("Scan task failed: {e}")))?
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    let selected = query
+        .series_uid
+        .as_deref()
+        .and_then(|uid| scanned.series.iter().find(|s| s.series_uid == uid))
+        .or_else(|| scanned.series.first());
+
+    let series_list: Vec<Value> = scanned
+        .series
+        .iter()
+        .map(|s| {
+            json!({
+                "series_uid": s.series_uid,
+                "series_number": s.series_number,
+                "description": s.series_description,
+                "modality": s.modality,
+                "dental_modality": s.dental_modality,
+                "type": s.classification.series_type_label(),
+                "slice_count": s.instances.len(),
+                "spacing": s.spacing,
+            })
+        })
+        .collect();
+
+    let pixel_spacing = selected.map(|s| [s.spacing[0], s.spacing[1]]);
+    let slice_thickness = selected.map(|s| s.spacing[2]);
+    let dimensions = selected.and_then(|s| {
+        let first = s.instances.first()?;
+        Some([
+            first.columns.unwrap_or(0),
+            first.rows.unwrap_or(0),
+            s.instances.len() as u32,
+        ])
+    });
+
+    Ok(Json(json!({
+        "study_id": study_key,
+        "study_uid": scanned.metadata.study_instance_uid,
+        "patient_name": scanned.metadata.patient.name,
+        "patient_id": scanned.metadata.patient.patient_id,
+        "study_date": scanned.metadata.study_date,
+        "modality": selected.map(|s| s.modality.as_str()).unwrap_or("OT"),
+        "pixel_spacing": pixel_spacing,
+        "slice_thickness": slice_thickness,
+        "dimensions": dimensions,
+        "series": series_list,
+    })))
+}
+
+pub async fn get_volume_vti(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let vti_path = if let Some(uid) = query.series_uid.as_deref().filter(|s| !s.is_empty()) {
+        let safe = safe_series_uid(uid);
+        let candidate = study_dir.join(format!("volume_{safe}.vti"));
+        if candidate.exists() {
+            candidate
+        } else {
+            let dir_clone = study_dir.clone();
+            let uid_owned = uid.to_string();
+            let result = tokio::task::spawn_blocking(move || {
+                let scanned = scan_study_directory(&dir_clone)?;
+                let target = scanned
+                    .series
+                    .iter()
+                    .find(|s| s.series_uid == uid_owned)
+                    .or_else(|| {
+                        scanned
+                            .series
+                            .iter()
+                            .find(|s| s.classification == SeriesClassification::ThreeD)
+                    })
+                    .ok_or_else(|| {
+                        xcore_imaging::error::ImagingError::InvalidInput(
+                            "No 3D series found".to_string(),
+                        )
+                    })?;
+                convert_series_to_vti(&dir_clone, target, QualityPreset::Standard, |_, _| {})
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("VTI task failed: {e}")))?
+            .map_err(|e| ApiError::not_found("volume_not_found", e.to_string()))?;
+            result.vti_path
+        }
+    } else {
+        let default_vti = study_dir.join("volume.vti");
+        if default_vti.exists() {
+            default_vti
+        } else {
+            let dir_clone = study_dir.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let scanned = scan_study_directory(&dir_clone)?;
+                let target = scanned
+                    .series
+                    .iter()
+                    .find(|s| s.classification == SeriesClassification::ThreeD)
+                    .ok_or_else(|| {
+                        xcore_imaging::error::ImagingError::InvalidInput(
+                            "No 3D series found".to_string(),
+                        )
+                    })?;
+                convert_series_to_vti(&dir_clone, target, QualityPreset::Standard, |_, _| {})
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("VTI task failed: {e}")))?
+            .map_err(|e| ApiError::not_found("volume_not_found", e.to_string()))?;
+            result.vti_path
+        }
+    };
+
+    let bytes = tokio::fs::read(&vti_path)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume VTI file not found"))?;
+    let len = bytes.len();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/xml"),
+    );
+    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, cl);
+    }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+
+    Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+pub async fn get_2d_image(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (_study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+
+    let sop_filter = query.sop_instance_uid.clone();
+    let idx_filter = query.index.or(query.instance);
+    let frame_override = query.frame;
+    let wc_override = query.wc;
+    let ww_override = query.ww;
+    let (png_bytes, spacing) = tokio::task::spawn_blocking(move || {
+        let scanned = scan_study_directory(&study_dir)?;
+        let series = scanned
+            .series
+            .iter()
+            .find(|s| s.series_uid == series_uid)
+            .or_else(|| scanned.series.first())
+            .ok_or_else(|| {
+                xcore_imaging::error::ImagingError::InvalidInput("Series not found".to_string())
+            })?;
+
+        let instance = if let Some(ref sop) = sop_filter {
+            series
+                .instances
+                .iter()
+                .find(|i| i.sop_instance_uid.as_deref() == Some(sop.as_str()))
+                .or_else(|| series.instances.first())
+        } else if let Some(idx) = idx_filter {
+            series.instances.get(idx).or_else(|| series.instances.first())
+        } else {
+            series.instances.first()
+        }
+        .ok_or_else(|| {
+            xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
+        })?;
+
+        let frame_idx = frame_override
+            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let png = render_2d_instance_png_with_options(
+            &instance.file_path,
+            frame_idx,
+            wc_override,
+            ww_override,
+        )?;
+        Ok::<_, xcore_imaging::error::ImagingError>((png, series.spacing[0]))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("2D render task failed: {e}")))?
+    .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    if spacing.is_finite() && spacing > 0.0 {
+        if let Ok(v) = HeaderValue::from_str(&spacing.to_string()) {
+            headers.insert("X-Pixel-Spacing", v);
+        }
+    }
+
+    Ok((StatusCode::OK, headers, png_bytes).into_response())
+}

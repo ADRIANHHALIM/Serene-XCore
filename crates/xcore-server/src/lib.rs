@@ -1,0 +1,365 @@
+pub mod access_policy;
+pub mod analysis_cases;
+pub mod analysis_renders;
+pub mod analysis_reports;
+pub mod annotations;
+pub mod auth;
+pub mod config;
+pub mod conversion;
+pub mod error;
+pub mod imaging;
+pub mod patients;
+pub mod shares;
+pub mod storage_quota;
+pub mod studies;
+pub mod webhooks;
+
+use std::sync::Arc;
+
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, HeaderName, HeaderValue, Method};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use sqlx::PgPool;
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use crate::config::ServerConfig;
+use crate::conversion::ConversionManager;
+use crate::error::ApiError;
+
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    MIGRATOR.run(pool).await
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<ServerConfig>,
+    pub db: Option<PgPool>,
+    pub conversions: ConversionManager,
+}
+
+impl AppState {
+    pub fn new(config: ServerConfig, db: Option<PgPool>) -> Self {
+        Self {
+            config: Arc::new(config),
+            db,
+            conversions: ConversionManager::new(),
+        }
+    }
+
+    pub fn require_db(&self) -> Result<&PgPool, ApiError> {
+        self.db.as_ref().ok_or_else(|| {
+            ApiError::service_unavailable("database_unavailable", "Database connection unavailable")
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub service: &'static str,
+    pub version: &'static str,
+    pub database: &'static str,
+    pub modules: [&'static str; 3],
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let cors = build_cors_layer(&state.config.allowed_origins);
+    let frontend_dist_dir = state.config.frontend_dist_dir.clone();
+
+    let mut router = Router::new()
+        .route("/api/v1/health", get(health_check))
+        .route("/api/v1/auth/register", post(auth::register))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/auth/embed-token", post(auth::create_embed_token))
+        .route(
+            "/api/v1/patients",
+            get(patients::list_patients).post(patients::create_patient),
+        )
+        .route(
+            "/api/v1/patients/{id}",
+            get(patients::get_patient)
+                .patch(patients::update_patient)
+                .delete(patients::delete_patient),
+        )
+        .route("/api/v1/storage/quota", get(storage_quota::get_storage_quota))
+        .route("/api/v1/x-core/storage", get(storage_quota::get_storage_quota))
+        .route(
+            "/api/v1/x-core/upload",
+            post(studies::upload_study).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
+        .route("/api/v1/x-core/studies", get(studies::list_studies))
+        .route("/api/v1/x-core/clinic/studies", get(shares::get_clinic_studies))
+        .route(
+            "/api/v1/x-core/studies/{id}",
+            get(studies::get_study_detail).delete(studies::delete_study),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/share/eligible-dentists",
+            get(shares::get_eligible_dentists),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/share",
+            post(shares::create_dentist_share),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/shares/dentists",
+            get(shares::list_dentist_shares),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/shares/dentists/{recipient_id}",
+            axum::routing::delete(shares::revoke_dentist_share),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/shares/public",
+            get(shares::list_public_shares).post(shares::create_public_share),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/shares/public/{share_id}",
+            axum::routing::delete(shares::revoke_public_share),
+        )
+        .route("/api/v1/x-core/share/{token}", get(shares::get_public_shared_study))
+        .route(
+            "/api/v1/x-core/share/{token}/validate",
+            get(shares::validate_public_share),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases",
+            get(analysis_cases::list_cases).post(analysis_cases::create_case),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}",
+            get(analysis_cases::get_case)
+                .put(analysis_cases::update_case)
+                .delete(analysis_cases::delete_case),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/items/{item_id}/render",
+            axum::routing::put(analysis_renders::save_case_item_render)
+                .layer(DefaultBodyLimit::max(40 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/items/{item_id}/renders/{render_id}",
+            get(analysis_renders::get_case_item_render),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/reports/preflight",
+            get(analysis_reports::preflight_report),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/reports",
+            get(analysis_reports::list_reports).post(analysis_reports::generate_report),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/reports/{report_id}/pdf",
+            get(analysis_reports::download_report_pdf),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/patient",
+            axum::routing::patch(studies::assign_study_patient),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/annotations",
+            get(annotations::get_study_annotations).post(annotations::save_study_annotations),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/annotations/review",
+            post(annotations::review_study_annotations),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/annotation-snapshots",
+            get(annotations::get_annotation_snapshots)
+                .post(annotations::create_annotation_snapshot),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/annotation-snapshots/{snapshot_id}",
+            axum::routing::delete(annotations::delete_annotation_snapshot),
+        )
+        .route(
+            "/stream/{study_id}/{view}/{index}",
+            get(imaging::stream_slice),
+        )
+        .route(
+            "/api/v1/x-core/stream-slice/{study_id}/{view}/{index}",
+            get(imaging::stream_slice),
+        )
+        .route("/preview/{study_id}", get(imaging::get_volume_preview))
+        .route(
+            "/api/v1/x-core/preview/{study_id}",
+            get(imaging::get_volume_preview),
+        )
+        .route(
+            "/density-histogram/{study_id}",
+            get(imaging::get_density_histogram),
+        )
+        .route(
+            "/api/v1/x-core/density-histogram/{study_id}",
+            get(imaging::get_density_histogram),
+        )
+        .route(
+            "/instances/{study_id}/{series_uid}",
+            get(imaging::get_series_instances),
+        )
+        .route(
+            "/api/v1/x-core/studies/{study_id}/series/{series_uid}/instances",
+            get(imaging::get_series_instances),
+        )
+        .route("/sr/{study_id}", get(imaging::get_structured_report))
+        .route(
+            "/api/v1/x-core/sr/{study_id}",
+            get(imaging::get_structured_report),
+        )
+        .route("/gallery/{study_id}", get(imaging::get_study_gallery))
+        .route(
+            "/api/v1/x-core/gallery/{study_id}",
+            get(imaging::get_study_gallery),
+        )
+        .route("/metadata/{study_id}", get(imaging::get_study_metadata))
+        .route(
+            "/api/v1/x-core/metadata/{study_id}",
+            get(imaging::get_study_metadata),
+        )
+        .route("/volume/{study_id}", get(imaging::get_volume_vti))
+        .route(
+            "/api/v1/x-core/volume/{study_id}",
+            get(imaging::get_volume_vti),
+        )
+        .route(
+            "/image/{study_id}/{series_uid}",
+            get(imaging::get_2d_image),
+        )
+        .route(
+            "/api/v1/x-core/image/{study_id}/{series_uid}",
+            get(imaging::get_2d_image),
+        )
+        .route(
+            "/thumbnail/{study_id}/{series_uid}",
+            get(imaging::get_series_thumbnail),
+        )
+        .route(
+            "/api/v1/x-core/thumbnail/{study_id}/{series_uid}",
+            get(imaging::get_series_thumbnail),
+        )
+        .route(
+            "/thumb/{study_id}/{series_uid}",
+            get(imaging::get_series_thumbnail),
+        )
+        .route(
+            "/api/v1/x-core/thumb/{study_id}/{series_uid}",
+            get(imaging::get_series_thumbnail),
+        )
+        .route(
+            "/api/v1/webhooks",
+            get(webhooks::list_webhooks).post(webhooks::create_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/{id}",
+            axum::routing::patch(webhooks::update_webhook).delete(webhooks::delete_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/{id}/deliveries",
+            get(webhooks::list_webhook_deliveries),
+        )
+        .route("/ws/conversion-status", get(conversion::ws_conversion_status))
+        .route("/api/{*rest}", axum::routing::any(api_not_found));
+
+    if let Some(dist_dir) = frontend_dist_dir {
+        if dist_dir.is_dir() {
+            let index_file = dist_dir.join("index.html");
+            let spa_service = ServeDir::new(&dist_dir).fallback(ServeFile::new(index_file));
+            router = router.fallback_service(spa_service);
+        }
+    }
+
+    router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            apply_security_headers,
+        ))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+async fn api_not_found() -> ApiError {
+    ApiError::not_found("route_not_found", "API endpoint not found")
+}
+
+async fn apply_security_headers(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    let csp = format!("frame-ancestors {}", state.config.embed_frame_ancestors);
+    if let Ok(val) = HeaderValue::from_str(&csp) {
+        headers.insert(HeaderName::from_static("content-security-policy"), val);
+    }
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    response
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
+    let origins: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+        ])
+        .allow_credentials(true)
+}
+
+async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
+    let database = match &state.db {
+        None => "unconfigured",
+        Some(pool) => match sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(pool)
+            .await
+        {
+            Ok(_) => "connected",
+            Err(_) => "disconnected",
+        },
+    };
+
+    Json(HealthResponse {
+        status: "online",
+        service: "xcore-server",
+        version: env!("CARGO_PKG_VERSION"),
+        database,
+        modules: [
+            xcore_domain::CRATE_NAME,
+            xcore_imaging::CRATE_NAME,
+            xcore_report::CRATE_NAME,
+        ],
+    })
+}

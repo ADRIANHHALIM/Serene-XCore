@@ -1,0 +1,46 @@
+[package]
+name = "xcore-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "xcore_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xcore-server"
+path = "src/main.rs"
+
+[dependencies]
+argon2.workspace = true
+axum.workspace = true
+chrono.workspace = true
+dotenvy.workspace = true
+hex.workspace = true
+hmac.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+xcore-domain.workspace = true
+xcore-imaging.workspace = true
+xcore-report.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+dicom-core.workspace = true
+dicom-dictionary-std.workspace = true
+dicom-object.workspace = true
+dicom-transfer-syntax-registry.workspace = true
+http-body-util.workspace = true
+image.workspace = true
+tower.workspace = true

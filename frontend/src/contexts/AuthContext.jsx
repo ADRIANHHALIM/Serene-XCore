@@ -1,0 +1,207 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  clearTokens,
+  enableEmbedSession,
+  getAccessToken,
+  isEmbedSession,
+  setTokens,
+} from '../utils/auth/tokenStorage';
+import { API_BASE_URL } from '../config/api';
+
+const AuthContext = createContext(null);
+
+function bootstrapEmbedFromUrl() {
+  if (typeof window === 'undefined') {
+    return { embedMode: false, embedPatientRef: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const embedParam = params.get('embed');
+  const embedToken = params.get('embed_token');
+  const patientRef = params.get('patient_ref') || null;
+  const studyIdParam = params.get('study_id');
+
+  const isEmbed = embedParam === 'true' || embedParam === '1' || Boolean(embedToken) || isEmbedSession();
+  if (isEmbed) {
+    enableEmbedSession(embedToken || '');
+  }
+
+  let dirty = false;
+  if (embedToken) {
+    params.delete('embed_token');
+    dirty = true;
+  }
+  if (studyIdParam && !params.has('studyId')) {
+    params.set('studyId', studyIdParam);
+    params.delete('study_id');
+    dirty = true;
+  }
+  if (dirty) {
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+  }
+
+  return { embedMode: isEmbed, embedPatientRef: patientRef };
+}
+
+function normalizeUserPayload(data) {
+  if (!data?.user) return null;
+  const memberships = data.memberships || [];
+  return {
+    ...data.user,
+    name: data.user.full_name || data.user.name || data.user.email,
+    roles: [...new Set([...(data.user.roles || []), ...memberships.map((m) => m.role)])],
+    memberships,
+  };
+}
+
+export const AuthProvider = ({ children }) => {
+  const [embedState] = useState(bootstrapEmbedFromUrl);
+  const [user, setUser] = useState(null);
+  const [memberships, setMemberships] = useState([]);
+  const [activeClinicId, setActiveClinicId] = useState(null);
+  const [storageQuota, setStorageQuota] = useState(null);
+  const [embedScope, setEmbedScope] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const applySessionPayload = useCallback((data) => {
+    const normalized = normalizeUserPayload(data);
+    const list = data?.memberships || [];
+    setUser(normalized);
+    setMemberships(list);
+    setActiveClinicId((prev) => prev || data?.embed_scope?.clinic_id || list[0]?.clinic_id || null);
+    setStorageQuota(data?.storageQuota || data?.storage_quota || null);
+    setEmbedScope(data?.embed_scope || null);
+    return normalized;
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    const token = getAccessToken();
+    if (!token) {
+      setUser(null);
+      setMemberships([]);
+      setActiveClinicId(null);
+      setStorageQuota(null);
+      setEmbedScope(null);
+      setLoading(false);
+      return null;
+    }
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        clearTokens();
+        setUser(null);
+        setMemberships([]);
+        setActiveClinicId(null);
+        setStorageQuota(null);
+        setEmbedScope(null);
+        return null;
+      }
+      const data = await response.json();
+      return applySessionPayload(data);
+    } catch {
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, [applySessionPayload]);
+
+  useEffect(() => {
+    refreshProfile();
+  }, [refreshProfile]);
+
+  const login = useCallback(
+    async ({ email, password }) => {
+      const response = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'Email atau password tidak valid.');
+      }
+      const accessToken = data.accessToken || data.token;
+      setTokens({ accessToken });
+      return applySessionPayload(data);
+    },
+    [applySessionPayload],
+  );
+
+  const register = useCallback(
+    async (payload) => {
+      const response = await fetch(`${API_BASE_URL}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'Registrasi gagal.');
+      }
+      const accessToken = data.accessToken || data.token;
+      setTokens({ accessToken });
+      return applySessionPayload(data);
+    },
+    [applySessionPayload],
+  );
+
+  const logout = useCallback(() => {
+    clearTokens();
+    setUser(null);
+    setMemberships([]);
+    setActiveClinicId(null);
+    setStorageQuota(null);
+    setEmbedScope(null);
+  }, []);
+
+  const activeClinic = useMemo(
+    () => memberships.find((m) => m.clinic_id === activeClinicId) || memberships[0] || null,
+    [memberships, activeClinicId],
+  );
+
+  const value = useMemo(
+    () => ({
+      user,
+      memberships,
+      activeClinic,
+      setActiveClinicId,
+      storageQuota,
+      embedScope,
+      isEmbedMode: embedState.embedMode,
+      embedPatientRef: embedState.embedPatientRef,
+      loading,
+      isAuthenticated: Boolean(user),
+      refreshProfile,
+      login,
+      register,
+      logout,
+    }),
+    [
+      user,
+      memberships,
+      activeClinic,
+      storageQuota,
+      embedScope,
+      embedState,
+      loading,
+      refreshProfile,
+      login,
+      register,
+      logout,
+    ],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+};
+
+export const useAuth = () => {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used within AuthProvider');
+  }
+  return ctx;
+};

@@ -1,0 +1,96 @@
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tsconfigPaths from 'vite-tsconfig-paths';
+
+const backendTarget = process.env.VITE_API_BASE_URL || 'http://localhost:8080';
+
+export default defineConfig({
+  build: {
+    outDir: 'dist',
+    chunkSizeWarningLimit: 3000,
+  },
+  optimizeDeps: {
+    include: ['@kitware/vtk.js'],
+  },
+  plugins: [tsconfigPaths(), react()],
+  server: {
+    port: 5174,
+    host: '0.0.0.0',
+    strictPort: true,
+    proxy: {
+      '/api': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/ws': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+        ws: true,
+      },
+      '/py-api': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+        ws: true,
+        rewrite: (path) => path.replace(/^\/py-api/, ''),
+      },
+      '/stream/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/preview/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/density-histogram/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/instances/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/sr/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/gallery/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/metadata/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/volume/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/image/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/thumbnail/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+      '/thumb/': {
+        target: backendTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+    },
+  },
+});

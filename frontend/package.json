@@ -1,0 +1,35 @@
+{
+  "name": "xcore-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 5174"
+  },
+  "dependencies": {
+    "@kitware/vtk.js": "^34.16.3",
+    "axios": "^1.8.4",
+    "clsx": "^2.1.1",
+    "framer-motion": "^10.16.4",
+    "jspdf": "^4.2.1",
+    "lucide-react": "^0.484.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "6.0.2",
+    "tailwind-merge": "^3.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/forms": "^0.5.7",
+    "@tailwindcss/typography": "^0.5.16",
+    "@vitejs/plugin-react": "4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "8.4.8",
+    "tailwindcss": "3.4.6",
+    "tailwindcss-animate": "^1.0.7",
+    "vite": "5.0.0",
+    "vite-tsconfig-paths": "3.6.0"
+  }
+}

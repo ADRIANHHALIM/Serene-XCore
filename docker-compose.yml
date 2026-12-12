@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: xcore-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-xcore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-xcore_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-xcore}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - xcore_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-xcore} -d $${POSTGRES_DB:-xcore}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  xcore_pgdata:
+    driver: local

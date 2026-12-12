@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xcore-domain",
+    "crates/xcore-imaging",
+    "crates/xcore-report",
+    "crates/xcore-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "PROPRIETARY"
+
+[workspace.dependencies]
+xcore-domain = { path = "crates/xcore-domain" }
+xcore-imaging = { path = "crates/xcore-imaging" }
+xcore-report = { path = "crates/xcore-report" }
+
+argon2 = "0.5"
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.22"
+byteorder = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dicom-core = "0.8"
+dicom-dictionary-std = "0.8"
+dicom-object = "0.8"
+dicom-pixeldata = { version = "0.8", default-features = false, features = ["native", "rayon", "openjp2"] }
+dicom-transfer-syntax-registry = "0.8"
+dotenvy = "0.15"
+flate2 = "1"
+hex = "0.4"
+hmac = "0.12"
+http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+jsonwebtoken = "9"
+md-5 = "0.10"
+memmap2 = "0.9"
+pdf-writer = "0.12"
+rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["chrono", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "2"

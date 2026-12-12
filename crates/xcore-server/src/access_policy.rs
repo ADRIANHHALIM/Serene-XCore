@@ -1,0 +1,225 @@
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, PgPool};
+use xcore_domain::access_policy::{
+    evaluate_patient_access, evaluate_public_share_token, evaluate_same_clinic_share_eligibility,
+    evaluate_study_access, AccessScope, ActorContext, PatientAccessFacts, StudyAccessFacts,
+    StudyAction,
+};
+use xcore_domain::models::ClinicRole;
+
+use crate::auth::AuthenticatedUser;
+use crate::error::ApiError;
+
+#[derive(Debug, Clone)]
+pub struct ResolvedStudyAccess {
+    pub study_id: i64,
+    pub owner_dentist_id: Option<i64>,
+    pub clinic_id: Option<i64>,
+    pub scope: AccessScope,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedPatientAccess {
+    pub patient_id: i64,
+    pub owner_user_id: i64,
+    pub clinic_id: Option<i64>,
+    pub scope: AccessScope,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct PublicShareRecord {
+    pub id: i64,
+    pub study_id: i64,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct StudyAccessRow {
+    id: i64,
+    dentist_id: Option<i64>,
+    clinic_id: Option<i64>,
+    owner_clinic_id: Option<i64>,
+    has_active_share: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct PatientAccessRow {
+    id: i64,
+    owner_user_id: i64,
+    clinic_id: Option<i64>,
+}
+
+#[derive(Debug, FromRow)]
+struct MemberLookupRow {
+    clinic_id: i64,
+    role: String,
+}
+
+pub fn actor_from_user(user: &AuthenticatedUser) -> ActorContext {
+    ActorContext {
+        user_id: user.id,
+        active_clinic_id: user.active_clinic_id(),
+        active_clinic_role: user.active_clinic_role(),
+    }
+}
+
+pub async fn require_study_access(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    study_id: i64,
+    action: StudyAction,
+) -> Result<ResolvedStudyAccess, ApiError> {
+    user.enforce_embed_study(study_id, action)?;
+    let row = sqlx::query_as::<_, StudyAccessRow>(
+        r#"
+        SELECT s.id,
+               s.dentist_id,
+               s.clinic_id,
+               (
+                 SELECT m.clinic_id
+                 FROM xcore_clinic_members m
+                 WHERE m.user_id = s.dentist_id AND m.is_active = TRUE
+                 LIMIT 1
+               ) AS owner_clinic_id,
+               EXISTS (
+                 SELECT 1
+                 FROM study_dentist_shares ds
+                 WHERE ds.study_id = s.id
+                   AND ds.recipient_dentist_id = $2
+                   AND ds.revoked_at IS NULL
+               ) AS has_active_share
+        FROM imaging_studies s
+        WHERE s.id = $1
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+
+    let mut study_clinic_ids = Vec::new();
+    if let Some(cid) = row.clinic_id {
+        study_clinic_ids.push(cid);
+    }
+    if let Some(owner_cid) = row.owner_clinic_id {
+        if !study_clinic_ids.contains(&owner_cid) {
+            study_clinic_ids.push(owner_cid);
+        }
+    }
+
+    let facts = StudyAccessFacts {
+        owner_dentist_id: row.dentist_id,
+        study_clinic_ids,
+        has_active_dentist_share: row.has_active_share,
+    };
+
+    let scope = evaluate_study_access(&actor_from_user(user), &facts, action)?;
+
+    Ok(ResolvedStudyAccess {
+        study_id: row.id,
+        owner_dentist_id: row.dentist_id,
+        clinic_id: row.clinic_id,
+        scope,
+    })
+}
+
+pub async fn require_patient_access(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    patient_id: i64,
+    write: bool,
+) -> Result<ResolvedPatientAccess, ApiError> {
+    user.enforce_embed_patient(patient_id, write)?;
+    let row = sqlx::query_as::<_, PatientAccessRow>(
+        r#"
+        SELECT id, owner_user_id, clinic_id
+        FROM xcore_patients
+        WHERE id = $1
+        "#,
+    )
+    .bind(patient_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("patient_not_found", "Patient not found"))?;
+
+    let scope = evaluate_patient_access(
+        &actor_from_user(user),
+        &PatientAccessFacts {
+            owner_user_id: row.owner_user_id,
+            clinic_id: row.clinic_id,
+        },
+        write,
+    )?;
+
+    Ok(ResolvedPatientAccess {
+        patient_id: row.id,
+        owner_user_id: row.owner_user_id,
+        clinic_id: row.clinic_id,
+        scope,
+    })
+}
+
+pub async fn validate_public_share_token(
+    pool: &PgPool,
+    token: &str,
+) -> Result<PublicShareRecord, ApiError> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::not_found("share_not_found", "Share link not found"));
+    }
+
+    let row = sqlx::query_as::<_, PublicShareRecord>(
+        r#"
+        SELECT id, study_id, token, expires_at
+        FROM study_shares
+        WHERE token = $1
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("share_not_found", "Share link not found"))?;
+
+    evaluate_public_share_token(row.expires_at, false, Utc::now())?;
+    Ok(row)
+}
+
+pub async fn require_eligible_share_recipient(
+    pool: &PgPool,
+    owner: &AuthenticatedUser,
+    study_id: i64,
+    recipient_user_id: i64,
+) -> Result<i64, ApiError> {
+    let resolved = require_study_access(pool, owner, study_id, StudyAction::ManageShares).await?;
+
+    let recipient_member = sqlx::query_as::<_, MemberLookupRow>(
+        r#"
+        SELECT clinic_id, role
+        FROM xcore_clinic_members
+        WHERE user_id = $1 AND is_active = TRUE
+        LIMIT 1
+        "#,
+    )
+    .bind(recipient_user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let recipient_ctx = ActorContext {
+        user_id: recipient_user_id,
+        active_clinic_id: recipient_member.as_ref().map(|m| m.clinic_id),
+        active_clinic_role: recipient_member
+            .as_ref()
+            .and_then(|m| ClinicRole::from_legacy_str(&m.role)),
+    };
+
+    let study_clinic_ids = resolved.clinic_id.into_iter().collect::<Vec<_>>();
+    let shared_clinic_id = evaluate_same_clinic_share_eligibility(
+        &actor_from_user(owner),
+        &recipient_ctx,
+        &study_clinic_ids,
+    )?;
+
+    Ok(shared_clinic_id)
+}

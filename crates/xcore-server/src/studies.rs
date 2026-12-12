@@ -1,0 +1,951 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum::extract::{Multipart, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{FromRow, PgPool};
+use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
+use walkdir::WalkDir;
+use xcore_domain::access_policy::{AccessScope, StudyAction};
+use xcore_imaging::dicom::scan_study_directory;
+use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::vti::{safe_series_uid, QualityPreset};
+
+use crate::access_policy::{require_patient_access, require_study_access};
+use crate::auth::AuthenticatedUser;
+use crate::error::ApiError;
+use crate::patients::find_or_create_patient_from_dicom_metadata;
+use crate::storage_quota::{check_and_reserve_quota, release_quota};
+use crate::AppState;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudyPatientSummary {
+    pub id: i64,
+    pub name: String,
+    pub full_name: String,
+    pub mrn: Option<String>,
+    pub phone_number: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudyOwnerSummary {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SeriesRowView {
+    pub id: i64,
+    #[serde(rename = "studyId")]
+    pub study_id: i64,
+    #[serde(rename = "seriesNumber")]
+    pub series_number: Option<i32>,
+    pub modality: String,
+    pub description: Option<String>,
+    #[serde(rename = "bodyPart")]
+    pub body_part: Option<String>,
+    #[serde(rename = "sliceThickness")]
+    pub slice_thickness: Option<f64>,
+    #[serde(rename = "pixelSpacing")]
+    pub pixel_spacing: Option<Value>,
+    #[serde(rename = "numSlices")]
+    pub num_slices: i32,
+    #[serde(rename = "folderPath")]
+    pub folder_path: String,
+    #[serde(rename = "previewImageUrl")]
+    pub preview_image_url: Option<String>,
+    #[serde(rename = "createdAt")]
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StudyResponse {
+    pub id: i64,
+    #[serde(rename = "patientId")]
+    pub patient_id: Option<i64>,
+    #[serde(rename = "dentistId")]
+    pub dentist_id: Option<i64>,
+    #[serde(rename = "clinicId")]
+    pub clinic_id: Option<i64>,
+    #[serde(rename = "studyDate")]
+    pub study_date: NaiveDate,
+    pub description: Option<String>,
+    pub modality: String,
+    #[serde(rename = "folderName")]
+    pub folder_name: String,
+    #[serde(rename = "originalName")]
+    pub original_name: Option<String>,
+    pub status: String,
+    pub metadata: Value,
+    #[serde(rename = "sizeInBytes")]
+    pub size_in_bytes: i64,
+    #[serde(rename = "createdAt")]
+    pub created_at: DateTime<Utc>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: DateTime<Utc>,
+    pub patient: Option<StudyPatientSummary>,
+    #[serde(rename = "ownerDentist")]
+    pub owner_dentist: Option<StudyOwnerSummary>,
+    pub series: Vec<SeriesRowView>,
+    #[serde(rename = "xcoreAccessScope")]
+    pub xcore_access_scope: String,
+    #[serde(rename = "sharedWithMe")]
+    pub shared_with_me: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GallerySeriesCard {
+    pub series_uid: String,
+    pub series_number: Option<i32>,
+    pub series_description: String,
+    pub modality: String,
+    pub dental_modality: String,
+    pub classification: String,
+    #[serde(rename = "type")]
+    pub series_type: String,
+    pub source_kind: String,
+    pub num_slices: usize,
+    pub has_vti: bool,
+    pub status: String,
+    pub spacing: [f64; 3],
+}
+
+#[derive(Debug, Serialize)]
+pub struct StudyDetailResponse {
+    pub study: StudyResponse,
+    pub total_series: usize,
+    pub series_cards: Vec<GallerySeriesCard>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListStudiesQuery {
+    #[serde(default, alias = "search")]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignPatientRequest {
+    #[serde(rename = "patientId", alias = "patient_id")]
+    pub patient_id: Option<i64>,
+}
+
+#[derive(Debug, FromRow)]
+struct StudyJoinedRow {
+    id: i64,
+    patient_id: Option<i64>,
+    dentist_id: Option<i64>,
+    clinic_id: Option<i64>,
+    study_date: NaiveDate,
+    description: Option<String>,
+    modality: String,
+    folder_name: String,
+    original_name: Option<String>,
+    status: String,
+    metadata: Value,
+    size_in_bytes: i64,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    patient_full_name: Option<String>,
+    patient_mrn: Option<String>,
+    patient_phone: Option<String>,
+    owner_name: Option<String>,
+    owner_email: Option<String>,
+}
+
+fn sanitize_relative_filename(raw: &str, fallback_index: usize) -> PathBuf {
+    let normalized = raw.replace('\\', "/");
+    let mut clean = PathBuf::new();
+    for segment in normalized.split('/') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+            continue;
+        }
+        let safe_seg: String = trimmed
+            .chars()
+            .filter(|c| !c.is_control() && *c != '\0')
+            .collect();
+        if !safe_seg.is_empty() {
+            clean.push(safe_seg);
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        clean.push(format!("file_{fallback_index:04}"));
+    }
+    clean
+}
+
+fn dir_size_bytes(path: &Path) -> i64 {
+    if !path.exists() {
+        return 0;
+    }
+    WalkDir::new(path)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len() as i64)
+        .sum()
+}
+
+fn parse_dicom_date(raw: Option<&str>) -> Option<NaiveDate> {
+    let s = raw?.trim();
+    if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) {
+        NaiveDate::parse_from_str(s, "%Y%m%d").ok()
+    } else {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+    }
+}
+
+async fn hydrate_study_responses(
+    pool: &PgPool,
+    rows: Vec<StudyJoinedRow>,
+    viewer_user_id: i64,
+    forced_scope: Option<&str>,
+) -> Result<Vec<StudyResponse>, ApiError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let study_ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let series_rows = sqlx::query_as::<_, SeriesRowView>(
+        r#"
+        SELECT id, study_id, series_number, modality, description, body_part,
+               slice_thickness, pixel_spacing, num_slices, folder_path,
+               preview_image_url, created_at
+        FROM imaging_series
+        WHERE study_id = ANY($1)
+        ORDER BY series_number ASC NULLS LAST, id ASC
+        "#,
+    )
+    .bind(&study_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut series_by_study: std::collections::HashMap<i64, Vec<SeriesRowView>> =
+        std::collections::HashMap::new();
+    for s in series_rows {
+        series_by_study.entry(s.study_id).or_default().push(s);
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let scope = forced_scope.unwrap_or(if row.dentist_id == Some(viewer_user_id) {
+                "owner"
+            } else {
+                "shared_with_me"
+            });
+            let patient = row.patient_id.and_then(|pid| {
+                row.patient_full_name.map(|name| StudyPatientSummary {
+                    id: pid,
+                    full_name: name.clone(),
+                    name,
+                    mrn: row.patient_mrn,
+                    phone_number: row.patient_phone,
+                })
+            });
+            let owner_dentist = row.dentist_id.and_then(|did| {
+                row.owner_name.zip(row.owner_email).map(|(name, email)| {
+                    StudyOwnerSummary {
+                        id: did,
+                        name,
+                        email,
+                    }
+                })
+            });
+            let series = series_by_study.remove(&row.id).unwrap_or_default();
+
+            StudyResponse {
+                id: row.id,
+                patient_id: row.patient_id,
+                dentist_id: row.dentist_id,
+                clinic_id: row.clinic_id,
+                study_date: row.study_date,
+                description: row.description,
+                modality: row.modality,
+                folder_name: row.folder_name,
+                original_name: row.original_name,
+                status: row.status,
+                metadata: row.metadata,
+                size_in_bytes: row.size_in_bytes,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                patient,
+                owner_dentist,
+                series,
+                xcore_access_scope: scope.to_string(),
+                shared_with_me: scope == "shared_with_me",
+            }
+        })
+        .collect())
+}
+
+pub async fn upload_study(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    user.enforce_embed_write()?;
+    let pool = state.require_db()?;
+
+    let folder_name = format!("study_{}_{}", user.id, Uuid::new_v4().simple());
+    let study_dir = state.config.storage_root.join(&folder_name);
+    tokio::fs::create_dir_all(&study_dir)
+        .await
+        .map_err(|e| ApiError::internal(format!("Failed to create study directory: {e}")))?;
+
+    let mut original_folder_name: Option<String> = None;
+    let mut explicit_patient_id: Option<i64> = None;
+    let mut auto_link_patient = false;
+    let mut total_bytes: i64 = 0;
+    let mut file_count: usize = 0;
+
+    let stream_result: Result<(), ApiError> = async {
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|e| ApiError::bad_request("invalid_multipart", format!("Multipart error: {e}")))?
+        {
+            let field_name = field.name().unwrap_or_default().to_string();
+            match field_name.as_str() {
+                "originalFolderName" | "original_folder_name" => {
+                    let val = field
+                        .text()
+                        .await
+                        .map_err(|e| ApiError::bad_request("invalid_field", e.to_string()))?;
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        original_folder_name = Some(trimmed.to_string());
+                    }
+                }
+                "patientId" | "patient_id" => {
+                    let val = field
+                        .text()
+                        .await
+                        .map_err(|e| ApiError::bad_request("invalid_field", e.to_string()))?;
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        let parsed = trimmed.parse::<i64>().map_err(|_| {
+                            ApiError::bad_request("invalid_patient_id", "Invalid patientId")
+                        })?;
+                        explicit_patient_id = Some(parsed);
+                    }
+                }
+                "autoLinkPatient" | "auto_link_patient" => {
+                    let val = field.text().await.unwrap_or_default();
+                    auto_link_patient = matches!(val.trim().to_lowercase().as_str(), "true" | "1");
+                }
+                _ => {
+                    if let Some(raw_filename) = field.file_name().map(ToString::to_string) {
+                        let rel = sanitize_relative_filename(&raw_filename, file_count);
+                        let target_path = study_dir.join(&rel);
+                        if let Some(parent) = target_path.parent() {
+                            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                                ApiError::internal(format!("Failed to create subdir: {e}"))
+                            })?;
+                        }
+                        let mut out = tokio::fs::File::create(&target_path).await.map_err(|e| {
+                            ApiError::internal(format!("Failed to create uploaded file: {e}"))
+                        })?;
+
+                        while let Some(chunk) = field.chunk().await.map_err(|e| {
+                            ApiError::bad_request("upload_stream_error", e.to_string())
+                        })? {
+                            out.write_all(&chunk).await.map_err(|e| {
+                                ApiError::internal(format!("Failed to write chunk: {e}"))
+                            })?;
+                            total_bytes += chunk.len() as i64;
+                        }
+                        out.flush().await.map_err(|e| {
+                            ApiError::internal(format!("Failed to flush uploaded file: {e}"))
+                        })?;
+                        file_count += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = stream_result {
+        let _ = fs::remove_dir_all(&study_dir);
+        return Err(err);
+    }
+
+    if file_count == 0 {
+        let _ = fs::remove_dir_all(&study_dir);
+        return Err(ApiError::bad_request("no_files", "No files uploaded"));
+    }
+
+    // Reserve quota atomically; clean up files on rejection
+    if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
+        let _ = fs::remove_dir_all(&study_dir);
+        return Err(err);
+    }
+
+    let cleanup_on_error = |study_dir: PathBuf, pool: PgPool, user_id: i64, bytes: i64| async move {
+        let _ = fs::remove_dir_all(&study_dir);
+        let _ = release_quota(&pool, user_id, bytes).await;
+    };
+
+    if let Some(pid) = explicit_patient_id {
+        if let Err(err) = require_patient_access(pool, &user, pid, true).await {
+            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            return Err(err);
+        }
+    }
+
+    let scan_dir = study_dir.clone();
+    let scanned = match tokio::task::spawn_blocking(move || scan_study_directory(&scan_dir)).await {
+        Ok(Ok(scanned)) => scanned,
+        Ok(Err(e)) => {
+            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            return Err(ApiError::bad_request("scan_failed", e.to_string()));
+        }
+        Err(e) => {
+            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            return Err(ApiError::internal(format!("Scanner task failed: {e}")));
+        }
+    };
+
+    let clinic_id = user.active_clinic_id();
+
+    let resolved_patient_id = if let Some(pid) = explicit_patient_id {
+        Some(pid)
+    } else if auto_link_patient
+        && (scanned.metadata.patient.name.is_some()
+            || scanned.metadata.patient.patient_id.is_some())
+    {
+        let dob = parse_dicom_date(scanned.metadata.patient.birth_date.as_deref());
+        match find_or_create_patient_from_dicom_metadata(
+            pool,
+            user.id,
+            clinic_id,
+            scanned.metadata.patient.name.as_deref(),
+            scanned.metadata.patient.patient_id.as_deref(),
+            dob,
+            scanned.metadata.patient.sex.as_deref(),
+        )
+        .await
+        {
+            Ok(p) => Some(p.id),
+            Err(err) => {
+                cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
+    let has_3d = scanned
+        .series
+        .iter()
+        .any(|s| s.classification == SeriesClassification::ThreeD);
+    let primary_modality = scanned
+        .series
+        .first()
+        .map(|s| s.dental_modality.clone())
+        .unwrap_or_else(|| "DICOM".to_string());
+    let study_date = parse_dicom_date(scanned.metadata.study_date.as_deref())
+        .unwrap_or_else(|| Utc::now().date_naive());
+    let initial_status = if has_3d { "processing" } else { "ready" };
+    let study_meta = json!({
+        "studyInstanceUid": scanned.metadata.study_instance_uid,
+        "institutionName": scanned.metadata.institution_name,
+        "manufacturer": scanned.metadata.manufacturer,
+        "fileCount": file_count,
+        "seriesCount": scanned.series.len(),
+    });
+
+    let tx_result: Result<i64, ApiError> = async {
+        let mut tx = pool.begin().await?;
+        let study_id: i64 = sqlx::query_scalar(
+            r#"
+            INSERT INTO imaging_studies (
+                patient_id, dentist_id, clinic_id, study_date, description,
+                modality, folder_name, original_name, status, metadata, size_in_bytes
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            RETURNING id
+            "#,
+        )
+        .bind(resolved_patient_id)
+        .bind(user.id)
+        .bind(clinic_id)
+        .bind(study_date)
+        .bind(scanned.metadata.study_description.as_deref())
+        .bind(&primary_modality)
+        .bind(&folder_name)
+        .bind(original_folder_name.as_deref().unwrap_or("Upload"))
+        .bind(initial_status)
+        .bind(&study_meta)
+        .bind(total_bytes)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        for series in &scanned.series {
+            sqlx::query(
+                r#"
+                INSERT INTO imaging_series (
+                    study_id, series_number, modality, description,
+                    slice_thickness, pixel_spacing, num_slices, folder_path
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                "#,
+            )
+            .bind(study_id)
+            .bind(series.series_number)
+            .bind(&series.modality)
+            .bind(&series.series_description)
+            .bind(series.spacing[2])
+            .bind(json!([series.spacing[0], series.spacing[1]]))
+            .bind(series.num_slices as i32)
+            .bind(&series.series_uid)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        if let Some(pid) = resolved_patient_id {
+            sqlx::query(
+                r#"
+                INSERT INTO imaging_study_patient_assignments (
+                    study_id, previous_patient_id, patient_id, assigned_by_dentist_id, source
+                )
+                VALUES ($1, NULL, $2, $3, 'upload')
+                "#,
+            )
+            .bind(study_id)
+            .bind(pid)
+            .bind(user.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(study_id)
+    }
+    .await;
+
+    let study_id = match tx_result {
+        Ok(id) => id,
+        Err(err) => {
+            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            return Err(err);
+        }
+    };
+
+    // Trigger background VTI conversion for 3D series (progress streams over /ws/conversion-status)
+    let three_d_series: Vec<_> = scanned
+        .series
+        .into_iter()
+        .filter(|s| s.classification == SeriesClassification::ThreeD)
+        .collect();
+    let has_three_d = !three_d_series.is_empty();
+
+    for series in three_d_series {
+        let conversions = state.conversions.clone();
+        let bg_dir = study_dir.clone();
+        let bg_pool = pool.clone();
+        let folder_key = folder_name.clone();
+        let owner_id = user.id;
+        let bg_clinic_id = clinic_id;
+        let bg_patient_id = resolved_patient_id;
+        let bg_modality = primary_modality.clone();
+        tokio::spawn(async move {
+            let outcome = conversions
+                .convert_study_series(folder_key.clone(), bg_dir, series, QualityPreset::Standard)
+                .await;
+            let next_status = if outcome.is_ok() { "ready" } else { "error" };
+            let _ = sqlx::query("UPDATE imaging_studies SET status = $2 WHERE id = $1")
+                .bind(study_id)
+                .bind(next_status)
+                .execute(&bg_pool)
+                .await;
+            if outcome.is_ok() {
+                crate::webhooks::enqueue_webhook_event(
+                    &bg_pool,
+                    owner_id,
+                    bg_clinic_id,
+                    "study.ready",
+                    json!({
+                        "event": "study.ready",
+                        "study_id": study_id,
+                        "folder_name": folder_key,
+                        "patient_id": bg_patient_id,
+                        "modality": bg_modality,
+                        "status": "ready",
+                    }),
+                )
+                .await;
+            }
+        });
+    }
+
+    if !has_three_d {
+        crate::webhooks::enqueue_webhook_event(
+            pool,
+            user.id,
+            clinic_id,
+            "study.ready",
+            json!({
+                "event": "study.ready",
+                "study_id": study_id,
+                "folder_name": folder_name,
+                "patient_id": resolved_patient_id,
+                "modality": primary_modality,
+                "status": initial_status,
+            }),
+        )
+        .await;
+    }
+
+    let study = fetch_single_study(pool, study_id, user.id, Some("owner")).await?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "study": study,
+            "id": study_id,
+            "folderName": folder_name,
+            "status": initial_status,
+        })),
+    ))
+}
+
+async fn fetch_single_study(
+    pool: &PgPool,
+    study_id: i64,
+    viewer_user_id: i64,
+    forced_scope: Option<&str>,
+) -> Result<StudyResponse, ApiError> {
+    let row = sqlx::query_as::<_, StudyJoinedRow>(
+        r#"
+        SELECT s.id, s.patient_id, s.dentist_id, s.clinic_id, s.study_date,
+               s.description, s.modality, s.folder_name, s.original_name, s.status,
+               COALESCE(s.metadata, '{}'::jsonb) AS metadata, s.size_in_bytes,
+               s.created_at, s.updated_at,
+               p.full_name AS patient_full_name,
+               p.mrn AS patient_mrn,
+               p.phone AS patient_phone,
+               u.full_name AS owner_name,
+               u.email AS owner_email
+        FROM imaging_studies s
+        LEFT JOIN xcore_patients p ON p.id = s.patient_id
+        LEFT JOIN xcore_users u ON u.id = s.dentist_id
+        WHERE s.id = $1
+        "#,
+    )
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+
+    let mut list = hydrate_study_responses(pool, vec![row], viewer_user_id, forced_scope).await?;
+    list.pop()
+        .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))
+}
+
+pub async fn list_studies(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Query(query): Query<ListStudiesQuery>,
+) -> Result<Json<Vec<StudyResponse>>, ApiError> {
+    let pool = state.require_db()?;
+    let clinic_id = user.active_clinic_id();
+    let q_pattern = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let scope_filter = query
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("all")
+        .to_lowercase();
+
+    let rows = sqlx::query_as::<_, StudyJoinedRow>(
+        r#"
+        SELECT s.id, s.patient_id, s.dentist_id, s.clinic_id, s.study_date,
+               s.description, s.modality, s.folder_name, s.original_name, s.status,
+               COALESCE(s.metadata, '{}'::jsonb) AS metadata, s.size_in_bytes,
+               s.created_at, s.updated_at,
+               p.full_name AS patient_full_name,
+               p.mrn AS patient_mrn,
+               p.phone AS patient_phone,
+               u.full_name AS owner_name,
+               u.email AS owner_email
+        FROM imaging_studies s
+        LEFT JOIN xcore_patients p ON p.id = s.patient_id
+        LEFT JOIN xcore_users u ON u.id = s.dentist_id
+        WHERE (
+            ($3 = 'mine' AND s.dentist_id = $1)
+            OR ($3 = 'shared' AND $2::BIGINT IS NOT NULL AND EXISTS (
+                SELECT 1 FROM study_dentist_shares ds
+                WHERE ds.study_id = s.id
+                  AND ds.recipient_dentist_id = $1
+                  AND ds.revoked_at IS NULL
+            ) AND (s.clinic_id = $2 OR EXISTS (
+                SELECT 1 FROM xcore_clinic_members m
+                WHERE m.user_id = s.dentist_id AND m.clinic_id = $2 AND m.is_active = TRUE
+            )))
+            OR ($3 NOT IN ('mine', 'shared') AND (
+                s.dentist_id = $1
+                OR ($2::BIGINT IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM study_dentist_shares ds
+                    WHERE ds.study_id = s.id
+                      AND ds.recipient_dentist_id = $1
+                      AND ds.revoked_at IS NULL
+                ) AND (s.clinic_id = $2 OR EXISTS (
+                    SELECT 1 FROM xcore_clinic_members m
+                    WHERE m.user_id = s.dentist_id AND m.clinic_id = $2 AND m.is_active = TRUE
+                )))
+            ))
+        )
+        AND (
+            $4::TEXT IS NULL
+            OR COALESCE(s.original_name, '') ILIKE $4
+            OR COALESCE(s.description, '') ILIKE $4
+            OR s.modality ILIKE $4
+            OR COALESCE(p.full_name, '') ILIKE $4
+            OR COALESCE(p.mrn, '') ILIKE $4
+        )
+        ORDER BY s.created_at DESC, s.id DESC
+        "#,
+    )
+    .bind(user.id)
+    .bind(clinic_id)
+    .bind(&scope_filter)
+    .bind(&q_pattern)
+    .fetch_all(pool)
+    .await?;
+
+    let hydrated = hydrate_study_responses(pool, rows, user.id, None).await?;
+    Ok(Json(hydrated))
+}
+
+pub async fn get_study_detail(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<StudyDetailResponse>, ApiError> {
+    let pool = state.require_db()?;
+    let access = require_study_access(pool, &user, study_id, StudyAction::Read).await?;
+    let scope_label = match access.scope {
+        AccessScope::Owner => "owner",
+        AccessScope::SharedWithMe => "shared_with_me",
+        AccessScope::ClinicReadOnly => "clinic",
+        AccessScope::PublicToken => "public",
+    };
+
+    let study = fetch_single_study(pool, study_id, user.id, Some(scope_label)).await?;
+    let study_dir = state.config.storage_root.join(&study.folder_name);
+
+    let series_cards = if study_dir.exists() {
+        let dir_clone = study_dir.clone();
+        let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
+            .await
+            .map_err(|e| ApiError::internal(format!("Scan failed: {e}")))?
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+
+        scanned
+            .series
+            .into_iter()
+            .map(|s| {
+                let safe_uid = safe_series_uid(&s.series_uid);
+                let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists();
+                let status = if s.classification == SeriesClassification::ThreeD {
+                    if has_vti { "ready" } else { "pending" }
+                } else {
+                    "ready"
+                };
+                GallerySeriesCard {
+                    series_uid: s.series_uid,
+                    series_number: s.series_number,
+                    series_description: s.series_description,
+                    modality: s.modality,
+                    dental_modality: s.dental_modality,
+                    classification: s.classification.as_str().to_string(),
+                    series_type: s.classification.series_type_label().to_string(),
+                    source_kind: serde_json::to_value(s.source_kind)
+                        .ok()
+                        .and_then(|v| v.as_str().map(ToString::to_string))
+                        .unwrap_or_else(|| "DICOM".to_string()),
+                    num_slices: s.num_slices,
+                    has_vti,
+                    status: status.to_string(),
+                    spacing: s.spacing,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let total_series = series_cards.len();
+    Ok(Json(StudyDetailResponse {
+        study,
+        total_series,
+        series_cards,
+    }))
+}
+
+pub async fn assign_study_patient(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+    Json(payload): Json<AssignPatientRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::Write).await?;
+
+    let current_patient_id: Option<i64> =
+        sqlx::query_scalar("SELECT patient_id FROM imaging_studies WHERE id = $1")
+            .bind(study_id)
+            .fetch_one(pool)
+            .await?;
+
+    if let Some(pid) = payload.patient_id {
+        require_patient_access(pool, &user, pid, true).await?;
+    }
+
+    if current_patient_id == payload.patient_id {
+        let study = fetch_single_study(pool, study_id, user.id, Some("owner")).await?;
+        return Ok(Json(json!({ "study": study, "changed": false })));
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE imaging_studies SET patient_id = $2 WHERE id = $1")
+        .bind(study_id)
+        .bind(payload.patient_id)
+        .execute(&mut *tx)
+        .await?;
+
+    if let Some(pid) = payload.patient_id {
+        sqlx::query(
+            r#"
+            INSERT INTO imaging_study_patient_assignments (
+                study_id, previous_patient_id, patient_id, assigned_by_dentist_id, source
+            )
+            VALUES ($1, $2, $3, $4, 'manual')
+            "#,
+        )
+        .bind(study_id)
+        .bind(current_patient_id)
+        .bind(pid)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let study = fetch_single_study(pool, study_id, user.id, Some("owner")).await?;
+    Ok(Json(json!({ "study": study, "changed": true })))
+}
+
+pub async fn delete_study(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::Delete).await?;
+
+    let (folder_name, size_in_bytes): (String, i64) =
+        sqlx::query_as("SELECT folder_name, size_in_bytes FROM imaging_studies WHERE id = $1")
+            .bind(study_id)
+            .fetch_one(pool)
+            .await?;
+
+    let study_dir = state.config.storage_root.join(&folder_name);
+    let disk_size = dir_size_bytes(&study_dir);
+    let release_bytes = disk_size.max(size_in_bytes);
+
+    sqlx::query("DELETE FROM imaging_studies WHERE id = $1")
+        .bind(study_id)
+        .execute(pool)
+        .await
+        .map_err(|err| {
+            if let sqlx::Error::Database(ref db_err) = err {
+                if db_err.code().as_deref() == Some("23503") {
+                    return ApiError::conflict(
+                        "study_in_use",
+                        "Study cannot be deleted while referenced by an analysis case",
+                    );
+                }
+            }
+            ApiError::from(err)
+        })?;
+
+    if study_dir.exists() {
+        let _ = fs::remove_dir_all(&study_dir);
+    }
+
+    let _ = release_quota(pool, user.id, release_bytes).await;
+
+    Ok(Json(json!({
+        "deleted": true,
+        "id": study_id,
+        "releasedBytes": release_bytes,
+    })))
+}
+
+pub async fn list_clinic_studies_rows(
+    pool: &PgPool,
+    clinic_id: i64,
+    viewer_user_id: i64,
+    q: Option<&str>,
+) -> Result<Vec<StudyResponse>, ApiError> {
+    let q_pattern = q
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+
+    let rows = sqlx::query_as::<_, StudyJoinedRow>(
+        r#"
+        SELECT s.id, s.patient_id, s.dentist_id, s.clinic_id, s.study_date,
+               s.description, s.modality, s.folder_name, s.original_name, s.status,
+               COALESCE(s.metadata, '{}'::jsonb) AS metadata, s.size_in_bytes,
+               s.created_at, s.updated_at,
+               p.full_name AS patient_full_name,
+               p.mrn AS patient_mrn,
+               p.phone AS patient_phone,
+               u.full_name AS owner_name,
+               u.email AS owner_email
+        FROM imaging_studies s
+        LEFT JOIN xcore_patients p ON p.id = s.patient_id
+        LEFT JOIN xcore_users u ON u.id = s.dentist_id
+        WHERE (
+            s.clinic_id = $1
+            OR EXISTS (
+                SELECT 1 FROM xcore_clinic_members m
+                WHERE m.user_id = s.dentist_id AND m.clinic_id = $1 AND m.is_active = TRUE
+            )
+        )
+        AND (
+            $2::TEXT IS NULL
+            OR COALESCE(s.original_name, '') ILIKE $2
+            OR COALESCE(s.description, '') ILIKE $2
+            OR s.modality ILIKE $2
+            OR COALESCE(p.full_name, '') ILIKE $2
+        )
+        ORDER BY s.created_at DESC, s.id DESC
+        "#,
+    )
+    .bind(clinic_id)
+    .bind(&q_pattern)
+    .fetch_all(pool)
+    .await?;
+
+    hydrate_study_responses(pool, rows, viewer_user_id, Some("clinic")).await
+}

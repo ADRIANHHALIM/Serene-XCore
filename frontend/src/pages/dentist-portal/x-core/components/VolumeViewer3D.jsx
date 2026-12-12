@@ -1,0 +1,8740 @@
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import '@kitware/vtk.js/favicon';
+import '@kitware/vtk.js/Rendering/Profiles/Volume';
+
+import { VOLUME_PRESETS, WL_LUTS } from '../config/volumePresets';
+import { VOLUME_CACHE_VERSION, volumeCache } from '../utils/volumeCache';
+import { toothOverlayCache } from '../utils/toothOverlayCache';
+import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
+import useStudyMetadata from '../hooks/useStudyMetadata';
+import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
+
+import vtkFullScreenRenderWindow from '@kitware/vtk.js/Rendering/Misc/FullScreenRenderWindow';
+import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
+import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
+import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
+import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
+import vtkXMLImageDataReader from '@kitware/vtk.js/IO/XML/XMLImageDataReader';
+import vtkPlane from '@kitware/vtk.js/Common/DataModel/Plane';
+import vtkImageMarchingCubes from '@kitware/vtk.js/Filters/General/ImageMarchingCubes';
+import vtkWindowedSincPolyDataFilter from '@kitware/vtk.js/Filters/General/WindowedSincPolyDataFilter';
+import vtkLineSource from '@kitware/vtk.js/Filters/Sources/LineSource';
+import vtkSphereSource from '@kitware/vtk.js/Filters/Sources/SphereSource';
+import vtkCylinderSource from '@kitware/vtk.js/Filters/Sources/CylinderSource';
+import vtkTubeFilter from '@kitware/vtk.js/Filters/General/TubeFilter';
+import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData';
+import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
+import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor';
+import vtkLight from '@kitware/vtk.js/Rendering/Core/Light';
+import vtkCellPicker from '@kitware/vtk.js/Rendering/Core/CellPicker';
+import vtkOrientationMarkerWidget from '@kitware/vtk.js/Interaction/Widgets/OrientationMarkerWidget';
+import vtkAnnotatedCubeActor from '@kitware/vtk.js/Rendering/Core/AnnotatedCubeActor';
+import vtkWidgetManager from '@kitware/vtk.js/Widgets/Core/WidgetManager';
+import vtkImplicitPlaneWidget from '@kitware/vtk.js/Widgets/Widgets3D/ImplicitPlaneWidget';
+import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
+import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
+import AppIcon from '../../../../components/AppIcon';
+import { useAuth } from '../../../../contexts/AuthContext';
+import MetadataPanel from './MetadataPanel';
+import ReportExportModal from './ReportExportModal';
+import SeriesSidebar from './SeriesSidebar';
+import ShortcutHelpButton from './ShortcutHelpButton';
+import ImplantPlanner from './ImplantPlanner';
+import SinusVolumePanel from './SinusVolumePanel';
+import AnnotationCanvas from './AnnotationCanvas';
+import AnnotationHistoryPanel from './AnnotationHistoryPanel';
+import AnnotationSessionModal from './AnnotationSessionModal';
+import Volume3DInteractionLayer from './3D/Volume3DInteractionLayer';
+import Volume3DAnnotationCanvas from './3D/Volume3DAnnotationCanvas';
+import Volume3DModeToolbar from './3D/Volume3DModeToolbar';
+import Volume3DOverlayLayer from './3D/Volume3DOverlayLayer';
+import { createMeasurementLabelPositionStore } from './3D/measurementLabelStore.mjs';
+import {
+    arraysNearlyEqual,
+    BRUSH_RADIUS_DEFAULT_MM,
+    BRUSH_RADIUS_MAX_MM,
+    BRUSH_RADIUS_MIN_MM,
+    cameraStateApproximatelyMatches,
+    centroidOfWorldPath,
+    computeWorldPolygonAreaMm2,
+    createBrushMaskImage,
+    densifyWorldPoints,
+    distanceMm,
+    hexToRgbNormalized,
+    isWorldBrushAnnotation,
+    isWorldGeometryAnnotation,
+    isWorldOverlayAnnotation,
+    isWorldPathAnnotation,
+    isWorldPoint3D,
+    midpoint,
+    simplifyWorldPath,
+    simplifyWorldPoints,
+    stampBrushLabelToArray,
+    rasterizeWorldPathAnnotation,
+    distanceBetweenSegments,
+    SURFACE_TRACE_MIN_STEP_MM,
+    projectWorldToOverlay,
+    pointerToVtkDisplayCoords,
+    pickVolumeRaySurface,
+    validateVolumeGeometry,
+} from './3D/volume3DGeometry';
+import { getAccessToken } from '../../../../utils/auth/tokenStorage';
+import {
+    ANNOTATION_COLORS,
+    drawAnnotations,
+    drawArrow,
+    drawCircleAnnotation,
+    drawTextAnnotation,
+    exportAnnotationsJson,
+    exportPdfReport,
+} from '../utils/reportUtils';
+import {
+    deleteAnnotationSnapshot,
+    loadAnnotationSnapshots,
+    normalizeAnnotationForPersistence,
+    reviewStudyAnnotations,
+    saveAnnotationSnapshot,
+} from '../utils/annotationApi';
+import {
+    deleteLocalAnnotationSession,
+    loadLocalAnnotationSessions,
+    mergeAnnotationSessions,
+    saveLocalAnnotationSession,
+} from '../utils/annotationSessions.mjs';
+import {
+    build3DMeasurementRecords,
+    measurements3DFromRecords,
+} from '../utils/clinicalPersistenceRecords.mjs';
+import { calculateAnnotationQualityScore, getAnnotationReviewIssues } from '../utils/annotationQuality';
+import {
+    buildSurfaceAnchor,
+    createInteractionQualityController,
+    createProjectionCache,
+    createRafInputScheduler,
+    createRenderCoalescer,
+    INTERACTION_STATE,
+} from '../utils/annotationPerformance.mjs';
+
+// ─── Constants ──────────────────────────────────────────────────────────
+const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
+const SAMPLE_DISTANCE_STILL = 0.5;
+const SLAB_MIN_MM = 1;
+const SLAB_MAX_MM = 100;
+const SLAB_DEFAULT_MM = 20;
+const QUALITY_SETTINGS = {
+    eco: { sampleDist: 1.8, maxSamples: 400, label: 'Eco', icon: 'Leaf' },
+    standard: { sampleDist: 0.8, maxSamples: 1200, label: 'Standard', icon: 'Monitor' },
+    high: { sampleDist: 0.45, maxSamples: 2500, label: 'High', icon: 'Zap' },
+    ultra: { sampleDist: 0.28, maxSamples: 4500, label: 'Ultra', icon: 'Star' },
+};
+const QUALITY_KEYS = Object.keys(QUALITY_SETTINGS);
+const VOLUME_SHORTCUTS = [
+    { key: 'B', label: 'Bone preset' },
+    { key: 'T', label: 'Soft tissue preset' },
+    { key: 'M', label: 'MIP preset' },
+    { key: 'X', label: 'X-ray preset' },
+    { key: 'N', label: 'Sinus preset' },
+    { key: 'D', label: 'Density map preset' },
+    { key: 'R', label: 'Auto-rotate' },
+    { key: 'I', label: 'Invert MIP/X-ray' },
+    { key: 'Space', label: 'Reset camera' },
+    { key: 'F', label: 'Fullscreen' },
+    { key: 'A/C/P/K/L', label: 'Annotation tool switch' },
+    { key: '[ / ]', label: 'Brush radius decrease / increase' },
+    { key: 'Z', label: 'Undo last annotation' },
+    { key: 'Escape', label: 'Exit annotate/measure mode' },
+];
+const MAX_UNDO_STEPS = 20;
+
+// Window/Level defaults per render mode
+// Data is MONAI-normalized [0.0, 1.0] where 0.0=Air(-1000HU), 0.25=Water(0HU), 1.0=Metal(3000HU)
+const WL_DEFAULTS = {
+    bone: { center: 0.40, width: 0.60 },
+    soft: { center: 0.28, width: 0.25 },
+    mip: { center: 0.46, width: 0.42 },
+    xray: { center: 0.45, width: 0.90 },
+    sinus: { center: 0.35, width: 0.80 },
+    density: { center: 0.45, width: 0.90 },
+};
+
+// Camera view presets (dental CBCT anatomical conventions)
+const CAMERA_VIEWS = {
+    front: { position: [0, 0, 1], viewUp: [0, 1, 0], label: 'A', name: 'Anterior' },
+    back: { position: [0, 0, -1], viewUp: [0, 1, 0], label: 'P', name: 'Posterior' },
+    left: { position: [-1, 0, 0], viewUp: [0, 1, 0], label: 'L', name: 'Left' },
+    right: { position: [1, 0, 0], viewUp: [0, 1, 0], label: 'R', name: 'Right' },
+    top: { position: [0, 1, 0], viewUp: [0, 0, -1], label: 'S', name: 'Superior' },
+    bottom: { position: [0, -1, 0], viewUp: [0, 0, 1], label: 'I', name: 'Inferior' },
+};
+
+// Background colors per mode
+const BG_COLORS = {
+    bone: [0.08, 0.08, 0.12],
+    soft: [0.08, 0.08, 0.12],
+    mip: [0.0, 0.0, 0.0],
+    xray: [0.0, 0.0, 0.0],
+    sinus: [0.04, 0.06, 0.14],
+    density: [0.06, 0.06, 0.10],
+};
+
+const VOLUME_MODE_LUTS = {
+    bone: 'dental',
+    soft: 'softTissue',
+    mip: 'implant',
+    xray: 'mtaFilling',
+    sinus: 'sinus',
+    density: 'densityMap',
+};
+
+const PROJECTION_PRESETS = {
+    mip: { slabMm: 28, view: 'right', zoom: 1.35 },
+    xray: { slabMm: 35, view: 'front', zoom: 1.35 },
+};
+
+const DENSITY_LEGEND = [
+    { label: 'D1', range: '>1250 HU', className: 'bg-blue-600', text: 'Dense cortical' },
+    { label: 'D2', range: '850-1250 HU', className: 'bg-emerald-500', text: 'Good bone' },
+    { label: 'D3', range: '350-850 HU', className: 'bg-yellow-500', text: 'Adequate bone' },
+    { label: 'D4', range: '<350 HU', className: 'bg-red-500', text: 'Poor density' },
+];
+const MEASUREMENT_COLOR = [0.113, 0.62, 0.459];
+const NERVE_COLOR = [1.0, 0.82, 0.18];
+const PICK_SURFACE_CONTOUR = 0.42;
+const LARGE_VTI_RANGE_THRESHOLD_BYTES = 150 * 1024 * 1024;
+const VTI_RANGE_CHUNK_COUNT = 4;
+const IMPLANT_SAFETY_MARGIN_MM = 1.5;
+const overlayResourceMap = new WeakMap();
+const overlayAnnotationMap = new WeakMap();
+const fovSuppressedImageData = new WeakSet();
+const vtkCleanupCounters = { actors: 0, volumes: 0, mappers: 0, resources: 0, widgets: 0, workers: 0 };
+
+function bumpVtkCleanupCounter(kind, count = 1) {
+    vtkCleanupCounters[kind] = (vtkCleanupCounters[kind] || 0) + count;
+    if (import.meta.env?.DEV) {
+        console.debug('[VolumeViewer3D] cleanup counters', { ...vtkCleanupCounters });
+    }
+}
+
+function clamp01(value) {
+    return Math.max(0, Math.min(1, value));
+}
+
+function normalizeScreenOffsetPx(offset) {
+    return {
+        x: Number.isFinite(Number(offset?.x)) ? Number(Number(offset.x).toFixed(2)) : 0,
+        y: Number.isFinite(Number(offset?.y)) ? Number(Number(offset.y).toFixed(2)) : 0,
+    };
+}
+
+function detectGPUTier() {
+    try {
+        if (typeof document === 'undefined') return 'medium';
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+        if (!gl) return 'low';
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        if (!ext) return 'medium';
+        const renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+        if (
+            renderer.includes('apple m')
+            || renderer.includes('nvidia')
+            || renderer.includes('radeon rx')
+            || renderer.includes('geforce')
+        ) {
+            return 'high';
+        }
+        if (renderer.includes('intel') || renderer.includes('integrated') || renderer.includes('hd graphics')) {
+            return 'low';
+        }
+        return 'medium';
+    } catch (_) {
+        return 'medium';
+    }
+}
+
+function defaultQualityForGPU() {
+    const tier = detectGPUTier();
+    if (tier === 'high') return 'high';
+    if (tier === 'low') return 'eco';
+    return 'standard';
+}
+
+function computeOpacityUnitDistance(imageData, multiplier = 1) {
+    if (!imageData) return 1.0;
+    const dims = imageData.getDimensions?.() || [1, 1, 1];
+    const spacing = imageData.getSpacing?.() || [1, 1, 1];
+    const safeSpacing = spacing.map((value) => {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+    });
+    const physDiagonalMm = Math.sqrt(
+        ((dims[0] || 1) * safeSpacing[0]) ** 2
+        + ((dims[1] || 1) * safeSpacing[1]) ** 2
+        + ((dims[2] || 1) * safeSpacing[2]) ** 2
+    );
+    const targetVisualDepthMm = 90.0;
+    const unitDist = (physDiagonalMm / targetVisualDepthMm) * Math.max(...safeSpacing) * multiplier;
+    return Math.max(0.3, Math.min(unitDist, 3.0));
+}
+
+function applyOpacityUnitDistance(actor, imageData, multiplier = 1) {
+    actor?.getProperty?.()?.setScalarOpacityUnitDistance?.(0, computeOpacityUnitDistance(imageData, multiplier));
+}
+
+function getPrimaryViewportCanvas(container, ctx) {
+    const viewCanvas = ctx?.renderWindow?.getViews?.()?.[0]?.getCanvas?.();
+    if (viewCanvas && typeof viewCanvas === 'object') {
+        return viewCanvas;
+    }
+    return container?.querySelector?.('canvas:not([data-annotation-canvas="true"])') || null;
+}
+
+function getAverageSpacing(imageData) {
+    const spacing = imageData?.getSpacing?.() || [1, 1, 1];
+    const values = spacing.map((value) => {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+    });
+    return (values[0] + values[1] + values[2]) / 3;
+}
+
+function getDensityCategoryData(histogram, key) {
+    if (!histogram) return null;
+    const category = histogram.categories?.[key];
+    const lower = key.toLowerCase();
+    return {
+        percentage: category?.percentage ?? histogram[`${lower}_pct`] ?? 0,
+        volumeMl: category?.volume_ml,
+        voxelCount: category?.voxel_count,
+    };
+}
+
+function applyBoneMaterial(actor) {
+    const property = actor?.getProperty?.();
+    if (!property) return;
+    property.setShade(true);
+    property.setAmbient(0.25);
+    property.setDiffuse(0.75);
+    property.setSpecular(0.35);
+    property.setSpecularPower(18);
+    property.setUseGradientOpacity(0, true);
+    property.setGradientOpacityMinimumValue(0, 0);
+    property.setGradientOpacityMinimumOpacity(0, 0.0);
+    property.setGradientOpacityMaximumValue(0, 0.08);
+    property.setGradientOpacityMaximumOpacity(0, 1.0);
+}
+
+function addGrayscaleLutPoints(ctfun, lutName, isInverted = false, windowOptions = null) {
+    const lut = WL_LUTS[lutName] || WL_LUTS.dental;
+    const useDisplayWindow = windowOptions?.wWidth > 0;
+    const low = useDisplayWindow ? windowOptions.wCenter - (windowOptions.wWidth / 2) : 0;
+    const black = isInverted ? 1 : 0;
+
+    ctfun.addRGBPoint(-0.05, black, black, black);
+
+    lut.forEach(([value, gray]) => {
+        let level = useDisplayWindow ? clamp01((gray - low) / windowOptions.wWidth) : gray;
+        if (isInverted) {
+            level = 1 - level;
+        }
+        ctfun.addRGBPoint(value, level, level, level);
+    });
+}
+
+function addProjectionWindowPoints(ctfun, presetName, isInverted = false, windowOptions = null) {
+    const center = Number.isFinite(windowOptions?.wCenter) ? windowOptions.wCenter : WL_DEFAULTS[presetName]?.center || 0.45;
+    const width = Math.max(Number(windowOptions?.wWidth) || WL_DEFAULTS[presetName]?.width || 0.5, 0.02);
+    const low = center - (width / 2);
+    const gamma = presetName === 'xray' ? 0.82 : 0.72;
+    const stops = presetName === 'xray'
+        ? [0.0, 0.12, 0.18, 0.24, 0.30, 0.38, 0.46, 0.58, 0.74, 1.0]
+        : [0.0, 0.24, 0.30, 0.36, 0.42, 0.50, 0.62, 0.78, 1.0];
+
+    stops.forEach((value) => {
+        let level = clamp01((value - low) / width);
+        level = Math.pow(level, gamma);
+        if (presetName === 'mip' && value < 0.30) level = 0;
+        if (presetName === 'xray' && value < 0.10) level = 0;
+        if (isInverted) {
+            level = 1 - level;
+        }
+        ctfun.addRGBPoint(value, level, level, level);
+    });
+}
+
+function addColorPresetPoints(ctfun, colorPoints, isInverted = false) {
+    colorPoints.forEach(([value, r, g, b]) => {
+        ctfun.addRGBPoint(
+            value,
+            isInverted ? 1 - r : r,
+            isInverted ? 1 - g : g,
+            isInverted ? 1 - b : b
+        );
+    });
+}
+
+async function suppressFovBackgroundInPlace(imageData, options = {}) {
+    const scalars = imageData?.getPointData?.()?.getScalars?.();
+    const values = scalars?.getData?.();
+    const dims = imageData?.getDimensions?.();
+    const spacing = imageData?.getSpacing?.() || [1, 1, 1];
+    const onProgress = options?.onProgress;
+    const onComplete = options?.onComplete;
+    const batchSize = Math.max(1, Number(options?.batchSize) || 16);
+    const yieldToFrame = () => new Promise((resolve) => {
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => resolve());
+        } else {
+            setTimeout(resolve, 0);
+        }
+    });
+
+    if (!values || !dims || dims.length < 3 || fovSuppressedImageData.has(imageData)) return;
+
+    const [nx, ny, nz] = dims;
+    if (!nx || !ny || !nz) return;
+
+    const boneThreshold = 0.34;
+    const marginMm = 32;
+    const zWindowMm = 10;
+    const sx = Math.max(Number(spacing[0]) || 1, 0.1);
+    const sy = Math.max(Number(spacing[1]) || 1, 0.1);
+    const sz = Math.max(Number(spacing[2]) || 1, 0.1);
+    const marginX = Math.max(10, Math.round(marginMm / sx));
+    const marginY = Math.max(10, Math.round(marginMm / sy));
+    const zWindow = Math.max(2, Math.round(zWindowMm / sz));
+    const sliceBounds = Array.from({ length: nz }, () => null);
+    let candidateVoxels = 0;
+
+    for (let zStart = 0; zStart < nz; zStart += batchSize) {
+        const zEnd = Math.min(nz, zStart + batchSize);
+        for (let z = zStart; z < zEnd; z += 1) {
+            let minX = nx;
+            let minY = ny;
+            let maxX = -1;
+            let maxY = -1;
+            const zOffset = nx * ny * z;
+            for (let y = 0; y < ny; y += 1) {
+                const rowOffset = zOffset + nx * y;
+                for (let x = 0; x < nx; x += 1) {
+                    if (values[rowOffset + x] >= boneThreshold) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        candidateVoxels += 1;
+                    }
+                }
+            }
+            if (maxX >= 0) {
+                sliceBounds[z] = { minX, maxX, minY, maxY };
+            }
+        }
+        onProgress?.(Math.round((zEnd / Math.max(nz, 1)) * 45));
+        await yieldToFrame();
+    }
+
+    if (candidateVoxels < Math.max(400, nx * ny * nz * 0.0001)) {
+        fovSuppressedImageData.add(imageData);
+        return;
+    }
+
+    let suppressed = 0;
+    for (let zStart = 0; zStart < nz; zStart += batchSize) {
+        const zEnd = Math.min(nz, zStart + batchSize);
+        for (let z = zStart; z < zEnd; z += 1) {
+            let minX = nx;
+            let minY = ny;
+            let maxX = -1;
+            let maxY = -1;
+            const z0 = Math.max(0, z - zWindow);
+            const z1 = Math.min(nz - 1, z + zWindow);
+            for (let zz = z0; zz <= z1; zz += 1) {
+                const bounds = sliceBounds[zz];
+                if (!bounds) continue;
+                minX = Math.min(minX, bounds.minX);
+                maxX = Math.max(maxX, bounds.maxX);
+                minY = Math.min(minY, bounds.minY);
+                maxY = Math.max(maxY, bounds.maxY);
+            }
+
+            const zOffset = nx * ny * z;
+            if (maxX < 0) {
+                for (let i = zOffset; i < zOffset + nx * ny; i += 1) {
+                    if (values[i] > 0.02) suppressed += 1;
+                    values[i] = 0;
+                }
+                continue;
+            }
+
+            minX = Math.max(0, minX - marginX);
+            maxX = Math.min(nx - 1, maxX + marginX);
+            minY = Math.max(0, minY - marginY);
+            maxY = Math.min(ny - 1, maxY + marginY);
+
+            const cx = (minX + maxX) / 2;
+            const cy = (minY + maxY) / 2;
+            const rx = Math.max((maxX - minX) / 2, 1);
+            const ry = Math.max((maxY - minY) / 2, 1);
+            const rx2 = rx * rx;
+            const ry2 = ry * ry;
+
+            for (let y = 0; y < ny; y += 1) {
+                const dy = y - cy;
+                const dy2 = dy * dy;
+                const rowOffset = zOffset + nx * y;
+                for (let x = 0; x < nx; x += 1) {
+                    const dx = x - cx;
+                    if (((dx * dx) / rx2) + (dy2 / ry2) <= 1) continue;
+                    const idx = rowOffset + x;
+                    if (values[idx] > 0.02) suppressed += 1;
+                    values[idx] = 0;
+                }
+            }
+        }
+        onProgress?.(45 + Math.round((zEnd / Math.max(nz, 1)) * 55));
+        await yieldToFrame();
+    }
+
+    scalars.modified?.();
+    imageData.modified?.();
+    fovSuppressedImageData.add(imageData);
+    onComplete?.();
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('xcore:fovSuppressionComplete', {
+            detail: { suppressed },
+        }));
+    }
+    console.log('[VolumeViewer3D] Suppressed scan FOV background voxels:', suppressed.toLocaleString());
+}
+
+function applyMapperQuality(mapper, qualityKey, presetName) {
+    if (!mapper) return;
+    const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
+    if (mapper.setImageSampleDistance) {
+        mapper.setImageSampleDistance(1.0);
+    }
+    if (presetName === 'mip' || presetName === 'xray') {
+        mapper.setSampleDistance(Math.min(q.sampleDist, 0.35));
+        mapper.setMaximumSamplesPerRay(Math.max(q.maxSamples, 2200));
+        return;
+    }
+    mapper.setSampleDistance(q.sampleDist);
+    mapper.setMaximumSamplesPerRay(q.maxSamples);
+}
+
+function setOverlayResources(actor, resources) {
+    if (!actor || !resources) return;
+    try {
+        overlayResourceMap.set(actor, resources);
+    } catch (_) { }
+}
+
+function setOverlayAnnotationId(actor, annotationId) {
+    if (!actor || !annotationId) return;
+    try {
+        overlayAnnotationMap.set(actor, annotationId);
+    } catch (_) { }
+}
+
+function overlayMatchesVolumeGeometry(cachedOverlay, imageData) {
+    const labelImageData = cachedOverlay?.labelImageData;
+    if (!labelImageData || !imageData) return false;
+
+    return arraysNearlyEqual(labelImageData.getDimensions?.(), imageData.getDimensions?.(), 0)
+        && arraysNearlyEqual(labelImageData.getSpacing?.(), imageData.getSpacing?.())
+        && arraysNearlyEqual(labelImageData.getOrigin?.(), imageData.getOrigin?.());
+}
+
+function disposeToothActors(renderer, actors = []) {
+    actors.forEach((actor) => {
+        if (!actor) return;
+        const resources = overlayResourceMap.get(actor);
+        try { renderer?.removeActor?.(actor); } catch (_) { }
+        try { actor.getMapper?.()?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+        try { resources?.smoother?.delete?.(); } catch (_) { }
+        try { resources?.marching?.delete?.(); } catch (_) { }
+        try { resources?.maskImage?.delete?.(); } catch (_) { }
+        bumpVtkCleanupCounter('resources', ['smoother', 'marching', 'maskImage'].filter((key) => resources?.[key]).length);
+        try { overlayResourceMap.delete(actor); } catch (_) { }
+        try { actor.delete?.(); bumpVtkCleanupCounter('actors'); } catch (_) { }
+    });
+}
+
+function disposeOverlayActors(renderer, actors = []) {
+    actors.forEach((actor) => {
+        if (!actor) return;
+        const resources = overlayResourceMap.get(actor);
+        try { renderer?.removeActor?.(actor); } catch (_) { }
+        try { actor.getMapper?.()?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+        [
+            resources?.source,
+            resources?.tube,
+            resources?.polyData,
+            resources?.marching,
+            resources?.smoother,
+            resources?.maskImage,
+        ].forEach((resource) => {
+            try { resource?.delete?.(); } catch (_) { }
+            if (resource) bumpVtkCleanupCounter('resources');
+        });
+        try { overlayResourceMap.delete(actor); } catch (_) { }
+        try { overlayAnnotationMap.delete(actor); } catch (_) { }
+        try { actor.delete?.(); bumpVtkCleanupCounter('actors'); } catch (_) { }
+    });
+}
+
+function disposeGenericActors(renderer, actors = []) {
+    actors.forEach((actor) => {
+        if (!actor) return;
+        try { renderer?.removeActor?.(actor); } catch (_) { }
+        try { actor.getMapper?.()?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+        try { overlayResourceMap.delete(actor); } catch (_) { }
+        try { overlayAnnotationMap.delete(actor); } catch (_) { }
+        try { actor.delete?.(); bumpVtkCleanupCounter('actors'); } catch (_) { }
+    });
+}
+
+function disposeSurfacePickActor(ctx) {
+    if (!ctx?.surfacePickActor) return;
+    const resources = overlayResourceMap.get(ctx.surfacePickActor);
+    try { ctx.renderer?.removeActor?.(ctx.surfacePickActor); } catch (_) { }
+    try { ctx.surfacePickActor.getMapper?.()?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+    try { resources?.marching?.delete?.(); } catch (_) { }
+    try { resources?.polyData?.delete?.(); } catch (_) { }
+    bumpVtkCleanupCounter('resources', ['marching', 'polyData'].filter((key) => resources?.[key]).length);
+    try { overlayResourceMap.delete(ctx.surfacePickActor); } catch (_) { }
+    try { ctx.surfacePickActor.delete?.(); bumpVtkCleanupCounter('actors'); } catch (_) { }
+    ctx.surfacePickActor = null;
+}
+
+function disposeHeatmapVolumeActor(ctx, actor) {
+    if (!actor) return;
+    const resources = overlayResourceMap.get(actor);
+    try { ctx?.renderer?.removeVolume?.(actor); } catch (_) { }
+    try { actor.getMapper?.()?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+    try { resources?.mapper?.delete?.(); } catch (_) { }
+    try { resources?.maskImage?.delete?.(); } catch (_) { }
+    try { resources?.ctfun?.delete?.(); } catch (_) { }
+    try { resources?.ofun?.delete?.(); } catch (_) { }
+    bumpVtkCleanupCounter('resources', ['mapper', 'maskImage', 'ctfun', 'ofun'].filter((key) => resources?.[key]).length);
+    try { overlayResourceMap.delete(actor); } catch (_) { }
+    try { actor.delete?.(); bumpVtkCleanupCounter('volumes'); } catch (_) { }
+}
+
+function syncMapperClipping(ctx, includeSlab = false) {
+    if (!ctx?.mapper) return;
+    ctx.mapper.removeAllClippingPlanes();
+    if (ctx.clipPlane) {
+        ctx.mapper.addClippingPlane(ctx.clipPlane);
+    }
+    if (includeSlab && ctx.slabPlanes?.length === 2) {
+        ctx.mapper.addClippingPlane(ctx.slabPlanes[0]);
+        ctx.mapper.addClippingPlane(ctx.slabPlanes[1]);
+    }
+    ctx.renderWindow?.render?.();
+}
+
+function buildDentistName(user) {
+    return [user?.profile?.title, user?.name].filter(Boolean).join(' ').trim();
+}
+
+function setupClinicalLights(renderer, center, maxDim) {
+    if (!renderer || !center) return [];
+    try { renderer.removeAllLights?.(); } catch (_) { }
+
+    const makeLight = ({ position, intensity, color }) => {
+        const light = vtkLight.newInstance();
+        light.setLightTypeToSceneLight();
+        light.setPosition(
+            center[0] + position[0] * maxDim,
+            center[1] + position[1] * maxDim,
+            center[2] + position[2] * maxDim
+        );
+        light.setFocalPoint(center[0], center[1], center[2]);
+        light.setIntensity(intensity);
+        light.setColor(...color);
+        renderer.addLight(light);
+        return light;
+    };
+
+    return [
+        makeLight({ position: [1.5, 2.0, 1.0], intensity: 1.2, color: [1.0, 0.97, 0.92] }),
+        makeLight({ position: [-2.0, 0.5, 0.5], intensity: 0.35, color: [0.88, 0.93, 1.0] }),
+        makeLight({ position: [0, -1.0, -2.0], intensity: 0.20, color: [1.0, 1.0, 1.0] }),
+    ];
+}
+
+function setupOrientationMarker(renderWindow, renderer) {
+    if (!renderWindow?.getInteractor || !renderer) return null;
+    try {
+        const cubeActor = vtkAnnotatedCubeActor.newInstance();
+        cubeActor.setDefaultStyle({
+            text: '',
+            fontStyle: 'bold',
+            fontFamily: 'Arial',
+            fontColor: 'white',
+            fontSizeScale: 0.65,
+            faceColor: '#0f172a',
+            faceRotation: 0,
+            edgeThickness: 0.1,
+            edgeColor: '#475569',
+        });
+        cubeActor.setXPlusFaceProperty({ text: 'R', faceColor: '#1e293b' });
+        cubeActor.setXMinusFaceProperty({ text: 'L', faceColor: '#1e293b' });
+        cubeActor.setYPlusFaceProperty({ text: 'A', faceColor: '#1e293b' });
+        cubeActor.setYMinusFaceProperty({ text: 'P', faceColor: '#1e293b' });
+        cubeActor.setZPlusFaceProperty({ text: 'S', faceColor: '#1e293b' });
+        cubeActor.setZMinusFaceProperty({ text: 'I', faceColor: '#1e293b' });
+
+        const orientMarker = vtkOrientationMarkerWidget.newInstance({
+            actor: cubeActor,
+            interactor: renderWindow.getInteractor(),
+            parentRenderer: renderer,
+            viewportSize: 0.12,
+            minPixelSize: 80,
+            maxPixelSize: 120,
+            interactiveRenderer: false,
+        });
+        orientMarker.setViewportCorner(vtkOrientationMarkerWidget.Corners.BOTTOM_RIGHT);
+        orientMarker.setEnabled(true);
+        return { orientMarker, cubeActor };
+    } catch (orientationError) {
+        console.warn('[VolumeViewer3D] Orientation cube setup failed:', orientationError);
+        return null;
+    }
+}
+
+async function addScreenshotWatermark(dataURL, { patientName, studyDate, preset, clinicName }) {
+    if (typeof Image === 'undefined' || !dataURL?.startsWith?.('data:image')) return dataURL;
+    try {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = dataURL;
+        });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const c = canvas.getContext('2d');
+        if (!c) return dataURL;
+
+        c.drawImage(img, 0, 0);
+        const barH = Math.max(28, Math.round(img.height * 0.04));
+        c.fillStyle = 'rgba(10, 20, 40, 0.82)';
+        c.fillRect(0, 0, img.width, barH);
+
+        c.fillStyle = '#FFFFFF';
+        const fs = Math.max(11, Math.round(barH * 0.45));
+        c.font = `500 ${fs}px sans-serif`;
+        const watermark = `${patientName || 'Patient'} | ${studyDate || ''} | ${(preset || 'bone').toUpperCase()} | ${clinicName || ''}`;
+        c.fillText(watermark, Math.round(img.width * 0.01), Math.round(barH * 0.68));
+        return canvas.toDataURL('image/png');
+    } catch (watermarkError) {
+        console.warn('[VolumeViewer3D] Screenshot watermark failed:', watermarkError);
+        return dataURL;
+    }
+}
+
+async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
+    if (typeof document === 'undefined' || !imageData) return null;
+    const previewContainer = document.createElement('div');
+    previewContainer.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:640px;height:480px;pointer-events:none;opacity:0;';
+    document.body.appendChild(previewContainer);
+
+    let fullScreenRenderer = null;
+    let mapper = null;
+    let actor = null;
+    let ctfun = null;
+    let ofun = null;
+    let previewRenderer = null;
+    let lights = [];
+
+    try {
+        fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
+            container: previewContainer,
+            background: BG_COLORS.bone,
+        });
+        const renderer = fullScreenRenderer.getRenderer();
+        previewRenderer = renderer;
+        const renderWindow = fullScreenRenderer.getRenderWindow();
+
+        mapper = vtkVolumeMapper.newInstance();
+        mapper.setInputData(imageData);
+        mapper.setSampleDistance(sampleDist);
+        mapper.setMaximumSamplesPerRay(280);
+        mapper.setBlendModeToComposite();
+
+        actor = vtkVolume.newInstance();
+        actor.setMapper(mapper);
+
+        ctfun = vtkColorTransferFunction.newInstance();
+        ofun = vtkPiecewiseFunction.newInstance();
+        addGrayscaleLutPoints(ctfun, 'dental', false);
+        VOLUME_PRESETS.bone.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
+
+        actor.getProperty().setRGBTransferFunction(0, ctfun);
+        actor.getProperty().setScalarOpacity(0, ofun);
+        actor.getProperty().setInterpolationTypeToLinear();
+        applyBoneMaterial(actor);
+        applyOpacityUnitDistance(actor, imageData, 1);
+        renderer.addVolume(actor);
+
+        const bounds = imageData.getBounds();
+        const center = [
+            (bounds[0] + bounds[1]) / 2,
+            (bounds[2] + bounds[3]) / 2,
+            (bounds[4] + bounds[5]) / 2,
+        ];
+        const maxDim = Math.max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]);
+        lights = setupClinicalLights(renderer, center, maxDim);
+        renderer.resetCamera();
+        renderWindow.render();
+
+        const captures = renderWindow.captureImages?.('image/png', { scale: 1 });
+        if (!Array.isArray(captures) || captures.length === 0) return null;
+        return await captures[0];
+    } catch (_) {
+        return null;
+    } finally {
+        lights.forEach((light) => {
+            try { previewRenderer?.removeLight?.(light); } catch (_) { }
+            try { light?.delete?.(); } catch (_) { }
+        });
+        try { fullScreenRenderer?.getRenderer?.()?.removeVolume?.(actor); } catch (_) { }
+        try { mapper?.delete?.(); } catch (_) { }
+        try { actor?.delete?.(); } catch (_) { }
+        try { ctfun?.delete?.(); } catch (_) { }
+        try { ofun?.delete?.(); } catch (_) { }
+        try { fullScreenRenderer?.delete?.(); } catch (_) { }
+        previewContainer.remove();
+    }
+}
+
+function disposeVolumeContext(ctx) {
+    if (!ctx) return;
+
+    try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
+    try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
+    try { ctx.clipWidget?.widgetManager?.delete?.(); bumpVtkCleanupCounter('widgets'); } catch (_) { }
+    try { ctx.clipPlane?.delete?.(); } catch (_) { }
+    try { ctx.slabPlanes?.forEach?.((plane) => plane?.delete?.()); } catch (_) { }
+    try { ctx.sharedPicker?.delete?.(); } catch (_) { }
+    disposeGenericActors(ctx.renderer, ctx.committedMeasurementActors || []);
+    disposeGenericActors(ctx.renderer, ctx.draftMeasurementActors || []);
+    disposeGenericActors(ctx.renderer, ctx.implantActors || []);
+    disposeGenericActors(ctx.renderer, ctx.implantSafetyActors || []);
+    disposeGenericActors(ctx.renderer, ctx.surfaceAnnotationActors || []);
+    disposeGenericActors(ctx.renderer, ctx.snapshotSurfaceAnnotationActors || []);
+    disposeGenericActors(ctx.renderer, ctx.brushPreviewActors || []);
+    try { ctx.nerveActor && ctx.renderer?.removeActor?.(ctx.nerveActor); } catch (_) { }
+    disposeSurfacePickActor(ctx);
+    disposeToothActors(ctx.renderer, ctx.labelActors || []);
+    disposeOverlayActors(ctx.renderer, ctx.overlayActors || []);
+    (ctx.lights || []).forEach((light) => {
+        try { ctx.renderer?.removeLight?.(light); } catch (_) { }
+        try { light?.delete?.(); } catch (_) { }
+    });
+    try { ctx.orientMarker?.setEnabled?.(false); } catch (_) { }
+    try { ctx.orientMarker?.delete?.(); } catch (_) { }
+    try { ctx.orientationCube?.delete?.(); } catch (_) { }
+
+    try { ctx.renderer?.removeVolume?.(ctx.actor); } catch (_) { }
+    try { ctx.mapper?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
+    try { ctx.actor?.delete?.(); bumpVtkCleanupCounter('volumes'); } catch (_) { }
+    try { ctx.ctfun?.delete?.(); } catch (_) { }
+    try { ctx.ofun?.delete?.(); } catch (_) { }
+
+    if (ctx.sharpenTimer) {
+        clearTimeout(ctx.sharpenTimer);
+    }
+
+    try { ctx.fullScreenRenderer?.delete?.(); bumpVtkCleanupCounter('resources'); } catch (_) { }
+}
+
+function positionCameraForView(ctx, viewName, zoom = 1.3) {
+    const view = CAMERA_VIEWS[viewName];
+    if (!ctx || !view) return false;
+
+    const { renderer, renderWindow, imageData } = ctx;
+    const camera = renderer.getActiveCamera();
+    const bounds = imageData.getBounds();
+    const center = [
+        (bounds[0] + bounds[1]) / 2,
+        (bounds[2] + bounds[3]) / 2,
+        (bounds[4] + bounds[5]) / 2,
+    ];
+    const maxDim = Math.max(
+        bounds[1] - bounds[0],
+        bounds[3] - bounds[2],
+        bounds[5] - bounds[4]
+    );
+
+    camera.setFocalPoint(center[0], center[1], center[2]);
+    camera.setPosition(
+        center[0] + view.position[0] * maxDim * 2,
+        center[1] + view.position[1] * maxDim * 2,
+        center[2] + view.position[2] * maxDim * 2
+    );
+    camera.setViewUp(view.viewUp[0], view.viewUp[1], view.viewUp[2]);
+    renderer.resetCamera();
+    camera.zoom(zoom);
+    renderWindow.render();
+    return true;
+}
+
+function hslToRgb(h, s, l) {
+    const hue = ((h % 360) + 360) % 360;
+    const c = (1 - Math.abs((2 * l) - 1)) * s;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = l - (c / 2);
+
+    let r = 0;
+    let g = 0;
+    let b = 0;
+
+    if (hue < 60) [r, g, b] = [c, x, 0];
+    else if (hue < 120) [r, g, b] = [x, c, 0];
+    else if (hue < 180) [r, g, b] = [0, c, x];
+    else if (hue < 240) [r, g, b] = [0, x, c];
+    else if (hue < 300) [r, g, b] = [x, 0, c];
+    else[r, g, b] = [c, 0, x];
+
+    return [r + m, g + m, b + m];
+}
+
+function getToothColor(labelIndex) {
+    return hslToRgb((labelIndex * 37) % 360, 0.68, 0.58);
+}
+
+function waitForNextFrame() {
+    return new Promise((resolve) => {
+        if (typeof window === 'undefined' || !window.requestAnimationFrame) {
+            setTimeout(resolve, 0);
+            return;
+        }
+        window.requestAnimationFrame(() => resolve());
+    });
+}
+
+function createBinaryMaskImage(sourceImageData, labelValue) {
+    const scalars = sourceImageData.getPointData()?.getScalars();
+    const values = scalars?.getData?.();
+    if (!values?.length) return null;
+
+    const maskValues = new Uint8Array(values.length);
+    let voxelCount = 0;
+    for (let index = 0; index < values.length; index += 1) {
+        if (values[index] === labelValue) {
+            maskValues[index] = 1;
+            voxelCount += 1;
+        }
+    }
+
+    if (voxelCount === 0) return null;
+
+    const maskImage = vtkImageData.newInstance();
+    maskImage.setDimensions(...sourceImageData.getDimensions());
+    maskImage.setSpacing(...sourceImageData.getSpacing());
+    maskImage.setOrigin(...sourceImageData.getOrigin());
+    maskImage.getPointData().setScalars(vtkDataArray.newInstance({
+        name: `ToothLabel${labelValue}`,
+        numberOfComponents: 1,
+        values: maskValues,
+    }));
+
+    return { maskImage, voxelCount };
+}
+
+const VolumeViewer3D = ({
+    study,
+    onBack,
+    onSwitchToSliceMode,
+    onSwitchToLinkedMode = null,
+    onSwitchSeries,
+    onVolumeLoaded = null,
+    onSurfaceClick = null,
+    linkedMode = false,
+    isFullscreen: passedIsFullscreen,
+    toggleFullscreen: passedToggleFullscreen,
+    comparisonPaneId = null,
+}) => {
+    const { user } = useAuth();
+    const containerRef = useRef(null);
+    const wrapperRef = useRef(null);
+    const moreToolsMenuRef = useRef(null);
+    const vtkContextRef = useRef(null);
+    const pendingVtkRef = useRef(null);
+    const overlayAbortRef = useRef(null);
+    const overlayBuildIdRef = useRef(0);
+    const autoToothLoadKeyRef = useRef(null);
+    const onVolumeLoadedRef = useRef(onVolumeLoaded);
+    const implantSkipPersistRef = useRef(false);
+    const measurementSkipPersistRef = useRef(false);
+    const measurementPersistTimerRef = useRef(null);
+    const clipPlaneStateRef = useRef(null);
+    const annotationHydrationKeyRef = useRef('');
+    const surfaceTraceDraftRef = useRef([]);
+    const surfaceTraceActiveRef = useRef(false);
+    const surfacePointerRef = useRef(null);
+    const surfaceMoveRafRef = useRef(0);
+    const surfaceInputSchedulerRef = useRef(null);
+    const brushDraftCentersRef = useRef([]);
+    const brushTraceActiveRef = useRef(false);
+    const brushPointerRef = useRef(null);
+    const brushMoveRafRef = useRef(0);
+    const brushInputSchedulerRef = useRef(null);
+    const mprSyncMoveRafRef = useRef(0);
+    const mprSyncPointerRef = useRef(null);
+    const measurementPointerRef = useRef(null);
+    const measurementInputSchedulerRef = useRef(null);
+    const overlayDraftInputSchedulerRef = useRef(null);
+    const overlayDraftPointerRef = useRef(null);
+    const overlayDraftLastSetRef = useRef(0);
+    const renderCoalescerRef = useRef(null);
+    const cameraRevisionRef = useRef(0);
+    const cameraProjectionRevisionRef = useRef(0);
+    const measureHoverPointRef = useRef(null);
+    const measureHoverSyncRafRef = useRef(0);
+    const measureHoverSyncFrameRef = useRef(0);
+    const lastSyncedMeasureHoverPointRef = useRef(null);
+    const lastMeasurePickTimeRef = useRef(0);
+    const lastMeasurePickDurationRef = useRef(20);
+    const lastBrushRenderRef = useRef(0);
+    const annotationInteractionQualityRef = useRef(null);
+    const heatmapVolumeActorRef = useRef(null);
+    const lastPickDurationRef = useRef(20);
+    const projectionCacheRef = useRef({ key: null, cache: new Map() });
+    const renderedAnnotationIdsRef = useRef(new Map());
+    const annotationHistoryRef = useRef([]);
+    const annotationRedoRef = useRef([]);
+    const measurementHistoryRef = useRef([]);
+    const measurementRedoRef = useRef([]);
+    const measurements3DRef = useRef([]);
+    const polylineMeasurementsRef = useRef([]);
+    const undoToastTimerRef = useRef(null);
+    const interactorEventsBoundRef = useRef(true);
+    const autoRotateIntervalRef = useRef(null);
+    const autoRotateResumeTimerRef = useRef(null);
+    const autoRotatePausedRef = useRef(false);
+    const previewObjectUrlRef = useRef(null);
+    const surfacePickWorkerRef = useRef(null);
+    const surfacePickWorkerRequestIdRef = useRef(0);
+    const surfacePickWorkerPendingRef = useRef(new Map());
+    const surfacePickWorkerFailedRef = useRef(false);
+    const lastSurfacePickAnchorRef = useRef(null);
+    const measurementLabelStoreRef = useRef(createMeasurementLabelPositionStore());
+    const measurementLabelsRef = useRef([]);
+    const updateMeasurementLabelPositionsRef = useRef(null);
+    const annotationCanvasRef = useRef(null);
+    if (!brushInputSchedulerRef.current) {
+        brushInputSchedulerRef.current = createRafInputScheduler();
+    }
+    if (!surfaceInputSchedulerRef.current) {
+        surfaceInputSchedulerRef.current = createRafInputScheduler();
+    }
+    if (!measurementInputSchedulerRef.current) {
+        measurementInputSchedulerRef.current = createRafInputScheduler();
+    }
+    if (!overlayDraftInputSchedulerRef.current) {
+        overlayDraftInputSchedulerRef.current = createRafInputScheduler();
+    }
+    if (!renderCoalescerRef.current) {
+        renderCoalescerRef.current = createRenderCoalescer({
+            render: () => vtkContextRef.current?.renderWindow?.render?.(),
+        });
+    }
+
+    // Core state
+    const [loading, setLoading] = useState(true);
+    const [loadingStage, setLoadingStage] = useState('Connecting...');
+    const [loadingProgress, setLoadingProgress] = useState(0);
+    const [vtiChunkProgress, setVtiChunkProgress] = useState([]);
+    const [suppressionProgress, setSuppressionProgress] = useState(0);
+    const [previewImage, setPreviewImage] = useState(null);
+    const [volumeWasCached, setVolumeWasCached] = useState(false);
+    const [error, setError] = useState(null);
+    const [preset, setPreset] = useState('bone');
+    const [autoRotate, setAutoRotate] = useState(false);
+    const [containerReady, setContainerReady] = useState(false);
+    const [volumeInfo, setVolumeInfo] = useState(null);
+    const [quality, setQuality] = useState(defaultQualityForGPU);
+    const [stlExporting, setStlExporting] = useState(false);
+    const [stlError, setStlError] = useState(null);
+    const [surfacePickLoading, setSurfacePickLoading] = useState(false);
+    const [projectionTick, setProjectionTick] = useState(0);
+    const qualityRef = useRef(quality);
+    const presetRef = useRef('bone');
+
+    // Interactive planning tools
+    const [clippingMode, setClippingMode] = useState(false);
+    const [clipError, setClipError] = useState(null);
+    const [measureMode3D, setMeasureMode3D] = useState(false);
+    const [measurePoints, setMeasurePoints] = useState([]);
+    const measurePointsRef = useRef([]);
+    useEffect(() => {
+        measurePointsRef.current = measurePoints;
+    }, [measurePoints]);
+    const [measureHoverPoint, setMeasureHoverPoint] = useState(null);
+    const [measurements3D, setMeasurements3D] = useState([]);
+    const [polylineMeasureMode, setPolylineMeasureMode] = useState(false);
+    const [polylineMeasurements, setPolylineMeasurements] = useState([]);
+    const [polylineDraft, setPolylineDraft] = useState([]);
+    const [heatmapOverlayMode, setHeatmapOverlayMode] = useState(false);
+    const [heatmapOpacity, setHeatmapOpacity] = useState(0.4);
+    const [measurementRevision, setMeasurementRevision] = useState(0);
+    const [geometryReport, setGeometryReport] = useState(null);
+    const [undoToast, setUndoToast] = useState(null);
+    const [showNerveOverlay, setShowNerveOverlay] = useState(false);
+    const [nerveLoading, setNerveLoading] = useState(false);
+    const [nerveError, setNerveError] = useState(null);
+    const [nerveInfo, setNerveInfo] = useState(null);
+    const [implantPlannerOpen, setImplantPlannerOpen] = useState(false);
+    const [implantPlaceMode, setImplantPlaceMode] = useState(false);
+    const [implantDiameter, setImplantDiameter] = useState(4.1);
+    const [implantLength, setImplantLength] = useState(10);
+    const [implantBrand, setImplantBrand] = useState('Straumann');
+    const [implantPlacements, setImplantPlacements] = useState([]);
+    const [implantCollisions, setImplantCollisions] = useState([]);
+    const [implantBoundaryWarnings, setImplantBoundaryWarnings] = useState([]);
+    const [implantSafetyZonesVisible, setImplantSafetyZonesVisible] = useState(true);
+    const [implantError, setImplantError] = useState(null);
+    const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
+    useEffect(() => {
+        if (linkedMode) {
+            setMprSyncEnabled(true);
+        }
+    }, [linkedMode]);
+    const [aiReportOpen, setAiReportOpen] = useState(false);
+    const [aiReport, setAiReport] = useState('');
+    const [aiReportLoading, setAiReportLoading] = useState(false);
+    const [aiReportError, setAiReportError] = useState(null);
+    const [densityHistogram, setDensityHistogram] = useState(null);
+    const [densityLoading, setDensityLoading] = useState(false);
+    const [densityError, setDensityError] = useState(null);
+    const [showMischPanel, setShowMischPanel] = useState(true);
+    const [showSinusPanel, setShowSinusPanel] = useState(false);
+    const [reportModalOpen, setReportModalOpen] = useState(false);
+    const [exportingReport, setExportingReport] = useState(false);
+    const [reportWarningMessage, setReportWarningMessage] = useState('');
+    const [viewerSize, setViewerSize] = useState({ width: 0, height: 0 });
+    const [annotateMode, setAnnotateMode] = useState(false);
+    const [annotationTool, setAnnotationTool] = useState('arrow');
+    const [annotations, setAnnotations] = useState([]);
+    const [annotationHistoryRevision, setAnnotationHistoryRevision] = useState(0);
+    const [activeAnnotationColor, setActiveAnnotationColor] = useState(ANNOTATION_COLORS.arrow);
+    const [annotationCustomColor, setAnnotationCustomColor] = useState('#4fd1c5');
+    const [worldOverlayDraft, setWorldOverlayDraft] = useState(null);
+    const worldOverlayDraftRef = useRef(null);
+    useEffect(() => {
+        worldOverlayDraftRef.current = worldOverlayDraft;
+    }, [worldOverlayDraft]);
+    const [textDraft3D, setTextDraft3D] = useState(null);
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [snapshots, setSnapshots] = useState([]);
+    const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+    const [measurementLabelsVisible, setMeasurementLabelsVisible] = useState(true);
+    const measurementLabelProjectionKeyRef = useRef('');
+    const measurementLabelSignatureRef = useRef('');
+    const [snapshotOverlay, setSnapshotOverlay] = useState(null);
+    const [sessionModalMode, setSessionModalMode] = useState(null);
+    const [sessionSaving, setSessionSaving] = useState(false);
+    const [sessionError, setSessionError] = useState('');
+    const [reviewError, setReviewError] = useState('');
+    const [qualityGateOpen, setQualityGateOpen] = useState(false);
+    const [annotationQualityScore, setAnnotationQualityScore] = useState(() => {
+        try {
+            const stored = sessionStorage.getItem('xcore.annotationQualityScore');
+            return stored ? JSON.parse(stored) : null;
+        } catch (_) {
+            return null;
+        }
+    });
+    const qualityScoreTimerRef = useRef(null);
+    const [brushRadiusMm, setBrushRadiusMm] = useState(BRUSH_RADIUS_DEFAULT_MM);
+    const [brushOperation, setBrushOperation] = useState('add');
+    const [selectedWorldAnnotationId, setSelectedWorldAnnotationId] = useState(null);
+
+    const selectedWorldAnnotation = useMemo(
+        () => annotations.find((annotation) => annotation.id === selectedWorldAnnotationId) || null,
+        [annotations, selectedWorldAnnotationId]
+    );
+
+    useEffect(() => {
+        measurements3DRef.current = measurements3D;
+    }, [measurements3D]);
+
+    useEffect(() => {
+        polylineMeasurementsRef.current = polylineMeasurements;
+    }, [polylineMeasurements]);
+
+    const showUndoToast = useCallback((message) => {
+        setUndoToast(message);
+        if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
+        undoToastTimerRef.current = setTimeout(() => {
+            setUndoToast(null);
+            undoToastTimerRef.current = null;
+        }, 2000);
+    }, []);
+
+    const pushAnnotationChange = useCallback((updater) => {
+        setAnnotations((current) => {
+            annotationHistoryRef.current = [
+                ...annotationHistoryRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+                current,
+            ];
+            annotationRedoRef.current = [];
+            return typeof updater === 'function' ? updater(current) : updater;
+        });
+        setAnnotationHistoryRevision((value) => value + 1);
+    }, []);
+
+    const applyMeasurementChange = useCallback((updater) => {
+        const previous = {
+            measurements3D: measurements3DRef.current,
+            polylineMeasurements: polylineMeasurementsRef.current,
+        };
+        const next = typeof updater === 'function' ? updater(previous) : updater;
+        if (!next) return;
+
+        measurementHistoryRef.current = [
+            ...measurementHistoryRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+            previous,
+        ];
+        measurementRedoRef.current = [];
+        measurements3DRef.current = next.measurements3D || [];
+        polylineMeasurementsRef.current = next.polylineMeasurements || [];
+        setMeasurements3D(measurements3DRef.current);
+        setPolylineMeasurements(polylineMeasurementsRef.current);
+        setMeasurementRevision((value) => value + 1);
+    }, []);
+
+    const deleteSelectedWorldAnnotation = useCallback(() => {
+        if (!selectedWorldAnnotationId) return;
+        pushAnnotationChange((current) => current.filter((annotation) => annotation.id !== selectedWorldAnnotationId));
+        setSelectedWorldAnnotationId(null);
+        setManualSegmentationError(null);
+    }, [pushAnnotationChange, selectedWorldAnnotationId]);
+
+    const revokePreviewObjectUrl = useCallback(() => {
+        if (!previewObjectUrlRef.current) return;
+        try {
+            URL.revokeObjectURL(previewObjectUrlRef.current);
+        } catch (_) { }
+        previewObjectUrlRef.current = null;
+    }, []);
+
+    const updatePreviewImageUrl = useCallback((nextUrl) => {
+        if (previewObjectUrlRef.current && previewObjectUrlRef.current !== nextUrl) {
+            try {
+                URL.revokeObjectURL(previewObjectUrlRef.current);
+            } catch (_) { }
+            previewObjectUrlRef.current = null;
+        }
+        if (nextUrl?.startsWith?.('blob:')) {
+            previewObjectUrlRef.current = nextUrl;
+        }
+        setPreviewImage(nextUrl);
+    }, []);
+
+    const [manualSegmentationExporting, setManualSegmentationExporting] = useState(false);
+    const [manualMaskExporting, setManualMaskExporting] = useState(false);
+    const [manualSegmentationError, setManualSegmentationError] = useState(null);
+
+    // Slab
+    const [slabThickness, setSlabThickness] = useState(SLAB_DEFAULT_MM);
+    const [slabEnabled, setSlabEnabled] = useState(false);
+    const slabThicknessRef = useRef(SLAB_DEFAULT_MM);
+    const slabEnabledRef = useRef(false);
+
+    // Window/Level (Brightness/Contrast)
+    const [windowCenter, setWindowCenter] = useState(WL_DEFAULTS.bone.center);
+    const [windowWidth, setWindowWidth] = useState(WL_DEFAULTS.bone.width);
+
+    // Invert (film negative)
+    const [inverted, setInverted] = useState(false);
+
+    // Fullscreen
+    const [localIsFullscreen, setLocalIsFullscreen] = useState(false);
+    const isFullscreen = passedIsFullscreen !== undefined ? passedIsFullscreen : localIsFullscreen;
+    const [showMoreTools, setShowMoreTools] = useState(false);
+
+    // Series panel
+    const [showSeriesPanel, setShowSeriesPanel] = useState(false);
+    const [showMetadataPanel, setShowMetadataPanel] = useState(false);
+    const [showTeethOverlay, setShowTeethOverlay] = useState(false);
+    const [teethLoading, setTeethLoading] = useState(false);
+    const [teethError, setTeethError] = useState(null);
+    const [toothOverlayLoaded, setToothOverlayLoaded] = useState(false);
+    const [toothOverlayAvailable, setToothOverlayAvailable] = useState(false);
+
+    // Stable study key for caching
+    const studyKey = useMemo(() => study?.folderName || study?.id || '', [study]);
+    const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study]);
+    const cacheKey = useMemo(() => `${studyKey}__${seriesUid}`, [studyKey, seriesUid]);
+    const implantStorageKey = useMemo(() => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const measurementStorageKey = useMemo(() => `xcore.measurements3d.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const clipStorageKey = useMemo(() => `xcore.clipPlane.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const brushRadiusStorageKey = useMemo(() => `xcore.brushRadius.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const annotationCustomColorStorageKey = useMemo(() => 'xcore.annotationCustomColor', []);
+    const showBack = typeof onBack === 'function';
+    const allowSeriesSwitch = !study?.readOnly && typeof onSwitchSeries === 'function';
+    const reviewMode = useMemo(() => {
+        if (typeof window === 'undefined') return false;
+        return new URLSearchParams(window.location.search).get('mode') === 'review';
+    }, []);
+    const measurementCount = measurements3D.length + polylineMeasurements.length;
+    const canUseBackendSessions = useMemo(
+        () => /^\d+$/.test(String(study?.id || '')),
+        [study?.id]
+    );
+    const currentSeriesInfo = useMemo(() => {
+        const series = Array.isArray(study?.series) ? study.series : [];
+        if (!seriesUid) return series.find((item) => item.classification === '3D') || null;
+        return series.find((item) => item.series_uid === seriesUid) || null;
+    }, [study?.series, seriesUid]);
+    const knownLabelCount = Number(currentSeriesInfo?.num_labels || 0);
+    const canLoadTeethOverlay = Boolean((currentSeriesInfo?.has_labels && knownLabelCount > 0) || toothOverlayAvailable || toothOverlayLoaded || teethLoading);
+    const shouldShowTeethToggle = Boolean(currentSeriesInfo && currentSeriesInfo.classification !== '2D');
+    const { metadata, loading: metadataLoading, error: metadataError } = useStudyMetadata(study, {
+        enabled: !!studyKey,
+    });
+    const dentistName = useMemo(() => buildDentistName(user), [user]);
+    const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
+    const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
+    const reportInitialValues = useMemo(() => ({
+        dentistName,
+        patientName,
+        clinicalNotes: aiReport ? `AI preliminary assessment:\n${aiReport}` : '',
+        includeScreenshot: true,
+        includeMetadataSummary: true,
+    }), [aiReport, dentistName, patientName]);
+    const sessionScope = useMemo(() => ({
+        study,
+        studyKey,
+        seriesUid,
+        viewerType: '3d',
+    }), [seriesUid, study, studyKey]);
+
+    const captureCurrentCameraState = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        const camera = ctx?.renderer?.getActiveCamera?.();
+        if (!camera) return null;
+        return {
+            position: [...camera.getPosition()],
+            focal_point: [...camera.getFocalPoint()],
+            view_up: [...camera.getViewUp()],
+            clipping_range: [...camera.getClippingRange()],
+        };
+    }, []);
+
+    const currentCameraState = useMemo(
+        () => captureCurrentCameraState(),
+        [captureCurrentCameraState, projectionTick, viewerSize.height, viewerSize.width]
+    );
+    const manualBrushAnnotations = useMemo(
+        () => annotations.filter(isWorldBrushAnnotation),
+        [annotations]
+    );
+    const worldOverlayAnnotations = useMemo(
+        () => annotations.filter(isWorldOverlayAnnotation),
+        [annotations]
+    );
+    const screen3DAnnotations = useMemo(
+        () => annotations.filter((annotation) => !isWorldGeometryAnnotation(annotation)),
+        [annotations]
+    );
+    const visible3DAnnotations = useMemo(() => screen3DAnnotations.filter((annotation) => {
+        const expectedCameraState = annotation?.metadata?.camera_state;
+        return cameraStateApproximatelyMatches(expectedCameraState, currentCameraState);
+    }), [currentCameraState, screen3DAnnotations]);
+    const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
+    const viewportInteractionLocked = measureMode3D || implantPlaceMode || (annotateMode && annotationTool !== 'select');
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.interactor || !ctx?.renderWindow || loading || error) return undefined;
+
+        let renderRaf = 0;
+        const bumpProjection = () => {
+            if (renderRaf) return;
+            cameraRevisionRef.current += 1;
+            renderRaf = requestAnimationFrame(() => {
+                renderRaf = 0;
+                setProjectionTick((value) => value + 1);
+                updateMeasurementLabelPositionsRef.current?.();
+            });
+        };
+
+        const camera = ctx.renderer?.getActiveCamera?.();
+        const cameraSub = camera?.onModified?.(bumpProjection);
+        const renderWindowSub = ctx.renderWindow?.onModified?.(bumpProjection);
+        const interactSub = ctx.interactor.onInteraction?.(bumpProjection);
+        const endSub = ctx.interactor.onEndInteraction?.(bumpProjection);
+        return () => {
+            if (renderRaf) cancelAnimationFrame(renderRaf);
+            [cameraSub, renderWindowSub, interactSub, endSub].forEach((sub) => {
+                try { sub?.unsubscribe?.(); } catch (_) { }
+                try { sub?.remove?.(); } catch (_) { }
+            });
+        };
+    }, [cacheKey, error, loading]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Slab Clipping
+    // ═══════════════════════════════════════════════════════════════════
+    const updateSlabClipping = useCallback((thicknessMM) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        const { renderer, slabPlanes } = ctx;
+
+        if (!slabPlanes || thicknessMM >= SLAB_MAX_MM) {
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+            return;
+        }
+
+        const camera = renderer.getActiveCamera();
+        const fp = camera.getFocalPoint();
+        const dir = camera.getDirectionOfProjection();
+        const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        const n = [dir[0] / len, dir[1] / len, dir[2] / len];
+        const halfSlab = thicknessMM / 2.0;
+
+        slabPlanes[0].setNormal(n[0], n[1], n[2]);
+        slabPlanes[0].setOrigin(
+            fp[0] - n[0] * halfSlab,
+            fp[1] - n[1] * halfSlab,
+            fp[2] - n[2] * halfSlab
+        );
+
+        slabPlanes[1].setNormal(-n[0], -n[1], -n[2]);
+        slabPlanes[1].setOrigin(
+            fp[0] + n[0] * halfSlab,
+            fp[1] + n[1] * halfSlab,
+            fp[2] + n[2] * halfSlab
+        );
+
+        ctx.slabClippingActive = true;
+        syncMapperClipping(ctx, true);
+    }, []);
+
+    const applyCameraState = useCallback((cameraState) => {
+        const ctx = vtkContextRef.current;
+        const camera = ctx?.renderer?.getActiveCamera?.();
+        if (!ctx || !camera || !cameraState) return false;
+
+        const position = cameraState.position || cameraState.camera_position;
+        const focalPoint = cameraState.focal_point || cameraState.focalPoint;
+        const viewUp = cameraState.view_up || cameraState.viewUp;
+        const clippingRange = cameraState.clipping_range || cameraState.clippingRange;
+
+        if (Array.isArray(position) && position.length === 3) {
+            camera.setPosition(position[0], position[1], position[2]);
+        }
+        if (Array.isArray(focalPoint) && focalPoint.length === 3) {
+            camera.setFocalPoint(focalPoint[0], focalPoint[1], focalPoint[2]);
+        }
+        if (Array.isArray(viewUp) && viewUp.length === 3) {
+            camera.setViewUp(viewUp[0], viewUp[1], viewUp[2]);
+        }
+        if (Array.isArray(clippingRange) && clippingRange.length === 2) {
+            camera.setClippingRange(clippingRange[0], clippingRange[1]);
+        }
+        camera.orthogonalizeViewUp?.();
+        ctx.renderWindow.render();
+        setMeasurementRevision((value) => value + 1);
+        setProjectionTick((value) => value + 1);
+        if (slabEnabledRef.current) {
+            requestAnimationFrame(() => updateSlabClipping(slabThicknessRef.current));
+        }
+        return true;
+    }, [updateSlabClipping]);
+
+    const scheduleCameraStateRestore = useCallback((cameraState) => {
+        if (!cameraState) return;
+        const ctx = vtkContextRef.current;
+        const renderWindow = ctx?.renderWindow;
+        if (!renderWindow) {
+            requestAnimationFrame(() => {
+                applyCameraState(cameraState);
+            });
+            return;
+        }
+
+        const bumpProjectionAfterRestore = () => {
+            projectionCacheRef.current.key = null;
+            projectionCacheRef.current.cache.clear();
+            cameraRevisionRef.current += 1;
+            window.setTimeout(() => {
+                projectionCacheRef.current.key = null;
+                projectionCacheRef.current.cache.clear();
+                cameraRevisionRef.current += 1;
+                setProjectionTick((value) => value + 1);
+            }, 100);
+        };
+
+        if ((renderWindow.getMTime?.() || 0) > 0) {
+            applyCameraState(cameraState);
+            bumpProjectionAfterRestore();
+            return;
+        }
+
+        let settled = false;
+        let sub = null;
+        const applyOnce = () => {
+            if (settled) return;
+            settled = true;
+            try { sub?.unsubscribe?.(); } catch (_) { }
+            try { sub?.remove?.(); } catch (_) { }
+            applyCameraState(cameraState);
+            bumpProjectionAfterRestore();
+        };
+
+        sub = renderWindow.onModified?.(applyOnce);
+        renderWindow.render?.();
+        window.setTimeout(applyOnce, 250);
+    }, [applyCameraState]);
+
+    const decorate3DAnnotations = useCallback((nextAnnotations = []) => {
+        const cameraState = captureCurrentCameraState();
+        return nextAnnotations.map((annotation) => ({
+            ...annotation,
+            viewer_type: annotation.viewer_type || '3d',
+            series_uid: annotation.series_uid || seriesUid,
+            metadata: {
+                ...(annotation.metadata || {}),
+                source_width: annotation.metadata?.source_width || viewerSize.width,
+                source_height: annotation.metadata?.source_height || viewerSize.height,
+                camera_state: isWorldOverlayAnnotation(annotation)
+                    ? (annotation.metadata?.camera_state || null)
+                    : (cameraState || annotation.metadata?.camera_state || null),
+            },
+        }));
+    }, [captureCurrentCameraState, seriesUid, viewerSize.height, viewerSize.width]);
+
+    const handleAnnotationsChange = useCallback((nextAnnotations) => {
+        pushAnnotationChange(decorate3DAnnotations(nextAnnotations));
+    }, [decorate3DAnnotations, pushAnnotationChange]);
+
+    const measurementClinicalRecords = useMemo(() => build3DMeasurementRecords({
+        measurements3D,
+        polylineMeasurements,
+    }, {
+        seriesUid,
+        viewerType: '3d',
+        sourceWidth: viewerSize.width,
+        sourceHeight: viewerSize.height,
+    }), [measurements3D, polylineMeasurements, seriesUid, viewerSize.height, viewerSize.width]);
+
+    const handleHydrateClinicalRecords = useCallback((records) => {
+        const next = measurements3DFromRecords(records);
+        measurementSkipPersistRef.current = true;
+        measurementHistoryRef.current = [];
+        measurementRedoRef.current = [];
+        measurements3DRef.current = next.measurements3D;
+        polylineMeasurementsRef.current = next.polylineMeasurements;
+        setMeasurements3D(next.measurements3D);
+        setPolylineMeasurements(next.polylineMeasurements);
+        setMeasurePoints([]);
+        setPolylineDraft([]);
+        setMeasurementRevision((value) => value + 1);
+    }, []);
+
+    const annotationPersistence = usePersistentAnnotations({
+        study,
+        seriesUid,
+        viewerType: '3d',
+        annotations,
+        setAnnotations,
+        clinicalRecords: measurementClinicalRecords,
+        onHydrateClinicalRecords: handleHydrateClinicalRecords,
+        enabled: Boolean(!loading && !error && seriesUid && viewerSize.width > 0 && viewerSize.height > 0),
+        scope: {
+            sourceWidth: viewerSize.width,
+            sourceHeight: viewerSize.height,
+        },
+    });
+
+    useEffect(() => {
+        if (!brushRadiusStorageKey) return;
+        try {
+            const stored = localStorage.getItem(brushRadiusStorageKey);
+            const parsed = stored ? parseFloat(stored) : null;
+            if (Number.isFinite(parsed) && parsed >= BRUSH_RADIUS_MIN_MM && parsed <= BRUSH_RADIUS_MAX_MM) {
+                setBrushRadiusMm(parsed);
+            } else {
+                setBrushRadiusMm(BRUSH_RADIUS_DEFAULT_MM);
+            }
+        } catch (_) { }
+    }, [brushRadiusStorageKey]);
+
+    useEffect(() => {
+        if (!brushRadiusStorageKey) return;
+        try {
+            localStorage.setItem(brushRadiusStorageKey, String(brushRadiusMm));
+        } catch (_) { }
+    }, [brushRadiusMm, brushRadiusStorageKey]);
+
+    useEffect(() => {
+        if (!annotationCustomColorStorageKey) return;
+        try {
+            const stored = localStorage.getItem(annotationCustomColorStorageKey);
+            if (stored) {
+                setAnnotationCustomColor(stored);
+            }
+        } catch (_) { }
+    }, [annotationCustomColorStorageKey]);
+
+    useEffect(() => {
+        if (!annotationCustomColorStorageKey) return;
+        try {
+            localStorage.setItem(annotationCustomColorStorageKey, annotationCustomColor);
+        } catch (_) { }
+    }, [annotationCustomColor, annotationCustomColorStorageKey]);
+
+    const snapshotOverlayAnnotations = useMemo(() => (
+        (snapshotOverlay?.annotations || []).map((annotation) => ({
+            ...normalizeAnnotationForPersistence(annotation, {
+                seriesUid,
+                viewerType: '3d',
+                sourceWidth: viewerSize.width,
+                sourceHeight: viewerSize.height,
+            }),
+            color: '#22c55e',
+            displayOpacity: 0.55,
+        })).filter((annotation) => !isWorldGeometryAnnotation(annotation))
+    ), [seriesUid, snapshotOverlay?.annotations, viewerSize.height, viewerSize.width]);
+
+    useEffect(() => {
+        const element = containerRef.current;
+        if (!element) return undefined;
+
+        const updateSize = () => {
+            const rect = element.getBoundingClientRect();
+            setViewerSize({
+                width: Math.max(0, Math.round(rect.width)),
+                height: Math.max(0, Math.round(rect.height)),
+            });
+        };
+
+        updateSize();
+
+        if (typeof ResizeObserver === 'undefined') {
+            window.addEventListener('resize', updateSize);
+            return () => window.removeEventListener('resize', updateSize);
+        }
+
+        const observer = new ResizeObserver(() => updateSize());
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [containerReady]);
+
+    useEffect(() => {
+        onVolumeLoadedRef.current = onVolumeLoaded;
+    }, [onVolumeLoaded]);
+
+    useEffect(() => {
+        presetRef.current = preset;
+    }, [preset]);
+
+    useEffect(() => {
+        qualityRef.current = quality;
+        const ctx = vtkContextRef.current;
+        if (!ctx?.mapper || loading) return;
+        applyMapperQuality(ctx.mapper, quality, presetRef.current);
+        ctx.renderWindow.render();
+    }, [cacheKey, loading, quality, preset]);
+
+    useEffect(() => {
+        annotationInteractionQualityRef.current = createInteractionQualityController({
+            getMapper: () => vtkContextRef.current?.mapper || null,
+            applyBaseQuality: () => {
+                const ctx = vtkContextRef.current;
+                if (!ctx?.mapper) return;
+                applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current);
+                renderCoalescerRef.current?.requestRender?.('quality_restore');
+            },
+            render: () => renderCoalescerRef.current?.requestRender?.('interactive_quality'),
+            interactiveSampleDistance: SAMPLE_DISTANCE_INTERACTIVE,
+            interactiveImageSampleDistance: 1.8,
+            interactiveMaxSamplesPerRay: Math.min(QUALITY_SETTINGS.standard.maxSamples, 320),
+            settleDelayMs: 160,
+        });
+        return () => {
+            annotationInteractionQualityRef.current?.cancel?.();
+            annotationInteractionQualityRef.current = null;
+        };
+    }, [cacheKey]);
+
+    const beginAnnotationInteractionQuality = useCallback(() => {
+        annotationInteractionQualityRef.current?.begin?.();
+    }, []);
+
+    const endAnnotationInteractionQuality = useCallback(() => {
+        annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
+    }, []);
+
+    useEffect(() => () => {
+        if (brushMoveRafRef.current) cancelAnimationFrame(brushMoveRafRef.current);
+        if (surfaceMoveRafRef.current) cancelAnimationFrame(surfaceMoveRafRef.current);
+        if (mprSyncMoveRafRef.current) cancelAnimationFrame(mprSyncMoveRafRef.current);
+        if (measureHoverSyncRafRef.current) cancelAnimationFrame(measureHoverSyncRafRef.current);
+        brushInputSchedulerRef.current?.cancel?.();
+        surfaceInputSchedulerRef.current?.cancel?.();
+        measurementInputSchedulerRef.current?.cancel?.();
+        overlayDraftInputSchedulerRef.current?.cancel?.();
+        renderCoalescerRef.current?.cancel?.();
+        annotationInteractionQualityRef.current?.cancel?.();
+        if (measurementPersistTimerRef.current) clearTimeout(measurementPersistTimerRef.current);
+        if (autoRotateResumeTimerRef.current) clearTimeout(autoRotateResumeTimerRef.current);
+        if (autoRotateIntervalRef.current) clearInterval(autoRotateIntervalRef.current);
+        if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
+        overlayAbortRef.current?.abort?.();
+        overlayAbortRef.current = null;
+        revokePreviewObjectUrl();
+        surfacePickWorkerPendingRef.current.forEach(({ reject }) => {
+            try {
+                reject(new Error('Surface pick worker terminated'));
+            } catch (_) { }
+        });
+        surfacePickWorkerPendingRef.current.clear();
+        try {
+            surfacePickWorkerRef.current?.terminate?.();
+            if (surfacePickWorkerRef.current) bumpVtkCleanupCounter('workers');
+        } catch (_) { }
+        surfacePickWorkerRef.current = null;
+        const ctx = vtkContextRef.current;
+        if (heatmapVolumeActorRef.current) {
+            disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
+            heatmapVolumeActorRef.current = null;
+        }
+        if (ctx?.sharpenTimer) {
+            clearTimeout(ctx.sharpenTimer);
+            ctx.sharpenTimer = null;
+        }
+        measurementLabelStoreRef.current.reset();
+    }, [revokePreviewObjectUrl]);
+
+    useEffect(() => {
+        annotationHydrationKeyRef.current = '';
+    }, [cacheKey]);
+
+    useEffect(() => {
+        if (loading || error || annotationPersistence.loading) return;
+        if (annotationHydrationKeyRef.current === cacheKey) return;
+
+        const cameraState = annotations.find((annotation) => annotation?.metadata?.camera_state)?.metadata?.camera_state || null;
+        annotationHydrationKeyRef.current = cacheKey;
+        if (cameraState) {
+            scheduleCameraStateRestore(cameraState);
+        }
+    }, [
+        annotationPersistence.loading,
+        annotations,
+        cacheKey,
+        error,
+        loading,
+        scheduleCameraStateRestore,
+    ]);
+
+    useEffect(() => {
+        if (selectedWorldAnnotationId && !annotations.some((annotation) => annotation.id === selectedWorldAnnotationId)) {
+            setSelectedWorldAnnotationId(null);
+        }
+    }, [annotations, selectedWorldAnnotationId]);
+
+    useEffect(() => {
+        if (!isWorldBrushAnnotation(selectedWorldAnnotation)) return;
+        const nextRadius = Number(selectedWorldAnnotation.coordinates?.world_brush?.radius_mm);
+        if (!Number.isFinite(nextRadius) || nextRadius <= 0) return;
+        setBrushRadiusMm((current) => (
+            Math.abs(current - nextRadius) < 0.01
+                ? current
+                : Math.max(BRUSH_RADIUS_MIN_MM, Math.min(BRUSH_RADIUS_MAX_MM, nextRadius))
+        ));
+    }, [selectedWorldAnnotation]);
+
+    const isViewportUiEvent = useCallback((event) => {
+        const target = event?.target;
+        if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+        const uiElement = target.closest([
+            '[data-xcore-ui="true"]',
+            '[data-annotation-popover="true"]',
+            'button',
+            'input',
+            'textarea',
+            'select',
+            'label',
+            'a',
+        ].join(', '));
+        if (!uiElement) return false;
+        if (
+            uiElement === event.currentTarget
+            && uiElement.getAttribute('data-xcore-interaction-layer') === 'true'
+        ) {
+            return false;
+        }
+        return true;
+    }, []);
+
+    const getViewportPointerPoint = useCallback((event) => {
+        const container = containerRef.current;
+        if (!container || !event) return null;
+        const rect = container.getBoundingClientRect();
+        return {
+            x: event.clientX - rect.left,
+            y: event.clientY - rect.top,
+        };
+    }, []);
+
+    const stopViewportUiPropagation = useCallback((event) => {
+        event.stopPropagation();
+    }, []);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        const interactor = ctx?.interactor;
+        const container = containerRef.current;
+        if (!interactor || !container || loading || error) return undefined;
+
+        try {
+            if (viewportInteractionLocked) {
+                if (interactorEventsBoundRef.current) {
+                    interactor.unbindEvents?.(container);
+                    interactorEventsBoundRef.current = false;
+                }
+            } else if (!interactorEventsBoundRef.current) {
+                interactor.bindEvents?.(container);
+                interactorEventsBoundRef.current = true;
+            }
+        } catch (interactionError) {
+            console.warn('[VolumeViewer3D] Failed to toggle interactor state:', interactionError);
+        }
+
+        return () => {
+            try {
+                if (!interactorEventsBoundRef.current) {
+                    interactor.bindEvents?.(container);
+                    interactorEventsBoundRef.current = true;
+                }
+            } catch (_) { }
+        };
+    }, [viewportInteractionLocked, loading, error]);
+
+    const createToothOverlayActors = useCallback(async (labelImageData, labelIds = [], options = {}) => {
+        const scalars = labelImageData.getPointData()?.getScalars();
+        const values = scalars?.getData?.();
+        if (!values?.length) return [];
+
+        const uniqueLabels = labelIds.length
+            ? labelIds.map((value) => Number(value)).filter((value) => value > 0)
+            : (() => {
+                const labelSet = new Set();
+                for (let index = 0; index < values.length; index += 1) {
+                    const value = values[index];
+                    if (value > 0) {
+                        labelSet.add(value);
+                    }
+                }
+                return Array.from(labelSet).sort((a, b) => a - b);
+            })();
+
+        const ensureActive = () => {
+            if (options.signal?.aborted || (options.buildId && overlayBuildIdRef.current !== options.buildId)) {
+                const abortError = new Error('Tooth overlay load cancelled');
+                abortError.name = 'AbortError';
+                throw abortError;
+            }
+        };
+
+        const actors = [];
+
+        for (let index = 0; index < uniqueLabels.length; index += 1) {
+            ensureActive();
+            const labelValue = uniqueLabels[index];
+            const maskPayload = createBinaryMaskImage(labelImageData, labelValue);
+            if (!maskPayload || maskPayload.voxelCount < 24) {
+                continue;
+            }
+
+            const marching = vtkImageMarchingCubes.newInstance({
+                contourValue: 0.6,
+                computeNormals: true,
+                mergePoints: true,
+            });
+            marching.setInputData(maskPayload.maskImage);
+            marching.update();
+
+            const smoother = vtkWindowedSincPolyDataFilter.newInstance();
+            smoother.setInputConnection(marching.getOutputPort());
+            smoother.setNumberOfIterations(15);
+            smoother.setPassBand(0.1);
+            smoother.setBoundarySmoothing(false);
+            smoother.setNonManifoldSmoothing(true);
+            smoother.setNormalizeCoordinates(true);
+            smoother.update();
+
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputConnection(smoother.getOutputPort());
+
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            actor.setVisibility(false);
+            setOverlayResources(actor, {
+                mapper,
+                marching,
+                smoother,
+                maskImage: maskPayload.maskImage,
+            });
+
+            const [r, g, b] = getToothColor(index + 1);
+            const property = actor.getProperty();
+            property.setColor(r, g, b);
+            property.setOpacity(0.78);
+            property.setAmbient(0.25);
+            property.setDiffuse(0.75);
+            property.setSpecular(0.18);
+            property.setSpecularPower(18);
+
+            actors.push(actor);
+            if (typeof options.onActor === 'function') {
+                options.onActor(actor);
+            }
+            if (index < uniqueLabels.length - 1) {
+                await waitForNextFrame();
+            }
+        }
+
+        return actors;
+    }, []);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Transfer Function Presets — MONAI-Normalized [0.0, 1.0] Range
+    //
+    // Data is pre-processed by MONAI pipeline:
+    //   ScaleIntensityRange(-1000 HU, 3000 HU) → [0.0, 1.0]
+    //   CropForeground removes surrounding air/cylinder
+    //   Spacing(0.5mm) ensures isotropic voxels
+    //   Orientation(RAS) ensures consistent anatomy
+    //
+    // Normalized Value Reference:
+    //   0.000 = Air  (-1000 HU)     0.225 = Fat    (-100 HU)
+    //   0.250 = Water (   0 HU)     0.288 = Soft   ( 150 HU)
+    //   0.325 = Cancellous (300 HU) 0.500 = Cortical (1000 HU)
+    //   0.625 = Enamel (1500 HU)    1.000 = Metal   (3000 HU)
+    //
+    // hu(v) converts standard HU to normalized [0,1] coordinate:
+    //   hu(v) = (v + 1000) / 4000
+    // ═══════════════════════════════════════════════════════════════════
+    const applyPreset = useCallback((ctfun, ofun, presetName, dataRange, options) => {
+        const opts = options || {};
+        const isInverted = opts.isInverted || false;
+
+        ctfun.removeAllPoints();
+        ofun.removeAllPoints();
+
+        const dMin = dataRange[0];
+        const dMax = dataRange[1];
+
+        // Safe bounds
+        const lo = Math.min(dMin, -0.05);
+        const hi = Math.max(dMax, 1.05);
+
+        const lutName = VOLUME_MODE_LUTS[presetName] || 'dental';
+        if (presetName === 'sinus') {
+            const preset = VOLUME_PRESETS.sinus;
+            preset.color.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
+        } else if (presetName === 'density') {
+            ctfun.addRGBPoint(-0.05, 0, 0, 0);
+            ctfun.addRGBPoint(0.30, 0, 0, 0);
+            ctfun.addRGBPoint(0.335, 0.95, 0.20, 0.10);
+            ctfun.addRGBPoint(0.462, 0.98, 0.80, 0.10);
+            ctfun.addRGBPoint(0.563, 0.15, 0.85, 0.35);
+            ctfun.addRGBPoint(0.700, 0.15, 0.45, 0.98);
+            ctfun.addRGBPoint(1.00, 0.10, 0.35, 0.90);
+        } else if (presetName === 'mip' || presetName === 'xray') {
+            addProjectionWindowPoints(ctfun, presetName, isInverted, {
+                wCenter: opts.wCenter !== undefined ? opts.wCenter : WL_DEFAULTS[presetName].center,
+                wWidth: opts.wWidth !== undefined ? opts.wWidth : WL_DEFAULTS[presetName].width,
+            });
+        } else if (presetName === 'soft') {
+            addColorPresetPoints(ctfun, VOLUME_PRESETS.soft.color, isInverted);
+        } else {
+            addGrayscaleLutPoints(ctfun, lutName, isInverted);
+        }
+
+        console.log('[VolumeViewer3D] applyPreset:', presetName,
+            '| LUT:', lutName,
+            '| range:', dMin.toFixed(3), '→', dMax.toFixed(3),
+            '| MONAI normalized [0,1]');
+
+        if (presetName === 'bone') {
+            const preset = VOLUME_PRESETS.bone;
+            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
+        } else if (presetName === 'soft') {
+            const preset = VOLUME_PRESETS.soft;
+            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
+        } else if (presetName === 'mip') {
+            // ── MIP (Maximum Intensity Projection) ──
+            // Gate low-density soft tissue/noise so dense tooth/implant anatomy dominates.
+            ofun.addPoint(lo, 0.0);
+            ofun.addPoint(0.24, 0.0);
+            ofun.addPoint(0.30, 0.08);
+            ofun.addPoint(0.36, 0.35);
+            ofun.addPoint(0.42, 0.75);
+            ofun.addPoint(0.50, 1.0);
+            ofun.addPoint(hi, 1.0);
+
+        } else if (presetName === 'xray') {
+            // ── X-RAY DRR (Digital Radiograph Reconstruction) ──
+            // Air stays black; tissue accumulates faintly through the slab.
+            ofun.addPoint(lo, 0.0);
+            ofun.addPoint(0.10, 0.0);
+            ofun.addPoint(0.20, 0.002);
+            ofun.addPoint(0.30, 0.006);
+            ofun.addPoint(0.45, 0.018);
+            ofun.addPoint(0.65, 0.040);
+            ofun.addPoint(hi, 0.055);
+        } else if (presetName === 'sinus') {
+            const preset = VOLUME_PRESETS.sinus;
+            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
+        } else if (presetName === 'density') {
+            ofun.addPoint(-0.05, 0.0);
+            ofun.addPoint(0.30, 0.0);
+            ofun.addPoint(0.335, 0.0);
+            ofun.addPoint(0.350, 0.20);
+            ofun.addPoint(0.462, 0.46);
+            ofun.addPoint(0.563, 0.70);
+            ofun.addPoint(0.700, 0.86);
+            ofun.addPoint(1.00, 0.92);
+        }
+    }, []);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Container Readiness (robust: polls until container has real dimensions)
+    // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        if (!containerRef.current) return;
+        let attempts = 0;
+        const MAX_ATTEMPTS = 20; // 20 × 100ms = 2s max wait
+        let timer;
+        const check = () => {
+            if (containerRef.current?.offsetWidth > 0 && containerRef.current?.offsetHeight > 0) {
+                setContainerReady(true);
+                return;
+            }
+            attempts++;
+            if (attempts < MAX_ATTEMPTS) {
+                timer = setTimeout(check, 100);
+            } else {
+                // Force ready after timeout — layout should be stable by now
+                console.warn('[VolumeViewer3D] Container readiness timeout, forcing ready');
+                setContainerReady(true);
+            }
+        };
+        check();
+        return () => clearTimeout(timer);
+    }, []);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Main Volume Loading Effect
+    // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        if (!study || !containerReady) return;
+
+        let cancelled = false;
+        let previewAbortController = null;
+        let resizeHandler = null;
+
+        const isCached = volumeCache.has(cacheKey);
+        setVolumeWasCached(isCached);
+        console.log('[VolumeViewer3D] Mount | cacheKey:', cacheKey, '| cached:', isCached, '| globalCacheSize:', volumeCache.size);
+
+        const loadVolume = async () => {
+            setLoading(true);
+            setError(null);
+            setVtiChunkProgress([]);
+            setSuppressionProgress(0);
+            revokePreviewObjectUrl();
+            setPreviewImage(null);
+            setShowTeethOverlay(false);
+            setTeethLoading(false);
+            setTeethError(null);
+            setStlError(null);
+            setClipError(null);
+            setNerveError(null);
+            setImplantError(null);
+            setClippingMode(false);
+            setMeasureMode3D(false);
+            setMeasurePoints([]);
+            measurementLabelStoreRef.current.reset();
+            setShowNerveOverlay(false);
+            setNerveInfo(null);
+            setImplantPlaceMode(false);
+            setImplantBoundaryWarnings([]);
+            setImplantSafetyZonesVisible(true);
+            setMprSyncEnabled(false);
+            setAiReport('');
+            setAiReportError(null);
+            setAiReportOpen(false);
+            setDensityHistogram(null);
+            setDensityError(null);
+            setShowMischPanel(true);
+            setShowSinusPanel(false);
+            setReportModalOpen(false);
+            setReportWarningMessage('');
+            setToothOverlayLoaded(false);
+            setToothOverlayAvailable(false);
+            setPreset('bone');
+            setAnnotateMode(false);
+            setAnnotationTool('arrow');
+            setAnnotations([]);
+            renderedAnnotationIdsRef.current.clear();
+            projectionCacheRef.current.key = null;
+            projectionCacheRef.current.cache.clear();
+            cameraRevisionRef.current += 1;
+            annotationHistoryRef.current = [];
+            annotationRedoRef.current = [];
+            measurementHistoryRef.current = [];
+            measurementRedoRef.current = [];
+            measurements3DRef.current = [];
+            polylineMeasurementsRef.current = [];
+            setAnnotationHistoryRevision((value) => value + 1);
+            setActiveAnnotationColor(ANNOTATION_COLORS.arrow);
+            setWorldOverlayDraft(null);
+            setTextDraft3D(null);
+            setSnapshotOverlay(null);
+            setHistoryOpen(false);
+            setSessionModalMode(null);
+            setSessionError('');
+            setReviewError('');
+            setQualityGateOpen(false);
+            surfaceTraceActiveRef.current = false;
+            surfaceTraceDraftRef.current = [];
+            surfacePointerRef.current = null;
+            brushTraceActiveRef.current = false;
+            brushDraftCentersRef.current = [];
+            brushPointerRef.current = null;
+            annotationCanvasRef.current?.clear();
+            setSelectedWorldAnnotationId(null);
+            setManualSegmentationError(null);
+            setBrushOperation('add');
+            setWindowCenter(WL_DEFAULTS.bone.center);
+            setWindowWidth(WL_DEFAULTS.bone.width);
+            setInverted(false);
+            setAutoRotate(false);
+            setSlabEnabled(false);
+            setSlabThickness(SLAB_DEFAULT_MM);
+            slabEnabledRef.current = false;
+            slabThicknessRef.current = SLAB_DEFAULT_MM;
+            overlayAbortRef.current?.abort();
+            overlayAbortRef.current = null;
+            overlayBuildIdRef.current += 1;
+            autoToothLoadKeyRef.current = null;
+            setLoadingProgress(isCached ? 85 : 0);
+            setLoadingStage(isCached ? 'Restoring from cache...' : 'Connecting...');
+
+            try {
+                let imageData;
+
+                if (isCached) {
+                    console.log('[VolumeViewer3D] ✅ Cache HIT:', cacheKey, '| Cache size:', volumeCache.size);
+                    imageData = volumeCache.get(cacheKey);
+                } else {
+                    console.log('[VolumeViewer3D] ❌ Cache MISS:', cacheKey, '| Cached keys:', [...volumeCache.keys()]);
+                    const url = buildImagingUrl(
+                        `/volume/${studyKey}`,
+                        buildStudyAssetParams(study, {
+                            series_uid: seriesUid || undefined,
+                            v: VOLUME_CACHE_VERSION,
+                        })
+                    );
+                    console.log('[VolumeViewer3D] Fetching VTI from:', url);
+                    previewAbortController = new AbortController();
+                    const previewUrl = buildImagingUrl(
+                        `/preview/${studyKey}`,
+                        buildStudyAssetParams(study, {
+                            series_uid: seriesUid || undefined,
+                        })
+                    );
+                    fetch(previewUrl, { signal: previewAbortController.signal })
+                        .then((previewResponse) => {
+                            if (!previewResponse.ok) {
+                                throw new Error(`Preview ${previewResponse.status}`);
+                            }
+                            return previewResponse.blob();
+                        })
+                        .then((previewBlob) => {
+                            if (cancelled) return;
+                            updatePreviewImageUrl(URL.createObjectURL(previewBlob));
+                        })
+                        .catch((previewError) => {
+                            if (previewError?.name !== 'AbortError') {
+                                console.debug('[VolumeViewer3D] Preview image unavailable:', previewError);
+                            }
+                        });
+
+                    setLoadingStage('Connecting...');
+                    setLoadingProgress(5);
+
+                    const streamVolumeBuffer = async () => {
+                        setVtiChunkProgress([]);
+                        const response = await fetch(url);
+                        if (!response.ok) {
+                            const text = await response.text();
+                            throw new Error('Server error ' + response.status + ': ' + text.substring(0, 200));
+                        }
+
+                        const contentLength = response.headers.get('Content-Length') || response.headers.get('X-VTI-Size');
+                        const totalBytes = contentLength ? parseInt(contentLength, 10) : 0;
+                        const reader = response.body.getReader();
+                        const chunks = [];
+                        let receivedBytes = 0;
+
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (cancelled) return null;
+
+                            chunks.push(value);
+                            receivedBytes += value.length;
+
+                            if (totalBytes > 0) {
+                                const pct = Math.round((receivedBytes / totalBytes) * 60);
+                                setLoadingProgress(5 + pct);
+                                setLoadingStage('Downloading... ' + (receivedBytes / (1024 * 1024)).toFixed(1) + 'MB / ' + (totalBytes / (1024 * 1024)).toFixed(1) + 'MB');
+                            } else {
+                                setLoadingStage('Downloading... ' + (receivedBytes / (1024 * 1024)).toFixed(1) + 'MB');
+                            }
+                        }
+
+                        const fullBuffer = new Uint8Array(receivedBytes);
+                        let offset = 0;
+                        for (const chunk of chunks) {
+                            fullBuffer.set(chunk, offset);
+                            offset += chunk.length;
+                        }
+                        return fullBuffer;
+                    };
+
+                    const fetchRangeChunk = async ({ start, end }, index, totalSize) => {
+                        const rangeResponse = await fetch(url, {
+                            headers: { Range: `bytes=${start}-${end}` },
+                        });
+                        if (rangeResponse.status !== 206) {
+                            return null;
+                        }
+                        const chunkSize = end - start + 1;
+                        const output = new Uint8Array(chunkSize);
+                        const reader = rangeResponse.body?.getReader?.();
+                        if (!reader) {
+                            output.set(new Uint8Array(await rangeResponse.arrayBuffer()));
+                            return output;
+                        }
+                        let offset = 0;
+                        while (true) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (cancelled) return null;
+                            output.set(value, offset);
+                            offset += value.length;
+                            setVtiChunkProgress((current) => {
+                                const next = current.length ? [...current] : Array(VTI_RANGE_CHUNK_COUNT).fill(0);
+                                next[index] = Math.min(1, offset / chunkSize);
+                                const loadedBytes = next.reduce((sum, fraction, itemIndex) => {
+                                    const rangeStart = Math.floor((totalSize * itemIndex) / VTI_RANGE_CHUNK_COUNT);
+                                    const rangeEnd = itemIndex === VTI_RANGE_CHUNK_COUNT - 1
+                                        ? totalSize - 1
+                                        : Math.floor((totalSize * (itemIndex + 1)) / VTI_RANGE_CHUNK_COUNT) - 1;
+                                    return sum + (fraction * (rangeEnd - rangeStart + 1));
+                                }, 0);
+                                setLoadingProgress(5 + Math.round((loadedBytes / totalSize) * 60));
+                                return next;
+                            });
+                        }
+                        return output;
+                    };
+
+                    const fetchVolumeBuffer = async () => {
+                        let totalSize = 0;
+                        let acceptsRanges = false;
+                        try {
+                            const headResponse = await fetch(url, { method: 'HEAD' });
+                            if (headResponse.ok) {
+                                totalSize = parseInt(headResponse.headers.get('X-VTI-Size') || headResponse.headers.get('Content-Length') || '0', 10);
+                                acceptsRanges = (headResponse.headers.get('Accept-Ranges') || '').toLowerCase().includes('bytes');
+                            }
+                        } catch (headError) {
+                            console.debug('[VolumeViewer3D] VTI HEAD probe failed, using stream fetch:', headError);
+                        }
+
+                        if (acceptsRanges && totalSize > LARGE_VTI_RANGE_THRESHOLD_BYTES) {
+                            setLoadingStage(`Downloading in ${VTI_RANGE_CHUNK_COUNT} chunks... ${(totalSize / (1024 * 1024)).toFixed(1)}MB`);
+                            setVtiChunkProgress(Array(VTI_RANGE_CHUNK_COUNT).fill(0));
+                            const ranges = Array.from({ length: VTI_RANGE_CHUNK_COUNT }, (_, index) => {
+                                const start = Math.floor((totalSize * index) / VTI_RANGE_CHUNK_COUNT);
+                                const end = index === VTI_RANGE_CHUNK_COUNT - 1
+                                    ? totalSize - 1
+                                    : Math.floor((totalSize * (index + 1)) / VTI_RANGE_CHUNK_COUNT) - 1;
+                                return { start, end };
+                            });
+
+                            const firstChunk = await fetchRangeChunk(ranges[0], 0, totalSize);
+                            if (firstChunk) {
+                                const otherChunks = await Promise.all(
+                                    ranges.slice(1).map((range, index) => fetchRangeChunk(range, index + 1, totalSize))
+                                );
+                                const chunks = [firstChunk, ...otherChunks];
+                                if (!cancelled && chunks.every(Boolean)) {
+                                    const fullBuffer = new Uint8Array(totalSize);
+                                    let offset = 0;
+                                    chunks.forEach((chunk) => {
+                                        fullBuffer.set(chunk, offset);
+                                        offset += chunk.length;
+                                    });
+                                    setVtiChunkProgress(Array(VTI_RANGE_CHUNK_COUNT).fill(1));
+                                    return fullBuffer;
+                                }
+                            }
+                            console.warn('[VolumeViewer3D] Range request unsupported or incomplete; falling back to stream fetch.');
+                        }
+
+                        return streamVolumeBuffer();
+                    };
+
+                    const fullBuffer = await fetchVolumeBuffer();
+                    if (!fullBuffer || cancelled) return;
+
+                    if (cancelled) return;
+                    previewAbortController?.abort?.();
+                    previewAbortController = null;
+
+                    setLoadingStage('Decompressing...');
+                    setLoadingProgress(70);
+
+                    setLoadingStage('Decompressing...');
+                    setLoadingProgress(78);
+
+                    const vtiReader = vtkXMLImageDataReader.newInstance();
+                    vtiReader.parseAsArrayBuffer(fullBuffer.buffer);
+                    imageData = vtiReader.getOutputData(0);
+
+                    if (!imageData) {
+                        throw new Error('Failed to parse VTI file - no output data');
+                    }
+
+                    volumeCache.set(cacheKey, imageData);
+                    console.log('[VolumeViewer3D] 💾 Cached volume:', cacheKey, '| Cache size:', volumeCache.size);
+                }
+
+                if (cancelled) return;
+
+                setLoadingStage('Suppressing field of view...');
+                setSuppressionProgress(0);
+                await suppressFovBackgroundInPlace(imageData, {
+                    batchSize: 16,
+                    onProgress: (progress) => {
+                        if (cancelled) return;
+                        setSuppressionProgress(progress);
+                        setLoadingStage(`Suppressing field of view... ${progress}%`);
+                        setLoadingProgress(78 + Math.round(progress * 0.07));
+                    },
+                    onComplete: () => {
+                        setSuppressionProgress(100);
+                    },
+                });
+                const scalars = imageData.getPointData().getScalars();
+                const dataRange = scalars.getRange();
+                const dims = imageData.getDimensions();
+                const spacing = imageData.getSpacing();
+
+                console.log('[VolumeViewer3D] Volume loaded:', {
+                    dimensions: dims, spacing, dataRange,
+                    numVoxels: dims[0] * dims[1] * dims[2]
+                });
+
+                setVolumeInfo({ dimensions: dims, spacing, voxels: dims[0] * dims[1] * dims[2] });
+
+                setLoadingStage('Building 3D scene...');
+                setLoadingProgress(85);
+
+                const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
+                    container: containerRef.current,
+                    background: BG_COLORS.bone,
+                    listenWindowResize: false
+                });
+                pendingVtkRef.current = fullScreenRenderer;
+
+                const renderer = fullScreenRenderer.getRenderer();
+                const renderWindow = fullScreenRenderer.getRenderWindow();
+                const interactor = fullScreenRenderer.getInteractor();
+
+                // Optimize render resolution on high-DPI/Retina screens for silky-smooth volume raycasting
+                if (typeof window !== 'undefined') {
+                    resizeHandler = () => {
+                        if (!containerRef.current) return;
+                        const dims = containerRef.current.getBoundingClientRect();
+                        const effectiveDpr = Math.min(window.devicePixelRatio || 1, 1.25);
+                        const glRw = fullScreenRenderer.getOpenGLRenderWindow?.() || fullScreenRenderer.getApiSpecificRenderWindow?.();
+                        if (glRw) {
+                            glRw.setSize(Math.floor(dims.width * effectiveDpr), Math.floor(dims.height * effectiveDpr));
+                        }
+                        renderWindow?.render?.();
+                    };
+                    window.addEventListener('resize', resizeHandler);
+                    resizeHandler();
+                }
+
+                if (interactor?.setDesiredUpdateRate) {
+                    interactor.setDesiredUpdateRate(30.0);
+                }
+                if (interactor?.setStillUpdateRate) {
+                    interactor.setStillUpdateRate(0.001);
+                }
+
+                const mapper = vtkVolumeMapper.newInstance();
+                mapper.setInputData(imageData);
+                applyMapperQuality(mapper, qualityRef.current, 'bone');
+                mapper.setBlendModeToComposite();
+
+                const actor = vtkVolume.newInstance();
+                actor.setMapper(mapper);
+
+                const ctfun = vtkColorTransferFunction.newInstance();
+                const ofun = vtkPiecewiseFunction.newInstance();
+
+                applyPreset(ctfun, ofun, 'bone', dataRange, {
+                    wCenter: WL_DEFAULTS.bone.center,
+                    wWidth: WL_DEFAULTS.bone.width,
+                    isInverted: false
+                });
+
+                actor.getProperty().setRGBTransferFunction(0, ctfun);
+                actor.getProperty().setScalarOpacity(0, ofun);
+                actor.getProperty().setInterpolationTypeToLinear();
+
+                applyBoneMaterial(actor);
+                applyOpacityUnitDistance(actor, imageData, 1);
+
+                const slabPlanes = [
+                    vtkPlane.newInstance(),
+                    vtkPlane.newInstance()
+                ];
+
+                // Super-sampling: coarse while interacting, fine on idle via centralized controller
+                interactor.onStartInteraction(() => {
+                    annotationInteractionQualityRef.current?.begin?.();
+                });
+                interactor.onEndInteraction(() => {
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
+                });
+
+                setLoadingStage('Rendering...');
+                setLoadingProgress(95);
+
+                renderer.addVolume(actor);
+
+                // ── Robust camera positioning ──
+                // Center on actual volume bounds (handles datasets with non-origin coordinates)
+                const bounds = imageData.getBounds();
+                const volCenter = [
+                    (bounds[0] + bounds[1]) / 2,
+                    (bounds[2] + bounds[3]) / 2,
+                    (bounds[4] + bounds[5]) / 2
+                ];
+                const maxDim = Math.max(
+                    bounds[1] - bounds[0],
+                    bounds[3] - bounds[2],
+                    bounds[5] - bounds[4]
+                );
+                console.log('[VolumeViewer3D] Volume bounds:', bounds, '| center:', volCenter);
+                const lights = setupClinicalLights(renderer, volCenter, maxDim);
+                const orientation = setupOrientationMarker(renderWindow, renderer);
+                const sharedPicker = vtkCellPicker.newInstance();
+                sharedPicker.setTolerance?.(0.035);
+
+                const labelActors = [];
+
+                const volumeContext = {
+                    fullScreenRenderer,
+                    renderer,
+                    renderWindow,
+                    interactor,
+                    actor,
+                    mapper,
+                    ctfun,
+                    ofun,
+                    dataRange,
+                    imageData,
+                    slabPlanes,
+                    sharedPicker,
+                    labelActors,
+                    overlayActors: [],
+                    clipPlane: null,
+                    clipWidget: null,
+                    surfacePickActor: null,
+                    committedMeasurementActors: [],
+                    draftMeasurementActors: [],
+                    implantActors: [],
+                    nerveActor: null,
+                    surfaceAnnotationActors: [],
+                    snapshotSurfaceAnnotationActors: [],
+                    brushPreviewActors: [],
+                    lights,
+                    orientMarker: orientation?.orientMarker || null,
+                    orientationCube: orientation?.cubeActor || null,
+                };
+                vtkContextRef.current = volumeContext;
+                interactorEventsBoundRef.current = true;
+                pendingVtkRef.current = null;
+                positionCameraForView(volumeContext, 'right', 1.25);
+                const geoValidation = validateVolumeGeometry(imageData, study?.metadata);
+                setGeometryReport(geoValidation);
+                onVolumeLoadedRef.current?.(imageData);
+
+                setLoadingProgress(100);
+
+                // Helper: force VTK resize + re-render after React removes the loading overlay.
+                // Without this, the canvas may be stale-sized or fail to display.
+                const forceResizeAndRender = () => {
+                    requestAnimationFrame(() => {
+                        if (cancelled) return;
+                        try {
+                            if (resizeHandler) {
+                                resizeHandler();
+                            } else {
+                                fullScreenRenderer.resize();
+                            }
+                            renderWindow.render();
+                            console.log('[VolumeViewer3D] Post-overlay resize+render complete');
+                        } catch (e) {
+                            console.warn('[VolumeViewer3D] Post-overlay render error:', e);
+                        }
+                    });
+                };
+
+                if (isCached) {
+                    setLoading(false); // Instant for cached volumes
+                    revokePreviewObjectUrl();
+                    setPreviewImage(null);
+                    forceResizeAndRender();
+                } else {
+                    setTimeout(() => {
+                        if (cancelled) return;
+                        setLoading(false);
+                        revokePreviewObjectUrl();
+                        setPreviewImage(null);
+                        forceResizeAndRender();
+                    }, 150);
+                }
+
+            } catch (err) {
+                if (cancelled) return;
+                previewAbortController?.abort?.();
+                previewAbortController = null;
+                console.error('[VolumeViewer3D] Error:', err);
+                // Provide user-friendly error messages
+                let errorMsg = err.message || 'Failed to load volume';
+                if (err.name === 'TypeError' && (errorMsg === 'Failed to fetch' || errorMsg === 'Load failed' || errorMsg.includes('NetworkError'))) {
+                    errorMsg = 'Cannot connect to imaging server (port 8000). Please ensure the Python service is running.';
+                }
+                setError(errorMsg);
+                setLoading(false);
+            }
+        };
+
+        // Skip initial delay for cached volumes
+        const timer = isCached ? null : setTimeout(loadVolume, 50);
+        if (isCached) loadVolume();
+
+        return () => {
+            cancelled = true;
+            previewAbortController?.abort?.();
+            overlayAbortRef.current?.abort();
+            overlayAbortRef.current = null;
+            overlayBuildIdRef.current += 1;
+            clearTimeout(timer);
+            if (resizeHandler && typeof window !== 'undefined') {
+                window.removeEventListener('resize', resizeHandler);
+            }
+            const ctx = vtkContextRef.current;
+            if (ctx) {
+                if (heatmapVolumeActorRef.current) {
+                    disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
+                    heatmapVolumeActorRef.current = null;
+                }
+                const cachedOverlay = toothOverlayCache.get(cacheKey);
+                if (cachedOverlay?.actors?.some((actor) => (ctx.labelActors || []).includes(actor))) {
+                    toothOverlayCache.set(cacheKey, {
+                        ...cachedOverlay,
+                        actors: [],
+                    });
+                }
+                disposeVolumeContext(ctx);
+                vtkContextRef.current = null;
+            }
+            if (pendingVtkRef.current) {
+                try { pendingVtkRef.current.delete(); } catch (_) { }
+                pendingVtkRef.current = null;
+            }
+            setGeometryReport(null);
+            onVolumeLoadedRef.current?.(null);
+        };
+    }, [study, containerReady, cacheKey, studyKey, seriesUid, applyPreset, revokePreviewObjectUrl, updatePreviewImageUrl]);
+
+    const attachToothActors = useCallback((actors, visible) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || !Array.isArray(actors) || actors.length === 0) return false;
+
+        const currentActors = new Set(ctx.labelActors || []);
+        const nextActors = new Set(actors);
+        currentActors.forEach((actor) => {
+            if (!nextActors.has(actor)) {
+                disposeToothActors(ctx.renderer, [actor]);
+            }
+        });
+        actors.forEach((actor) => {
+            if (!currentActors.has(actor)) {
+                ctx.renderer.addActor(actor);
+            }
+            actor.setVisibility(visible);
+        });
+        ctx.labelActors = actors;
+        ctx.renderWindow.render();
+        return true;
+    }, []);
+
+    const loadToothOverlay = useCallback(async (options = {}) => {
+        const { visibleOnLoad = true, silent = false } = options;
+        const ctx = vtkContextRef.current;
+        if (!ctx || teethLoading) return;
+
+        const cachedOverlay = toothOverlayCache.get(cacheKey);
+        if (cachedOverlay?.actors?.length) {
+            if (overlayMatchesVolumeGeometry(cachedOverlay, ctx.imageData)) {
+                attachToothActors(cachedOverlay.actors, visibleOnLoad);
+                setToothOverlayAvailable(true);
+                setToothOverlayLoaded(true);
+                setTeethError(null);
+                setShowTeethOverlay(visibleOnLoad);
+                return;
+            }
+
+            disposeToothActors(null, cachedOverlay.actors);
+            toothOverlayCache.delete(cacheKey);
+            console.warn('[VolumeViewer3D] Cached overlay geometry mismatch, rebuilding...');
+        } else if (cachedOverlay?.labelImageData && !overlayMatchesVolumeGeometry(cachedOverlay, ctx.imageData)) {
+            toothOverlayCache.delete(cacheKey);
+            console.warn('[VolumeViewer3D] Cached label geometry mismatch, refetching...');
+        }
+
+        overlayAbortRef.current?.abort();
+        const controller = new AbortController();
+        overlayAbortRef.current = controller;
+        const buildId = overlayBuildIdRef.current + 1;
+        overlayBuildIdRef.current = buildId;
+
+        setTeethLoading(true);
+        setTeethError(null);
+
+        try {
+            const reusableOverlay = toothOverlayCache.get(cacheKey);
+            if (reusableOverlay?.labelImageData && overlayMatchesVolumeGeometry(reusableOverlay, ctx.imageData)) {
+                const labelIds = reusableOverlay.labelIds || reusableOverlay.manifest?.label_ids || [];
+                const rebuiltActors = await createToothOverlayActors(reusableOverlay.labelImageData, labelIds, {
+                    signal: controller.signal,
+                    buildId,
+                    onActor: (actor) => {
+                        const activeCtx = vtkContextRef.current;
+                        if (!activeCtx || controller.signal.aborted || overlayBuildIdRef.current !== buildId) return;
+                        actor.setVisibility(visibleOnLoad);
+                        activeCtx.renderer.addActor(actor);
+                        activeCtx.labelActors = [...(activeCtx.labelActors || []), actor];
+                        activeCtx.renderWindow.render();
+                    },
+                });
+
+                if (controller.signal.aborted || overlayBuildIdRef.current !== buildId) return;
+                if (!rebuiltActors.length) {
+                    throw new Error('No tooth overlay meshes could be rebuilt');
+                }
+
+                toothOverlayCache.set(cacheKey, {
+                    ...reusableOverlay,
+                    actors: rebuiltActors,
+                });
+
+                const activeCtx = vtkContextRef.current;
+                if (activeCtx) {
+                    activeCtx.labelActors = rebuiltActors;
+                    rebuiltActors.forEach((actor) => actor.setVisibility(visibleOnLoad));
+                    activeCtx.renderWindow.render();
+                }
+
+                setToothOverlayAvailable(true);
+                setToothOverlayLoaded(true);
+                setShowTeethOverlay(visibleOnLoad);
+                return;
+            }
+
+            const assetParams = buildStudyAssetParams(study, {
+                series_uid: seriesUid || undefined,
+                v: VOLUME_CACHE_VERSION,
+            });
+
+            const manifestUrl = buildImagingUrl(`/labels-manifest/${studyKey}`, assetParams);
+            const manifestResponse = await fetch(manifestUrl, { signal: controller.signal });
+            if (!manifestResponse.ok) {
+                if (manifestResponse.status === 404) {
+                    setToothOverlayAvailable(false);
+                    setToothOverlayLoaded(false);
+                    if (!silent) {
+                        setTeethError('No tooth labels are available for this series yet.');
+                    }
+                    return;
+                }
+                throw new Error(`No tooth labels available (${manifestResponse.status})`);
+            }
+            const manifest = await manifestResponse.json();
+            const labelIds = Array.isArray(manifest?.label_ids) ? manifest.label_ids : [];
+            if (labelIds.length === 0) {
+                throw new Error('Tooth label manifest has no labels');
+            }
+
+            const labelUrl = buildImagingUrl(`/labels/${studyKey}`, assetParams);
+            const labelResponse = await fetch(labelUrl, { signal: controller.signal });
+            if (!labelResponse.ok) {
+                if (labelResponse.status === 404) {
+                    setToothOverlayAvailable(false);
+                    setToothOverlayLoaded(false);
+                    if (!silent) {
+                        setTeethError('Tooth label volume is not available for this series yet.');
+                    }
+                    return;
+                }
+                throw new Error(`Tooth label volume failed to load (${labelResponse.status})`);
+            }
+
+            const labelBuffer = await labelResponse.arrayBuffer();
+            if (controller.signal.aborted || overlayBuildIdRef.current !== buildId) return;
+
+            const labelReader = vtkXMLImageDataReader.newInstance();
+            labelReader.parseAsArrayBuffer(labelBuffer);
+            const labelImageData = labelReader.getOutputData(0);
+
+            const builtActors = await createToothOverlayActors(labelImageData, labelIds, {
+                signal: controller.signal,
+                buildId,
+                onActor: (actor) => {
+                    const activeCtx = vtkContextRef.current;
+                    if (!activeCtx || controller.signal.aborted || overlayBuildIdRef.current !== buildId) return;
+                    actor.setVisibility(visibleOnLoad);
+                    activeCtx.renderer.addActor(actor);
+                    activeCtx.labelActors = [...(activeCtx.labelActors || []), actor];
+                    activeCtx.renderWindow.render();
+                },
+            });
+
+            if (controller.signal.aborted || overlayBuildIdRef.current !== buildId) return;
+            if (!builtActors.length) {
+                throw new Error('No tooth overlay meshes could be generated');
+            }
+
+            toothOverlayCache.set(cacheKey, {
+                manifest,
+                labelIds,
+                labelImageData,
+                actors: builtActors,
+            });
+
+            const activeCtx = vtkContextRef.current;
+            if (activeCtx) {
+                activeCtx.labelActors = builtActors;
+                builtActors.forEach((actor) => actor.setVisibility(visibleOnLoad));
+                activeCtx.renderWindow.render();
+            }
+
+            setToothOverlayAvailable(true);
+            setToothOverlayLoaded(true);
+            setShowTeethOverlay(visibleOnLoad);
+            console.log('[VolumeViewer3D] Tooth overlays built:', builtActors.length);
+        } catch (overlayError) {
+            if (overlayError?.name !== 'AbortError') {
+                console.warn('[VolumeViewer3D] Failed to load tooth overlays:', overlayError);
+                if (!silent) {
+                    setTeethError(overlayError.message || 'Failed to load tooth overlays');
+                }
+            }
+        } finally {
+            if (overlayAbortRef.current === controller) {
+                overlayAbortRef.current = null;
+            }
+            if (!controller.signal.aborted) {
+                setTeethLoading(false);
+            }
+        }
+    }, [
+        attachToothActors,
+        cacheKey,
+        createToothOverlayActors,
+        seriesUid,
+        study,
+        studyKey,
+        teethLoading,
+    ]);
+
+    const handleToggleTeeth = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+
+        if (showTeethOverlay) {
+            setShowTeethOverlay(false);
+            return;
+        }
+
+        if (ctx.labelActors?.length || toothOverlayLoaded) {
+            attachToothActors(ctx.labelActors || [], true);
+            setShowTeethOverlay(true);
+            return;
+        }
+
+        loadToothOverlay({ visibleOnLoad: true, silent: false });
+    }, [attachToothActors, loadToothOverlay, showTeethOverlay, toothOverlayLoaded]);
+
+    useEffect(() => {
+        if (loading || error || teethLoading || toothOverlayLoaded || !vtkContextRef.current || !studyKey) return;
+        if (currentSeriesInfo && !currentSeriesInfo.has_labels && knownLabelCount <= 0) return;
+        if (autoToothLoadKeyRef.current === cacheKey) return;
+
+        autoToothLoadKeyRef.current = cacheKey;
+        loadToothOverlay({ visibleOnLoad: false, silent: true });
+    }, [cacheKey, currentSeriesInfo, error, knownLabelCount, loadToothOverlay, loading, studyKey, teethLoading, toothOverlayLoaded]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.labelActors?.length) return;
+
+        ctx.labelActors.forEach((actor) => actor.setVisibility(showTeethOverlay));
+        ctx.renderWindow.render();
+    }, [showTeethOverlay]);
+
+    // Auto-rotate
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!autoRotate || !ctx) return undefined;
+
+        let autoRotateRaf = 0;
+        let lastTimestamp = 0;
+
+        const stopRaf = () => {
+            if (autoRotateRaf) {
+                cancelAnimationFrame(autoRotateRaf);
+                autoRotateRaf = 0;
+            }
+            lastTimestamp = 0;
+        };
+
+        const startAutoRotate = () => {
+            if (!ctx?.renderer || !ctx?.renderWindow || !ctx?.imageData || autoRotatePausedRef.current) return;
+            stopRaf();
+            const camera = ctx.renderer.getActiveCamera();
+            const bounds = ctx.imageData.getBounds();
+            const center = [
+                (bounds[0] + bounds[1]) / 2,
+                (bounds[2] + bounds[3]) / 2,
+                (bounds[4] + bounds[5]) / 2,
+            ];
+
+            const step = (timestamp) => {
+                if (autoRotatePausedRef.current) {
+                    stopRaf();
+                    return;
+                }
+                const dt = lastTimestamp ? Math.min((timestamp - lastTimestamp) / 1000, 0.05) : 0.016;
+                lastTimestamp = timestamp;
+
+                camera.azimuth(15 * dt); // 15 degrees per second
+                camera.setFocalPoint(center[0], center[1], center[2]);
+                camera.orthogonalizeViewUp();
+                ctx.renderWindow.render();
+
+                autoRotateRaf = requestAnimationFrame(step);
+            };
+
+            autoRotateRaf = requestAnimationFrame(step);
+        };
+
+        startAutoRotate();
+        const startSub = ctx.interactor?.onStartInteraction?.(() => {
+            autoRotatePausedRef.current = true;
+            if (autoRotateResumeTimerRef.current) {
+                clearTimeout(autoRotateResumeTimerRef.current);
+                autoRotateResumeTimerRef.current = null;
+            }
+            stopRaf();
+        });
+        const endSub = ctx.interactor?.onEndInteraction?.(() => {
+            if (autoRotateResumeTimerRef.current) {
+                clearTimeout(autoRotateResumeTimerRef.current);
+            }
+            autoRotateResumeTimerRef.current = setTimeout(() => {
+                autoRotatePausedRef.current = false;
+                startAutoRotate();
+            }, 1500);
+        });
+
+        return () => {
+            autoRotatePausedRef.current = false;
+            if (autoRotateResumeTimerRef.current) {
+                clearTimeout(autoRotateResumeTimerRef.current);
+                autoRotateResumeTimerRef.current = null;
+            }
+            stopRaf();
+            try { startSub?.unsubscribe?.(); } catch (_) { }
+            try { endSub?.unsubscribe?.(); } catch (_) { }
+        };
+    }, [autoRotate, cacheKey]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Slab Clipping Sync (slider changes + enable/disable)
+    // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        slabThicknessRef.current = slabThickness;
+        slabEnabledRef.current = slabEnabled;
+        if (slabEnabled) {
+            updateSlabClipping(slabThickness);
+        } else {
+            const ctx = vtkContextRef.current;
+            if (ctx) {
+                ctx.slabClippingActive = false;
+                syncMapperClipping(ctx, false);
+            }
+        }
+    }, [slabThickness, slabEnabled, updateSlabClipping]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.interactor) return undefined;
+        let restoreTimer = null;
+        const startSub = ctx.interactor.onStartInteraction(() => {
+            if (restoreTimer) {
+                clearTimeout(restoreTimer);
+                restoreTimer = null;
+            }
+            setMeasurementLabelsVisible(false);
+        });
+        const sub = ctx.interactor.onEndInteraction(() => {
+            setMeasurementRevision((value) => value + 1);
+            restoreTimer = setTimeout(() => {
+                setMeasurementLabelsVisible(true);
+            }, 200);
+        });
+        return () => {
+            if (restoreTimer) clearTimeout(restoreTimer);
+            startSub.unsubscribe();
+            sub.unsubscribe();
+        };
+    }, [cacheKey, loading]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Window/Level Sync (MIP & X-Ray only)
+    // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        if (preset !== 'mip' && preset !== 'xray') return;
+
+        applyPreset(ctx.ctfun, ctx.ofun, preset, ctx.dataRange, {
+            wCenter: windowCenter,
+            wWidth: windowWidth,
+            isInverted: inverted
+        });
+        ctx.renderWindow.render();
+    }, [windowCenter, windowWidth, inverted, preset, applyPreset]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Fullscreen Management
+    // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        const handleFSChange = () => {
+            setLocalIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
+            requestAnimationFrame(() => {
+                const ctx = vtkContextRef.current;
+                if (!ctx?.fullScreenRenderer) return;
+                try {
+                    ctx.fullScreenRenderer.resize();
+                    ctx.renderWindow.render();
+                    setMeasurementRevision((value) => value + 1);
+                } catch (_) { }
+            });
+        };
+
+        document.addEventListener('fullscreenchange', handleFSChange);
+        document.addEventListener('webkitfullscreenchange', handleFSChange);
+        return () => {
+            document.removeEventListener('fullscreenchange', handleFSChange);
+            document.removeEventListener('webkitfullscreenchange', handleFSChange);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!showMoreTools) return undefined;
+
+        const handlePointerDown = (event) => {
+            if (!moreToolsMenuRef.current?.contains(event.target)) {
+                setShowMoreTools(false);
+            }
+        };
+
+        const handleKeyDown = (event) => {
+            if (event.key === 'Escape') {
+                setShowMoreTools(false);
+            }
+        };
+
+        document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('keydown', handleKeyDown);
+
+        return () => {
+            document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [showMoreTools]);
+
+    const toggleFullscreen = useCallback(() => {
+        if (passedToggleFullscreen) {
+            passedToggleFullscreen();
+            return;
+        }
+
+        if (!wrapperRef.current) return;
+        if (!(document.fullscreenElement || document.webkitFullscreenElement)) {
+            let target = wrapperRef.current;
+            if (linkedMode) {
+                const linkedContainer = wrapperRef.current?.closest('.linked-viewer-container');
+                if (linkedContainer) {
+                    target = linkedContainer;
+                }
+            }
+            const requestFullscreen = target.requestFullscreen || target.webkitRequestFullscreen;
+            if (requestFullscreen) {
+                Promise.resolve(requestFullscreen.call(target)).catch(console.error);
+            }
+        } else {
+            const exitFullscreen = document.exitFullscreen || document.webkitExitFullscreen;
+            if (exitFullscreen) {
+                Promise.resolve(exitFullscreen.call(document)).catch(console.error);
+            }
+        }
+    }, [linkedMode, passedToggleFullscreen]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Preset / Render-Mode Change Handler
+    // ═══════════════════════════════════════════════════════════════════
+    const changePreset = useCallback((presetName) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        const { ctfun, ofun, dataRange, renderWindow, actor, mapper, fullScreenRenderer } = ctx;
+
+        // Use WL_DEFAULTS for all presets (data is [0,1] normalized)
+        const defaults = WL_DEFAULTS[presetName] || WL_DEFAULTS.bone;
+
+        setWindowCenter(defaults.center);
+        setWindowWidth(defaults.width);
+        setInverted(false);
+        brushTraceActiveRef.current = false;
+        brushDraftCentersRef.current = [];
+        brushPointerRef.current = null;
+        brushInputSchedulerRef.current?.cancel?.();
+        annotationCanvasRef.current?.update({
+            brushPath: [],
+            brushRadius: 0,
+            brushActive: false,
+        });
+
+        applyPreset(ctfun, ofun, presetName, dataRange, {
+            wCenter: defaults.center,
+            wWidth: defaults.width,
+            isInverted: false
+        });
+
+        // Background color per mode
+        const bg = BG_COLORS[presetName] || BG_COLORS.bone;
+        fullScreenRenderer.getRenderer().setBackground(bg[0], bg[1], bg[2]);
+        presetRef.current = presetName;
+        applyMapperQuality(mapper, qualityRef.current, presetName);
+        if (presetName === 'density') {
+            setShowMischPanel(true);
+        }
+        setShowSinusPanel(presetName === 'sinus');
+
+        if (presetName === 'bone') {
+            mapper.setBlendModeToComposite();
+            applyBoneMaterial(actor);
+            applyOpacityUnitDistance(actor, ctx.imageData, 1);
+            setSlabEnabled(false);
+            slabEnabledRef.current = false;
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+            positionCameraForView(ctx, 'right', 1.25);
+
+        } else if (presetName === 'soft') {
+            mapper.setBlendModeToComposite();
+            actor.getProperty().setShade(true);
+            actor.getProperty().setAmbient(0.35);
+            actor.getProperty().setDiffuse(0.7);
+            actor.getProperty().setSpecular(0.1);
+            actor.getProperty().setSpecularPower(10);
+            actor.getProperty().setUseGradientOpacity(0, true);
+            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
+            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
+            actor.getProperty().setGradientOpacityMaximumValue(0, 0.065);
+            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.72);
+            applyOpacityUnitDistance(actor, ctx.imageData, 1.8);
+            setSlabEnabled(false);
+            slabEnabledRef.current = false;
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+
+        } else if (presetName === 'mip') {
+            const projection = PROJECTION_PRESETS.mip;
+            mapper.setBlendModeToMaximumIntensity();
+            applyMapperQuality(mapper, qualityRef.current, 'mip');
+            actor.getProperty().setShade(false);
+            actor.getProperty().setAmbient(1.0);
+            actor.getProperty().setDiffuse(0.0);
+            actor.getProperty().setSpecular(0.0);
+            actor.getProperty().setUseGradientOpacity(0, false);
+            applyOpacityUnitDistance(actor, ctx.imageData, 1);
+            setSlabEnabled(true);
+            setSlabThickness(projection.slabMm);
+            slabEnabledRef.current = true;
+            slabThicknessRef.current = projection.slabMm;
+            positionCameraForView(ctx, projection.view, projection.zoom);
+            updateSlabClipping(projection.slabMm);
+
+        } else if (presetName === 'xray') {
+            const projection = PROJECTION_PRESETS.xray;
+            mapper.setBlendModeToComposite();
+            applyMapperQuality(mapper, qualityRef.current, 'xray');
+            actor.getProperty().setShade(false);
+            actor.getProperty().setAmbient(1.0);
+            actor.getProperty().setDiffuse(0.0);
+            actor.getProperty().setSpecular(0.0);
+            actor.getProperty().setUseGradientOpacity(0, false);
+            actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData));
+            setSlabEnabled(true);
+            setSlabThickness(projection.slabMm);
+            slabEnabledRef.current = true;
+            slabThicknessRef.current = projection.slabMm;
+            setTimeout(() => {
+                positionCameraForView(ctx, projection.view, projection.zoom);
+                setTimeout(() => updateSlabClipping(slabThicknessRef.current), 60);
+            }, 50);
+        } else if (presetName === 'sinus') {
+            mapper.setBlendModeToComposite();
+            actor.getProperty().setShade(true);
+            actor.getProperty().setAmbient(0.40);
+            actor.getProperty().setDiffuse(0.65);
+            actor.getProperty().setSpecular(0.15);
+            actor.getProperty().setSpecularPower(12);
+            actor.getProperty().setUseGradientOpacity(0, true);
+            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
+            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
+            actor.getProperty().setGradientOpacityMaximumValue(0, 0.065);
+            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.78);
+            actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData) * 3.2);
+            setSlabEnabled(false);
+            slabEnabledRef.current = false;
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+            setTimeout(() => positionCameraForView(ctx, 'front', 1.25), 50);
+        } else if (presetName === 'density') {
+            mapper.setBlendModeToComposite();
+            actor.getProperty().setShade(true);
+            actor.getProperty().setAmbient(0.3);
+            actor.getProperty().setDiffuse(0.7);
+            actor.getProperty().setSpecular(0.2);
+            actor.getProperty().setSpecularPower(10);
+            actor.getProperty().setUseGradientOpacity(0, true);
+            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
+            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
+            actor.getProperty().setGradientOpacityMaximumValue(0, 0.07);
+            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.80);
+            actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData) * 2.8);
+            setSlabEnabled(false);
+            slabEnabledRef.current = false;
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+        }
+
+        setPreset(presetName);
+        renderWindow.render();
+    }, [applyPreset, updateSlabClipping]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Camera View Presets (Acteon-style anatomical views)
+    // ═══════════════════════════════════════════════════════════════════
+    const setCameraView = useCallback((viewName) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+
+        if (!positionCameraForView(ctx, viewName, 1.3)) return;
+        setMeasurementRevision((value) => value + 1);
+        setProjectionTick((value) => value + 1);
+
+        if (slabEnabledRef.current) {
+            setTimeout(() => updateSlabClipping(slabThicknessRef.current), 80);
+        }
+    }, [updateSlabClipping]);
+
+    const drawProjected3DOverlayAnnotations = useCallback((drawCtx, projectedAnnotations, targetWidth, targetHeight) => {
+        if (!drawCtx || !Array.isArray(projectedAnnotations) || projectedAnnotations.length === 0) return;
+
+        const scaleX = targetWidth / Math.max(viewerSize.width || targetWidth, 1);
+        const scaleY = targetHeight / Math.max(viewerSize.height || targetHeight, 1);
+        const displayScale = Math.max(1, Math.min(scaleX, scaleY));
+
+        projectedAnnotations.forEach((annotation) => {
+            drawCtx.save();
+            drawCtx.globalAlpha = annotation.opacity ?? 1;
+            if (annotation.type === 'arrow') {
+                drawArrow(
+                    drawCtx,
+                    { x: annotation.startScreen.x * scaleX, y: annotation.startScreen.y * scaleY },
+                    { x: annotation.endScreen.x * scaleX, y: annotation.endScreen.y * scaleY },
+                    annotation.color,
+                    undefined,
+                    { displayScale }
+                );
+            } else if (annotation.type === 'circle') {
+                const center = { x: annotation.startScreen.x * scaleX, y: annotation.startScreen.y * scaleY };
+                const radius = Math.max(
+                    1,
+                    Math.hypot(
+                        (annotation.endScreen.x - annotation.startScreen.x) * scaleX,
+                        (annotation.endScreen.y - annotation.startScreen.y) * scaleY
+                    )
+                );
+                drawCircleAnnotation(
+                    drawCtx,
+                    { x: center.x - radius, y: center.y - radius },
+                    { x: center.x + radius, y: center.y + radius },
+                    annotation.color,
+                    Math.max(1.25, 2 / displayScale)
+                );
+            } else if (annotation.type === 'text') {
+                drawTextAnnotation(
+                    drawCtx,
+                    { x: annotation.screenPoint.x * scaleX, y: annotation.screenPoint.y * scaleY },
+                    annotation.label,
+                    annotation.color,
+                    { displayScale }
+                );
+            }
+            drawCtx.restore();
+        });
+    }, [viewerSize.height, viewerSize.width]);
+
+    const buildManualBrushLabelImage = useCallback((brushAnnotations) => {
+        const imageData = vtkContextRef.current?.imageData;
+        if (!imageData || !Array.isArray(brushAnnotations) || brushAnnotations.length === 0) return null;
+
+        const dims = imageData.getDimensions?.() || [0, 0, 0];
+        const values = new Uint16Array((dims[0] || 0) * (dims[1] || 0) * (dims[2] || 0));
+        let paintedVoxels = 0;
+
+        brushAnnotations.forEach((annotation, index) => {
+            const brush = annotation.coordinates?.world_brush;
+            paintedVoxels += stampBrushLabelToArray(
+                imageData,
+                values,
+                brush?.centers || [],
+                brush?.radius_mm,
+                index + 1
+            );
+        });
+
+        if (paintedVoxels === 0) return null;
+
+        const labelImage = vtkImageData.newInstance();
+        labelImage.setDimensions(...dims);
+        labelImage.setSpacing(...imageData.getSpacing());
+        labelImage.setOrigin(...imageData.getOrigin());
+        const direction = imageData.getDirection?.();
+        if (direction && typeof labelImage.setDirection === 'function') {
+            try {
+                labelImage.setDirection(direction);
+            } catch (_) { }
+        }
+        labelImage.getPointData().setScalars(vtkDataArray.newInstance({
+            name: 'ManualSegmentationLabels',
+            numberOfComponents: 1,
+            values,
+        }));
+
+        return { labelImage, paintedVoxels };
+    }, []);
+
+    const buildWorldBrushMeshResources = useCallback((annotation) => {
+        const brush = annotation?.coordinates?.world_brush;
+        const centers = brush?.centers;
+        const sourceImageData = vtkContextRef.current?.imageData;
+        if (!sourceImageData || !Array.isArray(centers) || centers.length === 0) return null;
+
+        const radiusMm = Math.max(
+            BRUSH_RADIUS_MIN_MM,
+            Math.min(BRUSH_RADIUS_MAX_MM, Number(brush?.radius_mm) || BRUSH_RADIUS_DEFAULT_MM)
+        );
+        const maskPayload = createBrushMaskImage(sourceImageData, centers, radiusMm);
+        if (!maskPayload || maskPayload.voxelCount < 8) return null;
+
+        const marching = vtkImageMarchingCubes.newInstance({
+            contourValue: 0.5,
+            computeNormals: true,
+            mergePoints: true,
+        });
+        marching.setInputData(maskPayload.maskImage);
+        marching.update();
+
+        const smoother = vtkWindowedSincPolyDataFilter.newInstance();
+        smoother.setInputConnection(marching.getOutputPort());
+        smoother.setNumberOfIterations(12);
+        smoother.setPassBand(0.16);
+        smoother.setBoundarySmoothing(true);
+        smoother.setNonManifoldSmoothing(true);
+        smoother.setNormalizeCoordinates(true);
+        smoother.update();
+
+        return {
+            maskImage: maskPayload.maskImage,
+            marching,
+            smoother,
+            polyData: smoother.getOutputData?.() || marching.getOutputData?.() || null,
+        };
+    }, [createBrushMaskImage]);
+
+    const exportManualSegmentationSTL = useCallback(async () => {
+        const brushAnnotations = isWorldBrushAnnotation(selectedWorldAnnotation)
+            ? [selectedWorldAnnotation]
+            : manualBrushAnnotations;
+        if (!brushAnnotations.length || manualSegmentationExporting) return;
+
+        setManualSegmentationExporting(true);
+        setManualSegmentationError(null);
+
+        try {
+            const [{ default: vtkSTLWriter }, { default: vtkAppendPolyData }] = await Promise.all([
+                import('@kitware/vtk.js/IO/Geometry/STLWriter'),
+                import('@kitware/vtk.js/Filters/General/AppendPolyData'),
+            ]);
+
+            const resourcesList = brushAnnotations
+                .map((annotation) => buildWorldBrushMeshResources(annotation))
+                .filter((item) => item?.polyData);
+
+            if (!resourcesList.length) {
+                throw new Error('No manual 3D brush segmentation is available to export.');
+            }
+
+            let outputPolyData = resourcesList[0].polyData;
+            let appender = null;
+            if (resourcesList.length > 1) {
+                appender = vtkAppendPolyData.newInstance();
+                resourcesList.forEach((resources) => appender.addInputData(resources.polyData));
+                appender.update();
+                outputPolyData = appender.getOutputData(0);
+            }
+
+            const stlOutput = vtkSTLWriter.writeSTL(outputPolyData);
+            const stlBuffer = stlOutput instanceof DataView ? stlOutput.buffer : stlOutput;
+            const blob = new Blob([stlBuffer], { type: 'model/stl' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `xcore-manual-segmentation-${studyKey || 'study'}-${Date.now()}.stl`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+
+            resourcesList.forEach((resources) => {
+                try { resources.smoother?.delete?.(); } catch (_) { }
+                try { resources.marching?.delete?.(); } catch (_) { }
+                try { resources.maskImage?.delete?.(); } catch (_) { }
+            });
+            try { appender?.delete?.(); } catch (_) { }
+        } catch (exportError) {
+            console.warn('[VolumeViewer3D] Manual segmentation STL export failed:', exportError);
+            setManualSegmentationError(exportError.message || 'Failed to export manual segmentation STL.');
+        } finally {
+            setManualSegmentationExporting(false);
+        }
+    }, [buildWorldBrushMeshResources, manualBrushAnnotations, manualSegmentationExporting, selectedWorldAnnotation, studyKey]);
+
+    const exportManualSegmentationVTI = useCallback(async () => {
+        const brushAnnotations = isWorldBrushAnnotation(selectedWorldAnnotation)
+            ? [selectedWorldAnnotation]
+            : manualBrushAnnotations;
+        if (!brushAnnotations.length || manualMaskExporting) return;
+
+        setManualMaskExporting(true);
+        setManualSegmentationError(null);
+
+        let labelImage = null;
+        let writer = null;
+        try {
+            const { default: vtkXMLImageDataWriter } = await import('@kitware/vtk.js/IO/XML/XMLImageDataWriter');
+            const payload = buildManualBrushLabelImage(brushAnnotations);
+            if (!payload?.labelImage) {
+                throw new Error('No manual 3D brush labels are available to export.');
+            }
+
+            labelImage = payload.labelImage;
+            writer = vtkXMLImageDataWriter.newInstance();
+            const xml = writer.write(labelImage);
+            const blob = new Blob([xml], { type: 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `xcore-manual-segmentation-${studyKey || 'study'}-${Date.now()}.vti`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        } catch (exportError) {
+            console.warn('[VolumeViewer3D] Manual segmentation VTI export failed:', exportError);
+            setManualSegmentationError(exportError.message || 'Failed to export manual segmentation VTI.');
+        } finally {
+            try { writer?.delete?.(); } catch (_) { }
+            try { labelImage?.delete?.(); } catch (_) { }
+            setManualMaskExporting(false);
+        }
+    }, [buildManualBrushLabelImage, manualBrushAnnotations, manualMaskExporting, selectedWorldAnnotation, studyKey]);
+
+    const exportSTL = useCallback(async () => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.labelActors?.length || stlExporting) return;
+
+        setStlExporting(true);
+        setStlError(null);
+
+        try {
+            const [{ default: vtkSTLWriter }, { default: vtkAppendPolyData }] = await Promise.all([
+                import('@kitware/vtk.js/IO/Geometry/STLWriter'),
+                import('@kitware/vtk.js/Filters/General/AppendPolyData'),
+            ]);
+
+            const polyDataList = ctx.labelActors
+                .map((actor) => {
+                    const resources = overlayResourceMap.get(actor);
+                    return resources?.smoother?.getOutputData?.()
+                        || resources?.marching?.getOutputData?.()
+                        || actor.getMapper?.()?.getInputData?.();
+                })
+                .filter(Boolean);
+
+            if (!polyDataList.length) {
+                throw new Error('No tooth mesh data available to export.');
+            }
+
+            let outputPolyData = polyDataList[0];
+            let appender = null;
+            if (polyDataList.length > 1) {
+                appender = vtkAppendPolyData.newInstance();
+                polyDataList.forEach((polyData) => appender.addInputData(polyData));
+                appender.update();
+                outputPolyData = appender.getOutputData(0);
+            }
+
+            const stlOutput = vtkSTLWriter.writeSTL(outputPolyData);
+            const stlBuffer = stlOutput instanceof DataView ? stlOutput.buffer : stlOutput;
+            const blob = new Blob([stlBuffer], { type: 'model/stl' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `xcore-teeth-${studyKey || 'study'}-${Date.now()}.stl`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+
+            try { appender?.delete?.(); } catch (_) { }
+        } catch (exportError) {
+            console.warn('[VolumeViewer3D] STL export failed:', exportError);
+            setStlError(exportError.message || 'Failed to export STL');
+        } finally {
+            setStlExporting(false);
+        }
+    }, [stlExporting, studyKey]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Reset Camera
+    // ═══════════════════════════════════════════════════════════════════
+    const resetCamera = useCallback(() => {
+        if (!vtkContextRef.current) return;
+        const { renderer, renderWindow, imageData } = vtkContextRef.current;
+
+        // Center on actual data bounds (handles datasets with non-origin coordinates)
+        const bounds = imageData.getBounds();
+        const center = [
+            (bounds[0] + bounds[1]) / 2,
+            (bounds[2] + bounds[3]) / 2,
+            (bounds[4] + bounds[5]) / 2
+        ];
+
+        const camera = renderer.getActiveCamera();
+        camera.setFocalPoint(center[0], center[1], center[2]);
+        renderer.resetCamera();
+        camera.zoom(1.3);
+        renderWindow.render();
+        setMeasurementRevision((value) => value + 1);
+        setProjectionTick((value) => value + 1);
+
+        if (slabEnabledRef.current) {
+            setTimeout(() => updateSlabClipping(slabThicknessRef.current), 80);
+        }
+    }, [updateSlabClipping]);
+
+    // Slab handlers
+    const handleSlabChange = useCallback((e) => {
+        setSlabThickness(Number(e.target.value));
+    }, []);
+
+    const toggleSlab = useCallback(() => {
+        setSlabEnabled(prev => !prev);
+    }, []);
+
+    const toggleInvert = useCallback(() => {
+        setInverted(prev => !prev);
+    }, []);
+
+    const projectWorldToViewport = useCallback((worldPoint) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        if (!ctx?.renderer || !ctx?.renderWindow || !container || !worldPoint) return null;
+        const rect = container.getBoundingClientRect();
+        return projectWorldToOverlay(worldPoint, ctx.renderer, ctx.renderWindow, rect);
+    }, []);
+
+
+    const getStableCameraProjectionKey = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        const camera = ctx?.renderer?.getActiveCamera?.();
+        const container = containerRef.current;
+        if (!camera || !container) return '';
+        const position = camera.getPosition?.() || [];
+        const focalPoint = camera.getFocalPoint?.() || [];
+        const viewUp = camera.getViewUp?.() || [];
+        const parallelScale = camera.getParallelScale?.() || 0;
+        const viewAngle = camera.getViewAngle?.() || 0;
+        const distance = camera.getDistance?.() || 0;
+        const clippingRange = camera.getClippingRange?.() || [];
+        const isParallel = camera.getParallelProjection?.() ? 1 : 0;
+        const mTime = camera.getMTime?.() || 0;
+        const rect = container.getBoundingClientRect();
+        const pack = (values) => values.map((value) => Number(value || 0).toFixed(2)).join(',');
+        return `${pack(position)}_${pack(focalPoint)}_${pack(viewUp)}_${Number(parallelScale).toFixed(3)}_${Number(viewAngle).toFixed(2)}_${Number(distance).toFixed(2)}_${pack(clippingRange)}_${isParallel}_${mTime}_${Math.round(rect.width)}x${Math.round(rect.height)}`;
+    }, []);
+
+    const getCameraProjectionKey = useCallback(() => {
+        return `${getStableCameraProjectionKey()}_r${cameraRevisionRef.current}`;
+    }, [getStableCameraProjectionKey]);
+
+    const projectWorldToViewportCached = useCallback((worldPoint) => {
+        if (!isWorldPoint3D(worldPoint)) return null;
+        const cameraKey = getCameraProjectionKey();
+        const pointKey = worldPoint.map((value) => Number(value || 0).toFixed(3)).join(',');
+        const cacheEntry = projectionCacheRef.current;
+        if (cacheEntry.key !== cameraKey) {
+            cacheEntry.key = cameraKey;
+            cacheEntry.cache.clear();
+        }
+        if (cacheEntry.cache.has(pointKey)) {
+            return cacheEntry.cache.get(pointKey);
+        }
+        const result = projectWorldToViewport(worldPoint);
+        if (result) {
+            cacheEntry.cache.set(pointKey, result);
+        }
+        return result;
+    }, [getCameraProjectionKey, projectWorldToViewport]);
+
+    const prewarmWorldOverlayProjectionCache = useCallback((annotationsToWarm = []) => {
+        annotationsToWarm.forEach((annotation) => {
+            if (annotation?.type === 'text') {
+                projectWorldToViewportCached(annotation.coordinates?.world_point);
+                return;
+            }
+            if (annotation?.type === 'arrow' || annotation?.type === 'circle') {
+                projectWorldToViewportCached(annotation.coordinates?.world_start);
+                projectWorldToViewportCached(annotation.coordinates?.world_end);
+            }
+        });
+    }, [projectWorldToViewportCached]);
+
+    const getBrushScreenRadiusPx = useCallback((worldPoint) => {
+        if (!isWorldPoint3D(worldPoint)) return 0;
+        const centerScreen = projectWorldToViewportCached(worldPoint);
+        const offsetScreen = projectWorldToViewportCached([
+            worldPoint[0] + brushRadiusMm,
+            worldPoint[1],
+            worldPoint[2],
+        ]);
+        if (!centerScreen || !offsetScreen) return 0;
+        const radius = Math.hypot(offsetScreen.x - centerScreen.x, offsetScreen.y - centerScreen.y);
+        return Number.isFinite(radius) && radius > 0 ? radius : 0;
+    }, [brushRadiusMm, projectWorldToViewportCached]);
+
+    const projectWorldPathToViewport = useCallback((points = []) => (
+        points
+            .map((point) => projectWorldToViewportCached(point))
+            .filter(Boolean)
+    ), [projectWorldToViewportCached]);
+
+    const updateBrushAnnotationCanvas = useCallback((previewPoint = null) => {
+        const points = [...brushDraftCentersRef.current];
+        if (isWorldPoint3D(previewPoint)) {
+            const lastPoint = points[points.length - 1];
+            if (!lastPoint || !arraysNearlyEqual(lastPoint, previewPoint, 1e-3)) {
+                points.push(previewPoint);
+            }
+        }
+        annotationCanvasRef.current?.update({
+            brushPath: projectWorldPathToViewport(points),
+            brushRadius: getBrushScreenRadiusPx(previewPoint || points[points.length - 1]),
+            brushActive: brushTraceActiveRef.current,
+        });
+    }, [getBrushScreenRadiusPx, projectWorldPathToViewport]);
+
+    const updateSurfaceAnnotationCanvas = useCallback((previewPoint = null) => {
+        const points = [...surfaceTraceDraftRef.current];
+        if (isWorldPoint3D(previewPoint)) {
+            const lastPoint = points[points.length - 1];
+            if (!lastPoint || !arraysNearlyEqual(lastPoint, previewPoint, 1e-3)) {
+                points.push(previewPoint);
+            }
+        }
+        const screenPath = projectWorldPathToViewport(points);
+        const firstTracePoint = screenPath[0];
+        const lastTracePoint = screenPath[screenPath.length - 1];
+        const traceSnapToClose = Boolean(firstTracePoint && lastTracePoint
+            && screenPath.length >= 6
+            && Math.hypot(lastTracePoint.x - firstTracePoint.x, lastTracePoint.y - firstTracePoint.y) < 20);
+        annotationCanvasRef.current?.update({
+            tracePath: screenPath,
+            traceSnapToClose,
+        });
+    }, [projectWorldPathToViewport]);
+
+    const projectWorldOverlayAnnotation = useCallback((annotation) => {
+        if (!annotation) return null;
+
+        if (annotation.type === 'text') {
+            const point = projectWorldToViewportCached(annotation.coordinates?.world_point);
+            if (!point) return null;
+            return {
+                id: annotation.id,
+                type: 'text',
+                screenPoint: point,
+                label: annotation.label || '',
+                color: annotation.color || ANNOTATION_COLORS.text,
+                opacity: annotation.displayOpacity ?? annotation.opacity ?? 1,
+                metadata: annotation.metadata || {},
+            };
+        }
+
+        if (annotation.type === 'arrow' || annotation.type === 'circle') {
+            const startWorld = annotation.coordinates?.world_start;
+            const endWorld = annotation.coordinates?.world_end;
+            const anchorScreen = projectWorldToViewportCached(startWorld);
+            if (!anchorScreen) return null;
+
+            let startScreen = anchorScreen;
+            let endScreen = projectWorldToViewportCached(endWorld);
+
+            if (annotation.type === 'arrow') {
+                if (!endScreen || Math.hypot(endScreen.x - anchorScreen.x, endScreen.y - anchorScreen.y) < 14) {
+                    if (endScreen) {
+                        const adx = endScreen.x - anchorScreen.x;
+                        const ady = endScreen.y - anchorScreen.y;
+                        const alen = Math.hypot(adx, ady) || 1;
+                        endScreen = {
+                            x: anchorScreen.x + ((adx / alen) * 28),
+                            y: anchorScreen.y + ((ady / alen) * 28),
+                        };
+                    } else {
+                        endScreen = { x: anchorScreen.x + 28, y: anchorScreen.y - 28 };
+                    }
+                }
+            }
+
+            if (annotation.type === 'circle') {
+                startScreen = anchorScreen;
+                const worldRadius = Number(annotation.metadata?.world_radius_mm || 0);
+                if (worldRadius > 0 && isWorldPoint3D(startWorld)) {
+                    const ctx = vtkContextRef.current;
+                    const camera = ctx?.renderer?.getActiveCamera?.();
+                    if (camera) {
+                        const vpn = camera.getViewPlaneNormal?.() || [0, 0, 1];
+                        const vup = camera.getViewUp?.() || [0, 1, 0];
+                        const rx = (vup[1] * vpn[2]) - (vup[2] * vpn[1]);
+                        const ry = (vup[2] * vpn[0]) - (vup[0] * vpn[2]);
+                        const rz = (vup[0] * vpn[1]) - (vup[1] * vpn[0]);
+                        const rLen = Math.hypot(rx, ry, rz) || 1;
+                        const offsetPoint = [
+                            startWorld[0] + ((rx / rLen) * worldRadius),
+                            startWorld[1] + ((ry / rLen) * worldRadius),
+                            startWorld[2] + ((rz / rLen) * worldRadius),
+                        ];
+                        const offsetScreen = projectWorldToViewportCached(offsetPoint);
+                        if (offsetScreen) {
+                            const computedRadius = Math.hypot(offsetScreen.x - anchorScreen.x, offsetScreen.y - anchorScreen.y);
+                            if (Number.isFinite(computedRadius) && computedRadius > 0) {
+                                const finalRadius = Math.max(8, computedRadius);
+                                endScreen = {
+                                    x: anchorScreen.x + finalRadius,
+                                    y: anchorScreen.y,
+                                };
+                            }
+                        }
+                    }
+                }
+                if (!endScreen) {
+                    endScreen = { x: anchorScreen.x + 16, y: anchorScreen.y };
+                }
+            }
+
+            if (!startScreen || !endScreen) return null;
+            return {
+                id: annotation.id,
+                type: annotation.type,
+                startScreen,
+                endScreen,
+                color: annotation.color || ANNOTATION_COLORS[annotation.type] || '#ffffff',
+                opacity: annotation.displayOpacity ?? annotation.opacity ?? 1,
+                metadata: annotation.metadata || {},
+            };
+        }
+
+        if (annotation.type === 'region' && Array.isArray(annotation.coordinates?.world_path)) {
+            const screenPath = projectWorldPathToViewport(annotation.coordinates.world_path);
+            if (!screenPath || screenPath.length < 3) return null;
+            return {
+                id: annotation.id,
+                type: 'region',
+                screenPath,
+                color: annotation.color || '#E24B4A',
+                opacity: annotation.displayOpacity ?? annotation.opacity ?? 0.9,
+                metadata: annotation.metadata || {},
+            };
+        }
+
+        return null;
+    }, [projectWorldPathToViewport, projectWorldToViewportCached]);
+
+    const getPointerDisplayCoords = useCallback((event) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        if (!ctx?.renderWindow || !container || !event) return { x: 0, y: 0 };
+        const rect = container.getBoundingClientRect();
+        return pointerToVtkDisplayCoords(event, rect, ctx.renderWindow);
+    }, []);
+
+    const pickSurfaceWorldPointFromPointer = useCallback((event) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        if (!ctx || !container || !ctx.surfacePickActor || !ctx.sharedPicker) return null;
+        lastSurfacePickAnchorRef.current = null;
+
+        const { x, y } = getPointerDisplayCoords(event);
+
+        try {
+            const picker = ctx.sharedPicker;
+            picker.setTolerance?.(0.035);
+            picker.setPickFromList(true);
+            picker.initializePickList?.();
+            picker.addPickList(ctx.surfacePickActor);
+            const picked = picker.pick([x, y, 0], ctx.renderer);
+            const pickedPosition = picked ? picker.getPickPosition?.() : null;
+            const pickedCellId = picker.getCellId?.();
+            if (pickedCellId >= 0 && pickedPosition && pickedPosition.every((value) => Number.isFinite(value))) {
+                const point = [...pickedPosition];
+                lastSurfacePickAnchorRef.current = {
+                    point,
+                    cellId: pickedCellId,
+                };
+                return point;
+            }
+        } catch (_) {
+            return null;
+        }
+        return null;
+    }, [getPointerDisplayCoords]);
+
+    const pickWorldAnnotationIdFromPointer = useCallback((event) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        const actors = ctx?.surfaceAnnotationActors || [];
+        if (!ctx || !container || actors.length === 0 || !ctx.sharedPicker) return null;
+
+        const { x, y } = getPointerDisplayCoords(event);
+
+        try {
+            const picker = ctx.sharedPicker;
+            picker.setTolerance?.(0.02);
+            picker.setPickFromList(true);
+            picker.initializePickList?.();
+            actors.forEach((actor) => picker.addPickList(actor));
+            const picked = picker.pick([x, y, 0], ctx.renderer);
+            const pickedCellId = picker.getCellId?.();
+            const pickedActors = typeof picker.getActors === 'function' ? picker.getActors() : [];
+            let annotationId = null;
+            if (picked && pickedCellId >= 0) {
+                const pickedActor = Array.isArray(pickedActors) && pickedActors.length > 0
+                    ? pickedActors[0]
+                    : null;
+                annotationId = overlayAnnotationMap.get(pickedActor) || null;
+            }
+            return annotationId || null;
+        } catch (_) {
+            return null;
+        }
+    }, [getPointerDisplayCoords]);
+
+    const pickWorldPointFromPointer = useCallback((event) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        if (!ctx?.renderer || !container) return null;
+
+        const rect = container.getBoundingClientRect();
+        const rectWidth = Math.max(Number(rect.width) || 1, 1);
+        const rectHeight = Math.max(Number(rect.height) || 1, 1);
+        const domX = (Number(event.clientX) || 0) - rect.left;
+        const domY = (Number(event.clientY) || 0) - rect.top;
+        const normX = domX / rectWidth;
+        const normY = 1.0 - (domY / rectHeight);
+        const aspect = rectWidth / rectHeight;
+
+        let nearWorld = null;
+        let farWorld = null;
+
+        if (typeof ctx.renderer.normalizedDisplayToWorld === 'function') {
+            nearWorld = ctx.renderer.normalizedDisplayToWorld(normX, normY, 0.0, aspect);
+            farWorld = ctx.renderer.normalizedDisplayToWorld(normX, normY, 1.0, aspect);
+        } else {
+            const view = ctx.renderWindow?.getViews?.()?.[0] || ctx.interactor?.getView?.();
+            const { x, y } = getPointerDisplayCoords(event);
+            nearWorld = view?.displayToWorld?.(x, y, 0.0, ctx.renderer);
+            farWorld = view?.displayToWorld?.(x, y, 1.0, ctx.renderer);
+        }
+
+        // 1. Primary: Fast Ray-march into the 3D volume to find physical anatomical voxel surface
+        if (nearWorld && farWorld && ctx.imageData) {
+            const dx = farWorld[0] - nearWorld[0];
+            const dy = farWorld[1] - nearWorld[1];
+            const dz = farWorld[2] - nearWorld[2];
+            const len = Math.hypot(dx, dy, dz);
+            if (len > 1e-6) {
+                const rayDir = [dx / len, dy / len, dz / len];
+                const rayHit = pickVolumeRaySurface(nearWorld, rayDir, ctx.imageData, 0.18, true);
+                if (rayHit) {
+                    return rayHit;
+                }
+            }
+        }
+
+        // 2. Secondary: Cell picker if surface mesh exists
+        if (ctx.surfacePickActor && ctx.sharedPicker) {
+            try {
+                const { x, y } = getPointerDisplayCoords(event);
+                const picker = ctx.sharedPicker;
+                picker.setTolerance?.(0.035);
+                picker.initializePickList?.();
+                picker.setPickFromList(true);
+                picker.addPickList(ctx.surfacePickActor);
+                const picked = picker.pick([x, y, 0], ctx.renderer);
+                const pickedPosition = picked ? picker.getPickPosition?.() : null;
+                const pickedCellId = picker.getCellId?.();
+                if (pickedCellId >= 0 && pickedPosition && pickedPosition.every((value) => Number.isFinite(value))) {
+                    return [...pickedPosition];
+                }
+            } catch (_) { }
+        }
+
+        // 3. Fallback: Exact camera focal depth plane (projects with 0 screen error to cursor)
+        try {
+            const camera = ctx.renderer.getActiveCamera?.();
+            const focalPoint = camera?.getFocalPoint?.();
+            if (focalPoint) {
+                let focalZ = 0.5;
+                if (typeof ctx.renderer.worldToNormalizedDisplay === 'function') {
+                    const focalNorm = ctx.renderer.worldToNormalizedDisplay(focalPoint[0], focalPoint[1], focalPoint[2], aspect);
+                    if (focalNorm && Number.isFinite(focalNorm[2])) {
+                        focalZ = focalNorm[2];
+                    }
+                }
+                if (typeof ctx.renderer.normalizedDisplayToWorld === 'function') {
+                    const world = ctx.renderer.normalizedDisplayToWorld(normX, normY, focalZ, aspect);
+                    if (world && world.every((val) => Number.isFinite(val))) {
+                        return [world[0], world[1], world[2]];
+                    }
+                }
+            }
+            return focalPoint ? [...focalPoint] : null;
+        } catch (_) {
+            return null;
+        }
+    }, [getPointerDisplayCoords]);
+
+    const pickAnnotationWorldPointFromPointer = useCallback((event) => (
+        pickWorldPointFromPointer(event) || pickSurfaceWorldPointFromPointer(event)
+    ), [pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer]);
+
+    const buildAnnotationSurfaceAnchor = useCallback((point, options = {}) => {
+        if (!isWorldPoint3D(point)) return null;
+        const lastPick = lastSurfacePickAnchorRef.current;
+        const matchesLastPick = lastPick?.point && arraysNearlyEqual(lastPick.point, point, 1e-3);
+        const anchor = buildSurfaceAnchor({
+            point,
+            normal: options.normal,
+            cellId: options.cellId ?? (matchesLastPick ? lastPick.cellId : undefined),
+            barycentric: options.barycentric,
+            meshRevision: cacheKey || seriesUid,
+            screenOffsetPx: options.screenOffsetPx || [0, 0],
+            confidence: options.confidence ?? 0.75,
+        });
+        return Object.keys(anchor).length > 0 ? anchor : null;
+    }, [cacheKey, seriesUid]);
+
+    const buildWorldOverlayAnnotation = useCallback((payload = {}) => {
+        const type = payload.type;
+        if (!['arrow', 'circle', 'text'].includes(type)) return null;
+
+        const baseMetadata = {
+            ...(payload.metadata || {}),
+            source_width: viewerSize.width,
+            source_height: viewerSize.height,
+            camera_state: captureCurrentCameraState(),
+            anchor_mode: 'world_projection',
+        };
+
+        if (type !== 'text') {
+            baseMetadata.finding_type = baseMetadata.finding_type || 'other';
+            baseMetadata.severity = baseMetadata.severity || 'S1';
+        }
+
+        if (type === 'text') {
+            if (!isWorldPoint3D(payload.worldPoint)) return null;
+            const surfaceAnchor = buildAnnotationSurfaceAnchor(payload.worldPoint, {
+                confidence: 0.74,
+            });
+            return {
+                id: payload.id || `annotation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                type,
+                coordinates: {
+                    world_point: payload.worldPoint.map((value) => Number(Number(value).toFixed(3))),
+                    ...(surfaceAnchor ? {
+                        surface_anchor: surfaceAnchor,
+                        surface_point: surfaceAnchor.surface_point,
+                    } : {}),
+                },
+                label: payload.label || '',
+                color: payload.color || activeAnnotationColor || ANNOTATION_COLORS.text,
+                viewer_type: '3d',
+                series_uid: seriesUid,
+                metadata: {
+                    ...baseMetadata,
+                    ...(surfaceAnchor?.placement_confidence ? {
+                        placement_confidence: surfaceAnchor.placement_confidence,
+                    } : {}),
+                },
+            };
+        }
+
+        if (!isWorldPoint3D(payload.startWorld) || !isWorldPoint3D(payload.endWorld)) return null;
+        const screenStart = payload.startScreen || null;
+        const screenEnd = payload.endScreen || null;
+        const surfaceAnchor = buildAnnotationSurfaceAnchor(payload.startWorld, {
+            screenOffsetPx: screenStart && screenEnd
+                ? [screenEnd.x - screenStart.x, screenEnd.y - screenStart.y]
+                : [0, 0],
+            confidence: 0.76,
+        });
+        const baseDimension = Math.max(1, Math.min(viewerSize.width || 0, viewerSize.height || 0) || Math.max(viewerSize.width || 0, viewerSize.height || 0));
+        if (type === 'arrow' && screenStart && screenEnd) {
+            baseMetadata.anchor_mode = 'world_callout';
+            baseMetadata.screen_tail_offset_norm = {
+                x: Number(((screenEnd.x - screenStart.x) / Math.max(viewerSize.width || 1, 1)).toFixed(6)),
+                y: Number(((screenEnd.y - screenStart.y) / Math.max(viewerSize.height || 1, 1)).toFixed(6)),
+            };
+            baseMetadata.screen_offset_px = {
+                x: screenEnd.x - screenStart.x,
+                y: screenEnd.y - screenStart.y,
+            };
+        }
+        if (type === 'circle' && screenStart && screenEnd) {
+            baseMetadata.anchor_mode = 'world_callout';
+            const radiusPx = Math.hypot(screenEnd.x - screenStart.x, screenEnd.y - screenStart.y);
+            baseMetadata.screen_radius_px = radiusPx;
+            baseMetadata.screen_radius_norm = Number((radiusPx / baseDimension).toFixed(6));
+
+            let computedWorldRadius = 0;
+            const ctx = vtkContextRef.current;
+            const camera = ctx?.renderer?.getActiveCamera?.();
+            if (camera && isWorldPoint3D(payload.startWorld)) {
+                const vpn = camera.getViewPlaneNormal?.() || [0, 0, 1];
+                const vup = camera.getViewUp?.() || [0, 1, 0];
+                const rx = (vup[1] * vpn[2]) - (vup[2] * vpn[1]);
+                const ry = (vup[2] * vpn[0]) - (vup[0] * vpn[2]);
+                const rz = (vup[0] * vpn[1]) - (vup[1] * vpn[0]);
+                const rLen = Math.hypot(rx, ry, rz) || 1;
+                const offset1mm = [
+                    payload.startWorld[0] + ((rx / rLen) * 1.0),
+                    payload.startWorld[1] + ((ry / rLen) * 1.0),
+                    payload.startWorld[2] + ((rz / rLen) * 1.0),
+                ];
+                const screenOffset1mm = projectWorldToViewportCached(offset1mm);
+                if (screenOffset1mm) {
+                    const pxPerMm = Math.hypot(screenOffset1mm.x - screenStart.x, screenOffset1mm.y - screenStart.y);
+                    if (pxPerMm > 0.05) {
+                        computedWorldRadius = radiusPx / pxPerMm;
+                    }
+                }
+            }
+            if (!computedWorldRadius || computedWorldRadius <= 0) {
+                computedWorldRadius = distanceMm(payload.startWorld, payload.endWorld) || 5.0;
+            }
+            baseMetadata.world_radius_mm = Number(computedWorldRadius.toFixed(3));
+        }
+        return {
+            id: payload.id || `annotation-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            type,
+            coordinates: {
+                world_start: payload.startWorld.map((value) => Number(Number(value).toFixed(3))),
+                world_end: payload.endWorld.map((value) => Number(Number(value).toFixed(3))),
+                ...(surfaceAnchor ? {
+                    surface_anchor: surfaceAnchor,
+                    surface_point: surfaceAnchor.surface_point,
+                } : {}),
+            },
+            color: payload.color || activeAnnotationColor || ANNOTATION_COLORS[type] || '#ffffff',
+            viewer_type: '3d',
+            series_uid: seriesUid,
+            metadata: {
+                ...baseMetadata,
+                ...(surfaceAnchor?.placement_confidence ? {
+                    placement_confidence: surfaceAnchor.placement_confidence,
+                } : {}),
+            },
+        };
+    }, [activeAnnotationColor, buildAnnotationSurfaceAnchor, captureCurrentCameraState, seriesUid, viewerSize.height, viewerSize.width]);
+
+    useEffect(() => {
+        if (loading || error || !viewerSize.width || !viewerSize.height) return;
+
+        setAnnotations((current) => {
+            let didChange = false;
+            const baseDimension = Math.max(1, Math.min(viewerSize.width, viewerSize.height) || Math.max(viewerSize.width, viewerSize.height));
+            const nextAnnotations = current.map((annotation) => {
+                if (!['arrow', 'circle'].includes(annotation?.type)) return annotation;
+                if (annotation?.metadata?.anchor_mode === 'world_callout') return annotation;
+                if (!isWorldPoint3D(annotation.coordinates?.world_start) || !isWorldPoint3D(annotation.coordinates?.world_end)) return annotation;
+
+                const anchorScreen = projectWorldToViewportCached(annotation.coordinates.world_start);
+                const endScreen = projectWorldToViewportCached(annotation.coordinates.world_end);
+                if (!anchorScreen || !endScreen) return annotation;
+
+                const nextMetadata = { ...(annotation.metadata || {}), anchor_mode: 'world_callout' };
+                if (annotation.type === 'arrow') {
+                    nextMetadata.screen_tail_offset_norm = {
+                        x: Number(((endScreen.x - anchorScreen.x) / Math.max(viewerSize.width, 1)).toFixed(6)),
+                        y: Number(((endScreen.y - anchorScreen.y) / Math.max(viewerSize.height, 1)).toFixed(6)),
+                    };
+                } else {
+                    nextMetadata.screen_radius_norm = Number((
+                        Math.hypot(endScreen.x - anchorScreen.x, endScreen.y - anchorScreen.y) / baseDimension
+                    ).toFixed(6));
+                    nextMetadata.world_radius_mm = Number(distanceMm(annotation.coordinates.world_start, annotation.coordinates.world_end).toFixed(3));
+                }
+
+                didChange = true;
+                return {
+                    ...annotation,
+                    metadata: nextMetadata,
+                };
+            });
+
+            return didChange ? nextAnnotations : current;
+        });
+    }, [error, loading, projectWorldToViewportCached, viewerSize.height, viewerSize.width]);
+
+    const createMeasurementActors = useCallback((pointA, pointB) => {
+        const sphereRadius = Math.max(0.45, getAverageSpacing(vtkContextRef.current?.imageData) * 1.35);
+
+        const lineSource = vtkLineSource.newInstance({ point1: pointA, point2: pointB, resolution: 1 });
+        const tube = vtkTubeFilter.newInstance({
+            radius: Math.max(0.18, sphereRadius * 0.42),
+            numberOfSides: 18,
+            capping: true,
+        });
+        tube.setInputConnection(lineSource.getOutputPort());
+
+        const lineMapper = vtkMapper.newInstance();
+        lineMapper.setInputConnection(tube.getOutputPort());
+        const lineActor = vtkActor.newInstance();
+        lineActor.setMapper(lineMapper);
+        setOverlayResources(lineActor, { source: lineSource, tube });
+        lineActor.getProperty().setColor(...MEASUREMENT_COLOR);
+        lineActor.getProperty().setOpacity(0.95);
+        lineActor.getProperty().setAmbient(0.25);
+        lineActor.getProperty().setDiffuse(0.75);
+        lineActor.getProperty().setSpecular(0.35);
+        lineActor.getProperty().setSpecularPower(18);
+
+        const createEndpointActor = (center) => {
+            const source = vtkSphereSource.newInstance({
+                center,
+                radius: sphereRadius,
+                thetaResolution: 18,
+                phiResolution: 18,
+            });
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputConnection(source.getOutputPort());
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            setOverlayResources(actor, { source });
+            actor.getProperty().setColor(...MEASUREMENT_COLOR);
+            actor.getProperty().setOpacity(0.98);
+            actor.getProperty().setAmbient(0.28);
+            actor.getProperty().setDiffuse(0.72);
+            actor.getProperty().setSpecular(0.45);
+            actor.getProperty().setSpecularPower(20);
+            return actor;
+        };
+
+        return [
+            lineActor,
+            createEndpointActor(pointA),
+            createEndpointActor(pointB),
+        ];
+    }, []);
+
+    const createPolylineActors = useCallback((points) => {
+        if (!points || points.length < 1) return [];
+        const sphereRadius = Math.max(0.45, getAverageSpacing(vtkContextRef.current?.imageData) * 1.35);
+        const actors = [];
+
+        const createEndpointActor = (center) => {
+            const source = vtkSphereSource.newInstance({
+                center,
+                radius: sphereRadius,
+                thetaResolution: 18,
+                phiResolution: 18,
+            });
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputConnection(source.getOutputPort());
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            setOverlayResources(actor, { source });
+            actor.getProperty().setColor(...MEASUREMENT_COLOR);
+            actor.getProperty().setOpacity(0.98);
+            actor.getProperty().setAmbient(0.28);
+            actor.getProperty().setDiffuse(0.72);
+            actor.getProperty().setSpecular(0.45);
+            actor.getProperty().setSpecularPower(20);
+            return actor;
+        };
+
+        for (let i = 0; i < points.length; i++) {
+            actors.push(createEndpointActor(points[i]));
+            if (i < points.length - 1) {
+                const lineSource = vtkLineSource.newInstance({ point1: points[i], point2: points[i + 1], resolution: 1 });
+                const tube = vtkTubeFilter.newInstance({
+                    radius: Math.max(0.18, sphereRadius * 0.42),
+                    numberOfSides: 18,
+                    capping: true,
+                });
+                tube.setInputConnection(lineSource.getOutputPort());
+                const lineMapper = vtkMapper.newInstance();
+                lineMapper.setInputConnection(tube.getOutputPort());
+                const lineActor = vtkActor.newInstance();
+                lineActor.setMapper(lineMapper);
+                setOverlayResources(lineActor, { source: lineSource, tube });
+                lineActor.getProperty().setColor(...MEASUREMENT_COLOR);
+                lineActor.getProperty().setOpacity(0.95);
+                lineActor.getProperty().setAmbient(0.25);
+                lineActor.getProperty().setDiffuse(0.75);
+                lineActor.getProperty().setSpecular(0.35);
+                lineActor.getProperty().setSpecularPower(18);
+                actors.push(lineActor);
+            }
+        }
+        return actors;
+    }, []);
+
+    const createMeasurementActorsRef = useRef(createMeasurementActors);
+    useEffect(() => {
+        createMeasurementActorsRef.current = createMeasurementActors;
+    }, [createMeasurementActors]);
+
+    const createPolylineActorsRef = useRef(createPolylineActors);
+    useEffect(() => {
+        createPolylineActorsRef.current = createPolylineActors;
+    }, [createPolylineActors]);
+
+    const createSurfaceRegionActors = useCallback((annotation) => {
+        const path = annotation?.coordinates?.world_path;
+        if (!Array.isArray(path) || path.length < 3) return [];
+
+        const pointValues = new Float32Array(path.length * 3);
+        path.forEach((point, index) => {
+            pointValues[index * 3] = point[0];
+            pointValues[index * 3 + 1] = point[1];
+            pointValues[index * 3 + 2] = point[2];
+        });
+
+        const lines = new Uint32Array(path.length + 2);
+        lines[0] = path.length + 1;
+        for (let index = 0; index < path.length; index += 1) {
+            lines[index + 1] = index;
+        }
+        lines[lines.length - 1] = 0;
+
+        const polyData = vtkPolyData.newInstance();
+        polyData.getPoints().setData(pointValues, 3);
+        polyData.getLines().setData(lines, 1);
+        polyData.modified();
+
+        const tube = vtkTubeFilter.newInstance({
+            radius: Math.max(0.55, getAverageSpacing(vtkContextRef.current?.imageData) * 1.1),
+            numberOfSides: 16,
+            capping: true,
+        });
+        tube.setInputData(polyData);
+
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(tube.getOutputPort());
+        mapper.setResolveCoincidentTopology?.(true);
+        mapper.setRelativeCoincidentTopologyPolygonOffsetParameters?.(-2.0, -2.0);
+
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { polyData, tube });
+        setOverlayAnnotationId(actor, annotation.id);
+
+        const [r, g, b] = hexToRgbNormalized(annotation.color || '#E24B4A');
+        const isSelected = annotation.id === selectedWorldAnnotationId;
+        const property = actor.getProperty();
+        property.setColor(r, g, b);
+        property.setOpacity(annotation.displayOpacity ?? 1);
+        property.setAmbient(1.0);
+        property.setDiffuse(0.2);
+        property.setLighting?.(false);
+        property.setSpecular(isSelected ? 0.55 : 0.35);
+        property.setSpecularPower(isSelected ? 28 : 20);
+
+        const centroid = centroidOfWorldPath(path);
+        if (!centroid) return [actor];
+
+        const centroidSource = vtkSphereSource.newInstance({
+            center: centroid,
+            radius: Math.max(0.65, getAverageSpacing(vtkContextRef.current?.imageData) * 0.9),
+            thetaResolution: 14,
+            phiResolution: 14,
+        });
+        const centroidMapper = vtkMapper.newInstance();
+        centroidMapper.setInputConnection(centroidSource.getOutputPort());
+        centroidMapper.setResolveCoincidentTopology?.(true);
+        centroidMapper.setRelativeCoincidentTopologyPolygonOffsetParameters?.(-2.0, -2.0);
+
+        const centroidActor = vtkActor.newInstance();
+        centroidActor.setMapper(centroidMapper);
+        setOverlayResources(centroidActor, { source: centroidSource });
+        setOverlayAnnotationId(centroidActor, annotation.id);
+        centroidActor.getProperty().setColor(r, g, b);
+        centroidActor.getProperty().setOpacity(isSelected ? 0.98 : 0.9);
+        centroidActor.getProperty().setAmbient(1.0);
+        centroidActor.getProperty().setDiffuse(0.2);
+        centroidActor.getProperty().setLighting?.(false);
+        centroidActor.getProperty().setSpecular(isSelected ? 0.35 : 0.2);
+
+        return [actor, centroidActor];
+    }, [selectedWorldAnnotationId]);
+
+    const createWorldBrushActors = useCallback((annotation) => {
+        const brush = annotation?.coordinates?.world_brush;
+        const centers = (brush?.centers || []).filter(isWorldPoint3D);
+        if (centers.length === 0) return [];
+
+        const pointValues = new Float32Array(centers.length * 3);
+        centers.forEach((point, index) => {
+            pointValues[index * 3] = point[0];
+            pointValues[index * 3 + 1] = point[1];
+            pointValues[index * 3 + 2] = point[2];
+        });
+
+        const lines = new Uint32Array(centers.length + 1);
+        lines[0] = centers.length;
+        for (let index = 0; index < centers.length; index += 1) {
+            lines[index + 1] = index;
+        }
+
+        const polyData = vtkPolyData.newInstance();
+        polyData.getPoints().setData(pointValues, 3);
+        polyData.getLines().setData(lines, 1);
+
+        const radiusMm = Math.max(
+            BRUSH_RADIUS_MIN_MM,
+            Math.min(BRUSH_RADIUS_MAX_MM, Number(brush?.radius_mm) || BRUSH_RADIUS_DEFAULT_MM)
+        );
+        const tube = vtkTubeFilter.newInstance({
+            radius: Math.max(radiusMm * 0.72, getAverageSpacing(vtkContextRef.current?.imageData) * 1.2),
+            numberOfSides: 20,
+            capping: true,
+        });
+        tube.setInputData(polyData);
+
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(tube.getOutputPort());
+
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, {
+            polyData,
+            tube,
+        });
+        setOverlayAnnotationId(actor, annotation.id);
+
+        const [r, g, b] = hexToRgbNormalized(annotation.color || '#f59e0b', [0.961, 0.62, 0.043]);
+        const isSelected = annotation.id === selectedWorldAnnotationId;
+        const property = actor.getProperty();
+        property.setColor(r, g, b);
+        property.setOpacity(annotation.displayOpacity ?? (isSelected ? 0.92 : 0.78));
+        property.setAmbient(0.82);
+        property.setDiffuse(0.25);
+        property.setLighting?.(false);
+        property.setSpecular(isSelected ? 0.45 : 0.22);
+        property.setSpecularPower(isSelected ? 26 : 18);
+
+        return [actor];
+    }, [buildWorldBrushMeshResources, selectedWorldAnnotationId]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Screenshot Export
+    // ═══════════════════════════════════════════════════════════════════
+    const captureViewportImage = useCallback(async () => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.renderWindow?.captureImages) return null;
+        const projectedCurrentOverlays = worldOverlayAnnotations
+            .map((annotation) => projectWorldOverlayAnnotation(annotation))
+            .filter(Boolean);
+
+        try {
+            const captures = ctx.renderWindow.captureImages('image/png', {
+                scale: Math.max(window.devicePixelRatio || 1, 2),
+            });
+            if (!Array.isArray(captures) || captures.length === 0) return null;
+
+            const dataURL = await captures[0];
+            if (typeof dataURL !== 'string' || !dataURL.startsWith('data:image')) {
+                return null;
+            }
+
+            let compositedDataURL = dataURL;
+            if ((screen3DAnnotations.length > 0 || projectedCurrentOverlays.length > 0) && typeof Image !== 'undefined') {
+                try {
+                    const image = new Image();
+                    await new Promise((resolve, reject) => {
+                        image.onload = resolve;
+                        image.onerror = reject;
+                        image.src = dataURL;
+                    });
+                    const canvas = document.createElement('canvas');
+                    canvas.width = image.width;
+                    canvas.height = image.height;
+                    const drawCtx = canvas.getContext('2d');
+                    if (drawCtx) {
+                        drawCtx.drawImage(image, 0, 0);
+                        if (screen3DAnnotations.length > 0) {
+                            drawAnnotations(drawCtx, visible3DAnnotations, canvas.width, canvas.height, {
+                                displayScale: Math.max(canvas.width / Math.max(viewerSize.width || canvas.width, 1), 1),
+                            });
+                        }
+                        if (projectedCurrentOverlays.length > 0) {
+                            drawProjected3DOverlayAnnotations(drawCtx, projectedCurrentOverlays, canvas.width, canvas.height);
+                        }
+                        compositedDataURL = canvas.toDataURL('image/png');
+                    }
+                } catch (annotationCompositeError) {
+                    console.warn('[VolumeViewer3D] Failed to composite annotations into screenshot:', annotationCompositeError);
+                }
+            }
+
+            return await addScreenshotWatermark(compositedDataURL, {
+                patientName,
+                studyDate: metadata?.StudyDate,
+                preset,
+                clinicName,
+            });
+        } catch (captureError) {
+            console.warn('[VolumeViewer3D] Screenshot capture failed:', captureError);
+            return null;
+        }
+    }, [clinicName, drawProjected3DOverlayAnnotations, metadata?.StudyDate, patientName, preset, projectWorldOverlayAnnotation, screen3DAnnotations.length, viewerSize.width, visible3DAnnotations, worldOverlayAnnotations]);
+
+    const captureScreenshot = useCallback(async () => {
+        const dataURL = await captureViewportImage();
+        if (!dataURL) return null;
+
+        const link = document.createElement('a');
+        link.download = 'xcore-' + preset + '-' + Date.now() + '.png';
+        link.href = dataURL;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return dataURL;
+    }, [captureViewportImage, preset]);
+
+    const captureAnnotatedScreenshot = useCallback(async () => {
+        const dataURL = await captureViewportImage();
+        if (!dataURL) return null;
+
+        const link = document.createElement('a');
+        link.download = `xcore-annotated-${preset}-${studyKey}-${Date.now()}.png`;
+        link.href = dataURL;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return dataURL;
+    }, [captureViewportImage, preset, studyKey]);
+
+    const createWorldAnnotationActors = useCallback((annotation) => {
+        if (isWorldBrushAnnotation(annotation)) {
+            return createWorldBrushActors(annotation);
+        }
+        if (isWorldPathAnnotation(annotation)) {
+            return createSurfaceRegionActors(annotation);
+        }
+        return [];
+    }, [createSurfaceRegionActors, createWorldBrushActors]);
+
+    const ensureSurfacePickWorker = useCallback(() => {
+        if (typeof Worker === 'undefined' || surfacePickWorkerFailedRef.current) return null;
+        if (surfacePickWorkerRef.current) return surfacePickWorkerRef.current;
+        try {
+            const worker = new Worker(
+                new URL('../workers/surfacePickActor.worker.js', import.meta.url),
+                { type: 'module' },
+            );
+            worker.onmessage = (event) => {
+                const payload = event.data || {};
+                const pending = surfacePickWorkerPendingRef.current.get(payload.id);
+                if (!pending) return;
+                surfacePickWorkerPendingRef.current.delete(payload.id);
+                if (!payload.ok) {
+                    pending.reject(new Error(payload.error || 'Surface pick worker failed'));
+                    return;
+                }
+                pending.resolve({
+                    points: payload.points ? new Float32Array(payload.points) : new Float32Array(),
+                    polys: payload.polys ? new Uint32Array(payload.polys) : new Uint32Array(),
+                });
+            };
+            worker.onerror = (event) => {
+                surfacePickWorkerFailedRef.current = true;
+                surfacePickWorkerPendingRef.current.forEach(({ reject }) => {
+                    reject(new Error(event?.message || 'Surface pick worker error'));
+                });
+                surfacePickWorkerPendingRef.current.clear();
+                try {
+                    worker.terminate();
+                } catch (_) { }
+                surfacePickWorkerRef.current = null;
+            };
+            surfacePickWorkerRef.current = worker;
+            return worker;
+        } catch (workerError) {
+            surfacePickWorkerFailedRef.current = true;
+            console.warn('[VolumeViewer3D] Surface pick worker unavailable:', workerError);
+            return null;
+        }
+    }, []);
+
+    const buildSurfacePickPolyDataInWorker = useCallback(async (imageData, contourValue) => {
+        const worker = ensureSurfacePickWorker();
+        if (!worker || !imageData) return null;
+
+        const scalars = imageData.getPointData?.()?.getScalars?.();
+        const values = scalars?.getData?.();
+        if (!values) return null;
+
+        const requestId = ++surfacePickWorkerRequestIdRef.current;
+        const scalarCopy = values instanceof Float32Array ? new Float32Array(values) : Float32Array.from(values);
+
+        const result = await new Promise((resolve, reject) => {
+            surfacePickWorkerPendingRef.current.set(requestId, { resolve, reject });
+            try {
+                worker.postMessage({
+                    id: requestId,
+                    contourValue,
+                    dims: imageData.getDimensions(),
+                    spacing: imageData.getSpacing(),
+                    origin: imageData.getOrigin(),
+                    scalarBuffer: scalarCopy.buffer,
+                }, [scalarCopy.buffer]);
+            } catch (postError) {
+                surfacePickWorkerPendingRef.current.delete(requestId);
+                reject(postError);
+            }
+        });
+
+        const polyData = vtkPolyData.newInstance();
+        polyData.getPoints().setData(result.points, 3);
+        polyData.getPolys().setData(result.polys);
+        return polyData;
+    }, [ensureSurfacePickWorker]);
+
+    const buildSurfacePickPolyDataOnMainThread = useCallback(async (imageData, contourValue) => {
+        const marching = vtkImageMarchingCubes.newInstance({
+            contourValue,
+            computeNormals: false,
+            mergePoints: true,
+        });
+        marching.setInputData(imageData);
+        await new Promise((resolve) => {
+            const idleCallback = typeof window !== 'undefined' ? window.requestIdleCallback : null;
+            if (idleCallback) {
+                idleCallback(() => {
+                    marching.update();
+                    resolve();
+                }, { timeout: 8000 });
+            } else {
+                setTimeout(() => {
+                    marching.update();
+                    resolve();
+                }, 0);
+            }
+        });
+        const polyData = vtkPolyData.newInstance();
+        polyData.shallowCopy(marching.getOutputData());
+        try { marching.delete?.(); } catch (_) { }
+        return polyData;
+    }, []);
+
+    const ensureSurfacePickActor = useCallback(async () => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.imageData || ctx.surfacePickActor) return ctx?.surfacePickActor || null;
+        if (ctx._surfacePickActorPromise) return ctx._surfacePickActorPromise;
+
+        ctx._buildingPickActor = true;
+        ctx._surfacePickActorPromise = (async () => {
+            setSurfacePickLoading(true);
+            try {
+                await waitForNextFrame();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                const activeCtx = vtkContextRef.current;
+                if (!activeCtx?.imageData || activeCtx.surfacePickActor || !activeCtx._buildingPickActor) {
+                    return activeCtx?.surfacePickActor || null;
+                }
+
+                const range = activeCtx.imageData.getPointData()?.getScalars()?.getRange?.() || [0, 1000];
+                const contourValue = range[0] + (0.35 * Math.max(range[1] - range[0], 1));
+                let polyData = null;
+                try {
+                    polyData = await buildSurfacePickPolyDataInWorker(activeCtx.imageData, contourValue);
+                } catch (workerError) {
+                    console.warn('[VolumeViewer3D] Surface pick worker fallback:', workerError);
+                }
+                if (!polyData) {
+                    polyData = await buildSurfacePickPolyDataOnMainThread(activeCtx.imageData, contourValue);
+                }
+                if (!polyData) return null;
+
+                const mapper = vtkMapper.newInstance();
+                mapper.setInputData(polyData);
+
+                const actor = vtkActor.newInstance();
+                actor.setMapper(mapper);
+                setOverlayResources(actor, { polyData });
+                actor.setPickable?.(true);
+                actor.getProperty().setColor(0.02, 0.03, 0.05);
+                actor.getProperty().setOpacity(0.001);
+                actor.getProperty().setAmbient(0);
+                actor.getProperty().setDiffuse(0);
+                actor.getProperty().setSpecular(0);
+
+                activeCtx.renderer.addActor(actor);
+                activeCtx.surfacePickActor = actor;
+                activeCtx.renderWindow.render();
+                return actor;
+            } catch (surfaceError) {
+                console.warn('[VolumeViewer3D] Surface pick actor failed:', surfaceError);
+                return null;
+            } finally {
+                const activeCtx = vtkContextRef.current;
+                if (activeCtx) {
+                    activeCtx._buildingPickActor = false;
+                    activeCtx._surfacePickActorPromise = null;
+                }
+                setSurfacePickLoading(false);
+            }
+        })();
+
+        return ctx._surfacePickActorPromise;
+    }, [buildSurfacePickPolyDataInWorker, buildSurfacePickPolyDataOnMainThread]);
+
+    const clearMeasurements3D = useCallback(() => {
+        const hasMeasurements = measurements3DRef.current.length > 0 || polylineMeasurementsRef.current.length > 0;
+        if (hasMeasurements) {
+            applyMeasurementChange(() => ({
+                measurements3D: [],
+                polylineMeasurements: [],
+            }));
+        }
+        setMeasurePoints([]);
+        measureHoverPointRef.current = null;
+        lastSyncedMeasureHoverPointRef.current = null;
+        setPolylineDraft([]);
+    }, [applyMeasurementChange]);
+
+    const undoMeasurement3D = useCallback(() => {
+        const history = measurementHistoryRef.current;
+        if (history.length === 0) return;
+        const previous = history[history.length - 1];
+        measurementHistoryRef.current = history.slice(0, -1);
+        measurementRedoRef.current = [
+            ...measurementRedoRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+            {
+                measurements3D: measurements3DRef.current,
+                polylineMeasurements: polylineMeasurementsRef.current,
+            },
+        ];
+        measurements3DRef.current = previous.measurements3D || [];
+        polylineMeasurementsRef.current = previous.polylineMeasurements || [];
+        setMeasurements3D(measurements3DRef.current);
+        setPolylineMeasurements(polylineMeasurementsRef.current);
+        setMeasurePoints([]);
+        measureHoverPointRef.current = null;
+        lastSyncedMeasureHoverPointRef.current = null;
+        setPolylineDraft([]);
+        setMeasurementRevision((value) => value + 1);
+        showUndoToast('Undid measurement');
+    }, [showUndoToast]);
+
+    const redoMeasurement3D = useCallback(() => {
+        const redo = measurementRedoRef.current;
+        if (redo.length === 0) return;
+        const next = redo[redo.length - 1];
+        measurementRedoRef.current = redo.slice(0, -1);
+        measurementHistoryRef.current = [
+            ...measurementHistoryRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+            {
+                measurements3D: measurements3DRef.current,
+                polylineMeasurements: polylineMeasurementsRef.current,
+            },
+        ];
+        measurements3DRef.current = next.measurements3D || [];
+        polylineMeasurementsRef.current = next.polylineMeasurements || [];
+        setMeasurements3D(measurements3DRef.current);
+        setPolylineMeasurements(polylineMeasurementsRef.current);
+        setMeasurePoints([]);
+        measureHoverPointRef.current = null;
+        lastSyncedMeasureHoverPointRef.current = null;
+        setPolylineDraft([]);
+        setMeasurementRevision((value) => value + 1);
+        showUndoToast('Redid measurement');
+    }, [showUndoToast]);
+
+    const handleUndo = useCallback(() => {
+        const annotationHistory = annotationHistoryRef.current;
+        if (annotationHistory.length > 0) {
+            const previous = annotationHistory[annotationHistory.length - 1];
+            annotationHistoryRef.current = annotationHistory.slice(0, -1);
+            annotationRedoRef.current = [
+                ...annotationRedoRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+                annotations,
+            ];
+            setAnnotations(previous);
+            setSelectedWorldAnnotationId(null);
+            setAnnotationHistoryRevision((value) => value + 1);
+            showUndoToast('Undid annotation');
+            return;
+        }
+        undoMeasurement3D();
+    }, [annotations, showUndoToast, undoMeasurement3D]);
+
+    const handleRedo = useCallback(() => {
+        const annotationRedo = annotationRedoRef.current;
+        if (annotationRedo.length > 0) {
+            const next = annotationRedo[annotationRedo.length - 1];
+            annotationRedoRef.current = annotationRedo.slice(0, -1);
+            annotationHistoryRef.current = [
+                ...annotationHistoryRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+                annotations,
+            ];
+            setAnnotations(next);
+            setSelectedWorldAnnotationId(null);
+            setAnnotationHistoryRevision((value) => value + 1);
+            showUndoToast('Redid annotation');
+            return;
+        }
+
+        const measurementRedo = measurementRedoRef.current;
+        if (measurementRedo.length === 0) return;
+        const next = measurementRedo[measurementRedo.length - 1];
+        measurementRedoRef.current = measurementRedo.slice(0, -1);
+        measurementHistoryRef.current = [
+            ...measurementHistoryRef.current.slice(-(MAX_UNDO_STEPS - 1)),
+            {
+                measurements3D: measurements3DRef.current,
+                polylineMeasurements: polylineMeasurementsRef.current,
+            },
+        ];
+        measurements3DRef.current = next.measurements3D || [];
+        polylineMeasurementsRef.current = next.polylineMeasurements || [];
+        setMeasurements3D(measurements3DRef.current);
+        setPolylineMeasurements(polylineMeasurementsRef.current);
+        setMeasurementRevision((value) => value + 1);
+        showUndoToast('Redid measurement');
+    }, [annotations, showUndoToast]);
+
+    const clearAllAnnotations = useCallback(() => {
+        pushAnnotationChange([]);
+        setSelectedWorldAnnotationId(null);
+        setSnapshotOverlay(null);
+        setWorldOverlayDraft(null);
+        setTextDraft3D(null);
+        surfaceTraceActiveRef.current = false;
+        surfaceTraceDraftRef.current = [];
+        surfacePointerRef.current = null;
+        brushTraceActiveRef.current = false;
+        brushDraftCentersRef.current = [];
+        brushPointerRef.current = null;
+        annotationCanvasRef.current?.clear();
+        setManualSegmentationError(null);
+    }, [pushAnnotationChange]);
+
+    const computeBrushVolumeMm3 = useCallback((centers, radiusMm) => {
+        const imageData = vtkContextRef.current?.imageData;
+        if (!imageData || !Array.isArray(centers) || centers.length === 0) {
+            return { denseCenters: [], voxelCount: 0, lesionVolumeMm3: 0 };
+        }
+
+        const safeRadius = Math.max(BRUSH_RADIUS_MIN_MM, Math.min(BRUSH_RADIUS_MAX_MM, Number(radiusMm) || BRUSH_RADIUS_DEFAULT_MM));
+        const stepMm = Math.max(safeRadius * 0.45, getAverageSpacing(imageData) * 0.8);
+        const denseCenters = densifyWorldPoints(
+            centers.filter(isWorldPoint3D),
+            stepMm
+        ).map((point) => point.map((value) => Number(value.toFixed(3))));
+        const cylinderLikeVolume = Math.PI * safeRadius * safeRadius * stepMm * denseCenters.length * 0.68;
+        const lesionVolumeMm3 = Number(cylinderLikeVolume.toFixed(2));
+        return {
+            denseCenters,
+            voxelCount: 0,
+            lesionVolumeMm3,
+        };
+    }, []);
+
+    const buildBrushAnnotation = useCallback(({
+        baseAnnotation = null,
+        centers = [],
+        radiusMm = BRUSH_RADIUS_DEFAULT_MM,
+        color = '#F59E0B',
+        cameraState = null,
+    }) => {
+        const safeRadius = Math.max(BRUSH_RADIUS_MIN_MM, Math.min(BRUSH_RADIUS_MAX_MM, Number(radiusMm) || BRUSH_RADIUS_DEFAULT_MM));
+        const { denseCenters, lesionVolumeMm3 } = computeBrushVolumeMm3(centers, safeRadius);
+        if (denseCenters.length === 0) return null;
+
+        const previousMetadata = baseAnnotation?.metadata || {};
+        const surfaceAnchor = buildAnnotationSurfaceAnchor(denseCenters[0], {
+            confidence: 0.77,
+        });
+        return {
+            ...(baseAnnotation || {}),
+            id: baseAnnotation?.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            type: 'region',
+            color: baseAnnotation?.color || color,
+            coordinates: {
+                world_brush: {
+                    centers: denseCenters,
+                    radius_mm: Number(safeRadius.toFixed(2)),
+                    ...(surfaceAnchor ? {
+                        surface_anchor: surfaceAnchor,
+                        surface_point: surfaceAnchor.surface_point,
+                    } : {}),
+                },
+            },
+            viewer_type: '3d',
+            series_uid: baseAnnotation?.series_uid || seriesUid,
+            metadata: {
+                ...previousMetadata,
+                source_width: viewerSize.width,
+                source_height: viewerSize.height,
+                camera_state: cameraState || previousMetadata.camera_state || captureCurrentCameraState(),
+                anchor_mode: 'surface_world',
+                segmentation_mode: '3d_volume_brush',
+                brush_stamp_count: denseCenters.length,
+                lesion_volume_mm3: lesionVolumeMm3,
+                ...(surfaceAnchor?.placement_confidence ? {
+                    placement_confidence: surfaceAnchor.placement_confidence,
+                } : {}),
+                finding_type: previousMetadata.finding_type || 'other',
+                severity: previousMetadata.severity || 'S1',
+            },
+        };
+    }, [buildAnnotationSurfaceAnchor, captureCurrentCameraState, computeBrushVolumeMm3, seriesUid, viewerSize.height, viewerSize.width]);
+
+    useEffect(() => {
+        if (!annotateMode || !selectedWorldAnnotationId) return undefined;
+
+        const handleKeyDown = (event) => {
+            if (event.defaultPrevented) return;
+            const activeTag = document.activeElement?.tagName;
+            const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable;
+            if (typing) return;
+            if (event.key === 'Delete' || event.key === 'Backspace') {
+                event.preventDefault();
+                deleteSelectedWorldAnnotation();
+            }
+        };
+
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [annotateMode, deleteSelectedWorldAnnotation, selectedWorldAnnotationId]);
+
+    const applyBrushStrokeToAnnotations = useCallback((strokeCenters) => {
+        const denseStroke = computeBrushVolumeMm3(strokeCenters, brushRadiusMm).denseCenters;
+        if (denseStroke.length === 0) {
+            setManualSegmentationError('Brush stroke was too short to create a segmentation update.');
+            return;
+        }
+
+        const selectedBrushId = isWorldBrushAnnotation(selectedWorldAnnotation) ? selectedWorldAnnotation.id : null;
+        const eraseThresholdFor = (annotationRadiusMm) => Math.max(annotationRadiusMm, brushRadiusMm) * 1.15;
+        const centerTouchesStroke = (center, threshold) => denseStroke.some((strokePoint) => distanceMm(center, strokePoint) <= threshold);
+        const cameraState = captureCurrentCameraState();
+
+        if (brushOperation === 'add') {
+            if (selectedBrushId) {
+                let nextSelection = selectedBrushId;
+                pushAnnotationChange((current) => current.map((annotation) => {
+                    if (annotation.id !== selectedBrushId || !isWorldBrushAnnotation(annotation)) return annotation;
+                    const currentCenters = annotation.coordinates.world_brush.centers || [];
+                    const updated = buildBrushAnnotation({
+                        baseAnnotation: annotation,
+                        centers: [...currentCenters, ...denseStroke],
+                        radiusMm: annotation.coordinates.world_brush.radius_mm || brushRadiusMm,
+                        cameraState,
+                    });
+                    if (!updated) {
+                        nextSelection = null;
+                        return annotation;
+                    }
+                    return updated;
+                }));
+                setSelectedWorldAnnotationId(nextSelection);
+                setManualSegmentationError(null);
+                return;
+            }
+
+            const nextAnnotation = buildBrushAnnotation({
+                centers: denseStroke,
+                radiusMm: brushRadiusMm,
+                cameraState,
+            });
+            if (!nextAnnotation) {
+                setManualSegmentationError('Failed to create 3D brush segmentation from this stroke.');
+                return;
+            }
+            pushAnnotationChange((current) => [...current, nextAnnotation]);
+            setSelectedWorldAnnotationId(nextAnnotation.id);
+            setManualSegmentationError(null);
+            return;
+        }
+
+        let affected = false;
+        let removedSelected = false;
+        pushAnnotationChange((current) => current.flatMap((annotation) => {
+            if (!isWorldBrushAnnotation(annotation)) return [annotation];
+            if (selectedBrushId && annotation.id !== selectedBrushId) return [annotation];
+
+            const currentCenters = annotation.coordinates.world_brush.centers || [];
+            const currentRadius = Number(annotation.coordinates.world_brush.radius_mm || brushRadiusMm);
+            const threshold = eraseThresholdFor(currentRadius);
+            const remainingCenters = currentCenters.filter((center) => !centerTouchesStroke(center, threshold));
+            if (remainingCenters.length === currentCenters.length) {
+                return [annotation];
+            }
+            affected = true;
+            if (remainingCenters.length === 0) {
+                if (annotation.id === selectedBrushId) removedSelected = true;
+                return [];
+            }
+            const updated = buildBrushAnnotation({
+                baseAnnotation: annotation,
+                centers: remainingCenters,
+                radiusMm: currentRadius,
+                cameraState,
+            });
+            return updated ? [updated] : [];
+        }));
+
+        if (removedSelected) {
+            setSelectedWorldAnnotationId(null);
+        }
+        if (!affected) {
+            setManualSegmentationError(selectedBrushId
+                ? 'Subtract stroke did not intersect the selected 3D brush segment.'
+                : 'Subtract stroke did not intersect any 3D brush segment.');
+            return;
+        }
+        setManualSegmentationError(null);
+    }, [brushOperation, brushRadiusMm, buildBrushAnnotation, captureCurrentCameraState, computeBrushVolumeMm3, pushAnnotationChange, selectedWorldAnnotation]);
+
+    const handleExportAnnotationsJson = useCallback(() => {
+        exportAnnotationsJson(annotations, metadata, {
+            patientName,
+            studyId: study?.id,
+            studyKey,
+            seriesUid,
+            viewerType: '3d',
+            measurements3D,
+            polylineMeasurements,
+            implantCollisionPairs: implantCollisions,
+            implantBoundaryWarnings,
+        });
+    }, [annotations, metadata, patientName, seriesUid, study?.id, studyKey, measurements3D, polylineMeasurements, implantCollisions, implantBoundaryWarnings]);
+
+    const buildSessionAnnotations = useCallback(() => annotations.map((annotation) => normalizeAnnotationForPersistence(annotation, {
+        seriesUid,
+        viewerType: '3d',
+        sourceWidth: viewerSize.width,
+        sourceHeight: viewerSize.height,
+    })), [annotations, seriesUid, viewerSize.height, viewerSize.width]);
+
+    const buildSessionFeatureState = useCallback(() => ({
+        viewer_type: '3d',
+        preset,
+        quality,
+        brush_radius_mm: brushRadiusMm,
+        window_center: windowCenter,
+        window_width: windowWidth,
+        inverted,
+        slab_enabled: slabEnabled,
+        slab_thickness: slabThickness,
+        measurements3d: measurements3D,
+        polyline_measurements: polylineMeasurements,
+        camera: captureCurrentCameraState(),
+    }), [
+        captureCurrentCameraState,
+        inverted,
+        measurements3D,
+        polylineMeasurements,
+        preset,
+        quality,
+        brushRadiusMm,
+        slabEnabled,
+        slabThickness,
+        windowCenter,
+        windowWidth,
+        heatmapOverlayMode,
+        heatmapOpacity,
+    ]);
+
+    const refreshSnapshots = useCallback(async () => {
+        if (!seriesUid) return;
+        setSnapshotsLoading(true);
+        const localItems = loadLocalAnnotationSessions(sessionScope);
+        let serverItems = [];
+
+        if (canUseBackendSessions) {
+            try {
+                serverItems = await loadAnnotationSnapshots(study.id, { seriesUid });
+            } catch (snapshotError) {
+                console.warn('[VolumeViewer3D] Failed to load backend annotation snapshots:', snapshotError);
+            }
+        }
+
+        setSnapshots(mergeAnnotationSessions(serverItems, localItems));
+        setSnapshotsLoading(false);
+    }, [canUseBackendSessions, seriesUid, sessionScope, study?.id]);
+
+    const persistAnnotationSession = useCallback(async ({ note = '', source = 'manual' } = {}) => {
+        if (!seriesUid) return null;
+        const normalized = buildSessionAnnotations();
+        const featureState = buildSessionFeatureState();
+        const localSnapshot = saveLocalAnnotationSession(sessionScope, {
+            note,
+            annotations: normalized,
+            featureState,
+            source,
+        });
+
+        if (canUseBackendSessions) {
+            try {
+                const response = await saveAnnotationSnapshot(study.id, {
+                    seriesUid,
+                    note,
+                    annotations: normalized,
+                    featureState,
+                });
+                if (response?.snapshot?.id) {
+                    deleteLocalAnnotationSession(sessionScope, localSnapshot.id);
+                }
+            } catch (snapshotError) {
+                console.warn('[VolumeViewer3D] Backend session snapshot failed; local snapshot kept:', snapshotError);
+            }
+        }
+
+        await refreshSnapshots();
+        return localSnapshot;
+    }, [buildSessionAnnotations, buildSessionFeatureState, canUseBackendSessions, refreshSnapshots, seriesUid, sessionScope, study?.id]);
+
+    const handleSaveAnnotationSession = useCallback(async ({ note = '' } = {}) => {
+        try {
+            setSessionSaving(true);
+            setSessionError('');
+            await persistAnnotationSession({ note, source: 'save' });
+            setSessionModalMode(null);
+            setHistoryOpen(true);
+        } catch (saveError) {
+            console.warn('[VolumeViewer3D] Failed to save annotation session:', saveError);
+            setSessionError(saveError.message || 'Failed to save annotation session');
+        } finally {
+            setSessionSaving(false);
+        }
+    }, [persistAnnotationSession]);
+
+    const handleStartNewSession = useCallback(async ({ note = '', saveBeforeClear = true } = {}) => {
+        try {
+            setSessionSaving(true);
+            setSessionError('');
+            const hasWork = annotations.length > 0 || measurementCount > 0;
+            if (saveBeforeClear && hasWork) {
+                await persistAnnotationSession({ note, source: 'new-session' });
+            }
+            setAnnotations([]);
+            annotationHistoryRef.current = [];
+            setAnnotationHistoryRevision((value) => value + 1);
+            clearMeasurements3D();
+            setSelectedWorldAnnotationId(null);
+            setSnapshotOverlay(null);
+            setAnnotateMode(false);
+            setMeasureMode3D(false);
+            setAnnotationTool('arrow');
+            setWorldOverlayDraft(null);
+            setTextDraft3D(null);
+            surfaceTraceActiveRef.current = false;
+            surfaceTraceDraftRef.current = [];
+            surfacePointerRef.current = null;
+            brushTraceActiveRef.current = false;
+            brushDraftCentersRef.current = [];
+            brushPointerRef.current = null;
+            annotationCanvasRef.current?.clear();
+            setSessionModalMode(null);
+            setHistoryOpen(true);
+            await refreshSnapshots();
+        } catch (sessionStartError) {
+            console.warn('[VolumeViewer3D] Failed to start new annotation session:', sessionStartError);
+            setSessionError(sessionStartError.message || 'Failed to start new session');
+        } finally {
+            setSessionSaving(false);
+        }
+    }, [annotations.length, clearMeasurements3D, measurementCount, persistAnnotationSession, refreshSnapshots]);
+
+    const handleRestoreAnnotationSession = useCallback((snapshot) => {
+        const nextAnnotations = (snapshot?.annotations || []).map((annotation) => normalizeAnnotationForPersistence(annotation, {
+            seriesUid,
+            viewerType: '3d',
+            sourceWidth: viewerSize.width,
+            sourceHeight: viewerSize.height,
+        }));
+        const featureState = snapshot?.feature_state || snapshot?.featureState || {};
+        const nextPreset = typeof featureState.preset === 'string' ? featureState.preset : null;
+
+        setAnnotations(nextAnnotations);
+        annotationHistoryRef.current = [];
+        setAnnotationHistoryRevision((value) => value + 1);
+        setSelectedWorldAnnotationId(null);
+        setWorldOverlayDraft(null);
+        setTextDraft3D(null);
+        setSnapshotOverlay(null);
+        if (Array.isArray(featureState.measurements3d)) {
+            measurements3DRef.current = featureState.measurements3d;
+            setMeasurements3D(featureState.measurements3d);
+        } else {
+            measurements3DRef.current = [];
+            setMeasurements3D([]);
+        }
+        if (Array.isArray(featureState.polyline_measurements || featureState.polylineMeasurements)) {
+            const nextPoly = featureState.polyline_measurements || featureState.polylineMeasurements;
+            polylineMeasurementsRef.current = nextPoly;
+            setPolylineMeasurements(nextPoly);
+        } else {
+            polylineMeasurementsRef.current = [];
+            setPolylineMeasurements([]);
+        }
+        if (nextPreset && (BG_COLORS[nextPreset] || VOLUME_MODE_LUTS[nextPreset])) {
+            changePreset(nextPreset);
+        }
+        if (QUALITY_SETTINGS[featureState.quality]) {
+            setQuality(featureState.quality);
+        }
+        if (Number.isFinite(Number(featureState.brush_radius_mm))) {
+            setBrushRadiusMm(Math.max(BRUSH_RADIUS_MIN_MM, Math.min(BRUSH_RADIUS_MAX_MM, Number(featureState.brush_radius_mm))));
+        }
+        if (Number.isFinite(Number(featureState.window_center))) {
+            setWindowCenter(Number(featureState.window_center));
+        }
+        if (Number.isFinite(Number(featureState.window_width))) {
+            setWindowWidth(Number(featureState.window_width));
+        }
+        if (typeof featureState.inverted === 'boolean') {
+            setInverted(featureState.inverted);
+        }
+        if (typeof featureState.slab_enabled === 'boolean') {
+            setSlabEnabled(featureState.slab_enabled);
+        }
+        if (Number.isFinite(Number(featureState.slab_thickness))) {
+            setSlabThickness(Number(featureState.slab_thickness));
+        }
+        setHistoryOpen(false);
+        scheduleCameraStateRestore(
+            featureState.camera
+            || nextAnnotations.find((annotation) => annotation?.metadata?.camera_state)?.metadata?.camera_state
+            || null
+        );
+    }, [changePreset, scheduleCameraStateRestore, seriesUid, viewerSize.height, viewerSize.width]);
+
+    const handleDeleteAnnotationSession = useCallback(async (snapshot) => {
+        if (!snapshot?.id) return;
+        try {
+            if (snapshot.local) {
+                deleteLocalAnnotationSession(sessionScope, snapshot.id);
+            } else if (canUseBackendSessions) {
+                await deleteAnnotationSnapshot(study.id, snapshot.id);
+            }
+            if (snapshotOverlay?.id === snapshot.id) {
+                setSnapshotOverlay(null);
+            }
+            await refreshSnapshots();
+        } catch (deleteError) {
+            console.warn('[VolumeViewer3D] Failed to delete annotation session:', deleteError);
+        }
+    }, [canUseBackendSessions, refreshSnapshots, sessionScope, snapshotOverlay?.id, study?.id]);
+
+    const handleReviewAnnotation = useCallback(async (annotationId, reviewStatus, reviewerComment = '') => {
+        if (!study?.id || !annotationId) return;
+        const reviewedAt = new Date().toISOString();
+        const localPatch = {
+            review_status: reviewStatus,
+            reviewed_at: reviewStatus === 'approved' || reviewStatus === 'rejected' ? reviewedAt : null,
+            reviewer_comment: reviewerComment || null,
+            confidence_score: reviewStatus === 'approved' ? 1 : reviewStatus === 'rejected' ? 0 : 0.7,
+        };
+
+        setAnnotations((current) => current.map((annotation) => (
+            annotation.id === annotationId ? { ...annotation, ...localPatch } : annotation
+        )));
+
+        try {
+            await reviewStudyAnnotations(study.id, {
+                annotationIds: [annotationId],
+                reviewStatus,
+                reviewerComment,
+            });
+        } catch (reviewUpdateError) {
+            console.warn('[VolumeViewer3D] Failed to update annotation review:', reviewUpdateError);
+        }
+    }, [study?.id]);
+
+    useEffect(() => {
+        if (!annotateMode) return undefined;
+        if (qualityScoreTimerRef.current) clearTimeout(qualityScoreTimerRef.current);
+        qualityScoreTimerRef.current = setTimeout(() => {
+            const score = calculateAnnotationQualityScore({
+                annotations,
+                brushRadiusMm,
+            });
+            setAnnotationQualityScore(score);
+            try {
+                sessionStorage.setItem('xcore.annotationQualityScore', JSON.stringify(score));
+            } catch (_) { }
+            qualityScoreTimerRef.current = null;
+        }, 500);
+        return () => {
+            if (qualityScoreTimerRef.current) {
+                clearTimeout(qualityScoreTimerRef.current);
+                qualityScoreTimerRef.current = null;
+            }
+        };
+    }, [annotateMode, annotations, brushRadiusMm]);
+
+    const handleSubmitAnnotationsForReview = useCallback(async (options = {}) => {
+        if (!study?.id || !annotations.length) return;
+        const reviewIssues = getAnnotationReviewIssues(annotations);
+        if (reviewIssues.length > 0) {
+            setReviewError(`Cannot submit yet. Fix ${reviewIssues.length} annotation(s): ${reviewIssues[0].errors.join(', ')}`);
+            return;
+        }
+        const score = annotationQualityScore || calculateAnnotationQualityScore({ annotations, brushRadiusMm });
+        if (!options.force && Number(score?.total || 0) < 60) {
+            setAnnotationQualityScore(score);
+            setQualityGateOpen(true);
+            return;
+        }
+        setQualityGateOpen(false);
+        setReviewError('');
+        const ids = annotations.map((annotation) => annotation.id).filter(Boolean);
+        setAnnotations((current) => current.map((annotation) => ({
+            ...annotation,
+            review_status: 'submitted',
+            confidence_score: annotation.confidence_score ?? 0.7,
+        })));
+        try {
+            await reviewStudyAnnotations(study.id, {
+                annotationIds: ids,
+                seriesUid,
+                viewerType: '3d',
+                reviewStatus: 'submitted',
+            });
+        } catch (submitError) {
+            console.warn('[VolumeViewer3D] Failed to submit annotations:', submitError);
+        }
+    }, [annotationQualityScore, annotations, brushRadiusMm, seriesUid, study?.id]);
+
+    const handleSelectSnapshotOverlay = useCallback((snapshot) => {
+        const warmedAnnotations = (snapshot?.annotations || [])
+            .map((annotation) => normalizeAnnotationForPersistence(annotation, {
+                seriesUid,
+                viewerType: '3d',
+                sourceWidth: viewerSize.width,
+                sourceHeight: viewerSize.height,
+            }))
+            .filter(isWorldOverlayAnnotation);
+        prewarmWorldOverlayProjectionCache(warmedAnnotations);
+        setSnapshotOverlay(snapshot);
+        const featureState = snapshot?.feature_state || snapshot?.featureState || {};
+        scheduleCameraStateRestore(
+            featureState.camera
+            || snapshot?.annotations?.find((annotation) => annotation?.metadata?.camera_state)?.metadata?.camera_state
+            || null
+        );
+    }, [prewarmWorldOverlayProjectionCache, scheduleCameraStateRestore, seriesUid, viewerSize.height, viewerSize.width]);
+
+    useEffect(() => {
+        if (historyOpen) {
+            refreshSnapshots();
+        }
+    }, [historyOpen, refreshSnapshots]);
+
+    const disableClipWidget = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
+        try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
+        try { ctx.clipWidget?.widgetManager?.delete?.(); } catch (_) { }
+        try { ctx.clipPlane?.delete?.(); } catch (_) { }
+        ctx.clipWidget = null;
+        ctx.clipPlane = null;
+        syncMapperClipping(ctx, Boolean(ctx.slabClippingActive));
+    }, []);
+
+    const enableClipWidget = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+
+        try {
+            disableClipWidget();
+            const widgetManager = vtkWidgetManager.newInstance();
+            widgetManager.setRenderer(ctx.renderer);
+            widgetManager.enablePicking();
+
+            const planeWidget = vtkImplicitPlaneWidget.newInstance({
+                normalVisible: true,
+                originVisible: true,
+                planeVisible: true,
+                outlineVisible: true,
+            });
+            planeWidget.setPlaceFactor?.(1.05);
+            planeWidget.placeWidget(ctx.imageData.getBounds());
+            const restoredClip = clipPlaneStateRef.current;
+            if (restoredClip?.origin && restoredClip?.normal) {
+                try {
+                    planeWidget.getWidgetState().setOrigin(...restoredClip.origin);
+                    planeWidget.getWidgetState().setNormal(...restoredClip.normal);
+                    planeWidget.modified?.();
+                } catch (_) { }
+            }
+            const viewWidget = widgetManager.addWidget(planeWidget);
+            widgetManager.grabFocus(planeWidget);
+
+            const clipPlane = vtkPlane.newInstance();
+            const applyPlane = () => {
+                const state = planeWidget.getWidgetState();
+                const origin = state.getOrigin();
+                const normal = state.getNormal();
+                clipPlane.setOrigin(origin[0], origin[1], origin[2]);
+                clipPlane.setNormal(normal[0], normal[1], normal[2]);
+                ctx.clipPlane = clipPlane;
+                clipPlaneStateRef.current = { origin: [...origin], normal: [...normal], enabled: true };
+                try {
+                    localStorage.setItem(clipStorageKey, JSON.stringify(clipPlaneStateRef.current));
+                } catch (_) { }
+                syncMapperClipping(ctx, Boolean(ctx.slabClippingActive));
+            };
+            const subscription = planeWidget.onWidgetChange(applyPlane);
+            ctx.clipWidget = { widgetManager, planeWidget, viewWidget, subscription };
+            ctx.clipPlane = clipPlane;
+            applyPlane();
+            widgetManager.renderWidgets?.();
+            ctx.renderWindow.render();
+            setClipError(null);
+        } catch (clipSetupError) {
+            console.warn('[VolumeViewer3D] Clip widget setup failed:', clipSetupError);
+            setClipError(clipSetupError.message || 'Clip tool failed to start');
+            setClippingMode(false);
+        }
+    }, [clipStorageKey, disableClipWidget]);
+
+    useEffect(() => {
+        if (loading || error) return undefined;
+        if (clippingMode) {
+            enableClipWidget();
+        } else {
+            disableClipWidget();
+        }
+        return undefined;
+    }, [cacheKey, clippingMode, disableClipWidget, enableClipWidget, error, loading]);
+
+    const flipClipPlane = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.clipPlane) return;
+
+        const currentNormal = ctx.clipPlane.getNormal();
+        const flipped = [-currentNormal[0], -currentNormal[1], -currentNormal[2]];
+        try {
+            ctx.clipWidget?.planeWidget?.getWidgetState?.()?.setNormal?.(flipped[0], flipped[1], flipped[2]);
+        } catch (_) { }
+        ctx.clipPlane.setNormal(flipped[0], flipped[1], flipped[2]);
+        syncMapperClipping(ctx, Boolean(ctx.slabClippingActive));
+    }, []);
+
+    const resetClipPlaneWidget = useCallback(() => {
+        clipPlaneStateRef.current = null;
+        try {
+            localStorage.removeItem(clipStorageKey);
+        } catch (_) { }
+        if (clippingMode) {
+            enableClipWidget();
+        } else {
+            setClippingMode(true);
+        }
+    }, [clipStorageKey, clippingMode, enableClipWidget]);
+
+    const createImplantActor = useCallback((placement, isColliding = false) => {
+        const direction = placement.direction || [0, -1, 0];
+        const source = vtkCylinderSource.newInstance({
+            radius: Number(placement.diameter) / 2,
+            height: Number(placement.length),
+            resolution: 32,
+            capping: true,
+            center: placement.position,
+            direction,
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(source.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { source });
+        const property = actor.getProperty();
+        if (isColliding) {
+            property.setColor(0.95, 0.2, 0.2); // Red for collision
+        } else {
+            property.setColor(0.78, 0.82, 0.88);
+        }
+        property.setOpacity(0.72);
+        property.setAmbient(0.22);
+        property.setDiffuse(0.68);
+        property.setSpecular(0.9);
+        property.setSpecularPower(80);
+        return actor;
+    }, []);
+
+    const createImplantSafetyActor = useCallback((placement, isUnsafe = false) => {
+        const direction = placement.direction || [0, -1, 0];
+        const source = vtkCylinderSource.newInstance({
+            radius: (Number(placement.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM,
+            height: Number(placement.length),
+            resolution: 32,
+            capping: true,
+            center: placement.position,
+            direction,
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(source.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { source });
+        const property = actor.getProperty();
+        property.setColor(isUnsafe ? 0.94 : 0.22, isUnsafe ? 0.27 : 0.74, isUnsafe ? 0.27 : 0.97);
+        property.setOpacity(0.12);
+        property.setAmbient(0.35);
+        property.setDiffuse(0.55);
+        property.setSpecular(0.25);
+        actor.setVisibility(Boolean(implantSafetyZonesVisible));
+        return actor;
+    }, [implantSafetyZonesVisible]);
+
+    const updateMprCrosshairActor = useCallback((point) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || !isWorldPoint3D(point)) return;
+        if (ctx.mprCrosshairActor) {
+            disposeOverlayActors(ctx.renderer, [ctx.mprCrosshairActor]);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => actor !== ctx.mprCrosshairActor);
+            ctx.mprCrosshairActor = null;
+        }
+        const source = vtkSphereSource.newInstance({
+            center: point,
+            radius: 0.8,
+            thetaResolution: 16,
+            phiResolution: 16,
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(source.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { source });
+        actor.getProperty().setColor(0.22, 0.74, 0.97);
+        actor.getProperty().setOpacity(0.95);
+        actor.getProperty().setAmbient(0.45);
+        actor.getProperty().setDiffuse(0.55);
+        ctx.renderer.addActor(actor);
+        ctx.mprCrosshairActor = actor;
+        ctx.overlayActors = [...(ctx.overlayActors || []), actor];
+        ctx.renderWindow.render();
+    }, []);
+
+    const emitMprCrosshairSync = useCallback((point) => {
+        if (!isWorldPoint3D(point)) return;
+        const normalizedPoint = point.map((value) => Number(value.toFixed(3)));
+        updateMprCrosshairActor(normalizedPoint);
+        if (typeof onSurfaceClick === 'function') {
+            onSurfaceClick(normalizedPoint);
+        }
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('xcore:mpr_crosshair_sync', {
+                detail: {
+                    worldPoint: normalizedPoint,
+                    studyKey,
+                    seriesUid,
+                },
+            }));
+        }
+    }, [onSurfaceClick, seriesUid, studyKey, updateMprCrosshairActor]);
+
+    const processMprSyncPointerMove = useCallback(() => {
+        mprSyncMoveRafRef.current = 0;
+        const pointer = mprSyncPointerRef.current;
+        if (!pointer || !mprSyncEnabled || annotateMode || measureMode3D || implantPlaceMode) return;
+        const point = pickSurfaceWorldPointFromPointer(pointer) || pickWorldPointFromPointer(pointer);
+        if (point) emitMprCrosshairSync(point);
+    }, [annotateMode, emitMprCrosshairSync, implantPlaceMode, measureMode3D, mprSyncEnabled, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer]);
+
+    useEffect(() => {
+        if (mprSyncEnabled || linkedMode) return undefined;
+        const ctx = vtkContextRef.current;
+        if (!ctx?.mprCrosshairActor) return undefined;
+        disposeOverlayActors(ctx.renderer, [ctx.mprCrosshairActor]);
+        ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => actor !== ctx.mprCrosshairActor);
+        ctx.mprCrosshairActor = null;
+        ctx.renderWindow?.render?.();
+        return undefined;
+    }, [mprSyncEnabled, linkedMode]);
+
+    useEffect(() => {
+        const handleCrosshairSync = (event) => {
+            const point = event?.detail?.worldPoint;
+            if (Array.isArray(point) && point.length === 3) {
+                updateMprCrosshairActor(point);
+            }
+        };
+        window.addEventListener('xcore:mpr_crosshair_sync', handleCrosshairSync);
+        return () => window.removeEventListener('xcore:mpr_crosshair_sync', handleCrosshairSync);
+    }, [updateMprCrosshairActor]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.implantSafetyActors) return;
+        ctx.implantSafetyActors.forEach((actor) => {
+            actor.setVisibility?.(Boolean(implantSafetyZonesVisible));
+        });
+        ctx.renderWindow?.render?.();
+    }, [implantSafetyZonesVisible]);
+
+    const implantTouchesBoundary = useCallback((placement) => {
+        const imageData = vtkContextRef.current?.imageData;
+        const bounds = imageData?.getBounds?.();
+        if (!bounds || !Array.isArray(placement?.position)) return false;
+        const radius = (Number(placement.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
+        const length = Number(placement.length) || 0;
+        const direction = placement.direction || [0, -1, 0];
+        const endpoints = [-0.5, 0.5].map((scale) => ([
+            placement.position[0] + (direction[0] * length * scale),
+            placement.position[1] + (direction[1] * length * scale),
+            placement.position[2] + (direction[2] * length * scale),
+        ]));
+        const safeBounds = [
+            bounds[0] + 1,
+            bounds[1] - 1,
+            bounds[2] + 1,
+            bounds[3] - 1,
+            bounds[4] + 1,
+            bounds[5] - 1,
+        ];
+        return endpoints.some((point) => (
+            point[0] - radius < safeBounds[0]
+            || point[0] + radius > safeBounds[1]
+            || point[1] - radius < safeBounds[2]
+            || point[1] + radius > safeBounds[3]
+            || point[2] - radius < safeBounds[4]
+            || point[2] + radius > safeBounds[5]
+        ));
+    }, []);
+
+    // ── Implant Collision Detection ──
+    useEffect(() => {
+        if (!implantPlacements || implantPlacements.length === 0) {
+            setImplantCollisions([]);
+            setImplantBoundaryWarnings([]);
+            return;
+        }
+        const collisions = [];
+        const boundaryWarnings = implantPlacements
+            .filter((placement) => implantTouchesBoundary(placement))
+            .map((placement) => placement.id);
+
+        for (let i = 0; i < implantPlacements.length; i++) {
+            for (let j = i + 1; j < implantPlacements.length; j++) {
+                const imp1 = implantPlacements[i];
+                const imp2 = implantPlacements[j];
+
+                const r1 = (Number(imp1.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
+                const r2 = (Number(imp2.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
+                const L1 = Number(imp1.length);
+                const L2 = Number(imp2.length);
+
+                const dir1 = imp1.direction || [0, -1, 0];
+                const dir2 = imp2.direction || [0, -1, 0];
+
+                const a0 = [
+                    imp1.position[0] - (dir1[0] * L1 / 2),
+                    imp1.position[1] - (dir1[1] * L1 / 2),
+                    imp1.position[2] - (dir1[2] * L1 / 2),
+                ];
+                const a1 = [
+                    imp1.position[0] + (dir1[0] * L1 / 2),
+                    imp1.position[1] + (dir1[1] * L1 / 2),
+                    imp1.position[2] + (dir1[2] * L1 / 2),
+                ];
+
+                const b0 = [
+                    imp2.position[0] - (dir2[0] * L2 / 2),
+                    imp2.position[1] - (dir2[1] * L2 / 2),
+                    imp2.position[2] - (dir2[2] * L2 / 2),
+                ];
+                const b1 = [
+                    imp2.position[0] + (dir2[0] * L2 / 2),
+                    imp2.position[1] + (dir2[1] * L2 / 2),
+                    imp2.position[2] + (dir2[2] * L2 / 2),
+                ];
+
+                const dist = distanceBetweenSegments(a0, a1, b0, b1);
+                if (dist <= (r1 + r2)) {
+                    collisions.push(imp1.id);
+                    collisions.push(imp2.id);
+                }
+            }
+        }
+        setImplantCollisions(Array.from(new Set(collisions)));
+        setImplantBoundaryWarnings(Array.from(new Set(boundaryWarnings)));
+    }, [cacheKey, implantPlacements, implantTouchesBoundary, loading]);
+
+    useEffect(() => {
+        if (!implantStorageKey) return;
+        implantSkipPersistRef.current = true;
+        try {
+            const stored = localStorage.getItem(implantStorageKey);
+            setImplantPlacements(stored ? JSON.parse(stored) : []);
+        } catch (_) {
+            setImplantPlacements([]);
+        }
+    }, [implantStorageKey]);
+
+    useEffect(() => {
+        if (!implantStorageKey) return;
+        if (implantSkipPersistRef.current) {
+            implantSkipPersistRef.current = false;
+            return;
+        }
+        try {
+            localStorage.setItem(implantStorageKey, JSON.stringify(implantPlacements));
+        } catch (_) { }
+    }, [implantPlacements, implantStorageKey]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+
+        if (ctx.implantActors?.length) {
+            disposeOverlayActors(ctx.renderer, ctx.implantActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.implantActors.includes(actor));
+        }
+        if (ctx.implantSafetyActors?.length) {
+            disposeOverlayActors(ctx.renderer, ctx.implantSafetyActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.implantSafetyActors.includes(actor));
+        }
+
+        const actors = implantPlacements.map((placement) => createImplantActor(placement, implantCollisions.includes(placement.id)));
+        const warningSet = new Set([...implantCollisions, ...implantBoundaryWarnings]);
+        const safetyActors = implantPlacements.map((placement) => createImplantSafetyActor(placement, warningSet.has(placement.id)));
+        actors.forEach((actor) => ctx.renderer.addActor(actor));
+        safetyActors.forEach((actor) => ctx.renderer.addActor(actor));
+        ctx.implantActors = actors;
+        ctx.implantSafetyActors = safetyActors;
+        ctx.overlayActors = [...(ctx.overlayActors || []), ...actors, ...safetyActors];
+        ctx.renderWindow.render();
+    }, [cacheKey, createImplantActor, createImplantSafetyActor, error, implantPlacements, implantCollisions, implantBoundaryWarnings, loading]);
+
+    useEffect(() => {
+        if (!measurementStorageKey || canUseBackendSessions) return;
+        measurementSkipPersistRef.current = true;
+        try {
+            const stored = localStorage.getItem(measurementStorageKey);
+            const parsed = stored ? JSON.parse(stored) : [];
+            const allMeasurements = Array.isArray(parsed) ? parsed : [];
+            measurements3DRef.current = allMeasurements.filter((m) => !m.type || m.type === 'point-to-point');
+            polylineMeasurementsRef.current = allMeasurements.filter((m) => m.type === 'polyline');
+            measurementHistoryRef.current = [];
+            measurementRedoRef.current = [];
+            setMeasurements3D(measurements3DRef.current);
+            setPolylineMeasurements(polylineMeasurementsRef.current);
+        } catch (_) {
+            measurements3DRef.current = [];
+            polylineMeasurementsRef.current = [];
+            setMeasurements3D([]);
+            setPolylineMeasurements([]);
+        }
+        setMeasurePoints([]);
+        setPolylineDraft([]);
+        setMeasurementRevision((value) => value + 1);
+    }, [canUseBackendSessions, measurementStorageKey]);
+
+    useEffect(() => {
+        if (!measurementStorageKey || canUseBackendSessions) return;
+        if (measurementSkipPersistRef.current) {
+            measurementSkipPersistRef.current = false;
+            return;
+        }
+        const serializablePointToPoint = measurements3D.map((item) => ({
+            type: 'point-to-point',
+            id: item.id,
+            pointA: item.pointA,
+            pointB: item.pointB,
+            midpoint: item.midpoint,
+            distance: item.distance,
+            label: item.label || '',
+        }));
+        const serializablePolyline = polylineMeasurements.map((item) => ({
+            type: 'polyline',
+            id: item.id,
+            points: item.points,
+            segments: item.segments,
+            totalDistance: item.totalDistance,
+            label: item.label || '',
+        }));
+        const payload = JSON.stringify([...serializablePointToPoint, ...serializablePolyline]);
+        if (measurementPersistTimerRef.current) clearTimeout(measurementPersistTimerRef.current);
+        measurementPersistTimerRef.current = setTimeout(() => {
+            try {
+                localStorage.setItem(measurementStorageKey, payload);
+            } catch (_) { }
+        }, 500);
+        return () => {
+            if (measurementPersistTimerRef.current) clearTimeout(measurementPersistTimerRef.current);
+        };
+    }, [canUseBackendSessions, measurementStorageKey, measurements3D, polylineMeasurements]);
+
+    useEffect(() => {
+        if (measureMode3D) return;
+        setMeasurePoints([]);
+        if (polylineMeasureMode) return;
+        measureHoverPointRef.current = null;
+        lastSyncedMeasureHoverPointRef.current = null;
+        setMeasureHoverPoint(null);
+    }, [measureMode3D, polylineMeasureMode]);
+
+    useEffect(() => {
+        if (!measureMode3D && !polylineMeasureMode) {
+            if (measureHoverSyncRafRef.current) {
+                cancelAnimationFrame(measureHoverSyncRafRef.current);
+                measureHoverSyncRafRef.current = 0;
+            }
+            measureHoverSyncFrameRef.current = 0;
+            return undefined;
+        }
+
+        const syncMeasureHoverPoint = () => {
+            measureHoverSyncRafRef.current = requestAnimationFrame(syncMeasureHoverPoint);
+            measureHoverSyncFrameRef.current += 1;
+            if (measureHoverSyncFrameRef.current % 2 !== 0) return;
+
+            const nextPoint = measureHoverPointRef.current;
+            const previousPoint = lastSyncedMeasureHoverPointRef.current;
+            const unchanged = !nextPoint
+                ? !previousPoint
+                : Boolean(previousPoint && arraysNearlyEqual(previousPoint, nextPoint, 1e-3));
+            if (unchanged) return;
+
+            setMeasureHoverPoint(() => {
+                const live = measureHoverPointRef.current;
+                const snapped = live ? [...live] : null;
+                lastSyncedMeasureHoverPointRef.current = snapped;
+                return snapped;
+            });
+        };
+
+        measureHoverSyncRafRef.current = requestAnimationFrame(syncMeasureHoverPoint);
+        return () => {
+            if (measureHoverSyncRafRef.current) {
+                cancelAnimationFrame(measureHoverSyncRafRef.current);
+                measureHoverSyncRafRef.current = 0;
+            }
+            measureHoverSyncFrameRef.current = 0;
+        };
+    }, [measureMode3D, polylineMeasureMode]);
+
+    useEffect(() => {
+        if (!(annotateMode && annotationTool === 'freehand')) {
+            surfaceTraceActiveRef.current = false;
+            surfaceTraceDraftRef.current = [];
+            surfacePointerRef.current = null;
+            if (surfaceMoveRafRef.current) {
+                cancelAnimationFrame(surfaceMoveRafRef.current);
+                surfaceMoveRafRef.current = 0;
+            }
+            surfaceInputSchedulerRef.current?.cancel?.();
+            annotationCanvasRef.current?.update({
+                tracePath: [],
+                traceSnapToClose: false,
+            });
+        }
+
+        if (!(annotateMode && annotationTool === 'brush')) {
+            brushTraceActiveRef.current = false;
+            brushDraftCentersRef.current = [];
+            brushPointerRef.current = null;
+            if (brushMoveRafRef.current) {
+                cancelAnimationFrame(brushMoveRafRef.current);
+                brushMoveRafRef.current = 0;
+            }
+            brushInputSchedulerRef.current?.cancel?.();
+            annotationCanvasRef.current?.update({
+                brushPath: [],
+                brushRadius: 0,
+                brushActive: false,
+            });
+        }
+
+        if (!(annotateMode && (annotationTool === 'arrow' || annotationTool === 'circle'))) {
+            setWorldOverlayDraft(null);
+        }
+
+        if (!(annotateMode && annotationTool === 'text')) {
+            setTextDraft3D(null);
+        }
+        if (!annotateMode || ['select', 'text'].includes(annotationTool)) {
+            endAnnotationInteractionQuality();
+        }
+    }, [annotateMode, annotationTool, endAnnotationInteractionQuality]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+
+        if (ctx.committedMeasurementActors?.length) {
+            disposeOverlayActors(ctx.renderer, ctx.committedMeasurementActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.committedMeasurementActors.includes(actor));
+        }
+
+        const pointToPointActors = measurements3D
+            .filter((item) => Array.isArray(item.pointA) && Array.isArray(item.pointB))
+            .flatMap((item) => createMeasurementActorsRef.current(item.pointA, item.pointB));
+        const polylineActors = polylineMeasurements
+            .filter((item) => Array.isArray(item.points) && item.points.length >= 2)
+            .flatMap((item) => createPolylineActorsRef.current(item.points));
+        const actors = [...pointToPointActors, ...polylineActors];
+
+        actors.forEach((actor) => ctx.renderer.addActor(actor));
+        ctx.committedMeasurementActors = actors;
+        ctx.overlayActors = [...(ctx.overlayActors || []), ...actors];
+        ctx.renderWindow.render();
+        setMeasurementRevision((value) => value + 1);
+    }, [cacheKey, error, loading, measurements3D, polylineMeasurements]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+
+        if (ctx.draftMeasurementActors?.length) {
+            disposeOverlayActors(ctx.renderer, ctx.draftMeasurementActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.draftMeasurementActors.includes(actor));
+        }
+        if (polylineDraft.length < 2) {
+            ctx.draftMeasurementActors = [];
+            return;
+        }
+
+        const draftActors = createPolylineActorsRef.current(polylineDraft);
+        draftActors.forEach((actor) => ctx.renderer.addActor(actor));
+        ctx.draftMeasurementActors = draftActors;
+        ctx.overlayActors = [...(ctx.overlayActors || []), ...draftActors];
+        ctx.renderWindow.render();
+    }, [polylineDraft, error, loading]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+
+        const worldAnnotations = annotations.filter(isWorldGeometryAnnotation);
+        const currentIds = new Set(worldAnnotations.map((annotation) => annotation.id));
+        const renderedEntries = renderedAnnotationIdsRef.current;
+        const actorSet = new Set(ctx.surfaceAnnotationActors || []);
+
+        const annotationSignature = (annotation) => {
+            const centers = annotation.coordinates?.world_brush?.centers;
+            let brushBbox = null;
+            if (Array.isArray(centers) && centers.length > 0) {
+                let minX = Infinity, maxX = -Infinity;
+                let minY = Infinity, maxY = -Infinity;
+                let minZ = Infinity, maxZ = -Infinity;
+                for (const point of centers) {
+                    if (point[0] < minX) minX = point[0]; if (point[0] > maxX) maxX = point[0];
+                    if (point[1] < minY) minY = point[1]; if (point[1] > maxY) maxY = point[1];
+                    if (point[2] < minZ) minZ = point[2]; if (point[2] > maxZ) maxZ = point[2];
+                }
+                brushBbox = `${minX.toFixed(1)},${maxX.toFixed(1)},${minY.toFixed(1)},${maxY.toFixed(1)},${minZ.toFixed(1)},${maxZ.toFixed(1)}`;
+            }
+            return JSON.stringify({
+                id: annotation.id,
+                type: annotation.type,
+                color: annotation.color,
+                opacity: annotation.displayOpacity ?? annotation.opacity ?? 1,
+                selected: annotation.id === selectedWorldAnnotationId,
+                pathLength: annotation.coordinates?.world_path?.length || 0,
+                brushBbox,
+                brushRadius: annotation.coordinates?.world_brush?.radius_mm || 0,
+                brushVolume: annotation.metadata?.lesion_volume_mm3 || 0,
+                area: annotation.metadata?.lesion_area_mm2 || 0,
+            });
+        };
+
+        renderedEntries.forEach((entry, id) => {
+            if (currentIds.has(id)) return;
+            const actors = entry?.actors || [];
+            disposeOverlayActors(ctx.renderer, actors);
+            actors.forEach((actor) => actorSet.delete(actor));
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !actors.includes(actor));
+            renderedEntries.delete(id);
+        });
+
+        worldAnnotations.forEach((annotation) => {
+            const nextSignature = annotationSignature(annotation);
+            const existing = renderedEntries.get(annotation.id);
+            if (existing?.signature === nextSignature) {
+                (existing.actors || []).forEach((actor) => actorSet.add(actor));
+                return;
+            }
+
+            if (existing?.actors?.length) {
+                disposeOverlayActors(ctx.renderer, existing.actors);
+                existing.actors.forEach((actor) => actorSet.delete(actor));
+                ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !existing.actors.includes(actor));
+            }
+
+            const newActors = createWorldAnnotationActors(annotation);
+            newActors.forEach((actor) => {
+                ctx.renderer.addActor(actor);
+                actorSet.add(actor);
+            });
+            renderedEntries.set(annotation.id, {
+                actors: newActors,
+                signature: nextSignature,
+            });
+            ctx.overlayActors = [...(ctx.overlayActors || []), ...newActors];
+        });
+
+        ctx.surfaceAnnotationActors = Array.from(actorSet);
+        ctx.renderWindow.render();
+    }, [annotations, cacheKey, createWorldAnnotationActors, error, loading, selectedWorldAnnotationId]);
+
+    // ── Heatmap Overlay Effect ──
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error || !ctx.imageData) return;
+
+        const buildHeatmapOpacityFunction = (opacityScalar) => {
+            const ofun = vtkPiecewiseFunction.newInstance();
+            ofun.addPoint(0, 0);
+            ofun.addPoint(1, opacityScalar * 0.6);
+            ofun.addPoint(2, opacityScalar * 0.7);
+            ofun.addPoint(3, opacityScalar * 0.85);
+            ofun.addPoint(4, opacityScalar);
+            return ofun;
+        };
+
+        if (!heatmapOverlayMode) {
+            if (heatmapVolumeActorRef.current) {
+                disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
+                heatmapVolumeActorRef.current = null;
+                ctx.renderWindow.render();
+            }
+            return;
+        }
+
+        const heatmapAnnotations = annotations.filter((annotation) => {
+            const severity = parseInt(annotation.metadata?.severity, 10);
+            return severity >= 1 && severity <= 4 && (isWorldBrushAnnotation(annotation) || isWorldPathAnnotation(annotation));
+        });
+
+        const heatmapSignature = JSON.stringify(heatmapAnnotations.map((a) => {
+            const centers = a.coordinates?.world_brush?.centers;
+            let brushBbox = null;
+            if (Array.isArray(centers) && centers.length > 0) {
+                let minX = Infinity;
+                let maxX = -Infinity;
+                let minY = Infinity;
+                let maxY = -Infinity;
+                let minZ = Infinity;
+                let maxZ = -Infinity;
+                for (const p of centers) {
+                    if (p[0] < minX) minX = p[0];
+                    if (p[0] > maxX) maxX = p[0];
+                    if (p[1] < minY) minY = p[1];
+                    if (p[1] > maxY) maxY = p[1];
+                    if (p[2] < minZ) minZ = p[2];
+                    if (p[2] > maxZ) maxZ = p[2];
+                }
+                brushBbox = `${minX.toFixed(1)},${maxX.toFixed(1)},${minY.toFixed(1)},${maxY.toFixed(1)},${minZ.toFixed(1)},${maxZ.toFixed(1)}`;
+            }
+            return {
+                id: a.id,
+                s: a.metadata?.severity,
+                r: a.coordinates?.world_brush?.radius_mm,
+                brushBbox,
+                pathLen: a.coordinates?.world_path?.length || 0,
+            };
+        }));
+
+        if (heatmapVolumeActorRef.current && heatmapVolumeActorRef.current._lastSignature === heatmapSignature) {
+            heatmapVolumeActorRef.current.getProperty().setScalarOpacity(0, buildHeatmapOpacityFunction(heatmapOpacity));
+            ctx.renderWindow.render();
+            return;
+        }
+
+        const sourceImageData = ctx.imageData;
+        const dims = sourceImageData.getDimensions();
+        const spacing = sourceImageData.getSpacing();
+        const numVoxels = dims[0] * dims[1] * dims[2];
+        const maskValues = new Uint8Array(numVoxels);
+        let hasData = false;
+
+        heatmapAnnotations.forEach((annotation) => {
+            const severity = parseInt(annotation.metadata.severity, 10);
+            if (isWorldBrushAnnotation(annotation)) {
+                const affected = stampBrushLabelToArray(
+                    sourceImageData,
+                    maskValues,
+                    annotation.coordinates.world_brush.centers,
+                    annotation.coordinates.world_brush.radius_mm,
+                    severity
+                );
+                if (affected > 0) hasData = true;
+            } else if (isWorldPathAnnotation(annotation)) {
+                const painted = rasterizeWorldPathAnnotation(
+                    annotation,
+                    sourceImageData,
+                    maskValues,
+                    severity
+                );
+                if (painted > 0) hasData = true;
+            }
+        });
+
+        if (!hasData) {
+            if (heatmapVolumeActorRef.current) {
+                disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
+                heatmapVolumeActorRef.current = null;
+                ctx.renderWindow.render();
+            }
+            return;
+        }
+
+        const maskImage = vtkImageData.newInstance();
+        maskImage.setDimensions(...dims);
+        maskImage.setSpacing(...spacing);
+        maskImage.setOrigin(...(sourceImageData.getOrigin()));
+        if (sourceImageData.getDirection) {
+            try { maskImage.setDirection(sourceImageData.getDirection()); } catch (_) { }
+        }
+
+        maskImage.getPointData().setScalars(vtkDataArray.newInstance({
+            name: 'SeverityHeatmapMask',
+            numberOfComponents: 1,
+            values: maskValues,
+        }));
+
+        const mapper = vtkVolumeMapper.newInstance();
+        mapper.setInputData(maskImage);
+        mapper.setSampleDistance(Math.min(...spacing) * 0.5);
+        mapper.setBlendModeToComposite();
+
+        const actor = vtkVolume.newInstance();
+        actor.setMapper(mapper);
+
+        const ctfun = vtkColorTransferFunction.newInstance();
+        ctfun.addRGBPoint(0, 0, 0, 0);
+        ctfun.addRGBPoint(1, 0.133, 0.773, 0.369);
+        ctfun.addRGBPoint(2, 0.965, 0.761, 0.176);
+        ctfun.addRGBPoint(3, 0.976, 0.573, 0.106);
+        ctfun.addRGBPoint(4, 0.886, 0.294, 0.290);
+
+        actor.getProperty().setRGBTransferFunction(0, ctfun);
+        actor.getProperty().setScalarOpacity(0, buildHeatmapOpacityFunction(heatmapOpacity));
+        actor.getProperty().setInterpolationTypeToLinear();
+
+        if (heatmapVolumeActorRef.current) {
+            disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
+        }
+
+        actor._lastSignature = heatmapSignature;
+        setOverlayResources(actor, { mapper, maskImage, ctfun });
+        heatmapVolumeActorRef.current = actor;
+        ctx.renderer.addVolume(actor);
+        ctx.renderWindow.render();
+
+    }, [annotations, heatmapOverlayMode, heatmapOpacity, error, loading]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+        const surfaceActors = ctx.surfaceAnnotationActors || [];
+        if (!annotateMode || annotationTool !== 'brush') return;
+
+        surfaceActors.forEach((actor) => {
+            const annotationId = overlayAnnotationMap.get(actor);
+            const annotation = annotations.find((item) => item.id === annotationId);
+            if (!isWorldBrushAnnotation(annotation)) return;
+            const [r, g, b] = hexToRgbNormalized(annotation.color || '#f59e0b', [0.961, 0.62, 0.043]);
+            if (brushOperation === 'subtract') {
+                actor.getProperty().setColor(0.85, r * 0.3, b * 0.3);
+            } else {
+                actor.getProperty().setColor(r, g, b);
+            }
+        });
+        ctx.renderWindow.render();
+    }, [annotateMode, annotationTool, annotations, brushOperation, error, loading]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+
+        if (ctx.snapshotSurfaceAnnotationActors?.length) {
+            disposeOverlayActors(ctx.renderer, ctx.snapshotSurfaceAnnotationActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.snapshotSurfaceAnnotationActors.includes(actor));
+        }
+
+        const actors = (snapshotOverlay?.annotations || [])
+            .map((annotation) => normalizeAnnotationForPersistence(annotation, {
+                seriesUid,
+                viewerType: '3d',
+                sourceWidth: viewerSize.width,
+                sourceHeight: viewerSize.height,
+            }))
+            .filter(isWorldGeometryAnnotation)
+            .flatMap((annotation) => createWorldAnnotationActors({
+                ...annotation,
+                color: '#22c55e',
+                displayOpacity: 0.58,
+            }));
+
+        actors.forEach((actor) => ctx.renderer.addActor(actor));
+        ctx.snapshotSurfaceAnnotationActors = actors;
+        ctx.overlayActors = [...(ctx.overlayActors || []), ...actors];
+        ctx.renderWindow.render();
+    }, [cacheKey, createWorldAnnotationActors, error, loading, seriesUid, snapshotOverlay?.annotations, viewerSize.height, viewerSize.width]);
+
+    useEffect(() => {
+        if (!clipStorageKey) return;
+        try {
+            const stored = localStorage.getItem(clipStorageKey);
+            const parsed = stored ? JSON.parse(stored) : null;
+            clipPlaneStateRef.current = parsed?.origin && parsed?.normal ? parsed : null;
+            setClippingMode(Boolean(parsed?.enabled && parsed?.origin && parsed?.normal));
+        } catch (_) {
+            clipPlaneStateRef.current = null;
+            setClippingMode(false);
+        }
+    }, [clipStorageKey]);
+
+    useEffect(() => {
+        if (!clipStorageKey || clippingMode) return;
+        const current = clipPlaneStateRef.current;
+        if (!current?.origin || !current?.normal) return;
+        try {
+            localStorage.setItem(clipStorageKey, JSON.stringify({ ...current, enabled: false }));
+        } catch (_) { }
+    }, [clipStorageKey, clippingMode]);
+
+    useEffect(() => {
+        const annotateNeedsSurfacePick = annotateMode && annotationTool !== 'select';
+        if ((measureMode3D || polylineMeasureMode || implantPlaceMode || linkedMode || annotateNeedsSurfacePick) && !loading && !error) {
+            ensureSurfacePickActor();
+        }
+    }, [annotateMode, annotationTool, ensureSurfacePickActor, error, implantPlaceMode, linkedMode, loading, measureMode3D, polylineMeasureMode]);
+
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error || (annotateMode && annotationTool === 'brush')) return;
+        if (!ctx.brushPreviewActors?.length) return;
+        disposeOverlayActors(ctx.renderer, ctx.brushPreviewActors);
+        ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.brushPreviewActors.includes(actor));
+        ctx.brushPreviewActors = [];
+        ctx.renderWindow.render();
+    }, [annotateMode, annotationTool, error, loading]);
+
+    const clearImplants = useCallback(() => {
+        setImplantPlacements([]);
+        setImplantCollisions([]);
+        setImplantBoundaryWarnings([]);
+        setImplantPlaceMode(false);
+    }, []);
+
+    const buildNerveActor = useCallback((centerline, radiusMm) => {
+        if (!Array.isArray(centerline) || centerline.length < 2) return null;
+        const points = new Float32Array(centerline.length * 3);
+        centerline.forEach((point, index) => {
+            points[index * 3] = point[0];
+            points[index * 3 + 1] = point[1];
+            points[index * 3 + 2] = point[2];
+        });
+
+        const lines = new Uint32Array(centerline.length + 1);
+        lines[0] = centerline.length;
+        for (let index = 0; index < centerline.length; index += 1) {
+            lines[index + 1] = index;
+        }
+
+        const polyData = vtkPolyData.newInstance();
+        polyData.getPoints().setData(points, 3);
+        polyData.getLines().setData(lines, 1);
+
+        const tube = vtkTubeFilter.newInstance({
+            radius: Math.max(0.4, Number(radiusMm) || 1.2),
+            numberOfSides: 18,
+            capping: true,
+        });
+        tube.setInputData(polyData);
+
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(tube.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { tube, polyData });
+        actor.getProperty().setColor(...NERVE_COLOR);
+        actor.getProperty().setOpacity(0.62);
+        actor.getProperty().setAmbient(0.35);
+        actor.getProperty().setDiffuse(0.65);
+        return actor;
+    }, []);
+
+    const loadNerveOverlay = useCallback(async () => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || nerveLoading) return;
+
+        setNerveLoading(true);
+        setNerveError(null);
+
+        try {
+            const response = await fetch(buildImagingUrl(
+                `/nerve-canal/${studyKey}`,
+                buildStudyAssetParams(study, { series_uid: seriesUid || undefined })
+            ));
+            if (!response.ok) {
+                throw new Error(`Nerve canal detection failed (${response.status})`);
+            }
+            const payload = await response.json();
+            if (!payload.detected || !payload.centerline?.length) {
+                throw new Error('No mandibular canal candidate detected');
+            }
+
+            const actor = buildNerveActor(payload.centerline, payload.radius_mm);
+            if (!actor) {
+                throw new Error('Nerve canal geometry was empty');
+            }
+
+            if (ctx.nerveActor) {
+                disposeOverlayActors(ctx.renderer, [ctx.nerveActor]);
+                ctx.overlayActors = (ctx.overlayActors || []).filter((item) => item !== ctx.nerveActor);
+            }
+
+            ctx.renderer.addActor(actor);
+            ctx.nerveActor = actor;
+            ctx.overlayActors = [...(ctx.overlayActors || []), actor];
+            ctx.renderWindow.render();
+
+            setNerveInfo(payload);
+            setShowNerveOverlay(true);
+        } catch (nerveOverlayError) {
+            console.warn('[VolumeViewer3D] Nerve overlay failed:', nerveOverlayError);
+            setNerveError(nerveOverlayError.message || 'Nerve overlay unavailable');
+            setShowNerveOverlay(false);
+        } finally {
+            setNerveLoading(false);
+        }
+    }, [buildNerveActor, nerveLoading, seriesUid, study, studyKey]);
+
+    const handleToggleNerve = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+
+        if (showNerveOverlay) {
+            ctx.nerveActor?.setVisibility(false);
+            ctx.renderWindow.render();
+            setShowNerveOverlay(false);
+            return;
+        }
+
+        if (ctx.nerveActor) {
+            ctx.nerveActor.setVisibility(true);
+            ctx.renderWindow.render();
+            setShowNerveOverlay(true);
+            return;
+        }
+
+        loadNerveOverlay();
+    }, [loadNerveOverlay, showNerveOverlay]);
+
+    const loadDensityHistogram = useCallback(async (options = {}) => {
+        if (!studyKey || densityLoading) return null;
+        setDensityLoading(true);
+        setDensityError(null);
+
+        try {
+            const response = await fetch(buildImagingUrl(
+                `/density-histogram/${studyKey}`,
+                buildStudyAssetParams(study, {
+                    series_uid: seriesUid || undefined,
+                    refresh: options.refresh ? 'true' : undefined,
+                    check_stale: options.refresh ? undefined : 'true',
+                })
+            ));
+            if (!response.ok) {
+                throw new Error(`Density histogram unavailable (${response.status})`);
+            }
+            const payload = await response.json();
+            setDensityHistogram(payload);
+            return payload;
+        } catch (densityLoadError) {
+            console.warn('[VolumeViewer3D] Density histogram failed:', densityLoadError);
+            setDensityError(densityLoadError.message || 'Density histogram unavailable');
+            return null;
+        } finally {
+            setDensityLoading(false);
+        }
+    }, [densityLoading, seriesUid, study, studyKey]);
+
+    useEffect(() => {
+        if (preset === 'density' && !densityHistogram && !densityLoading && !densityError) {
+            loadDensityHistogram();
+        }
+    }, [densityError, densityHistogram, densityLoading, loadDensityHistogram, preset]);
+
+    const makeFallbackAIReport = useCallback((findings) => {
+        const toothCount = findings?.tooth_count ?? 0;
+        const density = findings?.bone_density || {};
+        return [
+            `Segmentasi awal mendeteksi ${toothCount} struktur gigi pada volume CBCT.`,
+            `Distribusi densitas kandidat tulang: D1 ${density.d1_pct ?? 0}%, D2 ${density.d2_pct ?? 0}%, D3 ${density.d3_pct ?? 0}%, D4 ${density.d4_pct ?? 0}%.`,
+            'Temuan ini bersifat pendahuluan dan harus dikonfirmasi melalui evaluasi klinis serta interpretasi radiologis.'
+        ].join(' ');
+    }, []);
+
+    const generateAIReport = useCallback(async () => {
+        if (!studyKey || aiReportLoading) return;
+        setAiReportLoading(true);
+        setAiReportError(null);
+        setAiReportOpen(true);
+
+        try {
+            const findingsResponse = await fetch(buildImagingUrl(
+                `/ai-findings/${studyKey}`,
+                buildStudyAssetParams(study, { series_uid: seriesUid || undefined })
+            ));
+            if (!findingsResponse.ok) {
+                throw new Error(`AI findings unavailable (${findingsResponse.status})`);
+            }
+            const findings = await findingsResponse.json();
+            const prompt = `Anda adalah asisten analisis radiograf dental. Buat laporan pendahuluan CBCT dalam Bahasa Indonesia, 3-4 kalimat, spesifik dan klinis.
+
+Data:
+- Teeth detected: ${findings.tooth_count}
+- Volume dimensions: ${(findings.volume_dimensions || []).join('x')} voxels
+- Spacing: ${(findings.spacing || []).join('x')} mm
+- Density D1/D2/D3/D4: ${findings.bone_density?.d1_pct || 0}% / ${findings.bone_density?.d2_pct || 0}% / ${findings.bone_density?.d3_pct || 0}% / ${findings.bone_density?.d4_pct || 0}%
+- Nerve canal: ${findings.nerve_canal?.detected ? `detected, confidence ${Math.round((findings.nerve_canal.confidence || 0) * 100)}%` : 'not detected'}
+- Planned implants: ${implantPlacements.length}
+- Scanner: ${metadata?.Manufacturer || 'Unknown'} ${metadata?.ManufacturerModelName || ''}
+
+Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokter gigi.`;
+
+            const token = getAccessToken();
+            const aiResponse = await fetch('/api/v1/ai/chat', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({ message: prompt, context: 'cbct_report' }),
+            });
+
+            if (aiResponse.ok) {
+                const aiPayload = await aiResponse.json();
+                setAiReport(aiPayload.message || aiPayload.response || aiPayload.text || makeFallbackAIReport(findings));
+            } else {
+                setAiReport(makeFallbackAIReport(findings));
+            }
+        } catch (reportError) {
+            console.warn('[VolumeViewer3D] AI report generation failed:', reportError);
+            setAiReportError(reportError.message || 'AI report unavailable');
+        } finally {
+            setAiReportLoading(false);
+        }
+    }, [aiReportLoading, implantPlacements.length, makeFallbackAIReport, metadata, seriesUid, study, studyKey]);
+
+    useEffect(() => {
+        if (toothOverlayLoaded && !aiReport && !aiReportLoading && !aiReportError) {
+            generateAIReport();
+        }
+    }, [aiReport, aiReportError, aiReportLoading, generateAIReport, toothOverlayLoaded]);
+
+    const handleExportReport = useCallback(async (formValues) => {
+        setExportingReport(true);
+        setReportWarningMessage('');
+
+        try {
+            let screenshotDataUrl = null;
+            if (formValues.includeScreenshot) {
+                screenshotDataUrl = await captureViewportImage();
+                if (!screenshotDataUrl) {
+                    setReportWarningMessage('Screenshot could not be captured on this browser. The report will be exported without an image.');
+                }
+            }
+
+            const histogram = densityHistogram || await loadDensityHistogram();
+            const heatmapSummary = annotations
+                .filter(a => a.metadata && a.metadata.severity && (isWorldBrushAnnotation(a) || isWorldPathAnnotation(a)))
+                .map(a => {
+                    let metric = '';
+                    if (a.metadata.lesion_volume_mm3) metric = `${a.metadata.lesion_volume_mm3} mm³`;
+                    else if (a.metadata.lesion_area_mm2) metric = `${a.metadata.lesion_area_mm2} mm²`;
+
+                    return {
+                        annotationId: a.id,
+                        type: isWorldBrushAnnotation(a) ? 'brush' : 'path',
+                        severity: a.metadata.severity,
+                        metric,
+                        findingType: a.metadata.finding_type || a.label || '',
+                    };
+                });
+
+            exportPdfReport({
+                clinicName,
+                dentistName: formValues.dentistName,
+                patientName: formValues.patientName,
+                clinicalNotes: formValues.clinicalNotes,
+                metadata,
+                screenshotDataUrl,
+                includeMetadataSummary: formValues.includeMetadataSummary,
+                implantPlacements,
+                densityHistogram: histogram,
+                aiReport,
+                annotations,
+                polylineMeasurements,
+                heatmapSummary,
+                implantCollisionPairs: implantCollisions,
+                implantBoundaryWarnings,
+            });
+            setReportModalOpen(false);
+        } catch (reportError) {
+            console.error('[VolumeViewer3D] Report export failed:', reportError);
+            setReportWarningMessage(reportError.message || 'Failed to export report.');
+        } finally {
+            setExportingReport(false);
+        }
+    }, [
+        aiReport,
+        captureViewportImage,
+        clinicName,
+        densityHistogram,
+        implantPlacements,
+        implantCollisions,
+        implantBoundaryWarnings,
+        loadDensityHistogram,
+        metadata,
+        annotations,
+        polylineMeasurements,
+    ]);
+    const commitPolyline = useCallback((points) => {
+        if (points.length < 2) return;
+        const segments = [];
+        let totalDistance = 0;
+        for (let i = 0; i < points.length - 1; i++) {
+            const dist = distanceMm(points[i], points[i + 1]);
+            segments.push({ distance: dist });
+            totalDistance += dist;
+        }
+        const measurement = {
+            id: `poly-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            points,
+            segments,
+            totalDistance,
+            label: '',
+        };
+        applyMeasurementChange((current) => ({
+            measurements3D: current.measurements3D,
+            polylineMeasurements: [...current.polylineMeasurements, measurement],
+        }));
+        setPolylineDraft([]);
+    }, [applyMeasurementChange]);
+
+    const handleViewportPointerDown = useCallback((event) => {
+        if (isViewportUiEvent(event)) return;
+        if (event.button !== 0) return;
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+
+        if (annotateMode && annotationTool === 'select') {
+            const pickedAnnotationId = pickWorldAnnotationIdFromPointer(event);
+            if (pickedAnnotationId) {
+                event.preventDefault();
+                event.stopPropagation();
+                setSelectedWorldAnnotationId(pickedAnnotationId);
+                setManualSegmentationError(null);
+            } else {
+                setSelectedWorldAnnotationId(null);
+            }
+            return;
+        }
+
+        if (annotateMode && annotationTool === 'brush') {
+            event.preventDefault();
+            event.stopPropagation();
+            const point = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
+            if (!point) return;
+            beginAnnotationInteractionQuality();
+            event.currentTarget?.setPointerCapture?.(event.pointerId);
+            brushPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+            brushDraftCentersRef.current = [point];
+            brushTraceActiveRef.current = true;
+            updateBrushAnnotationCanvas(point);
+            setManualSegmentationError(null);
+            return;
+        }
+
+        if (annotateMode && (annotationTool === 'arrow' || annotationTool === 'circle')) {
+            event.preventDefault();
+            event.stopPropagation();
+            const point = pickAnnotationWorldPointFromPointer(event);
+            if (!point) return;
+            const screenPoint = getViewportPointerPoint(event);
+            beginAnnotationInteractionQuality();
+            event.currentTarget?.setPointerCapture?.(event.pointerId);
+            const nextDraft = {
+                type: annotationTool,
+                startWorld: point,
+                startScreen: screenPoint,
+                hoverScreen: screenPoint,
+                pointerId: event.pointerId,
+            };
+            worldOverlayDraftRef.current = nextDraft;
+            setWorldOverlayDraft(nextDraft);
+            setManualSegmentationError(null);
+            return;
+        }
+
+        if (annotateMode && annotationTool === 'freehand') {
+            event.preventDefault();
+            event.stopPropagation();
+            const point = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
+            if (!point) return;
+            beginAnnotationInteractionQuality();
+            event.currentTarget?.setPointerCapture?.(event.pointerId);
+            surfacePointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+            surfaceTraceDraftRef.current = [point];
+            surfaceTraceActiveRef.current = true;
+            updateSurfaceAnnotationCanvas(point);
+            return;
+        }
+
+        if (!measureMode3D && !implantPlaceMode && !polylineMeasureMode) return;
+        event.preventDefault();
+        event.stopPropagation();
+
+        const point = pickWorldPointFromPointer(event);
+        if (!point) return;
+
+        if (polylineMeasureMode) {
+            if (event.detail >= 2) {
+                setPolylineDraft((currentDraft) => {
+                    const newDraft = [...currentDraft, point];
+                    commitPolyline(newDraft);
+                    return [];
+                });
+            } else {
+                setPolylineDraft((currentDraft) => [...currentDraft, point]);
+            }
+            return;
+        }
+
+        if (implantPlaceMode) {
+            const cameraDirection = ctx.renderer.getActiveCamera().getDirectionOfProjection();
+            const placement = {
+                id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                position: point.map((value) => Number(value.toFixed(3))),
+                direction: cameraDirection.map((value) => Number(value.toFixed(6))),
+                diameter: Number(implantDiameter),
+                length: Number(implantLength),
+                brand: implantBrand,
+                createdAt: new Date().toISOString(),
+            };
+            setImplantPlacements((current) => [...current, placement]);
+            setImplantError(null);
+            return;
+        }
+
+        if (measureMode3D) {
+            const currentPoints = measurePointsRef.current;
+            if (currentPoints.length === 0) {
+                setMeasurePoints([point]);
+            } else {
+                const pointA = currentPoints[0];
+                const pointB = point;
+                const measurement = {
+                    id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                    pointA,
+                    pointB,
+                    midpoint: midpoint(pointA, pointB),
+                    distance: distanceMm(pointA, pointB),
+                };
+                applyMeasurementChange((items) => ({
+                    measurements3D: [...items.measurements3D, measurement],
+                    polylineMeasurements: items.polylineMeasurements,
+                }));
+                measureHoverPointRef.current = null;
+                lastSyncedMeasureHoverPointRef.current = null;
+                setMeasureHoverPoint(null);
+                setMeasurePoints([]);
+            }
+            return;
+        }
+    }, [
+        annotateMode,
+        annotationTool,
+        beginAnnotationInteractionQuality,
+        implantBrand,
+        implantDiameter,
+        implantLength,
+        implantPlaceMode,
+        applyMeasurementChange,
+        getViewportPointerPoint,
+        isViewportUiEvent,
+        measureMode3D,
+        pickAnnotationWorldPointFromPointer,
+        pickWorldAnnotationIdFromPointer,
+        pickSurfaceWorldPointFromPointer,
+        pickWorldPointFromPointer,
+        updateBrushAnnotationCanvas,
+        updateSurfaceAnnotationCanvas,
+    ]);
+
+    const processBrushPointerMove = useCallback((pointerSample = null) => {
+        brushMoveRafRef.current = 0;
+        const pointer = pointerSample || brushPointerRef.current;
+        if (!pointer || !brushTraceActiveRef.current || !(annotateMode && annotationTool === 'brush')) return;
+
+        const now = performance.now();
+        const throttleMs = Math.max(16, Math.min(100, lastPickDurationRef.current * 1.5));
+        if (now - lastBrushRenderRef.current < throttleMs) {
+            brushInputSchedulerRef.current?.push(pointer, processBrushPointerMove);
+            return;
+        }
+        lastBrushRenderRef.current = now;
+
+        const pickStart = performance.now();
+        const point = pickSurfaceWorldPointFromPointer(pointer) || pickWorldPointFromPointer(pointer);
+        lastPickDurationRef.current = performance.now() - pickStart;
+        if (!point) return;
+
+        const activeDraft = brushDraftCentersRef.current;
+        const lastPoint = activeDraft[activeDraft.length - 1];
+        const minStepMm = Math.max((brushRadiusMm || BRUSH_RADIUS_DEFAULT_MM) * 0.45, getAverageSpacing(vtkContextRef.current?.imageData) * 0.8);
+        if (!lastPoint || distanceMm(lastPoint, point) >= minStepMm) {
+            brushDraftCentersRef.current = [...activeDraft, point];
+        }
+        updateBrushAnnotationCanvas(point);
+    }, [annotateMode, annotationTool, brushRadiusMm, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, updateBrushAnnotationCanvas]);
+
+    const processSurfacePointerMove = useCallback((pointerSample = null) => {
+        surfaceMoveRafRef.current = 0;
+        const pointer = pointerSample || surfacePointerRef.current;
+        if (!pointer || !surfaceTraceActiveRef.current || !(annotateMode && annotationTool === 'freehand')) return;
+
+        const point = pickSurfaceWorldPointFromPointer(pointer) || pickWorldPointFromPointer(pointer);
+        if (!point) return;
+
+        const activeDraft = surfaceTraceDraftRef.current;
+        const lastPoint = activeDraft[activeDraft.length - 1];
+        const minStepMm = Math.max(SURFACE_TRACE_MIN_STEP_MM, getAverageSpacing(vtkContextRef.current?.imageData));
+        if (!lastPoint || distanceMm(lastPoint, point) >= minStepMm) {
+            surfaceTraceDraftRef.current = [...activeDraft, point];
+        }
+        updateSurfaceAnnotationCanvas(point);
+    }, [annotateMode, annotationTool, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, updateSurfaceAnnotationCanvas]);
+
+    const processMeasurementPointerMove = useCallback((pointerSample = null) => {
+        const pointer = pointerSample || measurementPointerRef.current;
+        if (!pointer || (!measureMode3D && !polylineMeasureMode)) return;
+
+        const now = performance.now();
+        const throttleMs = Math.max(16, Math.min(66, lastMeasurePickDurationRef.current * 1.5));
+        if (now - lastMeasurePickTimeRef.current < throttleMs) {
+            measurementInputSchedulerRef.current?.push(pointer, processMeasurementPointerMove);
+            return;
+        }
+        lastMeasurePickTimeRef.current = now;
+
+        const pickStart = performance.now();
+        const point = pickWorldPointFromPointer(pointer);
+        lastMeasurePickDurationRef.current = performance.now() - pickStart;
+        measureHoverPointRef.current = point ? [...point] : null;
+    }, [measureMode3D, pickWorldPointFromPointer, polylineMeasureMode]);
+
+    const processWorldOverlayDraftPointerMove = useCallback((screenPointSample = null) => {
+        const screenPoint = screenPointSample || overlayDraftPointerRef.current;
+        if (!screenPoint) return;
+        const now = performance.now();
+        if (now - overlayDraftLastSetRef.current < 33) return; // 30fps gate
+        overlayDraftLastSetRef.current = now;
+        setWorldOverlayDraft((current) => {
+            if (!current?.startWorld) return current;
+            if (current.hoverScreen && Math.hypot(current.hoverScreen.x - screenPoint.x, current.hoverScreen.y - screenPoint.y) < 1.5) {
+                return current;
+            }
+            const updated = { ...current, hoverScreen: screenPoint };
+            worldOverlayDraftRef.current = updated;
+            return updated;
+        });
+    }, []);
+
+    const handleViewportPointerMove = useCallback((event) => {
+        if (!brushTraceActiveRef.current && !surfaceTraceActiveRef.current && isViewportUiEvent(event)) return;
+        if (brushTraceActiveRef.current && annotateMode && annotationTool === 'brush') {
+            event.preventDefault();
+            event.stopPropagation();
+            brushPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+            brushInputSchedulerRef.current?.push(brushPointerRef.current, processBrushPointerMove);
+            return;
+        }
+
+        if (surfaceTraceActiveRef.current && annotateMode && annotationTool === 'freehand') {
+            event.preventDefault();
+            event.stopPropagation();
+            surfacePointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+            surfaceInputSchedulerRef.current?.push(surfacePointerRef.current, processSurfacePointerMove);
+            return;
+        }
+
+        if (annotateMode && (annotationTool === 'arrow' || annotationTool === 'circle') && worldOverlayDraft?.startWorld) {
+            event.preventDefault();
+            event.stopPropagation();
+            const screenPoint = getViewportPointerPoint(event);
+            if (!screenPoint) return;
+            overlayDraftPointerRef.current = screenPoint;
+            overlayDraftInputSchedulerRef.current?.push(screenPoint, processWorldOverlayDraftPointerMove);
+            return;
+        }
+
+        if (
+            mprSyncEnabled
+            && !annotateMode
+            && !measureMode3D
+            && !implantPlaceMode
+            && (event.buttons & 1)
+        ) {
+            event.preventDefault();
+            event.stopPropagation();
+            mprSyncPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+            if (!mprSyncMoveRafRef.current) {
+                mprSyncMoveRafRef.current = requestAnimationFrame(processMprSyncPointerMove);
+            }
+            return;
+        }
+
+        if (!measureMode3D && !polylineMeasureMode) return;
+        event.preventDefault();
+        event.stopPropagation();
+        measurementPointerRef.current = { clientX: event.clientX, clientY: event.clientY };
+        measurementInputSchedulerRef.current?.push(measurementPointerRef.current, processMeasurementPointerMove);
+    }, [annotateMode, annotationTool, getViewportPointerPoint, implantPlaceMode, isViewportUiEvent, measureMode3D, mprSyncEnabled, polylineMeasureMode, processBrushPointerMove, processMeasurementPointerMove, processMprSyncPointerMove, processSurfacePointerMove, processWorldOverlayDraftPointerMove, worldOverlayDraft]);
+
+    const handleViewportPointerUp = useCallback((event) => {
+        if (!brushTraceActiveRef.current && !surfaceTraceActiveRef.current && !worldOverlayDraft?.startWorld && isViewportUiEvent(event)) return;
+        if (brushTraceActiveRef.current && annotateMode && annotationTool === 'brush') {
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget?.releasePointerCapture?.(event.pointerId);
+            brushTraceActiveRef.current = false;
+            brushPointerRef.current = null;
+            brushInputSchedulerRef.current?.cancel?.();
+            endAnnotationInteractionQuality();
+
+            const releasePoint = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
+            const rawCenters = [...brushDraftCentersRef.current];
+            const minStepMm = Math.max((brushRadiusMm || BRUSH_RADIUS_DEFAULT_MM) * 0.45, getAverageSpacing(vtkContextRef.current?.imageData) * 0.8);
+            if (releasePoint && (!rawCenters.length || distanceMm(rawCenters[rawCenters.length - 1], releasePoint) >= minStepMm)) {
+                rawCenters.push(releasePoint);
+            }
+
+            const simplifiedCenters = simplifyWorldPoints(rawCenters, minStepMm);
+            brushDraftCentersRef.current = [];
+            annotationCanvasRef.current?.update({
+                brushPath: [],
+                brushRadius: 0,
+                brushActive: false,
+            });
+
+            if (simplifiedCenters.length < 1) return;
+
+            applyBrushStrokeToAnnotations(simplifiedCenters);
+            return;
+        }
+
+        if (annotateMode && (annotationTool === 'arrow' || annotationTool === 'circle') && worldOverlayDraft?.startWorld) {
+            event.preventDefault();
+            event.stopPropagation();
+            try { event.currentTarget?.releasePointerCapture?.(event.pointerId); } catch (_) { }
+            overlayDraftInputSchedulerRef.current?.cancel?.();
+            overlayDraftPointerRef.current = null;
+            endAnnotationInteractionQuality();
+
+            const releasePoint = pickAnnotationWorldPointFromPointer(event) || worldOverlayDraft.startWorld;
+            const releaseScreen = getViewportPointerPoint(event) || worldOverlayDraft.hoverScreen || worldOverlayDraft.startScreen;
+            const dragPx = Math.hypot(
+                (releaseScreen?.x ?? 0) - (worldOverlayDraft.startScreen?.x ?? 0),
+                (releaseScreen?.y ?? 0) - (worldOverlayDraft.startScreen?.y ?? 0)
+            );
+            if (dragPx < 6) {
+                worldOverlayDraftRef.current = null;
+                setWorldOverlayDraft(null);
+                return;
+            }
+
+            const annotationStartWorld = worldOverlayDraft.startWorld;
+            let annotationEndWorld = null;
+
+            const ctx = vtkContextRef.current;
+            const camera = ctx?.renderer?.getActiveCamera?.();
+            const anchorScreen = projectWorldToViewportCached(annotationStartWorld) || worldOverlayDraft.startScreen;
+            if (camera && isWorldPoint3D(annotationStartWorld)) {
+                const vpn = camera.getViewPlaneNormal?.() || [0, 0, 1];
+                const vup = camera.getViewUp?.() || [0, 1, 0];
+                const rx = (vup[1] * vpn[2]) - (vup[2] * vpn[1]);
+                const ry = (vup[2] * vpn[0]) - (vup[0] * vpn[2]);
+                const rz = (vup[0] * vpn[1]) - (vup[1] * vpn[0]);
+                const rLen = Math.hypot(rx, ry, rz) || 1;
+                const upLen = Math.hypot(vup[0], vup[1], vup[2]) || 1;
+                const rNorm = [rx / rLen, ry / rLen, rz / rLen];
+                const upNorm = [vup[0] / upLen, vup[1] / upLen, vup[2] / upLen];
+
+                const offset1mm = [
+                    annotationStartWorld[0] + rNorm[0],
+                    annotationStartWorld[1] + rNorm[1],
+                    annotationStartWorld[2] + rNorm[2],
+                ];
+                const screenOffset1mm = projectWorldToViewportCached(offset1mm);
+                const pxPerMm = screenOffset1mm && anchorScreen
+                    ? Math.hypot(screenOffset1mm.x - anchorScreen.x, screenOffset1mm.y - anchorScreen.y)
+                    : 1;
+                const scale = pxPerMm > 0.01 ? 1 / pxPerMm : 0.2;
+
+                const dxPx = (releaseScreen?.x ?? 0) - (anchorScreen?.x ?? 0);
+                const dyPx = (releaseScreen?.y ?? 0) - (anchorScreen?.y ?? 0);
+
+                annotationEndWorld = [
+                    annotationStartWorld[0] + (rNorm[0] * dxPx * scale) - (upNorm[0] * dyPx * scale),
+                    annotationStartWorld[1] + (rNorm[1] * dxPx * scale) - (upNorm[1] * dyPx * scale),
+                    annotationStartWorld[2] + (rNorm[2] * dxPx * scale) - (upNorm[2] * dyPx * scale),
+                ];
+            } else {
+                annotationEndWorld = [
+                    annotationStartWorld[0] + 5,
+                    annotationStartWorld[1] + 5,
+                    annotationStartWorld[2],
+                ];
+            }
+
+            const annotationStartScreen = anchorScreen;
+            const annotationEndScreen = releaseScreen;
+
+            const nextAnnotation = buildWorldOverlayAnnotation({
+                type: annotationTool,
+                startWorld: annotationStartWorld,
+                endWorld: annotationEndWorld,
+                startScreen: annotationStartScreen,
+                endScreen: annotationEndScreen,
+                color: activeAnnotationColor || ANNOTATION_COLORS[annotationTool],
+            });
+
+            worldOverlayDraftRef.current = null;
+            setWorldOverlayDraft(null);
+            if (!nextAnnotation) {
+                return;
+            }
+
+            pushAnnotationChange((current) => [...current, nextAnnotation]);
+            setManualSegmentationError(null);
+            return;
+        }
+
+        if (!surfaceTraceActiveRef.current || !annotateMode || annotationTool !== 'freehand') return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget?.releasePointerCapture?.(event.pointerId);
+        surfaceTraceActiveRef.current = false;
+        surfacePointerRef.current = null;
+        surfaceInputSchedulerRef.current?.cancel?.();
+        endAnnotationInteractionQuality();
+
+        const releasePoint = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
+        const rawPath = [...surfaceTraceDraftRef.current];
+        if (releasePoint && (!rawPath.length || distanceMm(rawPath[rawPath.length - 1], releasePoint) >= Math.max(SURFACE_TRACE_MIN_STEP_MM, getAverageSpacing(vtkContextRef.current?.imageData)))) {
+            rawPath.push(releasePoint);
+        }
+
+        const firstWorldPoint = rawPath[0];
+        const firstScreen = projectWorldToViewportCached(firstWorldPoint);
+        const releaseScreen2 = releasePoint
+            ? projectWorldToViewportCached(releasePoint)
+            : projectWorldToViewportCached(rawPath[rawPath.length - 1]);
+        if (
+            firstWorldPoint
+            && firstScreen
+            && releaseScreen2
+            && rawPath.length >= 6
+            && Math.hypot(firstScreen.x - releaseScreen2.x, firstScreen.y - releaseScreen2.y) < 20
+        ) {
+            rawPath.push(firstWorldPoint);
+        }
+
+        const simplifiedPath = simplifyWorldPath(rawPath, Math.max(SURFACE_TRACE_MIN_STEP_MM, getAverageSpacing(vtkContextRef.current?.imageData)));
+        surfaceTraceDraftRef.current = [];
+        annotationCanvasRef.current?.update({
+            tracePath: [],
+            traceSnapToClose: false,
+        });
+
+        if (simplifiedPath.length < 3) return;
+
+        const areaMm2 = computeWorldPolygonAreaMm2(simplifiedPath);
+        const cameraState = captureCurrentCameraState();
+        const surfaceAnchor = buildAnnotationSurfaceAnchor(simplifiedPath[0], {
+            confidence: 0.78,
+        });
+        const nextAnnotation = {
+            id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            type: 'region',
+            color: activeAnnotationColor || '#E24B4A',
+            coordinates: {
+                world_path: simplifiedPath.map((point) => point.map((value) => Number(value.toFixed(3)))),
+                closed: true,
+                ...(surfaceAnchor ? {
+                    surface_anchor: surfaceAnchor,
+                    surface_point: surfaceAnchor.surface_point,
+                } : {}),
+            },
+            viewer_type: '3d',
+            series_uid: seriesUid,
+            metadata: {
+                source_width: viewerSize.width,
+                source_height: viewerSize.height,
+                camera_state: cameraState,
+                anchor_mode: 'surface_world',
+                segmentation_mode: '3d_surface_trace',
+                world_point_count: simplifiedPath.length,
+                lesion_area_mm2: Number(areaMm2.toFixed(2)),
+                ...(surfaceAnchor?.placement_confidence ? {
+                    placement_confidence: surfaceAnchor.placement_confidence,
+                } : {}),
+                finding_type: 'other',
+                severity: 'S1',
+            },
+        };
+
+        pushAnnotationChange((current) => [...current, nextAnnotation]);
+    }, [activeAnnotationColor, annotateMode, annotationTool, applyBrushStrokeToAnnotations, brushRadiusMm, buildAnnotationSurfaceAnchor, buildWorldOverlayAnnotation, endAnnotationInteractionQuality, getViewportPointerPoint, isViewportUiEvent, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, projectWorldToViewportCached, pushAnnotationChange, worldOverlayDraft]);
+
+    const handleViewportPointerCancel = useCallback((event) => {
+        const hadActiveDraft = brushTraceActiveRef.current
+            || surfaceTraceActiveRef.current
+            || Boolean(worldOverlayDraft?.startWorld);
+        if (!hadActiveDraft) return;
+
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        try { event?.currentTarget?.releasePointerCapture?.(event.pointerId); } catch (_) { }
+
+        brushTraceActiveRef.current = false;
+        brushDraftCentersRef.current = [];
+        brushPointerRef.current = null;
+        brushInputSchedulerRef.current?.cancel?.();
+
+        surfaceTraceActiveRef.current = false;
+        surfaceTraceDraftRef.current = [];
+        surfacePointerRef.current = null;
+        surfaceInputSchedulerRef.current?.cancel?.();
+
+        if (worldOverlayDraft?.startWorld) {
+            setWorldOverlayDraft(null);
+        }
+        overlayDraftInputSchedulerRef.current?.cancel?.();
+        overlayDraftPointerRef.current = null;
+
+        annotationCanvasRef.current?.clear();
+        endAnnotationInteractionQuality();
+    }, [endAnnotationInteractionQuality, worldOverlayDraft]);
+
+    const handleViewportPointerLeave = useCallback(() => {
+        measureHoverPointRef.current = null;
+        lastSyncedMeasureHoverPointRef.current = null;
+        measurementPointerRef.current = null;
+        measurementInputSchedulerRef.current?.cancel?.();
+        overlayDraftInputSchedulerRef.current?.cancel?.();
+        overlayDraftPointerRef.current = null;
+        if (!brushTraceActiveRef.current) {
+            brushInputSchedulerRef.current?.cancel?.();
+            annotationCanvasRef.current?.update({
+                brushPath: [],
+                brushRadius: 0,
+                brushActive: false,
+            });
+        }
+        if (!surfaceTraceActiveRef.current) {
+            surfaceInputSchedulerRef.current?.cancel?.();
+            annotationCanvasRef.current?.update({
+                tracePath: [],
+                traceSnapToClose: false,
+            });
+        }
+    }, []);
+
+    const handleViewportClick = useCallback((event) => {
+        if (isViewportUiEvent(event)) return;
+        if (annotateMode && annotationTool === 'text') {
+            event.preventDefault();
+            event.stopPropagation();
+            const point = pickAnnotationWorldPointFromPointer(event);
+            const screenPoint = point ? projectWorldToViewportCached(point) : null;
+            if (!point || !screenPoint) return;
+            setTextDraft3D({
+                worldPoint: point,
+                screenPoint,
+                text: '',
+            });
+            return;
+        }
+        if (measureMode3D || implantPlaceMode || annotateMode) return;
+        if (mprSyncEnabled) {
+            const point = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
+            if (point) emitMprCrosshairSync(point);
+            return;
+        }
+        if (!linkedMode || typeof onSurfaceClick !== 'function') return;
+        const point = pickWorldPointFromPointer(event);
+        if (point) {
+            onSurfaceClick(point);
+        }
+    }, [annotateMode, annotationTool, emitMprCrosshairSync, implantPlaceMode, isViewportUiEvent, linkedMode, measureMode3D, mprSyncEnabled, onSurfaceClick, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, projectWorldToViewportCached]);
+
+    const commitTextDraft3D = useCallback((value) => {
+        if (!textDraft3D?.worldPoint) {
+            setTextDraft3D(null);
+            return;
+        }
+
+        const rawText = typeof value === 'string' ? value : (textDraft3D.text ?? textDraft3D.value ?? '');
+        const trimmed = String(rawText || '').trim();
+        if (trimmed) {
+            const nextAnnotation = buildWorldOverlayAnnotation({
+                type: 'text',
+                worldPoint: textDraft3D.worldPoint,
+                label: trimmed,
+                color: activeAnnotationColor || ANNOTATION_COLORS.text,
+            });
+            if (nextAnnotation) {
+                pushAnnotationChange((current) => [...current, nextAnnotation]);
+            }
+        }
+
+        setTextDraft3D(null);
+    }, [activeAnnotationColor, buildWorldOverlayAnnotation, pushAnnotationChange, textDraft3D]);
+
+    useEffect(() => {
+        const handleKeyDown = (event) => {
+            const activeTag = document.activeElement?.tagName?.toLowerCase();
+            const isTextInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+            const viewerFocused = wrapperRef.current?.contains(document.activeElement);
+            if (isTextInput) return;
+            if (document.activeElement !== document.body && !viewerFocused) return;
+
+            const key = event.key.toLowerCase();
+            if ((event.metaKey || event.ctrlKey) && key === 'z') {
+                event.preventDefault();
+                if (event.shiftKey) {
+                    handleRedo();
+                } else {
+                    handleUndo();
+                }
+                return;
+            }
+            if (annotateMode) {
+                if (annotationTool === 'brush' && (key === '[' || key === '-')) {
+                    event.preventDefault();
+                    setBrushRadiusMm((radius) => Math.max(BRUSH_RADIUS_MIN_MM, Number((radius - 0.2).toFixed(1))));
+                    return;
+                }
+                if (annotationTool === 'brush' && (key === ']' || key === '=')) {
+                    event.preventDefault();
+                    setBrushRadiusMm((radius) => Math.min(BRUSH_RADIUS_MAX_MM, Number((radius + 0.2).toFixed(1))));
+                    return;
+                }
+                if (key === 'a') {
+                    event.preventDefault();
+                    setAnnotationTool('arrow');
+                    return;
+                }
+                if (key === 'c') {
+                    event.preventDefault();
+                    setAnnotationTool('circle');
+                    return;
+                }
+                if (key === 's') {
+                    event.preventDefault();
+                    setAnnotationTool('select');
+                    return;
+                }
+                if (key === 'p') {
+                    event.preventDefault();
+                    setAnnotationTool('freehand');
+                    return;
+                }
+                if (key === 'k') {
+                    event.preventDefault();
+                    setAnnotationTool('brush');
+                    return;
+                }
+                if (key === 'l') {
+                    event.preventDefault();
+                    setAnnotationTool('text');
+                    return;
+                }
+                if (key === 'z' && !event.shiftKey) {
+                    event.preventDefault();
+                    handleUndo();
+                    return;
+                }
+                if (key === 'z' && event.shiftKey) {
+                    event.preventDefault();
+                    handleRedo();
+                    return;
+                }
+                if (key === 'escape') {
+                    event.preventDefault();
+                    setAnnotateMode(false);
+                    return;
+                }
+            }
+            if (measureMode3D && key === 'escape') {
+                event.preventDefault();
+                setMeasureMode3D(false);
+                setMeasurePoints([]);
+                measureHoverPointRef.current = null;
+                lastSyncedMeasureHoverPointRef.current = null;
+                return;
+            }
+            if (polylineMeasureMode) {
+                if (key === 'escape') {
+                    event.preventDefault();
+                    setPolylineMeasureMode(false);
+                    setPolylineDraft([]);
+                    return;
+                }
+                if (key === 'enter') {
+                    event.preventDefault();
+                    setPolylineDraft((currentDraft) => {
+                        if (currentDraft.length >= 2) {
+                            commitPolyline(currentDraft);
+                        }
+                        return [];
+                    });
+                    return;
+                }
+            }
+            if (key === 'b') {
+                event.preventDefault();
+                changePreset('bone');
+            } else if (key === 't') {
+                event.preventDefault();
+                changePreset('soft');
+            } else if (key === 'm') {
+                event.preventDefault();
+                changePreset('mip');
+            } else if (key === 'x') {
+                event.preventDefault();
+                changePreset('xray');
+            } else if (key === 'n') {
+                event.preventDefault();
+                changePreset('sinus');
+            } else if (key === 'd') {
+                event.preventDefault();
+                changePreset('density');
+            } else if (key === 'r') {
+                event.preventDefault();
+                setAutoRotate((current) => !current);
+            } else if (key === 'f') {
+                event.preventDefault();
+                toggleFullscreen();
+            } else if (event.code === 'Space') {
+                event.preventDefault();
+                resetCamera();
+            } else if (key === 'i' && (preset === 'mip' || preset === 'xray')) {
+                event.preventDefault();
+                toggleInvert();
+            }
+        };
+
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [annotateMode, annotationTool, changePreset, handleRedo, handleUndo, measureMode3D, polylineMeasureMode, commitPolyline, preset, resetCamera, toggleFullscreen, toggleInvert]);
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Render
+    // ═══════════════════════════════════════════════════════════════════
+    const isMipOrXray = preset === 'mip' || preset === 'xray';
+    const canSaveSessions = Boolean((annotations.length > 0 || measurementCount > 0) && !study?.readOnly);
+    const canUndoChanges = annotationHistoryRef.current.length > 0 || measurementHistoryRef.current.length > 0;
+    const canRedoChanges = annotationRedoRef.current.length > 0 || measurementRedoRef.current.length > 0;
+    const canUndoMeasurement = measurementHistoryRef.current.length > 0;
+    const canRedoMeasurement = measurementRedoRef.current.length > 0;
+    const measurementLabels = useMemo(() => {
+        const p2pLabels = measurements3D.map((measurement) => ({
+            id: measurement.id,
+            sourceId: measurement.id,
+            sourceType: 'distance_3d',
+            distance: measurement.distance,
+            label: measurement.label || '',
+            worldPoint: measurement.midpoint || (measurement.pointA && measurement.pointB ? midpoint(measurement.pointA, measurement.pointB) : null),
+            labelOffset: normalizeScreenOffsetPx(measurement.labelOffset),
+            draggable: true,
+        }));
+
+        const polylineLabels = polylineMeasurements.flatMap((poly) => {
+            if (!poly.points || poly.points.length < 2) return [];
+            const labels = [];
+            for (let i = 0; i < poly.points.length - 1; i++) {
+                const segmentValue = poly.segments?.[i];
+                const segmentDistance = typeof segmentValue === 'number'
+                    ? segmentValue
+                    : Number(segmentValue?.distance);
+                const safeDistance = Number.isFinite(segmentDistance)
+                    ? segmentDistance
+                    : distanceMm(poly.points[i], poly.points[i + 1]);
+                labels.push({
+                    id: `${poly.id}-seg-${i}`,
+                    sourceId: null,
+                    sourceType: 'polyline_3d_segment',
+                    distance: safeDistance,
+                    label: `${safeDistance.toFixed(2)} mm`,
+                    worldPoint: midpoint(poly.points[i], poly.points[i + 1]),
+                    labelOffset: { x: 0, y: 0 },
+                    draggable: false,
+                });
+            }
+            labels.push({
+                id: `${poly.id}-total`,
+                sourceId: poly.id,
+                sourceType: 'polyline_3d',
+                distance: poly.totalDistance,
+                label: poly.label || '',
+                isTotal: true,
+                worldPoint: poly.points[poly.points.length - 1],
+                labelOffset: normalizeScreenOffsetPx(poly.labelOffset),
+                draggable: true,
+            });
+            return labels;
+        });
+
+        return [...p2pLabels, ...polylineLabels];
+    }, [measurements3D, polylineMeasurements]);
+
+    useEffect(() => {
+        measurementLabelsRef.current = measurementLabels;
+    }, [measurementLabels]);
+
+    const measurementProjectionKey = useMemo(
+        () => getStableCameraProjectionKey(),
+        [getStableCameraProjectionKey, projectionTick]
+    );
+
+    const updateMeasurementLabelPositions = useCallback(({ force = false, useCache = true } = {}) => {
+        const labels = measurementLabelsRef.current || [];
+        const projectionKey = getStableCameraProjectionKey();
+        const signature = labels.map((measurement) => `${measurement.id}:${measurement.label || ''}:${Number(measurement.distance || 0).toFixed(2)}`).join('|');
+        if (
+            !force
+            && measurementLabelProjectionKeyRef.current === projectionKey
+            && measurementLabelSignatureRef.current === signature
+        ) {
+            return;
+        }
+
+        const nextPositions = new Map();
+        const projector = useCache ? projectWorldToViewportCached : projectWorldToViewport;
+        labels.forEach((measurement) => {
+            const screen = projector(measurement.worldPoint);
+            if (screen) {
+                nextPositions.set(measurement.id, screen);
+            }
+        });
+        measurementLabelStoreRef.current.setPositions(nextPositions);
+        measurementLabelProjectionKeyRef.current = projectionKey;
+        measurementLabelSignatureRef.current = signature;
+    }, [getStableCameraProjectionKey, projectWorldToViewport, projectWorldToViewportCached]);
+
+    useEffect(() => {
+        updateMeasurementLabelPositionsRef.current = () => updateMeasurementLabelPositions({ force: true, useCache: false });
+    }, [updateMeasurementLabelPositions]);
+
+    useEffect(() => {
+        updateMeasurementLabelPositions();
+    }, [measurementLabels, measurementProjectionKey, updateMeasurementLabelPositions]);
+
+    const measurementScreenOverlays = useMemo(() => {
+        const pointOverlays = measurements3D.map((measurement) => {
+            const startScreen = projectWorldToViewportCached(measurement.pointA);
+            const endScreen = projectWorldToViewportCached(measurement.pointB);
+            if (!startScreen || !endScreen) return null;
+            return {
+                id: measurement.id,
+                type: 'line',
+                startScreen,
+                endScreen,
+                color: measurement.color || 'rgba(29, 158, 117, 0.92)',
+            };
+        }).filter(Boolean);
+
+        const polylineOverlays = polylineMeasurements.map((measurement) => {
+            const screenPoints = (measurement.points || []).map((point) => projectWorldToViewportCached(point));
+            if (screenPoints.length < 2 || screenPoints.some((point) => !point)) return null;
+            return {
+                id: measurement.id,
+                type: 'polyline',
+                points: screenPoints,
+                color: measurement.color || 'rgba(29, 158, 117, 0.92)',
+            };
+        }).filter(Boolean);
+
+        return [...pointOverlays, ...polylineOverlays];
+    }, [measurements3D, polylineMeasurements, projectWorldToViewportCached, projectionTick, measurementRevision]);
+
+    const measurementPreview = useMemo(() => {
+        if (measureMode3D && measurePoints.length === 1 && measureHoverPoint) {
+            const startPoint = measurePoints[0];
+            const endPoint = measureHoverPoint;
+            const startScreen = projectWorldToViewportCached(startPoint);
+            const endScreen = projectWorldToViewportCached(endPoint);
+            const midpointScreen = projectWorldToViewportCached(midpoint(startPoint, endPoint));
+            if (!startScreen || !endScreen || !midpointScreen) return null;
+            return {
+                startScreen,
+                endScreen,
+                midpointScreen,
+                distance: distanceMm(startPoint, endPoint),
+            };
+        }
+        if (polylineMeasureMode && polylineDraft.length > 0 && measureHoverPoint) {
+            const lastPoint = polylineDraft[polylineDraft.length - 1];
+            const endPoint = measureHoverPoint;
+            const startScreen = projectWorldToViewportCached(lastPoint);
+            const endScreen = projectWorldToViewportCached(endPoint);
+            const midpointScreen = projectWorldToViewportCached(midpoint(lastPoint, endPoint));
+            if (!startScreen || !endScreen || !midpointScreen) return null;
+            return {
+                startScreen,
+                endScreen,
+                midpointScreen,
+                distance: distanceMm(lastPoint, endPoint),
+            };
+        }
+        return null;
+    }, [measureHoverPoint, measureMode3D, measurePoints, polylineMeasureMode, polylineDraft, measurementRevision, projectWorldToViewportCached, projectionTick]);
+    const onRenameMeasurement = useCallback((id, newLabel) => {
+        applyMeasurementChange((current) => ({
+            measurements3D: current.measurements3D.map((m) => m.id === id ? { ...m, label: newLabel } : m),
+            polylineMeasurements: current.polylineMeasurements.map((p) => p.id === id ? { ...p, label: newLabel } : p),
+        }));
+    }, [applyMeasurementChange]);
+
+    const onMoveMeasurementLabel = useCallback((id, nextOffset) => {
+        if (!id) return;
+        const labelOffset = normalizeScreenOffsetPx(nextOffset);
+        applyMeasurementChange((current) => ({
+            measurements3D: current.measurements3D.map((measurement) => (
+                measurement.id === id ? { ...measurement, labelOffset } : measurement
+            )),
+            polylineMeasurements: current.polylineMeasurements.map((measurement) => (
+                measurement.id === id ? { ...measurement, labelOffset } : measurement
+            )),
+        }));
+    }, [applyMeasurementChange]);
+
+    const projectedWorldOverlayAnnotations = useMemo(() => worldOverlayAnnotations
+        .map((annotation) => projectWorldOverlayAnnotation(annotation))
+        .filter(Boolean), [projectWorldOverlayAnnotation, projectionTick, worldOverlayAnnotations]);
+    const projectedSnapshotWorldOverlayAnnotations = useMemo(() => (
+        (snapshotOverlay?.annotations || [])
+            .map((annotation) => normalizeAnnotationForPersistence(annotation, {
+                seriesUid,
+                viewerType: '3d',
+                sourceWidth: viewerSize.width,
+                sourceHeight: viewerSize.height,
+            }))
+            .filter(isWorldOverlayAnnotation)
+            .map((annotation) => projectWorldOverlayAnnotation({
+                ...annotation,
+                color: '#22c55e',
+                displayOpacity: 0.55,
+            }))
+            .filter(Boolean)
+    ), [projectWorldOverlayAnnotation, projectionTick, seriesUid, snapshotOverlay?.annotations, viewerSize.height, viewerSize.width]);
+    const worldOverlayPreview = useMemo(() => {
+        if (!annotateMode || !worldOverlayDraft?.startWorld || !['arrow', 'circle'].includes(annotationTool)) return null;
+        const anchorScreen = projectWorldToViewportCached(worldOverlayDraft.startWorld) || worldOverlayDraft.startScreen;
+        const hoverScreen = worldOverlayDraft.hoverScreen || worldOverlayDraft.startScreen || anchorScreen;
+        if (!anchorScreen || !hoverScreen) return null;
+        const startScreen = anchorScreen;
+        const endScreen = hoverScreen;
+        return {
+            type: annotationTool,
+            startScreen,
+            endScreen,
+            color: activeAnnotationColor || ANNOTATION_COLORS[annotationTool] || '#ffffff',
+        };
+    }, [activeAnnotationColor, annotateMode, annotationTool, projectWorldToViewportCached, projectionTick, worldOverlayDraft]);
+    const textDraftScreenPoint = useMemo(() => {
+        if (!textDraft3D?.worldPoint) return null;
+        return projectWorldToViewportCached(textDraft3D.worldPoint) || null;
+    }, [projectWorldToViewportCached, textDraft3D, projectionTick]);
+
+    const isComparison = comparisonPaneId !== null;
+    const containerClasses = `flex flex-col h-full bg-slate-950 text-slate-100 outline-none ${
+        isComparison
+            ? 'rounded-none border-none shadow-none'
+            : 'rounded-3xl overflow-hidden shadow-2xl border border-slate-800'
+    }`;
+
+    return (
+        <div ref={wrapperRef} tabIndex={0} className={containerClasses}>
+            {/* ─── Header Toolbar ─────────────────────────────────── */}
+            <div className="relative z-[100] border-b border-slate-800 bg-slate-900/95 px-3 py-3 backdrop-blur-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                        {showBack && (
+                            <button
+                                onClick={onBack}
+                                className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-white transition"
+                            >
+                                <AppIcon name="ArrowLeft" size={18} />
+                            </button>
+                        )}
+                        <div className="min-w-0">
+                            <h2 className="truncate text-white font-semibold text-base leading-tight">
+                                3D Volume Rendering
+                            </h2>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                                <p className="truncate text-gray-500 text-xs">
+                                    {volumeInfo
+                                        ? volumeInfo.dimensions[0] + '×' + volumeInfo.dimensions[1] + '×' + volumeInfo.dimensions[2] + ' • ' + (volumeInfo.voxels / 1e6).toFixed(1) + 'M voxels'
+                                        : 'Initializing...'}
+                                </p>
+                                {geometryReport && (
+                                    <span
+                                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                                            geometryReport.status === 'VERIFIED'
+                                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                                : geometryReport.status === 'WARNING'
+                                                ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                                                : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                                        }`}
+                                        title={geometryReport.warnings.length ? geometryReport.warnings.join(' • ') : `Isotropic resolution ${geometryReport.voxelResolutionMm}mm • FOV ${geometryReport.fovMm.join('×')}mm`}
+                                    >
+                                        <span className={`h-1.5 w-1.5 rounded-full ${
+                                            geometryReport.status === 'VERIFIED' ? 'bg-emerald-400' : geometryReport.status === 'WARNING' ? 'bg-amber-400' : 'bg-rose-400'
+                                        }`} />
+                                        {geometryReport.status === 'VERIFIED' ? 'Isotropic' : `Anisotropy ${geometryReport.maxAnisotropyPct}%`}
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                        <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-800/80 p-0.5">
+                            {[
+                                { id: 'bone', label: 'Bone' },
+                                { id: 'soft', label: 'Soft' },
+                                { id: 'mip', label: 'MIP' },
+                                { id: 'xray', label: 'X-Ray' },
+                                { id: 'sinus', label: 'Sinus' },
+                                { id: 'density', label: 'Density' },
+                            ].map((p) => (
+                                <button
+                                    key={p.id}
+                                    onClick={() => changePreset(p.id)}
+                                    className={'whitespace-nowrap px-3 py-1.5 rounded-md text-xs font-medium transition-all ' + (
+                                        preset === p.id
+                                            ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/30'
+                                            : 'text-gray-400 hover:text-white hover:bg-slate-700'
+                                    )}
+                                >
+                                    {p.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
+                            <AppIcon name={QUALITY_SETTINGS[quality]?.icon || 'Monitor'} size={14} />
+                            <select
+                                value={quality}
+                                onChange={(event) => setQuality(event.target.value)}
+                                className="bg-transparent text-xs font-semibold text-slate-200 outline-none"
+                                title="Rendering quality"
+                            >
+                                {QUALITY_KEYS.map((key) => (
+                                    <option key={key} value={key}>
+                                        {QUALITY_SETTINGS[key].label}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    </div>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                            onClick={() => setClippingMode((current) => !current)}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                clippingMode
+                                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="Interactive clipping plane"
+                        >
+                            <AppIcon name="Scissors" size={16} />
+                            <span>Clip</span>
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                setMeasureMode3D((current) => !current);
+                                setPolylineMeasureMode(false);
+                                setImplantPlaceMode(false);
+                                setAnnotateMode(false);
+                            }}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                measureMode3D
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="3D distance measurement"
+                        >
+                            <AppIcon name="Ruler" size={16} />
+                            <span>Measure 3D</span>
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                setPolylineMeasureMode((current) => !current);
+                                setMeasureMode3D(false);
+                                setImplantPlaceMode(false);
+                                setAnnotateMode(false);
+                            }}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                polylineMeasureMode
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="Multi-point polyline measurement"
+                        >
+                            <AppIcon name="Ruler" size={16} />
+                            <span>Ruler +</span>
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                setAnnotateMode((current) => !current);
+                                setMeasureMode3D(false);
+                                setPolylineMeasureMode(false);
+                                setImplantPlaceMode(false);
+                            }}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                annotateMode
+                                    ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="Annotation mode"
+                        >
+                            <AppIcon name="PencilLine" size={16} />
+                            <span>Annotate</span>
+                        </button>
+
+                        <button
+                            onClick={handleToggleNerve}
+                            disabled={nerveLoading}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                showNerveOverlay
+                                    ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="Inferior alveolar nerve canal overlay"
+                        >
+                            <AppIcon name={nerveLoading ? 'Loader2' : 'Cable'} size={16} className={nerveLoading ? 'animate-spin' : ''} />
+                            <span>Nerve</span>
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                setImplantPlannerOpen((current) => {
+                                    const next = !current;
+                                    if (next) changePreset('xray');
+                                    return next;
+                                });
+                            }}
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                implantPlannerOpen
+                                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            )}
+                            title="Virtual implant planner"
+                        >
+                            <AppIcon name="CircleDotDashed" size={16} />
+                            <span>Implant</span>
+                        </button>
+
+                        <button
+                            onClick={() => setReportModalOpen(true)}
+                            className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 text-xs font-medium text-gray-400 transition hover:bg-slate-700 hover:text-white"
+                            title="Export planning report"
+                        >
+                            <AppIcon name="FileText" size={16} />
+                            <span>Report</span>
+                        </button>
+
+                        {shouldShowTeethToggle && (
+                            <button
+                                onClick={handleToggleTeeth}
+                                disabled={!canLoadTeethOverlay || teethLoading}
+                                className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                                    canLoadTeethOverlay
+                                        ? (showTeethOverlay
+                                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                            : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700')
+                                        : 'bg-slate-900 text-slate-600 border border-slate-800 cursor-not-allowed'
+                                )}
+                                title={
+                                    canLoadTeethOverlay
+                                        ? (teethLoading ? 'Loading tooth overlays...' : 'Toggle tooth overlay')
+                                        : 'No tooth labels available for this series'
+                                }
+                            >
+                                <AppIcon name={teethLoading ? 'Loader2' : 'Bone'} size={16} className={teethLoading ? 'animate-spin' : ''} />
+                                <span>Teeth{knownLabelCount > 0 ? ` ${knownLabelCount}` : ''}</span>
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            onClick={() => setMprSyncEnabled((current) => !current)}
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ${
+                                mprSyncEnabled
+                                    ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            }`}
+                            title="Pick a 3D surface point and sync MPR crosshair"
+                        >
+                            <AppIcon name="Crosshair" size={16} />
+                            <span>Sync</span>
+                        </button>
+
+                        {typeof onSwitchToLinkedMode === 'function' && (
+                            <button
+                                onClick={onSwitchToLinkedMode}
+                                className="flex items-center gap-2 px-3 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-medium transition shadow-lg shadow-cyan-600/20"
+                            >
+                                <AppIcon name="PanelRightOpen" size={16} />
+                                <span>Linked</span>
+                            </button>
+                        )}
+
+                        {typeof onSwitchToSliceMode === 'function' && (
+                            <button
+                                onClick={onSwitchToSliceMode}
+                                className="flex items-center gap-2 px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-medium transition shadow-lg shadow-purple-600/20"
+                            >
+                                <AppIcon name="LayoutGrid" size={16} />
+                                <span>Slice View</span>
+                            </button>
+                        )}
+
+                        <ShortcutHelpButton shortcuts={VOLUME_SHORTCUTS} />
+
+                        <div className="relative" ref={moreToolsMenuRef}>
+                            <button
+                                onClick={() => setShowMoreTools((current) => !current)}
+                                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 text-xs font-medium text-gray-300 transition hover:bg-slate-700 hover:text-white"
+                                title="More tools"
+                            >
+                                <span>More</span>
+                                <AppIcon name={showMoreTools ? 'ChevronUp' : 'ChevronDown'} size={14} />
+                            </button>
+
+                            {showMoreTools && (
+                                <div className="absolute right-0 top-full mt-2 w-56 rounded-xl border border-slate-700 bg-slate-900/98 p-2 shadow-2xl">
+                                    {isMipOrXray && (
+                                        <button
+                                            onClick={() => {
+                                                toggleInvert();
+                                                setShowMoreTools(false);
+                                            }}
+                                            className={'mb-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ' + (
+                                                inverted
+                                                    ? 'bg-amber-500/20 text-amber-300'
+                                                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                                            )}
+                                        >
+                                            <span className="flex items-center gap-2"><AppIcon name="Contrast" size={14} /> Invert</span>
+                                            <span>{inverted ? 'On' : 'Off'}</span>
+                                        </button>
+                                    )}
+
+                                    {clippingMode && (
+                                        <>
+                                            <button
+                                                onClick={() => {
+                                                    flipClipPlane();
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="Scissors" size={14} /> Flip clip plane
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    resetClipPlaneWidget();
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="RotateCcw" size={14} /> Reset clip plane
+                                            </button>
+                                        </>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            setAutoRotate((current) => !current);
+                                            setShowMoreTools(false);
+                                        }}
+                                        className={'mb-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ' + (
+                                            autoRotate
+                                                ? 'bg-cyan-500/20 text-cyan-300'
+                                                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                                        )}
+                                    >
+                                        <span className="flex items-center gap-2"><AppIcon name="RotateCw" size={14} /> Auto rotate</span>
+                                        <span>{autoRotate ? 'On' : 'Off'}</span>
+                                    </button>
+
+                                    <button
+                                        onClick={() => {
+                                            resetCamera();
+                                            setShowMoreTools(false);
+                                        }}
+                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name="Focus" size={14} /> Reset view
+                                    </button>
+
+                                    <button
+                                        onClick={() => {
+                                            captureScreenshot();
+                                            setShowMoreTools(false);
+                                        }}
+                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name="Camera" size={14} /> Save screenshot
+                                    </button>
+
+                                    {annotations.length > 0 && (
+                                        <button
+                                            onClick={() => {
+                                                captureAnnotatedScreenshot();
+                                                setShowMoreTools(false);
+                                            }}
+                                            className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                        >
+                                            <AppIcon name="ImageDown" size={14} /> Export annotated PNG
+                                        </button>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            generateAIReport();
+                                            setShowMoreTools(false);
+                                        }}
+                                        disabled={aiReportLoading}
+                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
+                                    >
+                                        <AppIcon name={aiReportLoading ? 'Loader2' : 'Sparkles'} size={14} className={aiReportLoading ? 'animate-spin' : ''} />
+                                        Generate AI report
+                                    </button>
+
+                                    {toothOverlayLoaded && (
+                                        <button
+                                            onClick={() => {
+                                                exportSTL();
+                                                setShowMoreTools(false);
+                                            }}
+                                            disabled={stlExporting}
+                                            className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
+                                        >
+                                            <AppIcon name={stlExporting ? 'Loader2' : 'Download'} size={14} className={stlExporting ? 'animate-spin' : ''} />
+                                            Export STL
+                                        </button>
+                                    )}
+
+                                    {manualBrushAnnotations.length > 0 && (
+                                        <>
+                                            <button
+                                                onClick={() => {
+                                                    exportManualSegmentationSTL();
+                                                    setShowMoreTools(false);
+                                                }}
+                                                disabled={manualSegmentationExporting}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
+                                            >
+                                                <AppIcon name={manualSegmentationExporting ? 'Loader2' : 'Paintbrush'} size={14} className={manualSegmentationExporting ? 'animate-spin' : ''} />
+                                                Export manual STL
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    exportManualSegmentationVTI();
+                                                    setShowMoreTools(false);
+                                                }}
+                                                disabled={manualMaskExporting}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
+                                            >
+                                                <AppIcon name={manualMaskExporting ? 'Loader2' : 'Boxes'} size={14} className={manualMaskExporting ? 'animate-spin' : ''} />
+                                                Export manual VTI
+                                            </button>
+                                        </>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            setShowSeriesPanel(false);
+                                            setShowMetadataPanel((prev) => !prev);
+                                            setShowMoreTools(false);
+                                        }}
+                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name="Info" size={14} /> DICOM info
+                                    </button>
+
+                                    {allowSeriesSwitch && (
+                                        <button
+                                            onClick={() => {
+                                                setShowSeriesPanel((prev) => !prev);
+                                                setShowMoreTools(false);
+                                            }}
+                                            className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                        >
+                                            <AppIcon name="Layers" size={14} /> Series
+                                        </button>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            handleExportAnnotationsJson();
+                                            setShowMoreTools(false);
+                                        }}
+                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name="Braces" size={14} /> Export JSON
+                                    </button>
+
+                                    {canSaveSessions && (
+                                        <>
+                                            <button
+                                                onClick={() => {
+                                                    setSessionError('');
+                                                    setSessionModalMode('save');
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="Save" size={14} /> Save session
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    handleSubmitAnnotationsForReview();
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="Send" size={14} /> Submit review
+                                            </button>
+                                        </>
+                                    )}
+
+                                    {!study?.readOnly && (
+                                        <>
+                                            <button
+                                                onClick={() => {
+                                                    setSessionError('');
+                                                    setSessionModalMode('new');
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="PlusCircle" size={14} /> New session
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    setHistoryOpen(true);
+                                                    setShowMoreTools(false);
+                                                }}
+                                                className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                            >
+                                                <AppIcon name="History" size={14} /> Session history
+                                            </button>
+                                        </>
+                                    )}
+
+                                    <button
+                                        onClick={() => {
+                                            toggleFullscreen();
+                                            setShowMoreTools(false);
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name={isFullscreen ? 'Minimize2' : 'Maximize2'} size={14} />
+                                        {isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {reviewError && (
+                <div data-xcore-ui="true" className="absolute left-1/2 top-20 z-[120] max-w-lg -translate-x-1/2 rounded-2xl border border-amber-500/30 bg-amber-500/15 px-4 py-3 text-sm text-amber-100 shadow-2xl backdrop-blur">
+                    <div className="flex items-start gap-3">
+                        <AppIcon name="AlertTriangle" size={16} className="mt-0.5 shrink-0 text-amber-300" />
+                        <div className="flex-1">{reviewError}</div>
+                        <button type="button" onClick={() => setReviewError('')} className="rounded-lg p-1 text-amber-200/70 hover:bg-amber-500/15 hover:text-white">
+                            <AppIcon name="X" size={14} />
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {undoToast && (
+                <div data-xcore-ui="true" className="pointer-events-none absolute left-1/2 top-24 z-[121] -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs font-semibold text-white shadow-2xl backdrop-blur">
+                    {undoToast}
+                </div>
+            )}
+
+            {qualityGateOpen && annotationQualityScore && (
+                <div data-xcore-ui="true" className="absolute inset-0 z-[130] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
+                    <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl">
+                        <div className="mb-3 flex items-center justify-between">
+                            <div>
+                                <div className="text-sm font-semibold text-white">Annotation quality is low</div>
+                                <div className="text-xs text-slate-400">Score {annotationQualityScore.total}/100</div>
+                            </div>
+                            <button type="button" onClick={() => setQualityGateOpen(false)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+                                <AppIcon name="X" size={14} />
+                            </button>
+                        </div>
+                        <div className="space-y-2">
+                            {Object.entries(annotationQualityScore.dimensions || {}).map(([key, value]) => (
+                                <div key={key} className="rounded-lg bg-slate-900/80 p-2">
+                                    <div className="mb-1 flex justify-between text-[11px] font-semibold uppercase text-slate-300">
+                                        <span>{key.replace(/([A-Z])/g, ' $1')}</span>
+                                        <span>{value.score}/25</span>
+                                    </div>
+                                    <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                                        <div className="h-full rounded-full bg-amber-400" style={{ width: `${Math.min(100, (value.score / 25) * 100)}%` }} />
+                                    </div>
+                                    <p className="mt-1 text-[10px] text-slate-500">{value.reason}</p>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="mt-4 flex gap-2">
+                            <button type="button" onClick={() => setQualityGateOpen(false)} className="flex-1 rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700">
+                                Improve First
+                            </button>
+                            <button type="button" onClick={() => handleSubmitAnnotationsForReview({ force: true })} className="flex-1 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400">
+                                Submit Anyway
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <div className="relative flex-1 min-h-[400px]">
+                {!loading && !error && (measureMode3D || annotateMode) && (
+                    <div data-xcore-ui="true" className="pointer-events-none absolute left-4 right-4 top-4 z-[90] flex justify-center">
+                        <div className="pointer-events-auto">
+                            <Volume3DModeToolbar
+                                activeColor={activeAnnotationColor}
+                                annotateMode={annotateMode}
+                                annotationCustomColor={annotationCustomColor}
+                                annotationPersistence={annotationPersistence}
+                                annotationCount={annotations.length}
+                                annotationQualityScore={annotationQualityScore}
+                                annotationTool={annotationTool}
+                                brushOperation={brushOperation}
+                                brushRadiusMm={brushRadiusMm}
+                                canRedo={canRedoChanges}
+                                canUndo={canUndoChanges}
+                                clearAllAnnotations={clearAllAnnotations}
+                                clearMeasurements3D={clearMeasurements3D}
+                                deleteSelectedWorldAnnotation={deleteSelectedWorldAnnotation}
+                                handleRedo={handleRedo}
+                                handleUndoAnnotation={handleUndo}
+                                isWorldBrushAnnotation={isWorldBrushAnnotation}
+                                measureMode3D={measureMode3D}
+                                selectedWorldAnnotation={selectedWorldAnnotation}
+                                setActiveColor={setActiveAnnotationColor}
+                                setAnnotationTool={setAnnotationTool}
+                                setBrushOperation={setBrushOperation}
+                                setBrushRadiusMm={setBrushRadiusMm}
+                                setCustomAnnotationColor={setAnnotationCustomColor}
+                                heatmapOverlayMode={heatmapOverlayMode}
+                                heatmapOpacity={heatmapOpacity}
+                                setHeatmapOverlayMode={setHeatmapOverlayMode}
+                                setHeatmapOpacity={setHeatmapOpacity}
+                                setSelectedWorldAnnotationId={setSelectedWorldAnnotationId}
+                                undoMeasurement3D={undoMeasurement3D}
+                            />
+                        </div>
+                    </div>
+                )}
+
+                {/* ─── Main Viewport Area ────────────────────────────── */}
+                <div
+                    ref={containerRef}
+                    onPointerDown={handleViewportPointerDown}
+                    onPointerMove={handleViewportPointerMove}
+                    onPointerUp={handleViewportPointerUp}
+                    onPointerCancel={handleViewportPointerCancel}
+                    onPointerLeave={handleViewportPointerLeave}
+                    onClick={handleViewportClick}
+                    className="absolute inset-0"
+                    style={{
+                        cursor: annotateMode
+                            ? (annotationTool === 'select' ? 'grab' : 'crosshair')
+                            : ((measureMode3D || implantPlaceMode) ? 'crosshair' : undefined),
+                    }}
+                >
+                    <Volume3DInteractionLayer
+                        active={!loading && !error && viewportInteractionLocked}
+                        cursor={annotateMode && annotationTool !== 'select' ? 'crosshair' : (measureMode3D || implantPlaceMode ? 'crosshair' : 'default')}
+                        onPointerDown={handleViewportPointerDown}
+                        onPointerMove={handleViewportPointerMove}
+                        onPointerUp={handleViewportPointerUp}
+                        onPointerCancel={handleViewportPointerCancel}
+                        onPointerLeave={handleViewportPointerLeave}
+                        onClick={handleViewportClick}
+                    />
+
+                    {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && annotateMode && (
+                        <Volume3DAnnotationCanvas
+                            ref={annotationCanvasRef}
+                            width={viewerSize.width}
+                            height={viewerSize.height}
+                            visible={['brush', 'freehand'].includes(annotationTool)}
+                        />
+                    )}
+
+                    {/* Loading Overlay */}
+                    {loading && (
+                        <div className={`absolute inset-0 z-10 flex items-center justify-center overflow-hidden transition-opacity duration-300 ${volumeWasCached ? 'bg-slate-950/70 backdrop-blur-sm' : 'bg-slate-950'
+                            }`}>
+                            {previewImage && (
+                                <img
+                                    src={previewImage}
+                                    alt=""
+                                    className="absolute inset-0 h-full w-full object-cover opacity-45 blur-[1px]"
+                                />
+                            )}
+                            <div className="absolute inset-0 bg-slate-950/55" />
+                            <div className="relative flex flex-col items-center gap-5 text-white max-w-md w-full px-8">
+                                <div className="relative">
+                                    <div className="w-20 h-20 rounded-full bg-gradient-to-br from-cyan-500/20 to-blue-600/20 flex items-center justify-center animate-pulse">
+                                        <AppIcon name="Loader2" size={40} className="animate-spin text-cyan-400" />
+                                    </div>
+                                </div>
+                                <div className="text-center">
+                                    <p className="text-lg font-semibold mb-1">Loading 3D Volume</p>
+                                    <p className="text-sm text-gray-400">{loadingStage}</p>
+                                    {suppressionProgress > 0 && suppressionProgress < 100 && (
+                                        <p className="mt-1 text-[11px] text-cyan-300">FOV suppression {suppressionProgress}%</p>
+                                    )}
+                                </div>
+                                <div className="w-full">
+                                    <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
+                                        <div
+                                            className="bg-gradient-to-r from-cyan-500 to-blue-500 h-full transition-all duration-300 ease-out rounded-full"
+                                            style={{ width: loadingProgress + '%' }}
+                                        />
+                                    </div>
+                                    {vtiChunkProgress.length > 0 && (
+                                        <div className="mt-2 grid gap-1">
+                                            {vtiChunkProgress.map((fraction, index) => (
+                                                <div key={index} className="h-1 overflow-hidden rounded-full bg-slate-800/80">
+                                                    <div
+                                                        className="h-full rounded-full bg-cyan-400/80 transition-all duration-150"
+                                                        style={{ width: `${Math.round((fraction || 0) * 100)}%` }}
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <p className="text-right text-xs text-gray-500 mt-1">{loadingProgress}%</p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Error Overlay */}
+                    {error && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-slate-950 z-10">
+                            <div className="flex flex-col items-center gap-4 text-red-400 bg-red-950/40 p-8 rounded-2xl border border-red-500/20 max-w-lg">
+                                <AppIcon name="AlertCircle" size={48} />
+                                <p className="text-lg font-semibold">Failed to Load Volume</p>
+                                <p className="text-sm text-gray-400 text-center leading-relaxed">{typeof error === 'string' ? error : (error?.message || error?.error || 'Failed to load volume')}</p>
+                                <div className="flex gap-3 mt-2">
+                                    <button
+                                        onClick={function () {
+                                            volumeCache.delete(cacheKey);
+                                            window.location.reload();
+                                        }}
+                                        className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-medium transition"
+                                    >
+                                        Retry
+                                    </button>
+                                    <button
+                                        onClick={onSwitchToSliceMode}
+                                        className="px-5 py-2.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-medium transition"
+                                    >
+                                        Try Slice View
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ─── Left Tool Panel ───────────────────────────── */}
+                    {!loading && !error && (
+                        <div
+                            data-xcore-ui="true"
+                            onPointerDown={stopViewportUiPropagation}
+                            onPointerMove={stopViewportUiPropagation}
+                            onPointerUp={stopViewportUiPropagation}
+                            onClick={stopViewportUiPropagation}
+                            onWheel={stopViewportUiPropagation}
+                            className="absolute top-3 left-3 z-20 flex w-56 flex-col gap-2"
+                        >
+                            {teethError && (
+                                <div className="bg-red-950/80 text-red-200 text-xs rounded-xl p-3 border border-red-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">Tooth overlay unavailable</div>
+                                    <div className="text-red-200/80">{teethError}</div>
+                                </div>
+                            )}
+
+                            {stlError && (
+                                <div className="bg-red-950/80 text-red-200 text-xs rounded-xl p-3 border border-red-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">STL export failed</div>
+                                    <div className="text-red-200/80">{stlError}</div>
+                                </div>
+                            )}
+
+                            {manualSegmentationError && (
+                                <div className="bg-amber-950/80 text-amber-100 text-xs rounded-xl p-3 border border-amber-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">Manual 3D segmentation</div>
+                                    <div className="text-amber-100/80">{manualSegmentationError}</div>
+                                </div>
+                            )}
+
+                            {clipError && (
+                                <div className="bg-red-950/80 text-red-200 text-xs rounded-xl p-3 border border-red-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">Clip tool unavailable</div>
+                                    <div className="text-red-200/80">{clipError}</div>
+                                </div>
+                            )}
+
+                            {nerveError && (
+                                <div className="bg-amber-950/80 text-amber-100 text-xs rounded-xl p-3 border border-amber-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">Nerve overlay</div>
+                                    <div className="text-amber-100/80">{nerveError}</div>
+                                </div>
+                            )}
+
+                            {implantError && (
+                                <div className="bg-red-950/80 text-red-200 text-xs rounded-xl p-3 border border-red-500/30 shadow-2xl">
+                                    <div className="font-semibold mb-1">Implant planner</div>
+                                    <div className="text-red-200/80">{implantError}</div>
+                                </div>
+                            )}
+
+                            {selectedWorldAnnotation && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="flex items-center gap-2 mb-2">
+                                        <span
+                                            className="h-3 w-3 shrink-0 rounded-full border border-white/20"
+                                            style={{ background: selectedWorldAnnotation.color || '#E24B4A' }}
+                                        />
+                                        <AppIcon name={isWorldBrushAnnotation(selectedWorldAnnotation) ? 'Paintbrush' : 'PenLine'} size={13} className="text-emerald-300" />
+                                        <span className="truncate text-xs font-semibold uppercase tracking-wider text-white">
+                                            {isWorldBrushAnnotation(selectedWorldAnnotation) ? 'Brush 3D' : 'Surface Loop'}
+                                        </span>
+                                        <span className="ml-auto shrink-0 rounded-full bg-slate-700 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+                                            {selectedWorldAnnotation.metadata?.severity || 'S1'}
+                                        </span>
+                                    </div>
+                                    <div className="space-y-1 text-[11px] text-slate-300">
+                                        {isWorldBrushAnnotation(selectedWorldAnnotation) && (
+                                            <>
+                                                <div className="flex justify-between gap-3"><span>Radius</span><span className="font-mono text-white">{Number(selectedWorldAnnotation.coordinates?.world_brush?.radius_mm || 0).toFixed(1)} mm</span></div>
+                                                <div className="flex justify-between gap-3"><span>Volume</span><span className="font-mono text-white">{Number(selectedWorldAnnotation.metadata?.lesion_volume_mm3 || 0).toFixed(1)} mm³</span></div>
+                                            </>
+                                        )}
+                                        {isWorldPathAnnotation(selectedWorldAnnotation) && (
+                                            <div className="flex justify-between gap-3"><span>Area</span><span className="font-mono text-white">{Number(selectedWorldAnnotation.metadata?.lesion_area_mm2 || 0).toFixed(1)} mm²</span></div>
+                                        )}
+                                    </div>
+                                    <div className="mt-2 flex gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const copy = {
+                                                    ...selectedWorldAnnotation,
+                                                    id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                                                };
+                                                pushAnnotationChange((current) => [...current, copy]);
+                                                setSelectedWorldAnnotationId(copy.id);
+                                            }}
+                                            className="flex-1 rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700"
+                                        >
+                                            Duplicate
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={deleteSelectedWorldAnnotation}
+                                            className="flex-1 rounded-lg bg-rose-900/40 px-2 py-1 text-[10px] font-semibold text-rose-300 transition hover:bg-rose-900/70"
+                                        >
+                                            Delete
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {(measureMode3D || measurements3D.length > 0 || polylineMeasureMode || polylineMeasurements.length > 0) && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="flex items-center justify-between gap-2 mb-2">
+                                        <div className="flex items-center gap-2">
+                                            <AppIcon name="Ruler" size={14} className="text-emerald-300" />
+                                            <span className="text-xs font-semibold text-white uppercase tracking-wider">3D Measure</span>
+                                        </div>
+                                        <span className="text-[10px] text-slate-400">
+                                            {polylineMeasureMode
+                                                ? (polylineDraft.length ? 'Pick next point (Double click to finish)' : 'Pick first point')
+                                                : (measurePoints.length ? 'Pick second point' : 'Pick two points')}
+                                        </span>
+                                    </div>
+                                    <div className="flex gap-1">
+                                        <button
+                                            onClick={undoMeasurement3D}
+                                            disabled={!canUndoMeasurement}
+                                            className="flex-1 rounded-lg bg-slate-800 px-2 py-1.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:opacity-40"
+                                        >
+                                            Undo
+                                        </button>
+                                        <button
+                                            onClick={redoMeasurement3D}
+                                            disabled={!canRedoMeasurement}
+                                            className="flex-1 rounded-lg bg-slate-800 px-2 py-1.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:opacity-40"
+                                        >
+                                            Redo
+                                        </button>
+                                        <button
+                                            onClick={clearMeasurements3D}
+                                            disabled={!measurements3D.length && !measurePoints.length && !polylineMeasurements.length && !polylineDraft.length}
+                                            className="flex-1 rounded-lg bg-slate-800 px-2 py-1.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:opacity-40"
+                                        >
+                                            Clear
+                                        </button>
+                                    </div>
+                                    {(measurements3D.length > 0 || polylineMeasurements.length > 0) && (
+                                        <div className="mt-2 max-h-24 overflow-y-auto space-y-1">
+                                            {measurements3D.slice(-4).map((item, index) => (
+                                                <div key={item.id} className="flex items-center justify-between rounded-md bg-slate-900/70 px-2 py-1 text-[10px]">
+                                                    <span className="text-slate-400">M{Math.max(1, measurements3D.length - 3 + index)}</span>
+                                                    <span className="font-mono text-emerald-300">{item.distance.toFixed(2)} mm</span>
+                                                </div>
+                                            ))}
+                                            {polylineMeasurements.slice(-4).map((item, index) => (
+                                                <div key={item.id} className="flex items-center justify-between rounded-md bg-slate-900/70 px-2 py-1 text-[10px]">
+                                                    <span className="text-slate-400 flex gap-1 items-center">
+                                                        P{Math.max(1, polylineMeasurements.length - 3 + index)}
+                                                        <span className="text-[8px] opacity-60">({item.segments.length} seg)</span>
+                                                    </span>
+                                                    <span className="font-mono text-emerald-300">{item.totalDistance.toFixed(2)} mm</span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {implantPlannerOpen && (
+                                <ImplantPlanner
+                                    brand={implantBrand}
+                                    diameter={implantDiameter}
+                                    length={implantLength}
+                                    placementCount={implantPlacements.length}
+                                    hasCollisions={implantCollisions.length > 0}
+                                    hasBoundaryWarnings={implantBoundaryWarnings.length > 0}
+                                    safetyZonesVisible={implantSafetyZonesVisible}
+                                    placeMode={implantPlaceMode}
+                                    onBrandChange={setImplantBrand}
+                                    onDiameterChange={setImplantDiameter}
+                                    onLengthChange={setImplantLength}
+                                    onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
+                                    onTogglePlaceMode={() => {
+                                        setImplantPlaceMode((current) => !current);
+                                        setMeasureMode3D(false);
+                                        setAnnotateMode(false);
+                                    }}
+                                    onClear={clearImplants}
+                                />
+                            )}
+
+                            {/* Window/Level Panel (MIP & X-Ray only) */}
+                            {isMipOrXray && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <AppIcon name="SunMedium" size={14} className="text-cyan-400" />
+                                        <span className="text-xs font-semibold text-white uppercase tracking-wider">Window / Level</span>
+                                    </div>
+
+                                    {/* Brightness (Level/Center) */}
+                                    <div className="mb-2.5">
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-[10px] text-gray-400 uppercase tracking-wide">Brightness</span>
+                                            <span className="text-xs font-mono text-cyan-400">{windowCenter.toFixed(2)}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min={vtkContextRef.current?.dataRange?.[0] ?? 0.0}
+                                            max={vtkContextRef.current?.dataRange?.[1] ?? 1.0}
+                                            step={0.01}
+                                            value={windowCenter}
+                                            onChange={(e) => setWindowCenter(Number(e.target.value))}
+                                            className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                        />
+                                    </div>
+
+                                    {/* Contrast (Window/Width) */}
+                                    <div>
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-[10px] text-gray-400 uppercase tracking-wide">Contrast</span>
+                                            <span className="text-xs font-mono text-cyan-400">{windowWidth.toFixed(2)}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min={0.01}
+                                            max={2.0}
+                                            step={0.02}
+                                            value={windowWidth}
+                                            onChange={(e) => setWindowWidth(Number(e.target.value))}
+                                            className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                        />
+                                    </div>
+
+                                    {/* Quick reset */}
+                                    <button
+                                        onClick={() => {
+                                            const d = WL_DEFAULTS[preset] || WL_DEFAULTS.bone;
+                                            setWindowCenter(d.center);
+                                            setWindowWidth(d.width);
+                                        }}
+                                        className="mt-2 w-full py-1 text-[10px] text-gray-500 hover:text-white bg-slate-800/50 hover:bg-slate-700/50 rounded transition uppercase tracking-wider"
+                                    >
+                                        Reset W/L
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* Slab Thickness Panel (MIP & X-Ray) */}
+                            {isMipOrXray && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="flex items-center justify-between mb-2">
+                                        <div className="flex items-center gap-2">
+                                            <AppIcon name="Scissors" size={14} className="text-cyan-400" />
+                                            <span className="text-xs font-semibold text-white uppercase tracking-wider">Slab</span>
+                                        </div>
+                                        <button
+                                            onClick={toggleSlab}
+                                            className={'px-2 py-0.5 rounded text-[10px] font-semibold transition ' + (
+                                                slabEnabled
+                                                    ? 'bg-cyan-500 text-white'
+                                                    : 'bg-slate-700 text-gray-400 hover:text-white'
+                                            )}
+                                        >
+                                            {slabEnabled ? 'ON' : 'OFF'}
+                                        </button>
+                                    </div>
+                                    {slabEnabled && (
+                                        <div>
+                                            <input
+                                                type="range"
+                                                min={SLAB_MIN_MM}
+                                                max={SLAB_MAX_MM}
+                                                step={1}
+                                                value={slabThickness}
+                                                onChange={handleSlabChange}
+                                                className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                            />
+                                            <div className="flex items-center justify-between mt-1">
+                                                <span className="text-[10px] text-gray-500">{SLAB_MIN_MM}mm</span>
+                                                <span className="text-xs font-mono text-cyan-400">{slabThickness}mm</span>
+                                                <span className="text-[10px] text-gray-500">{SLAB_MAX_MM}mm</span>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {/* Camera View Presets */}
+                            <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                <div className="flex items-center gap-2 mb-2">
+                                    <AppIcon name="Compass" size={14} className="text-cyan-400" />
+                                    <span className="text-xs font-semibold text-white uppercase tracking-wider">Views</span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1">
+                                    {Object.entries(CAMERA_VIEWS).map(([key, view]) => (
+                                        <button
+                                            key={key}
+                                            onClick={() => setCameraView(key)}
+                                            className="py-1.5 rounded-md text-[10px] font-semibold bg-slate-800/80 text-gray-400 hover:bg-slate-700 hover:text-white transition"
+                                            title={view.name}
+                                        >
+                                            {view.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <SinusVolumePanel
+                                imageData={vtkContextRef.current?.imageData || null}
+                                visible={preset === 'sinus' && showSinusPanel && !loading && !error}
+                            />
+
+                            {preset === 'density' && showMischPanel && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="mb-2 flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <AppIcon name="BarChart2" size={14} className="text-orange-400" />
+                                            <span className="text-xs font-semibold uppercase tracking-wider text-white">Misch Density</span>
+                                        </div>
+                                        <button
+                                            onClick={() => {
+                                                setDensityHistogram(null);
+                                                loadDensityHistogram({ refresh: true });
+                                            }}
+                                            disabled={densityLoading}
+                                            className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:cursor-wait disabled:opacity-50"
+                                        >
+                                            {densityLoading ? 'Loading' : 'Refresh'}
+                                        </button>
+                                    </div>
+
+                                    {densityLoading ? (
+                                        <div className="flex items-center gap-2 text-xs text-slate-400">
+                                            <AppIcon name="Loader2" size={12} className="animate-spin text-orange-400" />
+                                            Computing...
+                                        </div>
+                                    ) : densityHistogram ? (
+                                        <>
+                                            <div className="space-y-1.5">
+                                                {DENSITY_LEGEND.map((item) => {
+                                                    const category = getDensityCategoryData(densityHistogram, item.label);
+                                                    return (
+                                                        <div key={item.label} className="rounded-lg bg-slate-900/60 px-2 py-1.5">
+                                                            <div className="flex items-center gap-2">
+                                                                <span className={`h-3 w-3 rounded-full ${item.className}`} />
+                                                                <span className="w-6 text-xs font-bold text-white">{item.label}</span>
+                                                                <span className="flex-1 text-[10px] text-slate-400">{item.range}</span>
+                                                                <span className="font-mono text-[10px] text-white">
+                                                                    {category?.percentage ?? 0}%
+                                                                </span>
+                                                            </div>
+                                                            <div className="mt-1 flex items-center justify-between pl-5 text-[10px] text-slate-500">
+                                                                <span>{category?.voxelCount?.toLocaleString?.() || 0} vox</span>
+                                                                <span className="font-mono text-slate-300">{category?.volumeMl ?? 0} mL</span>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px] text-slate-400">
+                                                Candidate voxels:{' '}
+                                                <span className="font-mono text-slate-200">
+                                                    {(densityHistogram.candidate_voxels ?? densityHistogram.density_voxel_count ?? 0).toLocaleString()}
+                                                </span>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <p className="text-xs text-slate-500">No density data available.</p>
+                                    )}
+                                    {densityError && (
+                                        <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-950/40 px-2 py-1.5 text-[10px] text-amber-200">
+                                            {densityError}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* ─── Series Sidebar ────────────────────────────── */}
+                    <SeriesSidebar
+                        study={study}
+                        currentSeriesUid={seriesUid}
+                        onSelectSeries={(series) => {
+                            setShowSeriesPanel(false);
+                            if (onSwitchSeries) {
+                                onSwitchSeries(series);
+                            }
+                        }}
+                        visible={allowSeriesSwitch && showSeriesPanel}
+                        onClose={() => setShowSeriesPanel(false)}
+                        position="right"
+                    />
+
+                    <MetadataPanel
+                        visible={showMetadataPanel}
+                        onClose={() => setShowMetadataPanel(false)}
+                        metadata={metadata}
+                        geometryReport={geometryReport}
+                        loading={metadataLoading}
+                        error={metadataError}
+                        study={study}
+                        studyKey={studyKey}
+                        seriesUid={seriesUid}
+                        title="DICOM Info"
+                    />
+
+                    <ReportExportModal
+                        visible={reportModalOpen}
+                        onClose={() => setReportModalOpen(false)}
+                        onConfirm={handleExportReport}
+                        initialValues={reportInitialValues}
+                        exporting={exportingReport}
+                        clinicName={clinicName}
+                        warningMessage={reportWarningMessage}
+                    />
+
+                    {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && snapshotOverlayAnnotations.length > 0 && (
+                        <AnnotationCanvas
+                            width={viewerSize.width}
+                            height={viewerSize.height}
+                            sourceWidth={viewerSize.width}
+                            sourceHeight={viewerSize.height}
+                            viewportSize={viewerSize}
+                            imageBounds={{ x: 0, y: 0, width: viewerSize.width, height: viewerSize.height }}
+                            active={false}
+                            tool="select"
+                            annotations={snapshotOverlayAnnotations}
+                            onChange={() => { }}
+                            className="pointer-events-none absolute inset-0 z-[14]"
+                        />
+                    )}
+
+                    {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && visible3DAnnotations.length > 0 && (
+                        <AnnotationCanvas
+                            width={viewerSize.width}
+                            height={viewerSize.height}
+                            sourceWidth={viewerSize.width}
+                            sourceHeight={viewerSize.height}
+                            viewportSize={viewerSize}
+                            imageBounds={{ x: 0, y: 0, width: viewerSize.width, height: viewerSize.height }}
+                            active={false}
+                            tool={annotationTool}
+                            annotations={visible3DAnnotations}
+                            onChange={handleAnnotationsChange}
+                            reviewMode={reviewMode}
+                            onReviewAnnotation={handleReviewAnnotation}
+                            className="absolute inset-0 z-[15]"
+                        />
+                    )}
+
+                    {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && (
+                        <Volume3DOverlayLayer
+                            annotateMode={annotateMode}
+                            annotationTool={annotationTool}
+                            brushOperation={brushOperation}
+                            brushRadiusMm={brushRadiusMm}
+                            commitTextDraft3D={commitTextDraft3D}
+                            hiddenAnnotationCount={hiddenAnnotationCount}
+                            isWorldBrushAnnotation={isWorldBrushAnnotation}
+                            measureMode3D={measureMode3D}
+                            measurePoints={measurePoints}
+                            measurements3D={measurementLabels}
+                            measurementLabelStore={measurementLabelStoreRef.current}
+                            measurementLabelsVisible={measurementLabelsVisible}
+                            measurementPreview={measurementPreview}
+                            measurementScreenOverlays={measurementScreenOverlays}
+                            onMoveMeasurementLabel={onMoveMeasurementLabel}
+                            onRenameMeasurement={onRenameMeasurement}
+                            projectedSnapshotWorldOverlayAnnotations={projectedSnapshotWorldOverlayAnnotations}
+                            projectedWorldOverlayAnnotations={projectedWorldOverlayAnnotations}
+                            selectedWorldAnnotation={selectedWorldAnnotation}
+                            setTextDraft3D={setTextDraft3D}
+                            textDraft3D={textDraft3D}
+                            textDraftScreenPoint={textDraftScreenPoint}
+                            worldOverlayPreview={worldOverlayPreview}
+                        />
+                    )}
+
+                    {surfacePickLoading && annotateMode && annotationTool !== 'select' && (
+                        <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2">
+                            <div className="flex flex-col items-center gap-3 rounded-2xl border border-amber-500/30 bg-slate-950/85 px-6 py-4 backdrop-blur">
+                                <div className="flex items-center gap-2 text-amber-200">
+                                    <AppIcon name="Loader2" size={18} className="animate-spin" />
+                                    <span className="text-sm font-semibold">Preparing surface mesh...</span>
+                                </div>
+                                <p className="max-w-xs text-center text-xs text-slate-400">
+                                    Building pickable surface for 3D annotation. Large CBCT data can take a few seconds.
+                                </p>
+                                <div className="h-1 w-48 overflow-hidden rounded-full bg-slate-800">
+                                    <div className="h-full w-3/5 animate-pulse rounded-full bg-amber-500/70" />
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {slabEnabled && isMipOrXray && !loading && !error && (
+                        <div className="pointer-events-none absolute inset-0 z-[16]">
+                            <div
+                                className="absolute left-0 right-0 border-t border-dashed border-cyan-400/40"
+                                style={{ top: `${Math.max(0, 50 - (slabThickness / 2))}%` }}
+                            />
+                            <div
+                                className="absolute left-0 right-0 border-t border-dashed border-cyan-400/40"
+                                style={{ top: `${Math.min(100, 50 + (slabThickness / 2))}%` }}
+                            />
+                            <div className="absolute right-16 top-1/2 -translate-y-1/2 text-[10px] font-mono text-cyan-400/70">
+                                Slab {slabThickness}mm
+                            </div>
+                        </div>
+                    )}
+
+                    {showNerveOverlay && nerveInfo && (
+                        <div className="absolute right-3 top-16 z-20 rounded-xl border border-yellow-500/30 bg-yellow-500/15 px-3 py-2 text-xs text-yellow-100 backdrop-blur">
+                            Nerve canal confidence {(Number(nerveInfo.confidence || 0) * 100).toFixed(0)}%
+                        </div>
+                    )}
+
+                    {!loading && !error && preset === 'density' && (
+                        <div
+                            data-xcore-ui="true"
+                            className="absolute bottom-12 right-3 z-20 rounded-xl border border-slate-700 bg-black/70 p-2 backdrop-blur-sm"
+                            onPointerDown={stopViewportUiPropagation}
+                        >
+                            <div className="mb-1 text-[9px] font-bold uppercase tracking-widest text-slate-400">Misch</div>
+                            {DENSITY_LEGEND.map((item) => (
+                                <div key={item.label} className="flex items-center gap-1.5 py-0.5">
+                                    <span className={`h-2.5 w-2.5 rounded-sm ${item.className}`} />
+                                    <span className="w-5 text-[9px] font-bold text-white">{item.label}</span>
+                                    <span className="text-[9px] text-slate-400">{item.range}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {(aiReportOpen || aiReport || aiReportLoading || aiReportError) && (
+                        <div className="absolute bottom-14 left-1/2 z-30 w-[min(720px,calc(100%-32px))] -translate-x-1/2 overflow-hidden rounded-2xl border border-cyan-500/20 bg-slate-950/90 text-slate-100 shadow-2xl backdrop-blur">
+                            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2">
+                                <div className="flex items-center gap-2">
+                                    <AppIcon name="Sparkles" size={15} className="text-cyan-300" />
+                                    <span className="text-xs font-semibold uppercase tracking-wider">AI Preliminary Report</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        onClick={generateAIReport}
+                                        disabled={aiReportLoading}
+                                        className="rounded-lg bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:opacity-50"
+                                    >
+                                        Regenerate
+                                    </button>
+                                    <button
+                                        onClick={() => setAiReportOpen((current) => !current)}
+                                        className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                                    >
+                                        <AppIcon name={aiReportOpen ? 'ChevronDown' : 'ChevronUp'} size={14} />
+                                    </button>
+                                </div>
+                            </div>
+                            {aiReportOpen && (
+                                <div className="px-4 py-3">
+                                    {aiReportLoading ? (
+                                        <div className="flex items-center gap-2 text-sm text-slate-300">
+                                            <AppIcon name="Loader2" size={16} className="animate-spin text-cyan-300" />
+                                            Generating report...
+                                        </div>
+                                    ) : aiReportError ? (
+                                        <p className="text-sm text-red-200">{aiReportError}</p>
+                                    ) : (
+                                        <p className="text-sm leading-relaxed text-slate-100">{aiReport || 'No report generated yet.'}</p>
+                                    )}
+                                    <p className="mt-2 text-[11px] text-amber-200/80">AI-generated preliminary assessment — requires radiologist review.</p>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    <AnnotationHistoryPanel
+                        visible={historyOpen}
+                        snapshots={snapshots}
+                        loading={snapshotsLoading}
+                        selectedSnapshotId={snapshotOverlay?.id || ''}
+                        onClose={() => setHistoryOpen(false)}
+                        onRefresh={refreshSnapshots}
+                        onSelectSnapshot={handleSelectSnapshotOverlay}
+                        onRestoreSnapshot={handleRestoreAnnotationSession}
+                        onDeleteSnapshot={handleDeleteAnnotationSession}
+                        onNewSession={() => {
+                            setSessionError('');
+                            setSessionModalMode('new');
+                        }}
+                        onClearOverlay={() => setSnapshotOverlay(null)}
+                    />
+
+                    <AnnotationSessionModal
+                        visible={Boolean(sessionModalMode)}
+                        mode={sessionModalMode || 'save'}
+                        annotationCount={annotations.length}
+                        measurementCount={measurementCount}
+                        loading={sessionSaving}
+                        error={sessionError}
+                        onClose={() => {
+                            if (!sessionSaving) {
+                                setSessionModalMode(null);
+                                setSessionError('');
+                            }
+                        }}
+                        onConfirm={sessionModalMode === 'new' ? handleStartNewSession : handleSaveAnnotationSession}
+                    />
+
+                    {/* ─── Mode Label Badge ──────────────────────────── */}
+                    {!loading && !error && (
+                        <div className="absolute top-3 right-3 z-20">
+                            <div className={'px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-widest border backdrop-blur-sm ' + (
+                                preset === 'bone' ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' :
+                                    preset === 'soft' ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' :
+                                        preset === 'mip' ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' :
+                                            preset === 'sinus' ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' :
+                                                preset === 'density' ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' :
+                                                    'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                            )}>
+                                {preset === 'bone' ? 'Bone / Teeth' :
+                                    preset === 'soft' ? 'Soft Tissue' :
+                                        preset === 'mip' ? 'MIP — Implant View' :
+                                            preset === 'sinus' ? 'Sinus — Air Cavities' :
+                                                preset === 'density' ? 'Density — D1/D4' :
+                                                    'X-Ray — Panoramic'}
+                                {inverted && isMipOrXray ? ' (Inv)' : ''}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ─── Bottom Status Bar ─────────────────────────── */}
+                    {!loading && !error && (
+                        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 bg-black/60 backdrop-blur-md px-5 py-2 rounded-full text-white text-[11px] border border-white/10 shadow-2xl">
+                            <span className="flex items-center gap-3">
+                                <span className="text-gray-400">Drag: Rotate</span>
+                                <span className="text-white/20">{'\u2022'}</span>
+                                <span className="text-gray-400">Right-click: Pan</span>
+                                <span className="text-white/20">{'\u2022'}</span>
+                                <span className="text-gray-400">Scroll: Zoom</span>
+                                <span className="text-white/20">{'\u2022'}</span>
+                                <span className="text-slate-300">Quality: {QUALITY_SETTINGS[quality]?.label || quality}</span>
+                                {isMipOrXray && (
+                                    <>
+                                        <span className="text-white/20">{'\u2022'}</span>
+                                        <span className="text-cyan-400/80">W/L: Use left panel sliders</span>
+                                    </>
+                                )}
+                            </span>
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default VolumeViewer3D;

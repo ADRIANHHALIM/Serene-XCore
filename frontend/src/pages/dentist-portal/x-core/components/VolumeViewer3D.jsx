@@ -1088,6 +1088,7 @@ const VolumeViewer3D = ({
 }) => {
     const { user } = useAuth();
     const containerRef = useRef(null);
+    const vtkCanvasContainerRef = useRef(null);
     const wrapperRef = useRef(null);
     const moreToolsMenuRef = useRef(null);
     const vtkContextRef = useRef(null);
@@ -2040,7 +2041,7 @@ const VolumeViewer3D = ({
     useEffect(() => {
         const ctx = vtkContextRef.current;
         const interactor = ctx?.interactor;
-        const container = containerRef.current;
+        const container = vtkCanvasContainerRef.current || containerRef.current;
         if (!interactor || !container || loading || error) return undefined;
 
         try {
@@ -2582,8 +2583,9 @@ const VolumeViewer3D = ({
                     ? savedViewState.boneThresholdVtk
                     : undefined;
 
+                const vtkHost = vtkCanvasContainerRef.current || containerRef.current;
                 const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
-                    container: containerRef.current,
+                    container: vtkHost,
                     background: initialMeta.background || BG_COLORS.solid_cortical_bone,
                     listenWindowResize: false
                 });
@@ -8338,6 +8340,9 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             : ((measureMode3D || implantPlaceMode) ? 'crosshair' : undefined),
                     }}
                 >
+                    {/* Dedicated VTK WebGL canvas host so native VTK interactor pointer capture never hijacks overlay UI buttons */}
+                    <div ref={vtkCanvasContainerRef} className="absolute inset-0 z-0" />
+
                     <Volume3DInteractionLayer
                         active={!loading && !error && viewportInteractionLocked}
                         cursor={annotateMode && annotationTool !== 'select' ? 'crosshair' : (measureMode3D || implantPlaceMode ? 'crosshair' : 'default')}
@@ -8443,9 +8448,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             onPointerDown={stopViewportUiPropagation}
                             onPointerMove={stopViewportUiPropagation}
                             onPointerUp={stopViewportUiPropagation}
+                            onMouseDown={stopViewportUiPropagation}
                             onClick={stopViewportUiPropagation}
                             onWheel={stopViewportUiPropagation}
-                            className="absolute top-3 left-3 z-20 flex w-56 flex-col gap-2"
+                            className="absolute top-3 left-3 z-20 flex max-h-[calc(100%-24px)] w-56 flex-col gap-2 overflow-y-auto pr-0.5"
                         >
                             {teethError && (
                                 <div className="bg-red-950/80 text-red-200 text-xs rounded-xl p-3 border border-red-500/30 shadow-2xl">
@@ -8833,7 +8839,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     <button
                                         type="button"
                                         onClick={() => setCropPanelOpen((open) => !open)}
-                                        className="flex items-center gap-1.5 text-left"
+                                        className="flex flex-1 items-center gap-1.5 text-left"
                                     >
                                         <AppIcon name="Crop" size={14} className="text-cyan-400" />
                                         <span className="text-xs font-semibold text-white uppercase tracking-wider">Crop</span>

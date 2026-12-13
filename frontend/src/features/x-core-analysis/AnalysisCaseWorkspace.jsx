@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppIcon from '../../components/AppIcon';
 import { getAccessToken } from '../../utils/auth/tokenStorage';
 import {
@@ -11,9 +11,16 @@ import {
   listSeriesInstances,
   openAnalysisReport,
   preflightAnalysisReport,
+  saveAnalysisRender,
   updateAnalysisCase,
 } from './api';
 import { caseItemLabel, computeSourceInstanceKey, RADIOGRAPH_TYPES, reportRenderStatusPresentation, resolveSeriesUid, resolveViewerTypeFromSource, SOURCE_KIND, suggestRadiographType } from './domain.mjs';
+import { recaptureAnalysisCaseItemOffscreen } from './captureAnalysisCaseItem';
+import {
+  classifyRecaptureEligibility,
+  isItemNeedsRecapture,
+  runStaleRecaptureQueue,
+} from './staleRecaptureQueue.mjs';
 
 const newId = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
   const random = Math.floor(Math.random() * 16);
@@ -78,7 +85,15 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [preflightIssues, setPreflightIssues] = useState([]);
+  const [recapturing, setRecapturing] = useState(false);
+  const [recaptureProgress, setRecaptureProgress] = useState(null);
+  const [recaptureSummary, setRecaptureSummary] = useState(null);
+  const recaptureAbortRef = useRef(null);
   const sources = useMemo(() => sourceOptions(studies), [studies]);
+
+  useEffect(() => () => {
+    recaptureAbortRef.current?.abort();
+  }, []);
 
   const refreshCases = useCallback(async () => setCases(await listAnalysisCases()), []);
   useEffect(() => {
@@ -97,6 +112,10 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   }, [initialStudies, studiesEndpoint]);
 
   const loadCase = async (id) => {
+    recaptureAbortRef.current?.abort();
+    setRecaptureSummary(null);
+    setRecaptureProgress(null);
+    setPreflightIssues([]);
     setLoading(true); setMessage('');
     try { setActiveCase(await getAnalysisCase(id)); } catch (error) { setMessage(error.message); }
     finally { setLoading(false); }
@@ -228,6 +247,86 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     } finally {
       setSaving(false);
     }
+  };
+
+  const staleItems = useMemo(
+    () => (activeCase?.items || []).filter((item) => isItemNeedsRecapture(item)),
+    [activeCase?.items]
+  );
+
+  const runRecaptureForItems = async (targetItems) => {
+    if (!activeCase || !targetItems.length || recapturing) return;
+
+    recaptureAbortRef.current?.abort();
+    const controller = new AbortController();
+    recaptureAbortRef.current = controller;
+    setRecapturing(true);
+    setRecaptureSummary(null);
+    setMessage('');
+
+    try {
+      // Persist any pending finding/title edits before generating canonical renders
+      const savedCase = await updateAnalysisCase(activeCase.id, {
+        title: activeCase.title,
+        clinical_data: activeCase.clinical_data,
+        conclusion: activeCase.conclusion,
+        items: serializeCaseItems(activeCase.items),
+      });
+      setActiveCase(savedCase);
+
+      const targetIds = new Set(targetItems.map((it) => it.id));
+      const latestTargets = (savedCase.items || []).filter((it) => targetIds.has(it.id));
+
+      const summary = await runStaleRecaptureQueue({
+        items: latestTargets,
+        signal: controller.signal,
+        resolveAnnotations: async (item) => listAnalysisItemAnnotations(item),
+        onProgress: (progress) => setRecaptureProgress(progress),
+        captureItem: async ({ item, eligibility, annotations, signal }) => {
+          const study = studies.find((candidate) => String(candidate.id) === String(item.study_id)) || null;
+          await recaptureAnalysisCaseItemOffscreen({
+            item,
+            study,
+            eligibility,
+            annotations,
+            signal,
+            saveRender: (renders) => saveAnalysisRender(savedCase.id, item.id, renders),
+          });
+        },
+      });
+
+      const refreshedCase = await getAnalysisCase(savedCase.id);
+      setActiveCase(refreshedCase);
+      const preflight = await preflightAnalysisReport(savedCase.id).catch(() => null);
+      if (preflight) {
+        setPreflightIssues(preflight.issues || []);
+      }
+
+      setRecaptureSummary(summary);
+      if (summary.cancelled) {
+        setMessage(`Pembaruan dibatalkan (${summary.succeeded.length} dari ${summary.total} citra sempat diperbarui).`);
+      } else if (summary.skippedManual.length === 0 && summary.failed.length === 0) {
+        setMessage(`Semua ${summary.succeeded.length} citra berhasil diperbarui. Kasus siap dibuatkan PDF.`);
+      } else {
+        setMessage(
+          `Selesai: ${summary.succeeded.length} diperbarui, ${summary.skippedManual.length} perlu viewer manual, ${summary.failed.length} gagal.`
+        );
+      }
+    } catch (error) {
+      if (error?.name !== 'AbortError') {
+        setMessage(error.message || 'Gagal memperbarui capture kasus.');
+      }
+    } finally {
+      if (recaptureAbortRef.current === controller) {
+        recaptureAbortRef.current = null;
+      }
+      setRecapturing(false);
+      setRecaptureProgress(null);
+    }
+  };
+
+  const cancelRecapture = () => {
+    recaptureAbortRef.current?.abort();
   };
 
   const generate = async () => {
@@ -397,10 +496,10 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     </div>
                   </div>
                 </div>
-                <div className="flex gap-2 shrink-0">
+                <div className="flex flex-wrap gap-2 shrink-0">
                   <button
                     onClick={deleteActiveCase}
-                    disabled={saving}
+                    disabled={saving || recapturing}
                     className="rounded-lg border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-400 hover:bg-red-500/10 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
                   >
                     <AppIcon name="Trash2" size={15} />
@@ -408,15 +507,27 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   </button>
                   <button
                     onClick={save}
-                    disabled={saving}
+                    disabled={saving || recapturing}
                     className="rounded-lg border border-primary px-4 py-2 text-sm font-semibold text-primary hover:bg-accent-light hover:text-primary transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
                   >
                     <AppIcon name="Save" size={15} />
                     Simpan
                   </button>
+                  {staleItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => runRecaptureForItems(staleItems)}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-sm font-semibold text-amber-200 hover:bg-amber-500/25 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                      title="Render ulang otomatis semua citra STALE / belum siap secara berurutan"
+                    >
+                      <AppIcon name={recapturing ? 'Loader2' : 'RefreshCw'} size={15} className={recapturing ? 'animate-spin' : ''} />
+                      <span>Refresh All Stale Captures ({staleItems.length})</span>
+                    </button>
+                  )}
                   <button
                     onClick={generate}
-                    disabled={saving || !activeCase.items.length}
+                    disabled={saving || recapturing || !activeCase.items.length}
                     className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-text hover:bg-accent-hover transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
                   >
                     <AppIcon name="FileText" size={15} />
@@ -426,11 +537,89 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               </div>
             </div>
 
+            {recapturing && recaptureProgress && (
+              <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-4 text-xs text-cyan-100">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <AppIcon name="Loader2" size={15} className="animate-spin text-cyan-300" />
+                    <span>
+                      Refreshing capture {recaptureProgress.current} of {recaptureProgress.total}
+                      {recaptureProgress.item ? ` — ${caseItemLabel(recaptureProgress.item, activeCase.items)}` : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={cancelRecapture}
+                    className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                  >
+                    Batalkan
+                  </button>
+                </div>
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full rounded-full bg-cyan-400 transition-all duration-200"
+                    style={{ width: `${Math.round((recaptureProgress.current / Math.max(recaptureProgress.total, 1)) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {recaptureSummary && (recaptureSummary.skippedManual.length > 0 || recaptureSummary.failed.length > 0) && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs text-amber-100 space-y-2">
+                <div className="font-semibold text-amber-200">Ringkasan pembaruan capture</div>
+                {recaptureSummary.skippedManual.map((entry) => (
+                  <div key={`manual-${entry.item.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-slate-950/60 px-3 py-2">
+                    <div>
+                      <span className="font-semibold text-white">{caseItemLabel(entry.item, activeCase.items)}: </span>
+                      <span className="text-amber-200/90">{entry.reason}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openItem(entry.item)}
+                      disabled={saving || recapturing}
+                      className="rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                    >
+                      Open in Viewer to Recapture
+                    </button>
+                  </div>
+                ))}
+                {recaptureSummary.failed.map((entry) => (
+                  <div key={`fail-${entry.item.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/25 bg-rose-950/40 px-3 py-2 text-rose-200">
+                    <div>
+                      <span className="font-semibold text-white">{caseItemLabel(entry.item, activeCase.items)}: </span>
+                      <span>{entry.error}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openItem(entry.item)}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-rose-400/40 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      Open in Viewer to Recapture
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {message && <div className="mt-4 rounded-xl border border-accent bg-accent-light p-3 text-xs text-accent">{message}</div>}
             {preflightIssues.length > 0 && (
               <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
-                <div className="font-semibold">Batu sandungan laporan PDF</div>
-                <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">Batu sandungan laporan PDF ({preflightIssues.length} item)</div>
+                  {staleItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => runRecaptureForItems(staleItems)}
+                      disabled={saving || recapturing}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      <AppIcon name="RefreshCw" size={12} />
+                      Refresh All Stale Captures ({staleItems.length})
+                    </button>
+                  )}
+                </div>
+                <ul className="mt-1.5 list-disc pl-4 space-y-0.5">
                   {preflightIssues.map((issue) => (
                     <li key={issue.item_id}>{issue.message}</li>
                   ))}
@@ -471,18 +660,29 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <RenderStatusBadge status={item.render_status} />
-                      <button onClick={() => moveItem(index, -1)} disabled={!index} title="Naikan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowUp" size={14} /></button>
-                      <button onClick={() => moveItem(index, 1)} disabled={index === activeCase.items.length - 1} title="Turunkan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowDown" size={14} /></button>
+                      {isItemNeedsRecapture(item) && classifyRecaptureEligibility(item).eligible && (
+                        <button
+                          type="button"
+                          onClick={() => runRecaptureForItems([item])}
+                          disabled={saving || recapturing}
+                          title="Quick-refresh capture citra ini tanpa membuka viewer"
+                          className="rounded-lg border border-amber-500/35 bg-amber-500/15 p-1.5 text-amber-200 hover:bg-amber-500/25 disabled:opacity-40 transition-colors"
+                        >
+                          <AppIcon name="RefreshCw" size={14} className={recapturing && recaptureProgress?.item?.id === item.id ? 'animate-spin' : ''} />
+                        </button>
+                      )}
+                      <button onClick={() => moveItem(index, -1)} disabled={!index || recapturing} title="Naikan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowUp" size={14} /></button>
+                      <button onClick={() => moveItem(index, 1)} disabled={index === activeCase.items.length - 1 || recapturing} title="Turunkan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowDown" size={14} /></button>
                       <button
                         onClick={() => openItem(item)}
-                        disabled={saving}
+                        disabled={saving || recapturing}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 flex items-center gap-1.5 ${item.render_status?.ready
                           ? 'bg-slate-700 hover:bg-slate-600 text-slate-200'
                           : 'bg-cyan-600 hover:bg-cyan-500 text-white'
                           }`}
                       >
                         <AppIcon name={item.render_status?.ready ? 'Eye' : 'Camera'} size={13} />
-                        {item.render_status?.ready ? 'Buka viewer' : 'Perbarui gambar'}
+                        {item.render_status?.ready ? 'Buka viewer' : 'Buka di Viewer'}
                       </button>
                       {activeCase.items.length > 1 && (
                         <button

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -300,6 +300,8 @@ pub async fn generate_report(
         clean_storage_path: Option<String>,
         clean_checksum: Option<String>,
         image_bytes: Vec<u8>,
+        clean_image_bytes: Option<Vec<u8>>,
+        finding_severities: BTreeMap<String, String>,
     }
 
     let mut prepared = Vec::with_capacity(items.len());
@@ -389,6 +391,26 @@ pub async fn generate_report(
             })
             .collect();
 
+        let clean_image_bytes = if let Some(ref clean) = item.clean_render {
+            match storage.read_file(&clean.storage_path) {
+                Ok(bytes) if sha256_hex(&bytes) == clean.checksum => Some(bytes),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let finding_severities: BTreeMap<String, String> = item
+            .annotations
+            .iter()
+            .filter_map(|a| {
+                a.metadata
+                    .get("severity")
+                    .and_then(Value::as_str)
+                    .map(|s| (a.id.clone(), s.trim().to_ascii_uppercase()))
+            })
+            .collect();
+
         prepared.push(PreparedReportItem {
             row: item.row,
             structured_findings: item.structured_findings,
@@ -401,6 +423,8 @@ pub async fn generate_report(
             clean_storage_path: item.clean_render.as_ref().map(|c| c.storage_path.clone()),
             clean_checksum: item.clean_render.as_ref().map(|c| c.checksum.clone()),
             image_bytes,
+            clean_image_bytes,
+            finding_severities,
         });
     }
 
@@ -479,6 +503,8 @@ pub async fn generate_report(
                 structured_findings: p.structured_findings.clone(),
                 measurements: p.pdf_measurements.clone(),
                 annotated_image_bytes: p.image_bytes.clone(),
+                clean_image_bytes: p.clean_image_bytes.clone(),
+                finding_severities: p.finding_severities.clone(),
             })
             .collect(),
     };

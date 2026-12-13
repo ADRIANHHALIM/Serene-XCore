@@ -176,7 +176,7 @@ export function buildCanonical2DReportRenders({
     // Phase 6: Instance-level identity for annotation bleed prevention
     source_instance_key: metadata.source_instance_key || null,
     source_kind: metadata.source_kind || null,
-    viewer_type: '2d',
+    viewer_type: metadata.viewer_type || '2d',
     source_width: sourceWidth,
     source_height: sourceHeight,
     render_width: dimensions.width,
@@ -185,7 +185,8 @@ export function buildCanonical2DReportRenders({
     window_width: metadata.window_width ?? null,
     invert: Boolean(metadata.invert),
     rotation: Number(metadata.rotation) || 0,
-    slice_index: null,
+    slice_index: metadata.slice_index ?? null,
+    slice_axis: metadata.slice_axis ?? null,
     pixel_spacing: pixelSpacing,
     rendered_at: renderedAt,
     annotation_revision: metadata.annotation_revision || null,

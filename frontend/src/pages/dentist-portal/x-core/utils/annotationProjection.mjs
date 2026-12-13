@@ -1,7 +1,5 @@
 export const PROJECTION_SIZE_EPSILON_PX = 2;
 
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
 export const isProjectionFrameCurrent = ({
   containerWidth,
   containerHeight,
@@ -43,10 +41,12 @@ export const buildProjectedImageBounds = ({
     return null;
   }
 
-  const minX = clamp(Math.min(...xs), 0, viewportWidth);
-  const maxX = clamp(Math.max(...xs), 0, viewportWidth);
-  const minY = clamp(Math.min(...ys), 0, viewportHeight);
-  const maxY = clamp(Math.max(...ys), 0, viewportHeight);
+  // Keep true unclipped projected bounds so zoomed-in / panned slices whose corners
+  // extend outside [0, viewportWidth] x [0, viewportHeight] preserve exact 1:1 anatomy alignment.
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
   const width = maxX - minX;
   const height = maxY - minY;
 

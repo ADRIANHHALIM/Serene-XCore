@@ -7,8 +7,11 @@ import {
   createScopedHistory,
   getZoomInvariantHitRadiusPx,
   hitTestAnnotationAtPoint,
+  normalizedToViewportPoint,
   resolveNonOverlappingLabelRects,
+  viewportToNormalizedPoint,
 } from './annotationGeometry.mjs';
+import { buildProjectedImageBounds } from './annotationProjection.mjs';
 
 const IMAGE_SIZE = { width: 1000, height: 1000 };
 
@@ -223,4 +226,60 @@ test('createScopedHistory strictly isolates undo/redo across instances and slice
   const undoA = history.undo(scopeA, [{ id: 'ann-1' }, { id: 'ann-2' }]);
   assert.deepEqual(undoA.state, [{ id: 'ann-1' }]);
   assert.deepEqual(history.getCounts(scopeB), { undoCount: 1, redoCount: 0 });
+});
+
+test('buildProjectedImageBounds preserves unclipped zoomed-in and panned bounds so SliceViewer annotations never drift', () => {
+  const viewportWidth = 800;
+  const viewportHeight = 600;
+  const imageSize = { width: 256, height: 256 };
+
+  // Simulate 3x zoom-in where the slice corners extend well outside the 800x600 viewport
+  const zoomedInCorners = [
+    { x: -350, y: -450, frameCurrent: true },
+    { x: 1150, y: -450, frameCurrent: true },
+    { x: 1150, y: 1050, frameCurrent: true },
+    { x: -350, y: 1050, frameCurrent: true },
+  ];
+  const bounds = buildProjectedImageBounds({
+    projectedCorners: zoomedInCorners,
+    viewportWidth,
+    viewportHeight,
+  });
+  assert.ok(bounds);
+  assert.equal(bounds.x, -350);
+  assert.equal(bounds.y, -450);
+  assert.equal(bounds.width, 1500);
+  assert.equal(bounds.height, 1500);
+
+  // Normalized point (0.7, 0.4) must project to exact zoomed anatomy coordinate: (-350 + 0.7*1500, -450 + 0.4*1500) = (700, 150)
+  const projected = normalizedToViewportPoint(
+    { x: 0.7, y: 0.4 },
+    { viewportSize: { width: viewportWidth, height: viewportHeight }, imageSize, imageBounds: bounds },
+  );
+  assert.ok(Math.abs(projected.x - 700) < 1e-6);
+  assert.ok(Math.abs(projected.y - 150) < 1e-6);
+
+  // Clicking at that screen position while zoomed in must round-trip back to exact (0.7, 0.4)
+  const roundTripped = viewportToNormalizedPoint({
+    point: projected,
+    viewportSize: { width: viewportWidth, height: viewportHeight },
+    imageSize,
+    imageBounds: bounds,
+  });
+  assert.ok(Math.abs(roundTripped.x - 0.7) < 1e-6);
+  assert.ok(Math.abs(roundTripped.y - 0.4) < 1e-6);
+
+  // Zoomed out + panned off-center
+  const zoomedOutPanned = [
+    { x: 420, y: 120, frameCurrent: true },
+    { x: 676, y: 120, frameCurrent: true },
+    { x: 676, y: 376, frameCurrent: true },
+    { x: 420, y: 376, frameCurrent: true },
+  ];
+  const outBounds = buildProjectedImageBounds({
+    projectedCorners: zoomedOutPanned,
+    viewportWidth,
+    viewportHeight,
+  });
+  assert.deepEqual(outBounds, { x: 420, y: 120, width: 256, height: 256 });
 });

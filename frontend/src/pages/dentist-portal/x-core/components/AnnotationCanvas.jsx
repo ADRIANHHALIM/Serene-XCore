@@ -318,6 +318,14 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         viewportSize: viewportSize || geometryContext.viewportSize,
       });
       if (!anchorPx || !Number.isFinite(anchorPx.x) || !Number.isFinite(anchorPx.y)) continue;
+      if (
+        anchorPx.x < -36
+        || anchorPx.x > width + 36
+        || anchorPx.y < -36
+        || anchorPx.y > height + 36
+      ) {
+        continue;
+      }
       const textWidth = ctx.measureText(rawText).width;
       labelItems.push({
         id: annotation.id,

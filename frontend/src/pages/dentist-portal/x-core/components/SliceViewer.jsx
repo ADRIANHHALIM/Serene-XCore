@@ -333,6 +333,17 @@ const SliceViewer = ({
         safetyZonesVisible: true,
     });
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
+    const cameraProjectionRafRef = useRef(null);
+    const onCameraModifiedRef = useRef(null);
+
+    const bumpProjectionImmediate = useCallback(() => {
+        if (cameraProjectionRafRef.current != null) return;
+        cameraProjectionRafRef.current = window.requestAnimationFrame(() => {
+            cameraProjectionRafRef.current = null;
+            setProjectionRefreshTick((current) => current + 1);
+            setProjectionReady(true);
+        });
+    }, []);
 
     const scheduleProjectionRefresh = useCallback(() => {
         if (projectionRefreshFrameRef.current != null) {
@@ -361,6 +372,9 @@ const SliceViewer = ({
         }
         if (projectionRefreshFrame2Ref.current != null) {
             window.cancelAnimationFrame(projectionRefreshFrame2Ref.current);
+        }
+        if (cameraProjectionRafRef.current != null) {
+            window.cancelAnimationFrame(cameraProjectionRafRef.current);
         }
         if (resizeObserverFrameRef.current != null) {
             window.cancelAnimationFrame(resizeObserverFrameRef.current);
@@ -725,6 +739,9 @@ const SliceViewer = ({
         const detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
             onRestored: () => setPaneRecoveryNonce((nonce) => nonce + 1),
         });
+        const cameraSub = renderer.getActiveCamera().onModified(() => {
+            onCameraModifiedRef.current?.(axisName);
+        });
 
         return {
             axisName,
@@ -740,6 +757,7 @@ const SliceViewer = ({
             actor,
             imageData: nextImageData,
             widgetManager,
+            subscriptions: [cameraSub],
             detachWebGLContextListeners,
         };
     }, [applyWindowLevelToActor]);
@@ -901,7 +919,7 @@ const SliceViewer = ({
         return null;
     }, [quadView]);
 
-    const getPaneDisplayPosition = useCallback((ctx, worldPoint) => {
+    const getPaneDisplayPosition = useCallback((ctx, worldPoint, { quantize = true } = {}) => {
         if (!ctx || !worldPoint) return null;
 
         const view = ctx.apiSpecificRenderWindow;
@@ -933,9 +951,12 @@ const SliceViewer = ({
             return null;
         }
 
+        const rawX = displayPoint[0] / dpr;
+        const rawY = (viewportSize[1] - displayPoint[1]) / dpr;
+
         return {
-            x: quantizeDisplayCoordinate(displayPoint[0] / dpr),
-            y: quantizeDisplayCoordinate((viewportSize[1] - displayPoint[1]) / dpr),
+            x: quantize ? quantizeDisplayCoordinate(rawX) : rawX,
+            y: quantize ? quantizeDisplayCoordinate(rawY) : rawY,
             z: displayPoint[2],
             width: containerWidth,
             height: containerHeight,
@@ -974,15 +995,19 @@ const SliceViewer = ({
         const maxJ = Math.max((dims[1] || 1) - 1, 0);
         const maxK = Math.max((dims[2] || 1) - 1, 0);
 
+        // Match vtkImageData.getSpatialExtent() (outer voxel edges at -0.5 .. dim - 0.5)
+        // so annotation overlays align sub-pixel accurately with the rendered slice quad at any zoom.
         const coord = (index, axisIndex) => origin[axisIndex] + (index * spacing[axisIndex]);
+        const edgeMin = (axisIndex) => origin[axisIndex] - (0.5 * spacing[axisIndex]);
+        const edgeMax = (maxIdx, axisIndex) => origin[axisIndex] + ((maxIdx + 0.5) * spacing[axisIndex]);
 
         if (axisName === 'axial') {
             const k = clamp(currentSliceIndex, 0, maxK);
             const z = coord(k, 2);
-            const x0 = coord(0, 0);
-            const x1 = coord(maxI, 0);
-            const y0 = coord(0, 1);
-            const y1 = coord(maxJ, 1);
+            const x0 = edgeMin(0);
+            const x1 = edgeMax(maxI, 0);
+            const y0 = edgeMin(1);
+            const y1 = edgeMax(maxJ, 1);
             return [
                 [x0, y0, z],
                 [x1, y0, z],
@@ -994,10 +1019,10 @@ const SliceViewer = ({
         if (axisName === 'coronal') {
             const j = clamp(currentSliceIndex, 0, maxJ);
             const y = coord(j, 1);
-            const x0 = coord(0, 0);
-            const x1 = coord(maxI, 0);
-            const z0 = coord(0, 2);
-            const z1 = coord(maxK, 2);
+            const x0 = edgeMin(0);
+            const x1 = edgeMax(maxI, 0);
+            const z0 = edgeMin(2);
+            const z1 = edgeMax(maxK, 2);
             return [
                 [x0, y, z0],
                 [x1, y, z0],
@@ -1008,10 +1033,10 @@ const SliceViewer = ({
 
         const i = clamp(currentSliceIndex, 0, maxI);
         const x = coord(i, 0);
-        const y0 = coord(0, 1);
-        const y1 = coord(maxJ, 1);
-        const z0 = coord(0, 2);
-        const z1 = coord(maxK, 2);
+        const y0 = edgeMin(1);
+        const y1 = edgeMax(maxJ, 1);
+        const z0 = edgeMin(2);
+        const z1 = edgeMax(maxK, 2);
         return [
             [x, y0, z0],
             [x, y1, z0],
@@ -1028,7 +1053,7 @@ const SliceViewer = ({
         if (!corners || corners.length < 4) return null;
 
         const projectedCorners = corners
-            .map((corner) => getPaneDisplayPosition(ctx, corner))
+            .map((corner) => getPaneDisplayPosition(ctx, corner, { quantize: false }))
             .filter(Boolean);
 
         const fallbackWidth = Math.max(1, paneSize?.width || ctx.container?.clientWidth || viewerSize.width || 1);
@@ -1759,8 +1784,8 @@ const SliceViewer = ({
         if (quadView) {
             syncQuadCrosshairs();
         }
-        scheduleProjectionRefresh();
-    }, [quadView, scheduleProjectionRefresh, syncMeasurementLabelForAxis, syncQuadCrosshairs, syncScaleBars]);
+        bumpProjectionImmediate();
+    }, [bumpProjectionImmediate, quadView, syncMeasurementLabelForAxis, syncQuadCrosshairs, syncScaleBars]);
 
     const startPaneCameraPan = useCallback((ctx, axisName, event) => {
         if (!ctx?.renderer || !ctx?.container) return false;
@@ -1833,19 +1858,31 @@ const SliceViewer = ({
                 syncQuadCrosshairs();
             }
             syncMeasurementLabelForAxis(drag.axisName);
+            bumpProjectionImmediate();
         };
 
         const handleUp = () => {
             panDragRef.current = null;
             document.removeEventListener('mousemove', handleMove);
             document.removeEventListener('mouseup', handleUp);
-            scheduleProjectionRefresh();
+            bumpProjectionImmediate();
         };
 
         document.addEventListener('mousemove', handleMove);
         document.addEventListener('mouseup', handleUp);
         return true;
-    }, [quadView, scheduleProjectionRefresh, syncMeasurementLabelForAxis, syncQuadCrosshairs]);
+    }, [bumpProjectionImmediate, quadView, syncMeasurementLabelForAxis, syncQuadCrosshairs]);
+
+    useEffect(() => {
+        onCameraModifiedRef.current = (modifiedAxis) => {
+            bumpProjectionImmediate();
+            syncScaleBars();
+            syncMeasurementLabelForAxis(modifiedAxis);
+            if (quadView) {
+                syncQuadCrosshairs();
+            }
+        };
+    }, [bumpProjectionImmediate, quadView, syncMeasurementLabelForAxis, syncQuadCrosshairs, syncScaleBars]);
 
     const handleSingleWheel = useCallback((event) => {
         event.preventDefault();
@@ -2978,14 +3015,15 @@ const SliceViewer = ({
                 event.preventDefault();
             };
 
-            element.addEventListener('wheel', handlePaneWheel, { passive: false, capture: true });
-            element.addEventListener('contextmenu', handlePaneContextMenu, true);
-            element.addEventListener('mousedown', handlePaneMouseDown, true);
+            const eventTarget = element.parentElement || element;
+            eventTarget.addEventListener('wheel', handlePaneWheel, { passive: false, capture: true });
+            eventTarget.addEventListener('contextmenu', handlePaneContextMenu, true);
+            eventTarget.addEventListener('mousedown', handlePaneMouseDown, true);
 
             return () => {
-                element.removeEventListener('wheel', handlePaneWheel, { capture: true });
-                element.removeEventListener('contextmenu', handlePaneContextMenu, true);
-                element.removeEventListener('mousedown', handlePaneMouseDown, true);
+                eventTarget.removeEventListener('wheel', handlePaneWheel, { capture: true });
+                eventTarget.removeEventListener('contextmenu', handlePaneContextMenu, true);
+                eventTarget.removeEventListener('mousedown', handlePaneMouseDown, true);
             };
         });
 

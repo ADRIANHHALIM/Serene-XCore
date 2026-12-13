@@ -129,6 +129,14 @@ import {
     resolveVolumeScalarStats,
     vtkToNativeScalar,
 } from '../utils/volumeScalarStats.mjs';
+import {
+    CROP_AXES,
+    MAX_VTK_CLIPPING_PLANES,
+    buildActiveCropPlaneSpecs,
+    createDefaultCropBounds,
+    isCropBoundsActive,
+    updateAxisCropBounds,
+} from '../utils/volumeClipping.mjs';
 
 // ─── Constants ──────────────────────────────────────────────────────────
 const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
@@ -172,14 +180,14 @@ const WL_DEFAULTS = {
     density: { center: 0.45, width: 0.90 },
 };
 
-// Camera view presets (dental CBCT anatomical conventions)
+// Camera view presets aligned with DICOM LPS CBCT coordinates (X: R→L, Y: A→P, Z: I→S)
 const CAMERA_VIEWS = {
-    front: { position: [0, 0, 1], viewUp: [0, 1, 0], label: 'A', name: 'Anterior' },
-    back: { position: [0, 0, -1], viewUp: [0, 1, 0], label: 'P', name: 'Posterior' },
-    left: { position: [-1, 0, 0], viewUp: [0, 1, 0], label: 'L', name: 'Left' },
-    right: { position: [1, 0, 0], viewUp: [0, 1, 0], label: 'R', name: 'Right' },
-    top: { position: [0, 1, 0], viewUp: [0, 0, -1], label: 'S', name: 'Superior' },
-    bottom: { position: [0, -1, 0], viewUp: [0, 0, 1], label: 'I', name: 'Inferior' },
+    front: { position: [0, -1, 0], viewUp: [0, 0, 1], label: 'Ant', name: 'Anterior' },
+    back: { position: [0, 1, 0], viewUp: [0, 0, 1], label: 'Post', name: 'Posterior' },
+    left: { position: [1, 0, 0], viewUp: [0, 0, 1], label: 'Left', name: 'Left' },
+    right: { position: [-1, 0, 0], viewUp: [0, 0, 1], label: 'Right', name: 'Right' },
+    top: { position: [0, 0, 1], viewUp: [0, -1, 0], label: 'Sup', name: 'Superior / Occlusal' },
+    bottom: { position: [0, 0, -1], viewUp: [0, -1, 0], label: 'Inf', name: 'Inferior' },
 };
 
 // Background colors per mode (includes legacy aliases)
@@ -673,13 +681,29 @@ function disposeHeatmapVolumeActor(ctx, actor) {
 function syncMapperClipping(ctx, includeSlab = false) {
     if (!ctx?.mapper) return;
     ctx.mapper.removeAllClippingPlanes();
+
+    const activePlanes = [];
     if (ctx.clipPlane) {
-        ctx.mapper.addClippingPlane(ctx.clipPlane);
+        activePlanes.push(ctx.clipPlane);
     }
     if (includeSlab && ctx.slabPlanes?.length === 2) {
-        ctx.mapper.addClippingPlane(ctx.slabPlanes[0]);
-        ctx.mapper.addClippingPlane(ctx.slabPlanes[1]);
+        activePlanes.push(ctx.slabPlanes[0], ctx.slabPlanes[1]);
     }
+
+    if (ctx.imageData && ctx.cropPlanes?.length === MAX_VTK_CLIPPING_PLANES && isCropBoundsActive(ctx.cropBounds)) {
+        const bounds = ctx.imageData.getBounds?.();
+        const specs = buildActiveCropPlaneSpecs(bounds, ctx.cropBounds);
+        for (let i = 0; i < specs.length && activePlanes.length < MAX_VTK_CLIPPING_PLANES; i += 1) {
+            const plane = ctx.cropPlanes[i];
+            plane.setOrigin(specs[i].origin[0], specs[i].origin[1], specs[i].origin[2]);
+            plane.setNormal(specs[i].normal[0], specs[i].normal[1], specs[i].normal[2]);
+            activePlanes.push(plane);
+        }
+    }
+
+    activePlanes.slice(0, MAX_VTK_CLIPPING_PLANES).forEach((plane) => {
+        ctx.mapper.addClippingPlane(plane);
+    });
     ctx.renderWindow?.render?.();
 }
 
@@ -728,10 +752,10 @@ function setupOrientationMarker(renderWindow, renderer) {
             edgeThickness: 0.1,
             edgeColor: '#475569',
         });
-        cubeActor.setXPlusFaceProperty({ text: 'R', faceColor: '#1e293b' });
-        cubeActor.setXMinusFaceProperty({ text: 'L', faceColor: '#1e293b' });
-        cubeActor.setYPlusFaceProperty({ text: 'A', faceColor: '#1e293b' });
-        cubeActor.setYMinusFaceProperty({ text: 'P', faceColor: '#1e293b' });
+        cubeActor.setXPlusFaceProperty({ text: 'L', faceColor: '#1e293b' });
+        cubeActor.setXMinusFaceProperty({ text: 'R', faceColor: '#1e293b' });
+        cubeActor.setYPlusFaceProperty({ text: 'P', faceColor: '#1e293b' });
+        cubeActor.setYMinusFaceProperty({ text: 'A', faceColor: '#1e293b' });
         cubeActor.setZPlusFaceProperty({ text: 'S', faceColor: '#1e293b' });
         cubeActor.setZMinusFaceProperty({ text: 'I', faceColor: '#1e293b' });
 
@@ -875,6 +899,7 @@ function disposeVolumeContext(ctx) {
     try { ctx.clipWidget?.widgetManager?.delete?.(); bumpVtkCleanupCounter('widgets'); } catch (_) { }
     try { ctx.clipPlane?.delete?.(); } catch (_) { }
     try { ctx.slabPlanes?.forEach?.((plane) => plane?.delete?.()); } catch (_) { }
+    try { ctx.cropPlanes?.forEach?.((plane) => plane?.delete?.()); } catch (_) { }
     try { ctx.sharedPicker?.delete?.(); } catch (_) { }
     disposeGenericActors(ctx.renderer, ctx.committedMeasurementActors || []);
     disposeGenericActors(ctx.renderer, ctx.draftMeasurementActors || []);
@@ -908,7 +933,7 @@ function disposeVolumeContext(ctx) {
     try { ctx.fullScreenRenderer?.delete?.(); bumpVtkCleanupCounter('resources'); } catch (_) { }
 }
 
-function positionCameraForView(ctx, viewName, zoom = 1.3) {
+function positionCameraForView(ctx, viewName, zoom = 1.25) {
     const view = CAMERA_VIEWS[viewName];
     if (!ctx || !view) return false;
 
@@ -933,8 +958,10 @@ function positionCameraForView(ctx, viewName, zoom = 1.3) {
         center[2] + view.position[2] * maxDim * 2
     );
     camera.setViewUp(view.viewUp[0], view.viewUp[1], view.viewUp[2]);
+    camera.orthogonalizeViewUp?.();
     renderer.resetCamera();
     camera.zoom(zoom);
+    renderer.resetCameraClippingRange?.();
     renderWindow.render();
     return true;
 }
@@ -1128,6 +1155,10 @@ const VolumeViewer3D = ({
     const [surfaceOpacity, setSurfaceOpacity] = useState(0.96);
     const [shadingSharpness, setShadingSharpness] = useState(0.68);
     const [surfaceControlsOpen, setSurfaceControlsOpen] = useState(true);
+    const [cropBounds, setCropBounds] = useState(createDefaultCropBounds);
+    const [cropPanelOpen, setCropPanelOpen] = useState(false);
+    const [activeCameraView, setActiveCameraView] = useState('front');
+    const cropBoundsRef = useRef(createDefaultCropBounds());
     const thresholdOverriddenRef = useRef(false);
     const boneThresholdVtkRef = useRef(0.35);
     const surfaceOpacityRef = useRef(0.96);
@@ -2099,6 +2130,10 @@ const VolumeViewer3D = ({
             setNerveError(null);
             setImplantError(null);
             setClippingMode(false);
+            const resetCrop = createDefaultCropBounds();
+            cropBoundsRef.current = resetCrop;
+            setCropBounds(resetCrop);
+            setActiveCameraView('front');
             setMeasureMode3D(false);
             setMeasurePoints([]);
             measurementLabelStoreRef.current.reset();
@@ -2475,6 +2510,10 @@ const VolumeViewer3D = ({
                     vtkPlane.newInstance(),
                     vtkPlane.newInstance()
                 ];
+                const cropPlanes = Array.from(
+                    { length: MAX_VTK_CLIPPING_PLANES },
+                    () => vtkPlane.newInstance()
+                );
 
                 // Adaptive sampling: interactive during drag, precision lock on idle
                 const startQualitySub = interactor.onStartInteraction(() => {
@@ -2524,6 +2563,8 @@ const VolumeViewer3D = ({
                     imageData,
                     interactionQualitySubs: [startQualitySub, endQualitySub],
                     slabPlanes,
+                    cropPlanes,
+                    cropBounds: cropBoundsRef.current,
                     sharedPicker,
                     labelActors,
                     overlayActors: [],
@@ -2544,7 +2585,7 @@ const VolumeViewer3D = ({
                 vtkContextRef.current = volumeContext;
                 interactorEventsBoundRef.current = true;
                 pendingVtkRef.current = null;
-                positionCameraForView(volumeContext, 'right', 1.25);
+                positionCameraForView(volumeContext, 'front', 1.25);
                 const geoValidation = validateVolumeGeometry(imageData, study?.metadata);
                 setGeometryReport(geoValidation);
                 onVolumeLoadedRef.current?.(imageData);
@@ -3255,11 +3296,28 @@ const VolumeViewer3D = ({
     // ═══════════════════════════════════════════════════════════════════
     // Camera View Presets (Acteon-style anatomical views)
     // ═══════════════════════════════════════════════════════════════════
+    useEffect(() => {
+        cropBoundsRef.current = cropBounds;
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading) return;
+        ctx.cropBounds = cropBounds;
+        syncMapperClipping(ctx, Boolean(ctx.slabClippingActive));
+    }, [cropBounds, loading]);
+
+    const handleCropAxisChange = useCallback((axisKey, edge, value) => {
+        setCropBounds((current) => updateAxisCropBounds(current, axisKey, edge, value));
+    }, []);
+
+    const handleResetCrop = useCallback(() => {
+        setCropBounds(createDefaultCropBounds());
+    }, []);
+
     const setCameraView = useCallback((viewName) => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
 
-        if (!positionCameraForView(ctx, viewName, 1.3)) return;
+        if (!positionCameraForView(ctx, viewName, 1.25)) return;
+        setActiveCameraView(viewName);
         setMeasurementRevision((value) => value + 1);
         setProjectionTick((value) => value + 1);
 
@@ -3552,22 +3610,10 @@ const VolumeViewer3D = ({
     // Reset Camera
     // ═══════════════════════════════════════════════════════════════════
     const resetCamera = useCallback(() => {
-        if (!vtkContextRef.current) return;
-        const { renderer, renderWindow, imageData } = vtkContextRef.current;
-
-        // Center on actual data bounds (handles datasets with non-origin coordinates)
-        const bounds = imageData.getBounds();
-        const center = [
-            (bounds[0] + bounds[1]) / 2,
-            (bounds[2] + bounds[3]) / 2,
-            (bounds[4] + bounds[5]) / 2
-        ];
-
-        const camera = renderer.getActiveCamera();
-        camera.setFocalPoint(center[0], center[1], center[2]);
-        renderer.resetCamera();
-        camera.zoom(1.3);
-        renderWindow.render();
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        positionCameraForView(ctx, 'front', 1.25);
+        setActiveCameraView('front');
         setMeasurementRevision((value) => value + 1);
         setProjectionTick((value) => value + 1);
 
@@ -5377,6 +5423,10 @@ const VolumeViewer3D = ({
             console.warn('[VolumeViewer3D] Clip widget setup failed:', clipSetupError);
             setClipError(clipSetupError.message || 'Clip tool failed to start');
             setClippingMode(false);
+            const resetCrop = createDefaultCropBounds();
+            cropBoundsRef.current = resetCrop;
+            setCropBounds(resetCrop);
+            setActiveCameraView('front');
         }
     }, [clipStorageKey, disableClipWidget]);
 
@@ -6167,6 +6217,10 @@ const VolumeViewer3D = ({
         } catch (_) {
             clipPlaneStateRef.current = null;
             setClippingMode(false);
+            const resetCrop = createDefaultCropBounds();
+            cropBoundsRef.current = resetCrop;
+            setCropBounds(resetCrop);
+            setActiveCameraView('front');
         }
     }, [clipStorageKey]);
 
@@ -8538,18 +8592,118 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 </div>
                             )}
 
-                            {/* Camera View Presets */}
+                            {/* 6-Axis Slab Cropping Panel */}
                             <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
-                                <div className="flex items-center gap-2 mb-2">
-                                    <AppIcon name="Compass" size={14} className="text-cyan-400" />
-                                    <span className="text-xs font-semibold text-white uppercase tracking-wider">Views</span>
+                                <div className="flex items-center justify-between gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setCropPanelOpen((open) => !open)}
+                                        className="flex items-center gap-1.5 text-left"
+                                    >
+                                        <AppIcon name="Crop" size={14} className="text-cyan-400" />
+                                        <span className="text-xs font-semibold text-white uppercase tracking-wider">Crop</span>
+                                        {isCropBoundsActive(cropBounds) && (
+                                            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                                        )}
+                                    </button>
+                                    <div className="flex items-center gap-1">
+                                        {isCropBoundsActive(cropBounds) && (
+                                            <button
+                                                type="button"
+                                                onClick={handleResetCrop}
+                                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-300 hover:bg-cyan-500/20 transition"
+                                            >
+                                                Reset
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => setCropPanelOpen((open) => !open)}
+                                            className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                                            aria-label="Toggle 6-axis crop controls"
+                                        >
+                                            <AppIcon name={cropPanelOpen ? 'ChevronUp' : 'ChevronDown'} size={13} />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {cropPanelOpen && (
+                                    <div className="mt-2.5 space-y-2.5">
+                                        {CROP_AXES.map((axis) => {
+                                            const [minPct, maxPct] = cropBounds[axis.key] || [0, 100];
+                                            return (
+                                                <div key={axis.key} className="space-y-1">
+                                                    <div className="flex items-center justify-between text-[10px]">
+                                                        <span className="font-semibold uppercase tracking-wide text-slate-300">
+                                                            {axis.label}
+                                                            <span className="ml-1 font-normal normal-case text-slate-500">({axis.rangeLabel})</span>
+                                                        </span>
+                                                        <span className="font-mono text-cyan-400">{minPct}%–{maxPct}%</span>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-1.5">
+                                                        <input
+                                                            type="range"
+                                                            min={0}
+                                                            max={95}
+                                                            step={1}
+                                                            value={minPct}
+                                                            aria-label={`${axis.label} min crop`}
+                                                            onChange={(event) => handleCropAxisChange(axis.key, 'min', event.target.value)}
+                                                            className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                                        />
+                                                        <input
+                                                            type="range"
+                                                            min={5}
+                                                            max={100}
+                                                            step={1}
+                                                            value={maxPct}
+                                                            aria-label={`${axis.label} max crop`}
+                                                            onChange={(event) => handleCropAxisChange(axis.key, 'max', event.target.value)}
+                                                            className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                                        />
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                        <button
+                                            type="button"
+                                            onClick={handleResetCrop}
+                                            disabled={!isCropBoundsActive(cropBounds)}
+                                            className="w-full py-1.5 text-[10px] font-semibold uppercase tracking-wider rounded-md border border-slate-700/70 bg-slate-800/70 text-slate-300 hover:bg-slate-700/80 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
+                                        >
+                                            Reset Crop
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Anatomical Camera Orientation Presets */}
+                            <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                <div className="flex items-center justify-between mb-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <AppIcon name="Compass" size={14} className="text-cyan-400" />
+                                        <span className="text-xs font-semibold text-white uppercase tracking-wider">Views</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={resetCamera}
+                                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 hover:bg-slate-800 hover:text-white transition"
+                                        title="Reset camera to Anterior"
+                                    >
+                                        Reset
+                                    </button>
                                 </div>
                                 <div className="grid grid-cols-3 gap-1">
                                     {Object.entries(CAMERA_VIEWS).map(([key, view]) => (
                                         <button
                                             key={key}
+                                            type="button"
                                             onClick={() => setCameraView(key)}
-                                            className="py-1.5 rounded-md text-[10px] font-semibold bg-slate-800/80 text-gray-400 hover:bg-slate-700 hover:text-white transition"
+                                            className={'py-1.5 rounded-md text-[10px] font-semibold transition ' + (
+                                                activeCameraView === key
+                                                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/40'
+                                                    : 'bg-slate-800/80 text-gray-400 hover:bg-slate-700 hover:text-white border border-transparent'
+                                            )}
                                             title={view.name}
                                         >
                                             {view.label}

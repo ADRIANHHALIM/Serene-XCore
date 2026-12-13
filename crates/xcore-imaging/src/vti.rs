@@ -401,7 +401,10 @@ pub fn write_vti_zlib(
         for block in &compressed_blocks {
             out.write_all(block)?;
         }
-        out.write_all(b"\n  </AppendedData>\n</VTKFile>\n")?;
+        // Non-whitespace guard byte prevents VTK.js XMLReader's `/\n\s*<\/AppendedData>/m`
+        // regex from trimming trailing whitespace bytes (e.g. 0x0a) inside the last zlib block's
+        // Adler-32 checksum.
+        out.write_all(b"\0\n  </AppendedData>\n</VTKFile>\n")?;
         out.flush()?;
     }
     fs::rename(&tmp_path, path)?;

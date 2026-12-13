@@ -306,3 +306,142 @@ fn volume_cache_budget_evicts_oldest_derived_caches_without_touching_dicom() {
     assert!(active_study.join("volume_s2.vti").exists(), "active study cache protected");
     assert!(active_dicom.exists(), "active study DICOM preserved");
 }
+
+/// Simulates VTK.js `XMLReader.extractAppendedData` + `BinaryHelper.extractBinary`:
+/// `prefixRegex = /^\s*<AppendedData\s+encoding="raw">\s*_/m`
+/// `suffixRegex = /\n\s*<\/AppendedData>/m`
+fn simulate_vtkjs_extract_binary(vti_bytes: &[u8]) -> &[u8] {
+    let marker = b"<AppendedData encoding=\"raw\">";
+    let marker_pos = vti_bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("missing <AppendedData encoding=\"raw\">");
+    let data_start = vti_bytes[marker_pos + marker.len()..]
+        .iter()
+        .position(|&b| b == b'_')
+        .expect("missing '_' delimiter")
+        + marker_pos
+        + marker.len()
+        + 1;
+
+    let closing = b"</AppendedData>";
+    let closing_pos = vti_bytes[data_start..]
+        .windows(closing.len())
+        .position(|w| w == closing)
+        .expect("missing </AppendedData>")
+        + data_start;
+
+    // Walk backward across all whitespace (matching JS `\s*`) and require a preceding `\n`
+    let mut scan = closing_pos;
+    let mut suffix_start = None;
+    while scan > data_start {
+        let prev = vti_bytes[scan - 1];
+        if prev == b'\n' {
+            suffix_start = Some(scan - 1);
+            scan -= 1;
+        } else if matches!(prev, b' ' | b'\t' | b'\r' | 0x0b | 0x0c) {
+            scan -= 1;
+        } else {
+            break;
+        }
+    }
+    let data_end = suffix_start.expect("missing newline before </AppendedData>");
+    &vti_bytes[data_start..data_end]
+}
+
+fn assert_strict_vtkjs_zlib_binary(vti_bytes: &[u8], expected_dims: [usize; 3]) -> Vec<u8> {
+    use byteorder::ReadBytesExt;
+    use flate2::read::ZlibDecoder;
+    use std::io::{Cursor, Read};
+
+    let binary = simulate_vtkjs_extract_binary(vti_bytes);
+    let mut cur = Cursor::new(binary);
+    let num_blocks = cur.read_u32::<LittleEndian>().unwrap() as usize;
+    let block_size = cur.read_u32::<LittleEndian>().unwrap() as usize;
+    let last_block_size = cur.read_u32::<LittleEndian>().unwrap() as usize;
+    assert!(num_blocks >= 1);
+    assert!(block_size > 0);
+    assert!(last_block_size > 0 && last_block_size <= block_size);
+
+    let mut comp_sizes = Vec::with_capacity(num_blocks);
+    for _ in 0..num_blocks {
+        comp_sizes.push(cur.read_u32::<LittleEndian>().unwrap() as usize);
+    }
+
+    let header_len = (3 + num_blocks) * 4;
+    let payload_len: usize = comp_sizes.iter().sum();
+    assert!(
+        binary.len() >= header_len + payload_len,
+        "VTK.js extracted binary buffer ({}) is shorter than header+compressed payload ({})",
+        binary.len(),
+        header_len + payload_len
+    );
+
+    let mut decompressed = Vec::new();
+    let mut offset = header_len;
+    let mut last_block = Vec::new();
+    for (i, comp_len) in comp_sizes.iter().enumerate() {
+        let end = offset + *comp_len;
+        assert!(
+            end <= binary.len(),
+            "block {i} ({offset}..{end}) exceeds extracted buffer length {}",
+            binary.len()
+        );
+        let slice = &binary[offset..end];
+        assert_eq!(slice[0], 0x78, "block {i} must start with zlib CMF 0x78");
+        let mut decoder = ZlibDecoder::new(slice);
+        decoder.read_to_end(&mut decompressed).unwrap();
+        if i + 1 == num_blocks {
+            last_block = slice.to_vec();
+        }
+        offset = end;
+    }
+
+    let expected_bytes = expected_dims[0] * expected_dims[1] * expected_dims[2] * 4;
+    assert_eq!(decompressed.len(), expected_bytes);
+    last_block
+}
+
+#[test]
+fn vti_binary_trailer_survives_vtkjs_suffix_regex_when_last_zlib_byte_is_newline() {
+    use flate2::{write::ZlibEncoder, Compression};
+
+    // Deterministically craft a Float32 payload whose level-5 zlib output ends in 0x0a ('\n'),
+    // reproducing the exact VTK.js `/\n\s*<\/AppendedData>/m` truncation bug seen on RSGM_P0193.
+    let dims = [8, 8, 4];
+    let n = dims[0] * dims[1] * dims[2];
+    let mut trigger_voxels: Option<Vec<f32>> = None;
+    for seed in 0u32..4096 {
+        let voxels: Vec<f32> = (0..n)
+            .map(|i| ((i as u32).wrapping_mul(2654435761).wrapping_add(seed) & 0xffff) as f32 / 65535.0)
+            .collect();
+        let mut raw = Vec::with_capacity(n * 4);
+        for &v in &voxels {
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(5));
+        enc.write_all(&raw).unwrap();
+        let comp = enc.finish().unwrap();
+        if comp.last() == Some(&b'\n') {
+            trigger_voxels = Some(voxels);
+            break;
+        }
+    }
+    let voxels = trigger_voxels.expect("must find deterministic payload whose zlib stream ends in 0x0a");
+
+    let tmp = TempDir::new("vti-newline-adler");
+    let vti_path = tmp.path().join("edge.vti");
+    write_vti_zlib(&vti_path, &voxels, dims, [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]).unwrap();
+
+    let vti_bytes = fs::read(&vti_path).unwrap();
+    let last_block = assert_strict_vtkjs_zlib_binary(&vti_bytes, dims);
+    assert_eq!(
+        last_block.last(),
+        Some(&b'\n'),
+        "regression test must exercise a final zlib block ending in 0x0a"
+    );
+
+    let (decoded, dec_dims, _, _) = read_vti_zlib(&vti_path).unwrap();
+    assert_eq!(dec_dims, dims);
+    assert_eq!(decoded, voxels);
+}

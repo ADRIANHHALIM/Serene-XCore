@@ -750,11 +750,31 @@ pub fn enforce_volume_cache_budget(
                 continue;
             };
             let stem_key = if let Some(s) = name.strip_suffix(".meta.json") {
-                if s.starts_with("volume_") { Some(s.to_string()) } else { None }
+                if s.starts_with("volume_") {
+                    Some(s.to_string())
+                } else {
+                    None
+                }
             } else if let Some(s) = name.strip_suffix(".vti") {
-                if s.starts_with("volume_") || s == "volume" { Some(s.to_string()) } else { None }
+                if s.starts_with("volume_") {
+                    let base = s
+                        .strip_suffix("_fast")
+                        .or_else(|| s.strip_suffix("_standard"))
+                        .or_else(|| s.strip_suffix("_high"))
+                        .or_else(|| s.strip_suffix("_native"))
+                        .unwrap_or(s);
+                    Some(base.to_string())
+                } else if s == "volume" {
+                    Some(s.to_string())
+                } else {
+                    None
+                }
             } else if let Some(s) = name.strip_suffix(".raw") {
-                if s.starts_with("volume_") { Some(s.to_string()) } else { None }
+                if s.starts_with("volume_") {
+                    Some(s.to_string())
+                } else {
+                    None
+                }
             } else if name.starts_with("volume_") && name.ends_with(".tmp") {
                 Some(name.to_string())
             } else {
@@ -814,6 +834,43 @@ pub fn enforce_volume_cache_budget(
     }
 
     freed
+}
+
+/// Refreshes modification timestamps on `.meta.json` and `.raw` sidecars when a
+/// study is actively read so LRU eviction keeps recently viewed studies warm.
+/// Deliberately leaves `.vti` mtimes untouched so HTTP `ETag` / `304 Not Modified`
+/// caching stays stable while the series `CacheGroup` still inherits the fresh mtime.
+pub fn touch_volume_cache_files(study_dir: &Path, series_uid: Option<&str>) {
+    let Ok(entries) = fs::read_dir(study_dir) else {
+        return;
+    };
+    let series_prefix = series_uid.map(|uid| format!("volume_{}", safe_series_uid(uid)));
+    let now = SystemTime::now();
+
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_touch_target =
+            name.starts_with("volume_") && (name.ends_with(".raw") || name.ends_with(".meta.json"));
+        if !is_touch_target {
+            continue;
+        }
+        if let Some(ref prefix) = series_prefix {
+            let expected_raw = format!("{prefix}.raw");
+            let expected_meta = format!("{prefix}.meta.json");
+            if name != expected_raw && name != expected_meta {
+                continue;
+            }
+        }
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+            let _ = file.set_modified(now);
+        }
+    }
 }
 
 /// Precomputed 1D area-weighted box-filter tap list for resampling `src_len` samples

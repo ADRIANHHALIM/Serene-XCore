@@ -6,5 +6,7 @@ mod parser_tests;
 mod scalar_stats_tests;
 #[path = "integration/slice_and_sr_tests.rs"]
 mod slice_and_sr_tests;
+#[path = "integration/storage_io_tests.rs"]
+mod storage_io_tests;
 #[path = "integration/vti_tests.rs"]
 mod vti_tests;

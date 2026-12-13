@@ -19,7 +19,9 @@ use xcore_imaging::mmap_slice::{
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
 use xcore_imaging::types::SeriesClassification;
-use xcore_imaging::vti::{find_cached_vti_for_quality, safe_series_uid, QualityPreset};
+use xcore_imaging::vti::{
+    find_cached_vti_for_quality, safe_series_uid, touch_volume_cache_files, QualityPreset,
+};
 
 use crate::access_policy::{require_study_access, validate_public_share_token};
 use crate::auth::{authenticate_token_str, AuthenticatedUser};
@@ -170,6 +172,16 @@ async fn resolve_authorized_study_dir(
     Ok((row.id, study_dir))
 }
 
+fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(meta_path) else {
+        return false;
+    };
+    let Ok(meta) = serde_json::from_slice::<xcore_imaging::vti::VolumeCacheMeta>(&bytes) else {
+        return false;
+    };
+    study_dir.join(&meta.raw_file).is_file()
+}
+
 async fn resolve_or_build_volume_meta(
     state: &AppState,
     study_id: i64,
@@ -178,7 +190,7 @@ async fn resolve_or_build_volume_meta(
 ) -> Result<PathBuf, ApiError> {
     if let Some(uid) = requested_series_uid {
         let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
-        if meta_path.exists() {
+        if has_valid_raw_cache(study_dir, &meta_path) {
             return Ok(meta_path);
         }
     } else if let Ok(entries) = std::fs::read_dir(study_dir) {
@@ -192,7 +204,10 @@ async fn resolve_or_build_volume_meta(
             })
             .collect();
         metas.sort();
-        if let Some(first) = metas.into_iter().next() {
+        if let Some(first) = metas
+            .into_iter()
+            .find(|p| has_valid_raw_cache(study_dir, p))
+        {
             return Ok(first);
         }
     }
@@ -272,9 +287,12 @@ pub async fn stream_slice(
     };
     let idx_usize = index as usize;
 
+    let touch_dir = study_dir.clone();
+    let touch_uid = query.series_uid.clone();
     let (jpeg_bytes, spacing, slice_thickness) = tokio::task::spawn_blocking(move || {
         let vol = MmapVolume::open(&meta_path)?;
         let jpeg = vol.render_slice_jpeg(axis, idx_usize, wl)?;
+        touch_volume_cache_files(&touch_dir, touch_uid.as_deref());
         Ok::<_, xcore_imaging::error::ImagingError>((jpeg, vol.meta.spacing[0], vol.meta.spacing[2]))
     })
     .await
@@ -840,6 +858,12 @@ pub async fn get_volume_vti(
     };
 
     let vti_path = if let Some(path) = cached_vti {
+        let touch_dir = study_dir.clone();
+        let touch_uid = requested_uid.map(str::to_string);
+        let _ = tokio::task::spawn_blocking(move || {
+            touch_volume_cache_files(&touch_dir, touch_uid.as_deref());
+        })
+        .await;
         path
     } else {
         let dir_clone = study_dir.clone();

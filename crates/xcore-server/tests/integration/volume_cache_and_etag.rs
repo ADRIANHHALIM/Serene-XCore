@@ -279,3 +279,384 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
 
     fs::remove_dir_all(storage_root).ok();
 }
+
+fn build_compressible_ct_slice_bytes(series_uid: &str, idx: i32, dim: u16) -> Vec<u8> {
+    let sop_uid = format!("{series_uid}.{idx}");
+    let mut obj = InMemDicomObject::new_empty();
+    let mut put = |tag, vr, value: PrimitiveValue| obj.put(DataElement::new(tag, vr, value));
+    put(tags::SERIES_INSTANCE_UID, VR::UI, series_uid.into());
+    put(tags::SOP_INSTANCE_UID, VR::UI, sop_uid.clone().into());
+    put(tags::SOP_CLASS_UID, VR::UI, uids::CT_IMAGE_STORAGE.into());
+    put(tags::MODALITY, VR::CS, "CT".into());
+    put(tags::INSTANCE_NUMBER, VR::IS, idx.to_string().into());
+    put(
+        tags::IMAGE_POSITION_PATIENT,
+        VR::DS,
+        format!("0.0\\0.0\\{:.2}", idx as f64 * 0.25).into(),
+    );
+    put(tags::PIXEL_SPACING, VR::DS, "0.25\\0.25".into());
+    put(tags::RESCALE_SLOPE, VR::DS, "1.0".into());
+    put(tags::RESCALE_INTERCEPT, VR::DS, "0.0".into());
+    put(tags::ROWS, VR::US, dim.into());
+    put(tags::COLUMNS, VR::US, dim.into());
+    put(tags::BITS_ALLOCATED, VR::US, 16u16.into());
+    put(tags::BITS_STORED, VR::US, 16u16.into());
+    put(tags::HIGH_BIT, VR::US, 15u16.into());
+    put(tags::PIXEL_REPRESENTATION, VR::US, 0u16.into());
+    put(tags::SAMPLES_PER_PIXEL, VR::US, 1u16.into());
+
+    let mut pixels = Vec::with_capacity((dim as usize) * (dim as usize) * 2);
+    for y in 0..dim {
+        for x in 0..dim {
+            let val: u16 = if x > dim / 4 && x < (dim * 3) / 4 && y > dim / 4 && y < (dim * 3) / 4 {
+                1800 + ((x + y) % 12)
+            } else {
+                0
+            };
+            pixels.extend_from_slice(&val.to_le_bytes());
+        }
+    }
+    put(tags::PIXEL_DATA, VR::OW, pixels.into());
+
+    let mut out = Vec::new();
+    obj.with_meta(
+        FileMetaTableBuilder::new()
+            .transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN)
+            .media_storage_sop_class_uid(uids::CT_IMAGE_STORAGE)
+            .media_storage_sop_instance_uid(sop_uid),
+    )
+    .unwrap()
+    .write_all(&mut out)
+    .unwrap();
+    out
+}
+
+fn build_multipart_upload(boundary: &str, folder_name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"folderName\"\r\n\r\n{folder_name}\r\n"
+        )
+        .as_bytes(),
+    );
+    for (filename, content) in files {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[test]
+fn volume_cache_cap_defaults_to_256mb_and_respects_overrides() {
+    use xcore_server::config::{volume_cache_max_bytes_for, DEFAULT_VOLUME_CACHE_MAX_MB};
+
+    assert_eq!(DEFAULT_VOLUME_CACHE_MAX_MB, 256);
+    assert_eq!(
+        volume_cache_max_bytes_for(None),
+        Some(256 * 1024 * 1024)
+    );
+    assert_eq!(
+        volume_cache_max_bytes_for(Some("")),
+        Some(256 * 1024 * 1024)
+    );
+    assert_eq!(volume_cache_max_bytes_for(Some("0")), None);
+    assert_eq!(
+        volume_cache_max_bytes_for(Some("512")),
+        Some(512 * 1024 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+
+    let storage_root = std::env::temp_dir().join(format!("xcore-zstd-e2e-{}", Uuid::new_v4()));
+    fs::create_dir_all(&storage_root).unwrap();
+
+    let app = build_router(AppState::new(
+        ServerConfig {
+            port: 8080,
+            database_url: None,
+            storage_root: storage_root.clone(),
+            jwt_secret: "zstd-e2e-secret".to_string(),
+            allowed_origins: vec!["http://localhost:5174".to_string()],
+            embed_frame_ancestors: "'self'".to_string(),
+            frontend_dist_dir: None,
+        },
+        Some(pool.clone()),
+    ));
+
+    let (reg_status, _, reg_bytes) = send(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        &[],
+        Some(json!({
+            "email": format!("zstd-e2e-{}@xcore.test", Uuid::new_v4()),
+            "password": "Password123!",
+            "full_name": "Dr. Lossless"
+        })),
+    )
+    .await;
+    assert_eq!(reg_status, StatusCode::CREATED);
+    let reg: Value = serde_json::from_slice(&reg_bytes).unwrap();
+    let token = reg["accessToken"].as_str().unwrap().to_string();
+
+    let uid1 = "1.2.826.0.1.3680043.8.498.201";
+    let s1_slices: Vec<Vec<u8>> = (1..=3)
+        .map(|i| build_compressible_ct_slice_bytes(uid1, i, 128))
+        .collect();
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-body".to_vec();
+    let raw_total_s1: usize = s1_slices.iter().map(Vec::len).sum::<usize>() + png_bytes.len();
+
+    let boundary = "XCoreZstdBoundary";
+    let body1 = build_multipart_upload(
+        boundary,
+        "CBCT_Zstd_1",
+        &[
+            ("s1.dcm", &s1_slices[0]),
+            ("s2.dcm", &s1_slices[1]),
+            ("s3.dcm", &s1_slices[2]),
+            ("pano.png", &png_bytes),
+        ],
+    );
+    let req1 = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/x-core/upload")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body1))
+        .unwrap();
+    let resp1 = app.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let payload1: Value =
+        serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let study1_id = payload1["id"].as_i64().unwrap();
+    let folder1 = payload1["folderName"].as_str().unwrap().to_string();
+    let study1_dir = storage_root.join(&folder1);
+
+    let stored_size_s1 = payload1["study"]["sizeInBytes"].as_i64().unwrap() as usize;
+    assert!(
+        stored_size_s1 < raw_total_s1 / 2,
+        "expected strong lossless compression: stored={stored_size_s1}, raw={raw_total_s1}"
+    );
+    assert_eq!(payload1["study"]["metadata"]["compressedFileCount"], 3);
+    assert_eq!(
+        payload1["study"]["metadata"]["rawSizeInBytes"].as_u64().unwrap() as usize,
+        raw_total_s1
+    );
+
+    // DICOM files on disk are Zstd-compressed; PNG remains raw
+    for name in ["s1.dcm", "s2.dcm", "s3.dcm"] {
+        let disk_bytes = fs::read(study1_dir.join(name)).unwrap();
+        assert!(
+            xcore_imaging::storage_io::is_zstd_bytes(&disk_bytes),
+            "{name} should be Zstd-compressed on disk"
+        );
+    }
+    assert!(!xcore_imaging::storage_io::is_zstd_bytes(
+        &fs::read(study1_dir.join("pano.png")).unwrap()
+    ));
+
+    // Quota reflects compressed stored bytes on disk
+    let (quota_status, _, quota_bytes) = send(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(quota_status, StatusCode::OK);
+    let quota_json: Value = serde_json::from_slice(&quota_bytes).unwrap();
+    assert_eq!(
+        quota_json["usage"].as_i64().unwrap() as usize,
+        stored_size_s1
+    );
+
+    // Full endpoint parity on Zstd-compressed DICOMs
+    let (gal_status, _, gal_bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/gallery/{study1_id}"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(gal_status, StatusCode::OK);
+    let gal: Value = serde_json::from_slice(&gal_bytes).unwrap();
+    assert!(gal["series"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["series_uid"] == uid1 && s["classification"] == "3D"));
+
+    let (thumb_status, _, thumb_bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/thumbnail/{study1_id}/{uid1}"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(thumb_status, StatusCode::OK);
+    assert!(thumb_bytes.starts_with(b"\x89PNG"));
+
+    let (meta_status, _, _) = send(
+        &app,
+        Method::GET,
+        &format!("/metadata/{study1_id}?series_uid={uid1}"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(meta_status, StatusCode::OK);
+
+    let vol1_uri = format!("/volume/{study1_id}?series_uid={uid1}&quality=standard");
+    let (vol1_status, vol1_headers, vol1_bytes) =
+        send(&app, Method::GET, &vol1_uri, Some(&token), &[], None).await;
+    assert_eq!(vol1_status, StatusCode::OK);
+    assert!(!vol1_bytes.is_empty());
+    let etag1 = vol1_headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let (slice_status, _, slice_bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/stream/{study1_id}/axial/1?series_uid={uid1}"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(slice_status, StatusCode::OK);
+    assert!(slice_bytes.starts_with(&[0xFF, 0xD8]));
+
+    // Touching .raw/.meta on read must NOT break ETag / 304 on .vti
+    let (status_304, _, _) = send(
+        &app,
+        Method::GET,
+        &vol1_uri,
+        Some(&token),
+        &[("If-None-Match", &etag1)],
+        None,
+    )
+    .await;
+    assert_eq!(status_304, StatusCode::NOT_MODIFIED);
+
+    // Upload Study 2 & convert so both studies hold derived caches
+    let uid2 = "1.2.826.0.1.3680043.8.498.202";
+    let s2_slices: Vec<Vec<u8>> = (1..=3)
+        .map(|i| build_compressible_ct_slice_bytes(uid2, i, 128))
+        .collect();
+    let body2 = build_multipart_upload(
+        boundary,
+        "CBCT_Zstd_2",
+        &[
+            ("a1.dcm", &s2_slices[0]),
+            ("a2.dcm", &s2_slices[1]),
+            ("a3.dcm", &s2_slices[2]),
+        ],
+    );
+    let req2 = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/x-core/upload")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body2))
+        .unwrap();
+    let resp2 = app.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let payload2: Value =
+        serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let study2_id = payload2["id"].as_i64().unwrap();
+    let folder2 = payload2["folderName"].as_str().unwrap().to_string();
+    let study2_dir = storage_root.join(&folder2);
+
+    let (vol2_status, _, _) = send(
+        &app,
+        Method::GET,
+        &format!("/volume/{study2_id}?series_uid={uid2}&quality=standard"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(vol2_status, StatusCode::OK);
+
+    // Evict Study 1's derived cache via LRU budget while protecting Study 2
+    let safe_uid1 = xcore_imaging::vti::safe_series_uid(uid1);
+    let s1_vti = study1_dir.join(format!("volume_{safe_uid1}.vti"));
+    let s1_raw = study1_dir.join(format!("volume_{safe_uid1}.raw"));
+    let s1_meta = study1_dir.join(format!("volume_{safe_uid1}.meta.json"));
+    assert!(s1_vti.is_file() && s1_raw.is_file() && s1_meta.is_file());
+
+    let freed = xcore_imaging::vti::enforce_volume_cache_budget(
+        &storage_root,
+        1024,
+        Some(&study2_dir),
+    );
+    assert!(freed > 0);
+    assert!(!s1_vti.exists() && !s1_raw.exists() && !s1_meta.exists());
+    assert!(study1_dir.join("s1.dcm").is_file(), "Zstd DICOM source must survive LRU eviction");
+
+    // Re-opening Study 1 after eviction transparently regenerates from Zstd DICOMs
+    let (regen_slice_status, _, regen_slice_bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/stream/{study1_id}/axial/1?series_uid={uid1}"),
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(regen_slice_status, StatusCode::OK);
+    assert!(regen_slice_bytes.starts_with(&[0xFF, 0xD8]));
+    assert!(s1_raw.is_file() && s1_meta.is_file());
+
+    let (regen_vol_status, _, regen_vol_bytes) =
+        send(&app, Method::GET, &vol1_uri, Some(&token), &[], None).await;
+    assert_eq!(regen_vol_status, StatusCode::OK);
+    assert_eq!(regen_vol_bytes.len(), vol1_bytes.len());
+    assert!(s1_vti.is_file());
+
+    // Clean up both studies via DELETE
+    for sid in [study1_id, study2_id] {
+        let (ds, _, _) = send(
+            &app,
+            Method::DELETE,
+            &format!("/api/v1/x-core/studies/{sid}"),
+            Some(&token),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(ds, StatusCode::OK);
+    }
+
+    fs::remove_dir_all(storage_root).ok();
+}

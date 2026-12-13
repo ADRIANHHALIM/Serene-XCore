@@ -77,13 +77,28 @@ impl ServerConfig {
     }
 }
 
-/// Optional derived volume cache ceiling (`VOLUME_CACHE_MAX_MB`) in bytes.
-/// When configured, oldest derived `.vti`/`.raw` caches outside the active study
+pub const DEFAULT_VOLUME_CACHE_MAX_MB: u64 = 256;
+
+/// Parses an optional `VOLUME_CACHE_MAX_MB` value into a byte ceiling.
+/// - Unset / blank -> defaults to `DEFAULT_VOLUME_CACHE_MAX_MB` (256 MB)
+/// - `"0"` -> disables the LRU cache cap (`None`)
+/// - Positive integer -> `N * 1024 * 1024` bytes
+pub fn volume_cache_max_bytes_for(raw_env: Option<&str>) -> Option<u64> {
+    match raw_env.map(str::trim).filter(|s| !s.is_empty()) {
+        None => DEFAULT_VOLUME_CACHE_MAX_MB.checked_mul(1024 * 1024),
+        Some(val) => match val.parse::<u64>() {
+            Ok(0) => None,
+            Ok(mb) => mb.checked_mul(1024 * 1024),
+            Err(_) => DEFAULT_VOLUME_CACHE_MAX_MB.checked_mul(1024 * 1024),
+        },
+    }
+}
+
+/// Derived volume cache ceiling (`VOLUME_CACHE_MAX_MB`) in bytes.
+/// Defaults to 256 MB (set `VOLUME_CACHE_MAX_MB=0` for unbounded cache).
+/// Oldest derived `.vti`/`.raw`/`.meta.json` caches outside the active study
 /// are evicted automatically without touching original study DICOM/image files.
 pub fn volume_cache_max_bytes() -> Option<u64> {
-    env::var("VOLUME_CACHE_MAX_MB")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .filter(|&mb| mb > 0)
-        .and_then(|mb| mb.checked_mul(1024 * 1024))
+    let raw = env::var("VOLUME_CACHE_MAX_MB").ok();
+    volume_cache_max_bytes_for(raw.as_deref())
 }

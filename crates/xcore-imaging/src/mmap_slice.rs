@@ -13,6 +13,7 @@ use xcore_domain::models::SliceAxis;
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
 use crate::scalar_stats::{compute_scalar_stats_from_normalized_samples, VolumeScalarStats};
+use crate::storage_io::read_bytes_transparent;
 use crate::vti::{
     decode_dicom_frame, normalized_to_hu, write_volume_meta, VolumeCacheMeta, RAW_DTYPE_U16,
 };
@@ -341,7 +342,7 @@ pub fn render_2d_instance_png_with_options(
     wc_override: Option<f32>,
     ww_override: Option<f32>,
 ) -> Result<Vec<u8>, ImagingError> {
-    if let Ok(raw) = std::fs::read(path) {
+    if let Ok(raw) = read_bytes_transparent(path) {
         if let Ok(fmt) = image::guess_format(&raw) {
             if matches!(fmt, image::ImageFormat::Png) {
                 return Ok(raw);

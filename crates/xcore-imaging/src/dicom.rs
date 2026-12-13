@@ -1,13 +1,10 @@
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use dicom_dictionary_std::tags;
 use dicom_object::file::ReadPreamble;
-use dicom_object::{
-    open_file, DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject, OpenFileOptions,
-};
+use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject, OpenFileOptions};
 use dicom_transfer_syntax_registry::entries::{
     EXPLICIT_VR_LITTLE_ENDIAN, IMPLICIT_VR_LITTLE_ENDIAN,
 };
@@ -17,6 +14,7 @@ use xcore_domain::models::{SourceInstanceKey, SourceKind};
 
 use crate::error::ImagingError;
 use crate::morita::{discover_jm_volumes, parse_morita_photo_proc};
+use crate::storage_io::{read_bytes_transparent, read_prefix_transparent};
 use crate::types::{
     InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, StudyMetadata,
 };
@@ -31,7 +29,7 @@ const NON_IMAGE_MODALITIES: &[&str] = &[
 
 const IGNORED_EXTENSIONS: &[&str] = &[
     "vti", "json", "txt", "xml", "gif", "zip", "tar", "gz", "py", "js", "html", "css", "log",
-    "sql", "md", "tif", "tiff", "vol", "pdf",
+    "sql", "md", "tif", "tiff", "vol", "pdf", "zsttmp", "tmp",
 ];
 
 const STATIC_2D_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp"];
@@ -41,13 +39,17 @@ const STATIC_2D_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp"];
 /// at tag `(0008,xxxx)`), wrapping raw datasets with a valid synthetic FileMetaTable so downstream
 /// `dicom-pixeldata` decoding works uniformly.
 pub fn open_dicom_robust(path: &Path) -> Result<DefaultDicomObject, ImagingError> {
-    if let Ok(obj) = open_file(path) {
+    let raw = read_bytes_transparent(path).map_err(|_| {
+        ImagingError::InvalidInput(format!("Cannot open DICOM file: {}", path.display()))
+    })?;
+
+    if let Ok(obj) = OpenFileOptions::new().from_reader(Cursor::new(&raw)) {
         return Ok(obj);
     }
 
     if let Ok(obj) = OpenFileOptions::new()
         .read_preamble(ReadPreamble::Never)
-        .open_file(path)
+        .from_reader(Cursor::new(&raw))
     {
         return Ok(obj);
     }
@@ -56,13 +58,7 @@ pub fn open_dicom_robust(path: &Path) -> Result<DefaultDicomObject, ImagingError
         IMPLICIT_VR_LITTLE_ENDIAN.erased(),
         EXPLICIT_VR_LITTLE_ENDIAN.erased(),
     ] {
-        let Ok(file) = File::open(path) else {
-            return Err(ImagingError::InvalidInput(format!(
-                "Cannot open DICOM file: {}",
-                path.display()
-            )));
-        };
-        if let Ok(in_mem) = InMemDicomObject::read_dataset_with_ts(BufReader::new(file), &ts) {
+        if let Ok(in_mem) = InMemDicomObject::read_dataset_with_ts(Cursor::new(&raw), &ts) {
             let looks_like_dicom = in_mem.element(tags::MODALITY).is_ok()
                 || in_mem.element(tags::SOP_CLASS_UID).is_ok()
                 || in_mem.element(tags::SERIES_INSTANCE_UID).is_ok()
@@ -260,14 +256,10 @@ fn tag_f64_vec(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Vec<f64> {
 }
 
 fn has_dicom_preamble(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
+    let Ok(buf) = read_prefix_transparent(path, 132) else {
         return false;
     };
-    let mut buf = [0u8; 132];
-    if file.read_exact(&mut buf).is_err() {
-        return false;
-    }
-    &buf[128..132] == b"DICM"
+    buf.len() >= 132 && &buf[128..132] == b"DICM"
 }
 
 fn is_dicom_candidate(path: &Path) -> bool {

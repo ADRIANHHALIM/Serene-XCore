@@ -4,6 +4,7 @@ pub mod mmap_slice;
 pub mod morita;
 pub mod scalar_stats;
 pub mod sr;
+pub mod storage_io;
 pub mod types;
 pub mod vti;
 

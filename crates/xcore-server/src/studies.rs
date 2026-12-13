@@ -5,6 +5,7 @@ use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 use xcore_domain::access_policy::{AccessScope, StudyAction};
 use xcore_imaging::dicom::scan_study_directory;
+use xcore_imaging::storage_io::compress_file_in_place_lossless;
 use xcore_imaging::types::SeriesClassification;
 use xcore_imaging::vti::{safe_series_uid, QualityPreset};
 
@@ -387,9 +389,10 @@ pub async fn upload_study(
     let mut original_folder_name: Option<String> = None;
     let mut explicit_patient_id: Option<i64> = None;
     let mut auto_link_patient = false;
-    let mut total_bytes: i64 = 0;
+    let mut raw_total_bytes: i64 = 0;
     let mut file_count: usize = 0;
     let mut ignored_junk_count: usize = 0;
+    let mut uploaded_paths: Vec<PathBuf> = Vec::new();
 
     let stream_result: Result<(), ApiError> = async {
         while let Some(mut field) = multipart
@@ -458,11 +461,12 @@ pub async fn upload_study(
                             out.write_all(&chunk).await.map_err(|e| {
                                 ApiError::internal(format!("Failed to write chunk: {e}"))
                             })?;
-                            total_bytes += chunk.len() as i64;
+                            raw_total_bytes += chunk.len() as i64;
                         }
                         out.flush().await.map_err(|e| {
                             ApiError::internal(format!("Failed to flush uploaded file: {e}"))
                         })?;
+                        uploaded_paths.push(target_path);
                         file_count += 1;
                     }
                 }
@@ -485,7 +489,37 @@ pub async fn upload_study(
         ));
     }
 
-    // Reserve quota atomically; guard removes files if rejected
+    // Apply transparent lossless Zstd compression in parallel across eligible raw medical files
+    let (compressed_file_count, total_bytes) =
+        match tokio::task::spawn_blocking(move || {
+            let outcomes: Result<Vec<_>, _> = uploaded_paths
+                .par_iter()
+                .map(|p| compress_file_in_place_lossless(p))
+                .collect();
+            outcomes.map(|list| {
+                let compressed_cnt = list.iter().filter(|o| o.compressed).count();
+                let stored: i64 = list.iter().map(|o| o.stored_bytes as i64).sum();
+                (compressed_cnt, stored)
+            })
+        })
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                guard.rollback_now().await;
+                return Err(ApiError::internal(format!(
+                    "Lossless compression failed: {e}"
+                )));
+            }
+            Err(e) => {
+                guard.rollback_now().await;
+                return Err(ApiError::internal(format!(
+                    "Compression task failed: {e}"
+                )));
+            }
+        };
+
+    // Reserve quota atomically based on actual stored bytes on disk; guard removes files if rejected
     if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
         guard.rollback_now().await;
         return Err(err);
@@ -568,6 +602,8 @@ pub async fn upload_study(
         "manufacturer": scanned.metadata.manufacturer,
         "fileCount": file_count,
         "ignoredJunkCount": ignored_junk_count,
+        "compressedFileCount": compressed_file_count,
+        "rawSizeInBytes": raw_total_bytes,
         "seriesCount": scanned.series.len(),
     });
 

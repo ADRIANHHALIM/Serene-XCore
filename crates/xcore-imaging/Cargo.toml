@@ -22,6 +22,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 walkdir.workspace = true
 xcore-domain.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 uuid.workspace = true

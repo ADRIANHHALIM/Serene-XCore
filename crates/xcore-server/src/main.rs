@@ -4,7 +4,8 @@ use std::time::Duration;
 use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
-use xcore_server::config::ServerConfig;
+use xcore_imaging::vti::enforce_volume_cache_budget;
+use xcore_server::config::{volume_cache_max_bytes, ServerConfig};
 use xcore_server::{build_router, run_migrations, AppState};
 
 #[tokio::main]
@@ -19,6 +20,23 @@ async fn main() {
         .init();
 
     let config = ServerConfig::from_env();
+
+    if let Some(max_bytes) = volume_cache_max_bytes() {
+        let prune_root = config.storage_root.clone();
+        if let Ok(freed) = tokio::task::spawn_blocking(move || {
+            enforce_volume_cache_budget(&prune_root, max_bytes, None)
+        })
+        .await
+        {
+            if freed > 0 {
+                tracing::info!(
+                    freed_mb = format!("{:.1}", freed as f64 / (1024.0 * 1024.0)),
+                    budget_mb = max_bytes / (1024 * 1024),
+                    "pruned stale derived volume cache at startup"
+                );
+            }
+        }
+    }
 
     let db = match &config.database_url {
         Some(url) => match PgPoolOptions::new()

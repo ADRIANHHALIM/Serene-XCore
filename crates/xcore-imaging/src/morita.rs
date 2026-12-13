@@ -1,5 +1,3 @@
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use byteorder::{LittleEndian, ReadBytesExt};
@@ -7,6 +5,7 @@ use md5::{Digest, Md5};
 use walkdir::WalkDir;
 
 use crate::error::ImagingError;
+use crate::storage_io::read_bytes_transparent;
 use crate::types::MoritaVolumeHeader;
 
 pub const JM_VOLUME_MAGIC: &[u8] = b"JmVolumeVersion=";
@@ -83,11 +82,10 @@ pub fn read_jm_volume_header(
     file_path: &Path,
     study_path: Option<&Path>,
 ) -> Result<MoritaVolumeHeader, ImagingError> {
-    let mut file = File::open(file_path)?;
-    let file_size = file.metadata()?.len() as usize;
+    let full_bytes = read_bytes_transparent(file_path)?;
+    let file_size = full_bytes.len();
     let header_len = file_size.min(1024 * 1024);
-    let mut header_bytes = vec![0u8; header_len];
-    file.read_exact(&mut header_bytes)?;
+    let header_bytes = &full_bytes[..header_len];
 
     let magic_window = &header_bytes[..header_bytes.len().min(128)];
     if find_subsequence(magic_window, JM_VOLUME_MAGIC, 0).is_none() {
@@ -199,9 +197,10 @@ pub fn discover_jm_volumes(study_path: &Path) -> Vec<MoritaVolumeHeader> {
 pub fn parse_morita_photo_proc(study_path: &Path) -> MoritaProcMetadata {
     let proc_path = study_path.join("photo_proc.txt");
     let mut meta = MoritaProcMetadata::default();
-    let Ok(raw) = fs::read_to_string(proc_path) else {
+    let Ok(raw_bytes) = read_bytes_transparent(&proc_path) else {
         return meta;
     };
+    let raw = String::from_utf8_lossy(&raw_bytes);
 
     for line in raw.lines() {
         let Some((key, val)) = line.trim().split_once('=') else {
@@ -275,12 +274,18 @@ pub fn load_jm_volume_calibrated(
     let stride = ((target / min_src).floor() as usize).max(1);
 
     let [nx, ny, nz] = header.dimensions;
-    let mut file = File::open(&header.file_path)?;
-    file.seek(SeekFrom::Start(header.data_offset as u64))?;
-
+    let full_bytes = read_bytes_transparent(&header.file_path)?;
     let total_voxels = nx * ny * nz;
-    let mut raw_bytes = vec![0u8; total_voxels * 2];
-    file.read_exact(&mut raw_bytes)?;
+    let data_end = header
+        .data_offset
+        .checked_add(total_voxels * 2)
+        .ok_or_else(|| ImagingError::Morita("J. Morita volume size overflow".to_string()))?;
+    if full_bytes.len() < data_end {
+        return Err(ImagingError::Morita(
+            "J. Morita volume pixel payload is truncated".to_string(),
+        ));
+    }
+    let raw_bytes = &full_bytes[header.data_offset..data_end];
 
     let read_i16 = |x: usize, y: usize, z: usize| -> i16 {
         let idx = (x * ny + y) * nz + z;

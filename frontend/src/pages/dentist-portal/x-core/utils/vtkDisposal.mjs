@@ -213,6 +213,10 @@ export function disposeVtkPipeline(ctx, options = {}) {
     disposeActorList(ctx.renderer, [ctx.nerveActor], deletedSet, onActorDisposed);
     ctx.nerveActor = null;
   }
+  if (ctx.roiWireframeActor) {
+    disposeActorList(ctx.renderer, [ctx.roiWireframeActor], deletedSet, onActorDisposed);
+    ctx.roiWireframeActor = null;
+  }
 
   // 6. Lights
   if (Array.isArray(ctx.lights)) {

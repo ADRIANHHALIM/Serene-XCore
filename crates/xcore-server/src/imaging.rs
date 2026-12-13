@@ -15,7 +15,7 @@ use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::mmap_slice::{
     render_2d_instance_png, render_2d_instance_png_with_options, BoneDensityHistogram, MmapVolume,
-    WindowLevel,
+    NormalizedRoi, WindowLevel,
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
 use xcore_imaging::types::SeriesClassification;
@@ -81,6 +81,18 @@ pub struct ImagingQuery {
     pub ww: Option<f32>,
     #[serde(default)]
     pub quality: Option<String>,
+    #[serde(default)]
+    pub roi_x_min: Option<f64>,
+    #[serde(default)]
+    pub roi_x_max: Option<f64>,
+    #[serde(default)]
+    pub roi_y_min: Option<f64>,
+    #[serde(default)]
+    pub roi_y_max: Option<f64>,
+    #[serde(default)]
+    pub roi_z_min: Option<f64>,
+    #[serde(default)]
+    pub roi_z_max: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -505,13 +517,24 @@ pub async fn get_density_histogram(
     )
     .await?;
 
+    let roi = NormalizedRoi::from_optional_bounds(
+        query.roi_x_min,
+        query.roi_x_max,
+        query.roi_y_min,
+        query.roi_y_max,
+        query.roi_z_min,
+        query.roi_z_max,
+    )
+    .map_err(|e| ApiError::bad_request("INVALID_ROI", e.to_string()))?;
+
     let meta_path =
         resolve_or_build_volume_meta(&state, study_id, &study_dir, query.series_uid.as_deref())
             .await?;
 
     let histogram = tokio::task::spawn_blocking(move || {
         let vol = MmapVolume::open(&meta_path)?;
-        Ok::<_, xcore_imaging::error::ImagingError>(vol.compute_bone_density_histogram())
+        let stats = vol.meta.scalar_stats.clone();
+        vol.compute_bone_density_histogram_with_roi(roi, stats.as_ref())
     })
     .await
     .map_err(|e| ApiError::internal(format!("Histogram task failed: {e}")))?

@@ -35,6 +35,7 @@ import vtkWindowedSincPolyDataFilter from '@kitware/vtk.js/Filters/General/Windo
 import vtkLineSource from '@kitware/vtk.js/Filters/Sources/LineSource';
 import vtkSphereSource from '@kitware/vtk.js/Filters/Sources/SphereSource';
 import vtkCylinderSource from '@kitware/vtk.js/Filters/Sources/CylinderSource';
+import vtkCubeSource from '@kitware/vtk.js/Filters/Sources/CubeSource';
 import vtkTubeFilter from '@kitware/vtk.js/Filters/General/TubeFilter';
 import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData';
 import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
@@ -63,7 +64,14 @@ import {
     implantDirectionFromAngles,
     normalizeImplant,
 } from '../utils/implantMprMath.mjs';
-import SinusVolumePanel from './SinusVolumePanel';
+import SinusVolumePanel, { RoiAxisSliders } from './SinusVolumePanel';
+import {
+    ROI_PRESETS,
+    computeRoiAroundImplant,
+    roiToQueryParams,
+    roiToWorldBounds,
+    sanitizeNormalizedRoi,
+} from '../utils/roiAnalysisMath.mjs';
 import AnnotationCanvas from './AnnotationCanvas';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
@@ -1308,6 +1316,9 @@ const VolumeViewer3D = ({
     const [densityError, setDensityError] = useState(null);
     const [showMischPanel, setShowMischPanel] = useState(true);
     const [showSinusPanel, setShowSinusPanel] = useState(false);
+    const [sinusRoi, setSinusRoi] = useState(ROI_PRESETS.full_maxilla.roi);
+    const [densityRoi, setDensityRoi] = useState(ROI_PRESETS.full_volume.roi);
+    const [densityRoiLabel, setDensityRoiLabel] = useState('Full Volume');
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [exportingReport, setExportingReport] = useState(false);
     const [reportWarningMessage, setReportWarningMessage] = useState('');
@@ -6822,7 +6833,8 @@ const VolumeViewer3D = ({
     }, [loadNerveOverlay, showNerveOverlay, syncVolumeRenderState]);
 
     const loadDensityHistogram = useCallback(async (options = {}) => {
-        if (!studyKey || densityLoading) return null;
+        if (!studyKey) return null;
+        const targetRoi = sanitizeNormalizedRoi(options.roi || densityRoi);
         setDensityLoading(true);
         setDensityError(null);
 
@@ -6833,6 +6845,7 @@ const VolumeViewer3D = ({
                     series_uid: seriesUid || undefined,
                     refresh: options.refresh ? 'true' : undefined,
                     check_stale: options.refresh ? undefined : 'true',
+                    ...roiToQueryParams(targetRoi),
                 })
             ));
             if (!response.ok) {
@@ -6848,13 +6861,88 @@ const VolumeViewer3D = ({
         } finally {
             setDensityLoading(false);
         }
-    }, [densityLoading, seriesUid, study, studyKey]);
+    }, [densityRoi, seriesUid, study, studyKey]);
 
     useEffect(() => {
-        if (preset === 'bone_density' && !densityHistogram && !densityLoading && !densityError) {
-            loadDensityHistogram();
+        if (preset !== 'bone_density') return undefined;
+        const timer = setTimeout(() => {
+            loadDensityHistogram({ roi: densityRoi });
+        }, 120);
+        return () => clearTimeout(timer);
+    }, [densityRoi, loadDensityHistogram, preset]);
+
+    const handleSyncDensityRoiToSelectedImplant = useCallback(() => {
+        const imageData = vtkContextRef.current?.imageData;
+        const targetImplant = implantPlacements.find((item) => item.id === selectedImplantId) || implantPlacements[0];
+        if (!imageData || !targetImplant) return;
+        const nextRoi = computeRoiAroundImplant(
+            targetImplant,
+            imageData.getDimensions(),
+            imageData.getSpacing(),
+            imageData.getOrigin(),
+            8,
+        );
+        setDensityRoi(nextRoi);
+        setDensityRoiLabel(`Implant #${Math.max(1, implantPlacements.findIndex((i) => i.id === targetImplant.id) + 1)} (±8mm)`);
+    }, [implantPlacements, selectedImplantId]);
+
+    // ── 3D Wireframe ROI Preview Box (Sinus Air Volume / Bone Density) ──
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.renderer || !ctx?.imageData) return undefined;
+
+        const showSinusBox = !loading && !error && preset === 'sinus' && showSinusPanel;
+        const showDensityBox = !loading && !error && preset === 'bone_density' && showMischPanel;
+
+        if (ctx.roiWireframeActor) {
+            disposeOverlayActors(ctx.renderer, [ctx.roiWireframeActor]);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((a) => a !== ctx.roiWireframeActor);
+            ctx.roiWireframeActor = null;
         }
-    }, [densityError, densityHistogram, densityLoading, loadDensityHistogram, preset]);
+
+        if (!showSinusBox && !showDensityBox) {
+            ctx.renderWindow?.render?.();
+            return undefined;
+        }
+
+        const activeRoi = showSinusBox ? sinusRoi : densityRoi;
+        const world = roiToWorldBounds(
+            activeRoi,
+            ctx.imageData.getDimensions(),
+            ctx.imageData.getSpacing(),
+            ctx.imageData.getOrigin(),
+        );
+        const [wx0, wx1, wy0, wy1, wz0, wz1] = world.bounds;
+        const source = vtkCubeSource.newInstance({
+            xLength: Math.max(wx1 - wx0, 1.0),
+            yLength: Math.max(wy1 - wy0, 1.0),
+            zLength: Math.max(wz1 - wz0, 1.0),
+            center: world.center,
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(source.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        setOverlayResources(actor, { source });
+        const prop = actor.getProperty();
+        // Strict wireframe prevents WebGL ForwardPass zBufferPass occlusion of cortical bone.
+        prop.setRepresentationToWireframe?.();
+        if (showSinusBox) {
+            prop.setColor(0.22, 0.74, 0.97);
+        } else {
+            prop.setColor(0.98, 0.57, 0.24);
+        }
+        prop.setOpacity(0.75);
+        prop.setAmbient(0.8);
+        prop.setDiffuse(0.2);
+
+        ctx.renderer.addActor(actor);
+        ctx.roiWireframeActor = actor;
+        ctx.overlayActors = [...(ctx.overlayActors || []), actor];
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
+        ctx.renderWindow.render();
+        return undefined;
+    }, [cacheKey, densityRoi, error, loading, preset, showMischPanel, showSinusPanel, sinusRoi]);
 
     const makeFallbackAIReport = useCallback((findings) => {
         const toothCount = findings?.tooth_count ?? 0;
@@ -9296,48 +9384,110 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             <SinusVolumePanel
                                 imageData={vtkContextRef.current?.imageData || null}
                                 visible={preset === 'sinus' && showSinusPanel && !loading && !error}
+                                scalarStats={effectiveScalarStats}
+                                roi={sinusRoi}
+                                onRoiChange={setSinusRoi}
                             />
 
                             {preset === 'bone_density' && showMischPanel && (
-                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                <div className="bg-black/80 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl max-h-[68vh] overflow-y-auto">
                                     <div className="mb-2 flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-1.5">
                                             <AppIcon name="BarChart2" size={14} className="text-orange-400" />
                                             <span className="text-xs font-semibold uppercase tracking-wider text-white">Misch Density</span>
                                         </div>
+                                        <div className="flex items-center gap-1.5">
+                                            {densityHistogram?.calibration_mode && (
+                                                <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                                    densityHistogram.calibration_mode === 'true_hu'
+                                                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                                        : 'bg-amber-500/15 text-amber-200 border border-amber-500/30'
+                                                }`}>
+                                                    {densityHistogram.calibration_mode === 'true_hu' ? 'CT HU' : 'CBCT Rel'}
+                                                </span>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => loadDensityHistogram({ refresh: true, roi: densityRoi })}
+                                                disabled={densityLoading}
+                                                className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:cursor-wait disabled:opacity-50"
+                                            >
+                                                {densityLoading ? '...' : 'Refresh'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {implantPlacements.length > 0 && (
                                         <button
-                                            onClick={() => {
-                                                setDensityHistogram(null);
-                                                loadDensityHistogram({ refresh: true });
-                                            }}
-                                            disabled={densityLoading}
-                                            className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300 transition hover:bg-slate-700 disabled:cursor-wait disabled:opacity-50"
+                                            type="button"
+                                            onClick={handleSyncDensityRoiToSelectedImplant}
+                                            className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-orange-400/40 bg-orange-500/15 px-2.5 py-1.5 text-[10px] font-semibold text-orange-200 transition hover:bg-orange-500/25"
                                         >
-                                            {densityLoading ? 'Loading' : 'Refresh'}
+                                            <AppIcon name="Crosshair" size={11} />
+                                            Use Selected Implant ROI (±8mm)
                                         </button>
+                                    )}
+
+                                    <div className="mb-2 grid grid-cols-2 gap-1">
+                                        {[
+                                            ROI_PRESETS.full_volume,
+                                            ROI_PRESETS.full_maxilla,
+                                            ROI_PRESETS.right_sinus,
+                                            ROI_PRESETS.left_sinus,
+                                        ].map((roiPreset) => (
+                                            <button
+                                                key={roiPreset.id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setDensityRoi(roiPreset.roi);
+                                                    setDensityRoiLabel(roiPreset.label);
+                                                }}
+                                                className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-200 transition hover:border-orange-400/60 hover:bg-slate-800"
+                                            >
+                                                {roiPreset.label}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    <div className="mb-2.5">
+                                        <RoiAxisSliders
+                                            roi={densityRoi}
+                                            onChange={(nextRoi) => {
+                                                setDensityRoi(nextRoi);
+                                                setDensityRoiLabel('Custom ROI');
+                                            }}
+                                            accentClass="accent-orange-400"
+                                        />
                                     </div>
 
                                     {densityLoading ? (
-                                        <div className="flex items-center gap-2 text-xs text-slate-400">
+                                        <div className="flex items-center gap-2 text-xs text-slate-400 py-1">
                                             <AppIcon name="Loader2" size={12} className="animate-spin text-orange-400" />
-                                            Computing...
+                                            Computing ROI...
                                         </div>
                                     ) : densityHistogram ? (
                                         <>
                                             <div className="space-y-1.5">
                                                 {DENSITY_LEGEND.map((item) => {
                                                     const category = getDensityCategoryData(densityHistogram, item.label);
+                                                    const pctVal = Number(category?.percentage ?? 0);
+                                                    const rawBackendLabel = densityHistogram.categories?.find((c) => c.code === item.label)?.label;
+                                                    const rangeMatch = rawBackendLabel?.match(/\(([^)]+)\)/);
+                                                    const displayRange = rangeMatch ? rangeMatch[1] : item.range;
                                                     return (
                                                         <div key={item.label} className="rounded-lg bg-slate-900/60 px-2 py-1.5">
                                                             <div className="flex items-center gap-2">
-                                                                <span className={`h-3 w-3 rounded-full ${item.className}`} />
+                                                                <span className={`h-2.5 w-2.5 rounded-full ${item.className}`} />
                                                                 <span className="w-6 text-xs font-bold text-white">{item.label}</span>
-                                                                <span className="flex-1 text-[10px] text-slate-400">{item.range}</span>
-                                                                <span className="font-mono text-[10px] text-white">
-                                                                    {category?.percentage ?? 0}%
+                                                                <span className="flex-1 text-[10px] text-slate-400">{displayRange}</span>
+                                                                <span className="font-mono text-[10px] text-white tabular-nums">
+                                                                    {pctVal.toFixed(1)}%
                                                                 </span>
                                                             </div>
-                                                            <div className="mt-1 flex items-center justify-between pl-5 text-[10px] text-slate-500">
+                                                            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                                                                <div className={`h-full ${item.className}`} style={{ width: `${Math.min(100, Math.max(0, pctVal))}%` }} />
+                                                            </div>
+                                                            <div className="mt-1 flex items-center justify-between pl-4 text-[10px] text-slate-500 tabular-nums">
                                                                 <span>{category?.voxelCount?.toLocaleString?.() || 0} vox</span>
                                                                 <span className="font-mono text-slate-300">{category?.volumeMl ?? 0} mL</span>
                                                             </div>
@@ -9345,12 +9495,28 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                                     );
                                                 })}
                                             </div>
-                                            <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px] text-slate-400">
-                                                Candidate voxels:{' '}
-                                                <span className="font-mono text-slate-200">
-                                                    {(densityHistogram.candidate_voxels ?? densityHistogram.density_voxel_count ?? 0).toLocaleString()}
-                                                </span>
+                                            <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1.5 text-[10px] text-slate-400 space-y-0.5">
+                                                <div className="flex items-center justify-between">
+                                                    <span>{densityRoiLabel}</span>
+                                                    <span className="font-mono text-slate-200 tabular-nums">
+                                                        {Array.isArray(densityHistogram.roi_dimensions_mm)
+                                                            ? `${densityHistogram.roi_dimensions_mm.map((v) => Number(v).toFixed(1)).join('×')} mm`
+                                                            : ''}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-center justify-between">
+                                                    <span>Bone voxels / ROI vol</span>
+                                                    <span className="font-mono text-slate-200 tabular-nums">
+                                                        {(densityHistogram.candidate_voxels ?? densityHistogram.density_voxel_count ?? 0).toLocaleString()}
+                                                        {densityHistogram.roi_volume_ml != null ? ` • ${Number(densityHistogram.roi_volume_ml).toFixed(2)} mL` : ''}
+                                                    </span>
+                                                </div>
                                             </div>
+                                            {densityHistogram.calibration_note && (
+                                                <p className="mt-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-200/90">
+                                                    {densityHistogram.calibration_note}
+                                                </p>
+                                            )}
                                         </>
                                     ) : (
                                         <p className="text-xs text-slate-500">No density data available.</p>

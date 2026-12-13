@@ -189,7 +189,7 @@ async fn streaming_preview_histogram_sr_and_share_token_work_end_to_end() {
     assert_eq!(prev_headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
     assert_eq!(&prev_bytes[0..4], &[137, 80, 78, 71]);
 
-    // Density histogram
+    // Density histogram (full volume + ROI query params + invalid ROI validation)
     let (hist_status, _, hist_bytes) = request_bytes(
         &app,
         Method::GET,
@@ -200,8 +200,40 @@ async fn streaming_preview_histogram_sr_and_share_token_work_end_to_end() {
     .await;
     assert_eq!(hist_status, StatusCode::OK);
     let hist_json: Value = serde_json::from_slice(&hist_bytes).unwrap();
-    assert!(hist_json["density_voxel_count"].as_u64().unwrap() > 0);
+    let full_voxels = hist_json["density_voxel_count"].as_u64().unwrap();
+    assert!(full_voxels > 0);
     assert_eq!(hist_json["categories"].as_array().unwrap().len(), 4);
+    assert_eq!(hist_json["calibration_mode"], "true_hu");
+    assert!(hist_json["roi_volume_ml"].as_f64().unwrap() > 0.0);
+
+    let (roi_status, _, roi_bytes) = request_bytes(
+        &app,
+        Method::GET,
+        &format!(
+            "/density-histogram/{study_id}?roi_x_min=0.0&roi_x_max=0.5&roi_y_min=0.0&roi_y_max=0.5&roi_z_min=0.33&roi_z_max=1.0"
+        ),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(roi_status, StatusCode::OK);
+    let roi_json: Value = serde_json::from_slice(&roi_bytes).unwrap();
+    assert!(roi_json["density_voxel_count"].as_u64().unwrap() < full_voxels);
+    assert!(
+        roi_json["roi_volume_ml"].as_f64().unwrap()
+            < hist_json["roi_volume_ml"].as_f64().unwrap()
+    );
+    assert_eq!(roi_json["roi_normalized"]["x_max"], 0.5);
+
+    let (bad_roi_status, _, _) = request_bytes(
+        &app,
+        Method::GET,
+        &format!("/density-histogram/{study_id}?roi_x_min=0.8&roi_x_max=0.2"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(bad_roi_status, StatusCode::BAD_REQUEST);
 
     // Instances endpoint (enumerates static_2d_0_pano)
     let (inst_status, _, inst_bytes) = request_bytes(

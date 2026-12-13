@@ -33,6 +33,90 @@ impl Default for WindowLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NormalizedRoi {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub z_min: f64,
+    pub z_max: f64,
+}
+
+impl NormalizedRoi {
+    pub const fn full() -> Self {
+        Self {
+            x_min: 0.0,
+            x_max: 1.0,
+            y_min: 0.0,
+            y_max: 1.0,
+            z_min: 0.0,
+            z_max: 1.0,
+        }
+    }
+
+    pub fn from_optional_bounds(
+        x_min: Option<f64>,
+        x_max: Option<f64>,
+        y_min: Option<f64>,
+        y_max: Option<f64>,
+        z_min: Option<f64>,
+        z_max: Option<f64>,
+    ) -> Result<Option<Self>, ImagingError> {
+        if x_min.is_none()
+            && x_max.is_none()
+            && y_min.is_none()
+            && y_max.is_none()
+            && z_min.is_none()
+            && z_max.is_none()
+        {
+            return Ok(None);
+        }
+        let raw = Self {
+            x_min: x_min.unwrap_or(0.0),
+            x_max: x_max.unwrap_or(1.0),
+            y_min: y_min.unwrap_or(0.0),
+            y_max: y_max.unwrap_or(1.0),
+            z_min: z_min.unwrap_or(0.0),
+            z_max: z_max.unwrap_or(1.0),
+        };
+        Ok(Some(raw.sanitized()?))
+    }
+
+    pub fn sanitized(self) -> Result<Self, ImagingError> {
+        let vals = [
+            self.x_min, self.x_max, self.y_min, self.y_max, self.z_min, self.z_max,
+        ];
+        if vals.iter().any(|v| !v.is_finite()) {
+            return Err(ImagingError::InvalidInput(
+                "ROI bounds must be finite numbers in [0.0, 1.0]".to_string(),
+            ));
+        }
+        let out = Self {
+            x_min: self.x_min.clamp(0.0, 1.0),
+            x_max: self.x_max.clamp(0.0, 1.0),
+            y_min: self.y_min.clamp(0.0, 1.0),
+            y_max: self.y_max.clamp(0.0, 1.0),
+            z_min: self.z_min.clamp(0.0, 1.0),
+            z_max: self.z_max.clamp(0.0, 1.0),
+        };
+        if out.x_min >= out.x_max || out.y_min >= out.y_max || out.z_min >= out.z_max {
+            return Err(ImagingError::InvalidInput(
+                "ROI bounds require min < max on all axes (x, y, z)".to_string(),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DensityThresholds {
+    pub d4_min: f64,
+    pub d3_min: f64,
+    pub d2_min: f64,
+    pub d1_min: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DensityCategory {
     pub code: String,
@@ -45,6 +129,13 @@ pub struct DensityCategory {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoneDensityHistogram {
     pub version: u32,
+    pub calibration_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration_note: Option<String>,
+    pub roi_normalized: NormalizedRoi,
+    pub roi_dimensions_mm: [f64; 3],
+    pub roi_volume_ml: f64,
+    pub thresholds_used: DensityThresholds,
     pub d1_pct: f64,
     pub d2_pct: f64,
     pub d3_pct: f64,
@@ -213,23 +304,106 @@ impl MmapVolume {
     }
 
     pub fn compute_bone_density_histogram(&self) -> BoneDensityHistogram {
-        let total = self.meta.dimensions[0] * self.meta.dimensions[1] * self.meta.dimensions[2];
+        self.compute_bone_density_histogram_with_roi(None, self.meta.scalar_stats.as_ref())
+            .expect("full-volume ROI is always valid")
+    }
+
+    pub fn compute_bone_density_histogram_with_roi(
+        &self,
+        roi: Option<NormalizedRoi>,
+        scalar_stats: Option<&VolumeScalarStats>,
+    ) -> Result<BoneDensityHistogram, ImagingError> {
+        let roi = match roi {
+            Some(r) => r.sanitized()?,
+            None => NormalizedRoi::full(),
+        };
+
+        let [nx, ny, nz] = self.meta.dimensions;
+        let axis_range = |min_f: f64, max_f: f64, dim: usize| -> (usize, usize) {
+            if dim == 0 {
+                return (0, 0);
+            }
+            let lo = ((min_f * dim as f64).floor() as usize).min(dim - 1);
+            let hi = ((max_f * dim as f64).ceil() as usize).clamp(lo + 1, dim);
+            (lo, hi)
+        };
+        let (x0, x1) = axis_range(roi.x_min, roi.x_max, nx);
+        let (y0, y1) = axis_range(roi.y_min, roi.y_max, ny);
+        let (z0, z1) = axis_range(roi.z_min, roi.z_max, nz);
+
+        let is_cbct_relative = scalar_stats.is_some_and(|s| !s.is_true_hu);
+        let (norm_low, norm_high) = match scalar_stats {
+            Some(s) if (s.norm_high - s.norm_low).abs() > f64::EPSILON => (s.norm_low, s.norm_high),
+            _ => (self.meta.hu_min as f64, self.meta.hu_max as f64),
+        };
+        let norm_span = norm_high - norm_low;
+
+        let (calibration_mode, calibration_note, thresholds) = if is_cbct_relative {
+            let s = scalar_stats.expect("checked above");
+            let bone = s.suggested_bone_threshold;
+            let enamel = s.suggested_enamel_threshold.max(bone + 4.0);
+            let span = (enamel - bone).max(4.0);
+            let d4_min = (bone - 0.25 * span)
+                .max(s.p50 + 0.35 * (bone - s.p50).max(0.0))
+                .min(bone - 1.0);
+            let d3_min = bone;
+            let d2_min = (bone + 0.38 * span)
+                .min(enamel - 0.15 * span)
+                .max(d3_min + 1.0);
+            let d1_min = (bone + 0.72 * span).min(enamel).max(d2_min + 1.0);
+            let round1 = |v: f64| (v * 10.0).round() / 10.0;
+            (
+                "cbct_relative".to_string(),
+                Some(
+                    "Relative CBCT grayscale density calibrated to study bone range; not absolute CT Hounsfield Units"
+                        .to_string(),
+                ),
+                DensityThresholds {
+                    d4_min: round1(d4_min),
+                    d3_min: round1(d3_min),
+                    d2_min: round1(d2_min),
+                    d1_min: round1(d1_min),
+                },
+            )
+        } else {
+            (
+                "true_hu".to_string(),
+                None,
+                DensityThresholds {
+                    d4_min: 150.0,
+                    d3_min: 350.0,
+                    d2_min: 850.0,
+                    d1_min: 1250.0,
+                },
+            )
+        };
+
         let mut d1: u64 = 0;
         let mut d2: u64 = 0;
         let mut d3: u64 = 0;
         let mut d4: u64 = 0;
 
-        for idx in 0..total {
-            let norm = self.voxel_at(idx);
-            let hu = normalized_to_hu(norm);
-            if hu > 1250.0 {
-                d1 += 1;
-            } else if hu >= 850.0 {
-                d2 += 1;
-            } else if hu >= 350.0 {
-                d3 += 1;
-            } else if hu >= 150.0 {
-                d4 += 1;
+        for z in z0..z1 {
+            let z_off = z * ny;
+            for y in y0..y1 {
+                let row_off = (z_off + y) * nx;
+                for x in x0..x1 {
+                    let norm = self.voxel_at(row_off + x);
+                    let val = if scalar_stats.is_some() || norm_span.abs() > f64::EPSILON {
+                        norm_low + (norm as f64) * norm_span
+                    } else {
+                        normalized_to_hu(norm) as f64
+                    };
+                    if val > thresholds.d1_min {
+                        d1 += 1;
+                    } else if val >= thresholds.d2_min {
+                        d2 += 1;
+                    } else if val >= thresholds.d3_min {
+                        d3 += 1;
+                    } else if val >= thresholds.d4_min {
+                        d4 += 1;
+                    }
+                }
             }
         }
 
@@ -245,13 +419,28 @@ impl MmapVolume {
             (self.meta.spacing[0] * self.meta.spacing[1] * self.meta.spacing[2]) / 1000.0;
         let vol_ml = |count: u64| -> f64 { ((count as f64 * voxel_vol_ml) * 1000.0).round() / 1000.0 };
 
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let dx_mm = (x1 - x0) as f64 * self.meta.spacing[0];
+        let dy_mm = (y1 - y0) as f64 * self.meta.spacing[1];
+        let dz_mm = (z1 - z0) as f64 * self.meta.spacing[2];
+        let roi_volume_ml = (((dx_mm * dy_mm * dz_mm) / 1000.0) * 1000.0).round() / 1000.0;
+
+        let unit = if is_cbct_relative { "CBCT" } else { "HU" };
+        let fmt_t = |v: f64| format!("{}", v.round() as i64);
+
         let d1_pct = pct(d1);
         let d2_pct = pct(d2);
         let d3_pct = pct(d3);
         let d4_pct = pct(d4);
 
-        BoneDensityHistogram {
-            version: 1,
+        Ok(BoneDensityHistogram {
+            version: 2,
+            calibration_mode,
+            calibration_note,
+            roi_normalized: roi,
+            roi_dimensions_mm: [round2(dx_mm), round2(dy_mm), round2(dz_mm)],
+            roi_volume_ml,
+            thresholds_used: thresholds,
             d1_pct,
             d2_pct,
             d3_pct,
@@ -260,34 +449,46 @@ impl MmapVolume {
             categories: vec![
                 DensityCategory {
                     code: "D1".to_string(),
-                    label: "Dense cortical (>1250 HU)".to_string(),
+                    label: format!("Dense cortical (>{} {unit})", fmt_t(thresholds.d1_min)),
                     voxel_count: d1,
                     percentage: d1_pct,
                     volume_ml: vol_ml(d1),
                 },
                 DensityCategory {
                     code: "D2".to_string(),
-                    label: "Good bone (850-1250 HU)".to_string(),
+                    label: format!(
+                        "Good bone ({}-{} {unit})",
+                        fmt_t(thresholds.d2_min),
+                        fmt_t(thresholds.d1_min)
+                    ),
                     voxel_count: d2,
                     percentage: d2_pct,
                     volume_ml: vol_ml(d2),
                 },
                 DensityCategory {
                     code: "D3".to_string(),
-                    label: "Adequate bone (350-850 HU)".to_string(),
+                    label: format!(
+                        "Adequate bone ({}-{} {unit})",
+                        fmt_t(thresholds.d3_min),
+                        fmt_t(thresholds.d2_min)
+                    ),
                     voxel_count: d3,
                     percentage: d3_pct,
                     volume_ml: vol_ml(d3),
                 },
                 DensityCategory {
                     code: "D4".to_string(),
-                    label: "Poor density (150-350 HU)".to_string(),
+                    label: format!(
+                        "Poor density ({}-{} {unit})",
+                        fmt_t(thresholds.d4_min),
+                        fmt_t(thresholds.d3_min)
+                    ),
                     voxel_count: d4,
                     percentage: d4_pct,
                     volume_ml: vol_ml(d4),
                 },
             ],
-        }
+        })
     }
 }
 

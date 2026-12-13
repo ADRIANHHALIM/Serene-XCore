@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
-use crate::morita::load_jm_volume_normalized;
+use crate::morita::load_jm_volume_calibrated;
+use crate::scalar_stats::{compute_scalar_stats, compute_scalar_stats_chunks, ScalarStatsContext, VolumeScalarStats};
 use crate::types::SeriesInfo;
 
 pub const HU_MIN: f32 = -1000.0;
@@ -58,6 +59,8 @@ pub struct VolumeCacheMeta {
     pub hu_max: f32,
     pub raw_file: String,
     pub vti_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar_stats: Option<VolumeScalarStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,6 +468,26 @@ pub fn write_volume_cache(
     spacing: [f64; 3],
     origin: [f64; 3],
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    write_volume_cache_with_stats(
+        study_dir,
+        safe_uid,
+        voxels_x_fastest,
+        dims,
+        spacing,
+        origin,
+        None,
+    )
+}
+
+pub fn write_volume_cache_with_stats(
+    study_dir: &Path,
+    safe_uid: &str,
+    voxels_x_fastest: &[f32],
+    dims: [usize; 3],
+    spacing: [f64; 3],
+    origin: [f64; 3],
+    scalar_stats: Option<VolumeScalarStats>,
+) -> Result<(PathBuf, PathBuf), ImagingError> {
     let raw_name = format!("volume_{safe_uid}.raw");
     let vti_name = format!("volume_{safe_uid}.vti");
     let raw_path = study_dir.join(&raw_name);
@@ -490,10 +513,34 @@ pub fn write_volume_cache(
         hu_max: HU_MAX,
         raw_file: raw_name,
         vti_file: vti_name,
+        scalar_stats,
     };
-    fs::write(&meta_path, serde_json::to_vec_pretty(&meta).unwrap_or_default())?;
+    write_volume_meta(&meta_path, &meta)?;
 
     Ok((raw_path, meta_path))
+}
+
+/// Atomically rewrites a `.meta.json` sidecar.
+pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(), ImagingError> {
+    let tmp = meta_path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(meta)
+        .map_err(|e| ImagingError::InvalidInput(format!("Cannot serialize volume meta: {e}")))?;
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, meta_path)?;
+    Ok(())
+}
+
+fn read_first_window(path: &Path) -> (Option<f64>, Option<f64>) {
+    let Ok(obj) = open_dicom_robust(path) else {
+        return (None, None);
+    };
+    let first = |tag| {
+        obj.element(tag)
+            .ok()
+            .and_then(|e| e.to_float64().ok())
+            .filter(|v| v.is_finite())
+    };
+    (first(tags::WINDOW_CENTER), first(tags::WINDOW_WIDTH))
 }
 
 pub fn convert_series_to_vti<F>(
@@ -507,11 +554,22 @@ where
 {
     on_progress("loading", 10);
 
-    let (voxels_x_fastest, dims, spacing, origin) = if let Some(ref morita_header) =
+    let (voxels_x_fastest, dims, spacing, origin, scalar_stats) = if let Some(ref morita_header) =
         series.morita_volume
     {
+        let loaded = load_jm_volume_calibrated(morita_header, quality.requested_spacing())?;
         let (vol_xyz, dims, spacing, origin) =
-            load_jm_volume_normalized(morita_header, quality.requested_spacing())?;
+            (loaded.normalized, loaded.dims, loaded.spacing, loaded.origin);
+        let stats = compute_scalar_stats(
+            &loaded.native_samples,
+            ScalarStatsContext {
+                spacing,
+                dicom_window_center: None,
+                dicom_window_width: None,
+                norm_low: loaded.native_low,
+                norm_high: loaded.native_high,
+            },
+        );
         // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
         let [nx, ny, nz] = dims;
         let mut x_fastest = vec![0.0f32; nx * ny * nz];
@@ -524,7 +582,7 @@ where
                 }
             }
         }
-        (x_fastest, dims, spacing, origin)
+        (x_fastest, dims, spacing, origin, stats)
     } else {
         if series.instances.is_empty() {
             return Err(ImagingError::InvalidInput(
@@ -555,7 +613,20 @@ where
             }
         }
 
-        (x_fastest, [nx, ny, nz], series.spacing, series.origin)
+        let (window_center, window_width) = read_first_window(&series.instances[0].file_path);
+        let chunks: Vec<&[f32]> = slices.iter().map(|(hu, _, _)| hu.as_slice()).collect();
+        let stats = compute_scalar_stats_chunks(
+            &chunks,
+            ScalarStatsContext {
+                spacing: series.spacing,
+                dicom_window_center: window_center,
+                dicom_window_width: window_width,
+                norm_low: HU_MIN as f64,
+                norm_high: HU_MAX as f64,
+            },
+        );
+
+        (x_fastest, [nx, ny, nz], series.spacing, series.origin, stats)
     };
 
     on_progress("compressing_vti", 65);
@@ -565,7 +636,15 @@ where
 
     on_progress("writing_mmap_cache", 90);
     let (raw_path, meta_path) =
-        write_volume_cache(study_dir, &safe_uid, &voxels_x_fastest, dims, spacing, origin)?;
+        write_volume_cache_with_stats(
+            study_dir,
+            &safe_uid,
+            &voxels_x_fastest,
+            dims,
+            spacing,
+            origin,
+            scalar_stats,
+        )?;
 
     on_progress("complete", 100);
 

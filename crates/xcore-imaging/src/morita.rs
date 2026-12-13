@@ -248,6 +248,26 @@ pub fn load_jm_volume_normalized(
     header: &MoritaVolumeHeader,
     requested_spacing: Option<[f64; 3]>,
 ) -> Result<(Vec<f32>, [usize; 3], [f64; 3], [f64; 3]), ImagingError> {
+    let loaded = load_jm_volume_calibrated(header, requested_spacing)?;
+    Ok((loaded.normalized, loaded.dims, loaded.spacing, loaded.origin))
+}
+
+pub struct CalibratedMoritaVolume {
+    pub normalized: Vec<f32>,
+    pub dims: [usize; 3],
+    pub spacing: [f64; 3],
+    pub origin: [f64; 3],
+    /// Native intensity mapped to stored `0.0` / `1.0`.
+    pub native_low: f64,
+    pub native_high: f64,
+    /// Strided sample of native (non-background) voxel intensities, sorted ascending.
+    pub native_samples: Vec<f32>,
+}
+
+pub fn load_jm_volume_calibrated(
+    header: &MoritaVolumeHeader,
+    requested_spacing: Option<[f64; 3]>,
+) -> Result<CalibratedMoritaVolume, ImagingError> {
     let min_src = header.spacing.iter().copied().fold(f64::INFINITY, f64::min);
     let target = requested_spacing
         .map(|req| req.iter().copied().fold(f64::INFINITY, f64::min))
@@ -340,5 +360,13 @@ pub fn load_jm_volume_normalized(
         header.spacing[2] * stride as f64,
     ];
 
-    Ok((normalized, [out_x, out_y, out_z], eff_spacing, header.origin))
+    Ok(CalibratedMoritaVolume {
+        normalized,
+        dims: [out_x, out_y, out_z],
+        spacing: eff_spacing,
+        origin: header.origin,
+        native_low: low as f64,
+        native_high: high as f64,
+        native_samples: valid_samples,
+    })
 }

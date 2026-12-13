@@ -695,6 +695,22 @@ pub async fn get_study_metadata(
         })
         .collect();
 
+    let scalar_stats = match selected
+        .filter(|s| s.classification == SeriesClassification::ThreeD)
+        .and_then(|s| find_existing_volume_meta(&study_dir, Some(&s.series_uid)))
+    {
+        Some(meta_path) => tokio::task::spawn_blocking(move || {
+            xcore_imaging::mmap_slice::load_or_compute_scalar_stats(&meta_path)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("Scalar stats task failed: {e}")))?
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "volume scalar stats unavailable");
+            None
+        }),
+        None => None,
+    };
+
     let pixel_spacing = selected.map(|s| [s.spacing[0], s.spacing[1]]);
     let slice_thickness = selected.map(|s| s.spacing[2]);
     let dimensions = selected.and_then(|s| {
@@ -717,6 +733,7 @@ pub async fn get_study_metadata(
         "slice_thickness": slice_thickness,
         "dimensions": dimensions,
         "series": series_list,
+        "scalar_stats": scalar_stats,
     })))
 }
 

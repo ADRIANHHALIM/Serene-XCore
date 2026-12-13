@@ -12,7 +12,8 @@ use xcore_domain::models::SliceAxis;
 
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
-use crate::vti::{decode_dicom_frame, normalized_to_hu, VolumeCacheMeta};
+use crate::scalar_stats::{compute_scalar_stats_from_normalized_samples, VolumeScalarStats};
+use crate::vti::{decode_dicom_frame, normalized_to_hu, write_volume_meta, VolumeCacheMeta};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WindowLevel {
@@ -91,6 +92,25 @@ impl MmapVolume {
             self.mmap[off + 2],
             self.mmap[off + 3],
         ])
+    }
+
+    /// Deterministic strided sample of the stored `[0, 1]` scalars (at most ~2M voxels).
+    pub fn sample_normalized(&self) -> Vec<f32> {
+        const MAX_SAMPLES: usize = 2_000_000;
+        let total = self.meta.dimensions[0] * self.meta.dimensions[1] * self.meta.dimensions[2];
+        let stride = total.div_ceil(MAX_SAMPLES).max(1);
+        (0..total)
+            .step_by(stride)
+            .map(|idx| {
+                let off = idx * 4;
+                f32::from_le_bytes([
+                    self.mmap[off],
+                    self.mmap[off + 1],
+                    self.mmap[off + 2],
+                    self.mmap[off + 3],
+                ])
+            })
+            .collect()
     }
 
     pub fn axis_len(&self, axis: SliceAxis) -> usize {
@@ -432,4 +452,28 @@ pub fn render_2d_instance_png_with_options(
         .write_image(&luma, cols, rows, ColorType::L8.into())
         .map_err(|e| ImagingError::InvalidInput(format!("PNG encode failed: {e}")))?;
     Ok(out)
+}
+
+/// Returns the calibration stats recorded at conversion time, or computes them from a
+/// strided sample of the `.raw` cache for older volumes and persists them in the sidecar.
+pub fn load_or_compute_scalar_stats(
+    meta_path: &Path,
+) -> Result<Option<VolumeScalarStats>, ImagingError> {
+    let vol = MmapVolume::open(meta_path)?;
+    if let Some(stats) = vol.meta.scalar_stats.clone() {
+        return Ok(Some(stats));
+    }
+    let samples = vol.sample_normalized();
+    let stats = compute_scalar_stats_from_normalized_samples(
+        &samples,
+        vol.meta.hu_min as f64,
+        vol.meta.hu_max as f64,
+        vol.meta.spacing,
+    );
+    if let Some(ref computed) = stats {
+        let mut updated = vol.meta.clone();
+        updated.scalar_stats = Some(computed.clone());
+        write_volume_meta(meta_path, &updated)?;
+    }
+    Ok(stats)
 }

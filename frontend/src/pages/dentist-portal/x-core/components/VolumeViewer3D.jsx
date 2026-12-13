@@ -143,6 +143,18 @@ import {
     isCropBoundsActive,
     updateAxisCropBounds,
 } from '../utils/volumeClipping.mjs';
+import {
+    DEFAULT_VOLUME_TIER,
+    VOLUME_TIERS,
+    VOLUME_TIER_KEYS,
+    applySafeCameraClippingRange,
+    getPresetBadgeInfo,
+    normalizeVolumeTier,
+    resolveExclusiveToolState,
+    resolveSafeClippingSpecs,
+    sanitizeCropBounds,
+    sanitizeTransferFunctionPoints,
+} from '../utils/volumeStateIntegrity.mjs';
 
 // ─── Constants ──────────────────────────────────────────────────────────
 const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
@@ -150,13 +162,8 @@ const SAMPLE_DISTANCE_STILL = 0.5;
 const SLAB_MIN_MM = 1;
 const SLAB_MAX_MM = 100;
 const SLAB_DEFAULT_MM = 20;
-const QUALITY_SETTINGS = {
-    eco: { sampleDist: 1.8, maxSamples: 400, label: 'Eco', icon: 'Leaf' },
-    standard: { sampleDist: 0.8, maxSamples: 1200, label: 'Standard', icon: 'Monitor' },
-    high: { sampleDist: 0.45, maxSamples: 2500, label: 'High', icon: 'Zap' },
-    ultra: { sampleDist: 0.28, maxSamples: 4500, label: 'Ultra', icon: 'Star' },
-};
-const QUALITY_KEYS = Object.keys(QUALITY_SETTINGS);
+const QUALITY_SETTINGS = VOLUME_TIERS;
+const QUALITY_KEYS = VOLUME_TIER_KEYS;
 const VOLUME_SHORTCUTS = [
     { key: 'B', label: 'Bone preset' },
     { key: 'T', label: 'Soft tissue preset' },
@@ -309,10 +316,7 @@ function detectGPUTier() {
 }
 
 function defaultQualityForGPU() {
-    const tier = detectGPUTier();
-    if (tier === 'high') return 'high';
-    if (tier === 'low') return 'eco';
-    return 'standard';
+    return DEFAULT_VOLUME_TIER;
 }
 
 function computeOpacityUnitDistance(imageData, multiplier = 1) {
@@ -722,21 +726,36 @@ function syncMapperClipping(ctx, includeSlab = false) {
     if (!ctx?.mapper) return;
     ctx.mapper.removeAllClippingPlanes();
 
+    const clipPlaneSpec = ctx.clipPlane ? {
+        origin: ctx.clipPlane.getOrigin?.(),
+        normal: ctx.clipPlane.getNormal?.(),
+    } : null;
+
+    const safeSpecs = resolveSafeClippingSpecs({
+        volumeBounds: ctx.imageData?.getBounds?.(),
+        cropBounds: ctx.cropBounds,
+        clipPlaneSpec,
+        slabEnabled: includeSlab,
+        presetId: ctx.activePreset || DEFAULT_VOLUME_PRESET_ID,
+        slabPlanes: ctx.slabPlanes,
+    });
+
     const activePlanes = [];
-    if (ctx.clipPlane) {
+    if (ctx.clipPlane && safeSpecs.validClipPlane) {
         activePlanes.push(ctx.clipPlane);
     }
-    if (includeSlab && ctx.slabPlanes?.length === 2) {
+    if (safeSpecs.allowSlab) {
         activePlanes.push(ctx.slabPlanes[0], ctx.slabPlanes[1]);
+    } else {
+        ctx.slabClippingActive = false;
     }
 
-    if (ctx.imageData && ctx.cropPlanes?.length === MAX_VTK_CLIPPING_PLANES && isCropBoundsActive(ctx.cropBounds)) {
-        const bounds = ctx.imageData.getBounds?.();
-        const specs = buildActiveCropPlaneSpecs(bounds, ctx.cropBounds);
-        for (let i = 0; i < specs.length && activePlanes.length < MAX_VTK_CLIPPING_PLANES; i += 1) {
+    if (ctx.cropPlanes?.length === MAX_VTK_CLIPPING_PLANES && safeSpecs.cropSpecs.length > 0) {
+        for (let i = 0; i < safeSpecs.cropSpecs.length && activePlanes.length < MAX_VTK_CLIPPING_PLANES; i += 1) {
             const plane = ctx.cropPlanes[i];
-            plane.setOrigin(specs[i].origin[0], specs[i].origin[1], specs[i].origin[2]);
-            plane.setNormal(specs[i].normal[0], specs[i].normal[1], specs[i].normal[2]);
+            const spec = safeSpecs.cropSpecs[i];
+            plane.setOrigin(spec.origin[0], spec.origin[1], spec.origin[2]);
+            plane.setNormal(spec.normal[0], spec.normal[1], spec.normal[2]);
             activePlanes.push(plane);
         }
     }
@@ -1003,9 +1022,9 @@ function positionCameraForView(ctx, viewName, zoom = 1.25) {
     );
     camera.setViewUp(view.viewUp[0], view.viewUp[1], view.viewUp[2]);
     camera.orthogonalizeViewUp?.();
-    renderer.resetCamera();
+    renderer.resetCamera(bounds);
     camera.zoom(zoom);
-    renderer.resetCameraClippingRange?.();
+    applySafeCameraClippingRange(renderer, imageData);
     renderWindow.render();
     return true;
 }
@@ -1186,13 +1205,24 @@ const VolumeViewer3D = ({
     const [autoRotate, setAutoRotate] = useState(false);
     const [containerReady, setContainerReady] = useState(false);
     const [volumeInfo, setVolumeInfo] = useState(null);
-    const [quality, setQuality] = useState(defaultQualityForGPU);
+    const [quality, setQuality] = useState(() => {
+        const initStudyKey = study?.folderName || study?.id || '';
+        const initSeriesUid = study?.selectedSeriesUid || '';
+        const saved = volumeViewStateCache.get(buildViewStateKey(initStudyKey, initSeriesUid));
+        return normalizeVolumeTier(saved?.volumeTier || defaultQualityForGPU());
+    });
     const [stlExporting, setStlExporting] = useState(false);
     const [stlError, setStlError] = useState(null);
     const [surfacePickLoading, setSurfacePickLoading] = useState(false);
     const [projectionTick, setProjectionTick] = useState(0);
     const qualityRef = useRef(quality);
     const presetRef = useRef(DEFAULT_VOLUME_PRESET_ID);
+    const presetGenerationRef = useRef(0);
+    const presetTransitionTimersRef = useRef([]);
+    const clearPresetTransitionTimers = useCallback(() => {
+        presetTransitionTimersRef.current.forEach((timerId) => clearTimeout(timerId));
+        presetTransitionTimersRef.current = [];
+    }, []);
     const [clientScalarStats, setClientScalarStats] = useState(null);
     const scalarStatsRef = useRef(null);
     const [boneThresholdVtk, setBoneThresholdVtk] = useState(0.35);
@@ -1457,7 +1487,7 @@ const VolumeViewer3D = ({
     studyRef.current = study;
     const studyKey = useMemo(() => study?.folderName || study?.id || '', [study?.folderName, study?.id]);
     const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study?.selectedSeriesUid]);
-    const volumeTier = 'standard';
+    const volumeTier = useMemo(() => normalizeVolumeTier(quality), [quality]);
     const cacheKey = useMemo(
         () => buildVolumeCacheKey(studyKey, seriesUid, volumeTier),
         [studyKey, seriesUid, volumeTier]
@@ -1521,15 +1551,47 @@ const VolumeViewer3D = ({
 
         volumeViewStateCache.set(viewStateKey, {
             preset: presetRef.current,
+            volumeTier: normalizeVolumeTier(qualityRef.current),
             boneThresholdVtk: boneThresholdVtkRef.current,
             thresholdOverridden: thresholdOverriddenRef.current,
             surfaceOpacity: surfaceOpacityRef.current,
             shadingSharpness: shadingSharpnessRef.current,
-            cropBounds: cropBoundsRef.current,
+            cropBounds: sanitizeCropBounds(cropBoundsRef.current),
             activeCameraView: ctx?.activeCameraView || 'front',
             camera: cameraPose,
         });
     }, [viewStateKey]);
+
+    // Single authoritative render-state invariant guard for the 3D volume actor,
+    // blend mode, clipping planes, and camera clipping range.
+    const syncVolumeRenderState = useCallback((ctxOverride = null, options = {}) => {
+        const ctx = ctxOverride || vtkContextRef.current;
+        if (!ctx?.actor || !ctx?.mapper) return;
+
+        const activePreset = normalizePresetId(options.preset ?? presetRef.current);
+        const isProjection = activePreset === 'mip' || activePreset === 'xray';
+        ctx.activePreset = activePreset;
+        ctx.actor.setVisibility?.(true);
+
+        if (activePreset === 'mip') {
+            ctx.mapper.setBlendModeToMaximumIntensity?.();
+        } else {
+            ctx.mapper.setBlendModeToComposite?.();
+        }
+
+        if (!isProjection) {
+            slabEnabledRef.current = false;
+            ctx.slabClippingActive = false;
+        }
+
+        ctx.cropBounds = sanitizeCropBounds(ctx.cropBounds ?? cropBoundsRef.current);
+        syncMapperClipping(ctx, Boolean(isProjection && slabEnabledRef.current && ctx.slabClippingActive));
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
+
+        if (options.render !== false) {
+            ctx.renderWindow?.render?.();
+        }
+    }, []);
     const dentistName = useMemo(() => buildDentistName(user), [user]);
     const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
     const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
@@ -1580,7 +1642,7 @@ const VolumeViewer3D = ({
         return cameraStateApproximatelyMatches(expectedCameraState, currentCameraState);
     }), [currentCameraState, screen3DAnnotations]);
     const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
-    const viewportInteractionLocked = measureMode3D || implantPlaceMode || (annotateMode && annotationTool !== 'select');
+    const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || (annotateMode && annotationTool !== 'select');
 
     useEffect(() => {
         const ctx = vtkContextRef.current;
@@ -1618,8 +1680,10 @@ const VolumeViewer3D = ({
         const ctx = vtkContextRef.current;
         if (!ctx) return;
         const { renderer, slabPlanes } = ctx;
+        const activePreset = normalizePresetId(presetRef.current);
+        const isProjection = activePreset === 'mip' || activePreset === 'xray';
 
-        if (!slabPlanes || thicknessMM >= SLAB_MAX_MM) {
+        if (!isProjection || !slabEnabledRef.current || !slabPlanes || thicknessMM >= SLAB_MAX_MM) {
             ctx.slabClippingActive = false;
             syncMapperClipping(ctx, false);
             return;
@@ -1629,6 +1693,11 @@ const VolumeViewer3D = ({
         const fp = camera.getFocalPoint();
         const dir = camera.getDirectionOfProjection();
         const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (!Number.isFinite(len) || len < 1e-6) {
+            ctx.slabClippingActive = false;
+            syncMapperClipping(ctx, false);
+            return;
+        }
         const n = [dir[0] / len, dir[1] / len, dir[2] / len];
         const halfSlab = thicknessMM / 2.0;
 
@@ -1646,6 +1715,7 @@ const VolumeViewer3D = ({
             fp[2] + n[2] * halfSlab
         );
 
+        ctx.activePreset = activePreset;
         ctx.slabClippingActive = true;
         syncMapperClipping(ctx, true);
     }, []);
@@ -1658,21 +1728,18 @@ const VolumeViewer3D = ({
         const position = cameraState.position || cameraState.camera_position;
         const focalPoint = cameraState.focal_point || cameraState.focalPoint;
         const viewUp = cameraState.view_up || cameraState.viewUp;
-        const clippingRange = cameraState.clipping_range || cameraState.clippingRange;
 
-        if (Array.isArray(position) && position.length === 3) {
+        if (Array.isArray(position) && position.length === 3 && position.every(Number.isFinite)) {
             camera.setPosition(position[0], position[1], position[2]);
         }
-        if (Array.isArray(focalPoint) && focalPoint.length === 3) {
+        if (Array.isArray(focalPoint) && focalPoint.length === 3 && focalPoint.every(Number.isFinite)) {
             camera.setFocalPoint(focalPoint[0], focalPoint[1], focalPoint[2]);
         }
-        if (Array.isArray(viewUp) && viewUp.length === 3) {
+        if (Array.isArray(viewUp) && viewUp.length === 3 && viewUp.every(Number.isFinite)) {
             camera.setViewUp(viewUp[0], viewUp[1], viewUp[2]);
         }
-        if (Array.isArray(clippingRange) && clippingRange.length === 2) {
-            camera.setClippingRange(clippingRange[0], clippingRange[1]);
-        }
         camera.orthogonalizeViewUp?.();
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow.render();
         setMeasurementRevision((value) => value + 1);
         setProjectionTick((value) => value + 1);
@@ -1936,6 +2003,7 @@ const VolumeViewer3D = ({
         if (autoRotateResumeTimerRef.current) clearTimeout(autoRotateResumeTimerRef.current);
         if (autoRotateIntervalRef.current) clearInterval(autoRotateIntervalRef.current);
         if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
+        clearPresetTransitionTimers();
         overlayAbortRef.current?.abort?.();
         overlayAbortRef.current = null;
         revokePreviewObjectUrl();
@@ -2189,11 +2257,14 @@ const VolumeViewer3D = ({
             }
         );
 
+        const safeColorPoints = sanitizeTransferFunctionPoints(resolved.colorPoints, 4);
+        const safeOpacityPoints = sanitizeTransferFunctionPoints(resolved.opacityPoints, 2);
+
         ctfun.removeAllPoints();
         ofun.removeAllPoints();
 
-        resolved.colorPoints.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
-        resolved.opacityPoints.forEach(([v, a]) => ofun.addPoint(v, a));
+        safeColorPoints.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
+        safeOpacityPoints.forEach(([v, a]) => ofun.addPoint(v, a));
 
         return resolved;
     }, []);
@@ -2319,14 +2390,16 @@ const VolumeViewer3D = ({
             setSelectedWorldAnnotationId(null);
             setManualSegmentationError(null);
             setBrushOperation('add');
-            setWindowCenter(WL_DEFAULTS.bone.center);
-            setWindowWidth(WL_DEFAULTS.bone.width);
+            const restoredWl = WL_DEFAULTS[restoredPreset] || WL_DEFAULTS.bone;
+            const restoredProjection = PROJECTION_PRESETS[restoredPreset] || null;
+            setWindowCenter(restoredWl.center);
+            setWindowWidth(restoredWl.width);
             setInverted(false);
             setAutoRotate(false);
-            setSlabEnabled(false);
-            setSlabThickness(SLAB_DEFAULT_MM);
-            slabEnabledRef.current = false;
-            slabThicknessRef.current = SLAB_DEFAULT_MM;
+            setSlabEnabled(Boolean(restoredProjection));
+            setSlabThickness(restoredProjection ? restoredProjection.slabMm : SLAB_DEFAULT_MM);
+            slabEnabledRef.current = Boolean(restoredProjection);
+            slabThicknessRef.current = restoredProjection ? restoredProjection.slabMm : SLAB_DEFAULT_MM;
             overlayAbortRef.current?.abort();
             overlayAbortRef.current = null;
             overlayBuildIdRef.current += 1;
@@ -2566,7 +2639,12 @@ const VolumeViewer3D = ({
                     numVoxels: dims[0] * dims[1] * dims[2]
                 });
 
-                setVolumeInfo({ dimensions: dims, spacing, voxels: dims[0] * dims[1] * dims[2] });
+                setVolumeInfo({
+                    dimensions: dims,
+                    spacing,
+                    voxels: dims[0] * dims[1] * dims[2],
+                    tier: volumeTier,
+                });
 
                 setLoadingStage('Building 3D scene...');
                 setLoadingProgress(85);
@@ -2748,8 +2826,10 @@ const VolumeViewer3D = ({
                     ].filter(Boolean),
                     slabPlanes,
                     cropPlanes,
-                    cropBounds: cropBoundsRef.current,
+                    cropBounds: sanitizeCropBounds(cropBoundsRef.current),
+                    activePreset: restoredPreset,
                     activeCameraView: savedViewState?.activeCameraView || 'front',
+                    resizeHandler,
                     sharedPicker,
                     labelActors,
                     overlayActors: [],
@@ -2781,15 +2861,14 @@ const VolumeViewer3D = ({
                         cam.setParallelScale?.(savedViewState.camera.parallelScale);
                     }
                     cam.orthogonalizeViewUp?.();
-                    renderer.resetCameraClippingRange?.();
+                    applySafeCameraClippingRange(renderer, imageData);
                 } else {
                     positionCameraForView(volumeContext, 'front', 1.25);
                 }
-                if (isCropBoundsActive(cropBoundsRef.current)) {
-                    syncMapperClipping(volumeContext, false);
-                } else {
-                    renderWindow.render();
+                if (restoredPreset === 'mip' || restoredPreset === 'xray') {
+                    updateSlabClipping(slabThicknessRef.current);
                 }
+                syncVolumeRenderState(volumeContext, { preset: restoredPreset });
                 const geoValidation = validateVolumeGeometry(imageData, currentStudy?.metadata);
                 setGeometryReport(geoValidation);
                 onVolumeLoadedRef.current?.(imageData);
@@ -2856,6 +2935,7 @@ const VolumeViewer3D = ({
             overlayAbortRef.current = null;
             overlayBuildIdRef.current += 1;
             clearTimeout(timer);
+            clearPresetTransitionTimers();
             if (resizeHandler && typeof window !== 'undefined') {
                 window.removeEventListener('resize', resizeHandler);
             }
@@ -2884,7 +2964,7 @@ const VolumeViewer3D = ({
             setGeometryReport(null);
             onVolumeLoadedRef.current?.(null);
         };
-    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, applyPreset, persistCurrent3DViewState, revokePreviewObjectUrl, updatePreviewImageUrl]);
+    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, applyPreset, clearPresetTransitionTimers, persistCurrent3DViewState, revokePreviewObjectUrl, syncVolumeRenderState, updatePreviewImageUrl, updateSlabClipping]);
 
     const attachToothActors = useCallback((actors, visible) => {
         const ctx = vtkContextRef.current;
@@ -3267,6 +3347,7 @@ const VolumeViewer3D = ({
         const ctx = vtkContextRef.current;
         if (!ctx || loading) return;
         if (preset === 'mip' || preset === 'xray') return;
+        if (!Number.isFinite(boneThresholdVtk) || !Number.isFinite(surfaceOpacity) || !Number.isFinite(shadingSharpness)) return;
 
         const resolved = applyPreset(ctx.ctfun, ctx.ofun, preset, ctx.dataRange, {
             scalarStats: ctx.scalarStats ?? scalarStatsRef.current,
@@ -3275,6 +3356,7 @@ const VolumeViewer3D = ({
             shadingSharpness,
             isInverted: inverted,
         });
+        ctx.actor?.setVisibility?.(true);
         if (hqIdleShadows && IDLE_SHADOW_PRESETS.has(normalizePresetId(preset))) {
             ctx.mapper?.setVolumeShadowSamplingDistFactor?.(IDLE_SHADOW_DIST_FACTOR);
         }
@@ -3284,6 +3366,7 @@ const VolumeViewer3D = ({
             ...resolveStaticShadowOverrides(preset),
         });
         applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow?.render?.();
     }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, hqIdleShadows, preset, inverted, loading, applyPreset, resolveStaticShadowOverrides]);
 
@@ -3417,9 +3500,11 @@ const VolumeViewer3D = ({
     const changePreset = useCallback((rawPresetName) => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
+        clearPresetTransitionTimers();
+        const transitionGen = ++presetGenerationRef.current;
         const presetName = normalizePresetId(rawPresetName);
         const meta = getPresetMeta(presetName);
-        const { ctfun, ofun, dataRange, renderWindow, actor, mapper, fullScreenRenderer } = ctx;
+        const { ctfun, ofun, dataRange, actor, mapper, fullScreenRenderer } = ctx;
 
         const defaults = WL_DEFAULTS[presetName] || WL_DEFAULTS.bone;
         setWindowCenter(defaults.center);
@@ -3461,6 +3546,7 @@ const VolumeViewer3D = ({
         const bg = resolved.background || BG_COLORS[presetName] || BG_COLORS.solid_cortical_bone;
         fullScreenRenderer.getRenderer().setBackground(bg[0], bg[1], bg[2]);
         presetRef.current = presetName;
+        ctx.activePreset = presetName;
         applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData);
 
         if (presetName === 'bone_density') {
@@ -3490,10 +3576,16 @@ const VolumeViewer3D = ({
             setSlabThickness(projection.slabMm);
             slabEnabledRef.current = true;
             slabThicknessRef.current = projection.slabMm;
-            setTimeout(() => {
+            const t1 = setTimeout(() => {
+                if (presetGenerationRef.current !== transitionGen || presetRef.current !== 'xray' || vtkContextRef.current !== ctx) return;
                 positionCameraForView(ctx, projection.view, projection.zoom);
-                setTimeout(() => updateSlabClipping(slabThicknessRef.current), 60);
+                const t2 = setTimeout(() => {
+                    if (presetGenerationRef.current !== transitionGen || presetRef.current !== 'xray' || vtkContextRef.current !== ctx) return;
+                    updateSlabClipping(slabThicknessRef.current);
+                }, 60);
+                presetTransitionTimersRef.current.push(t2);
             }, 50);
+            presetTransitionTimersRef.current.push(t1);
         } else {
             mapper.setBlendModeToComposite();
             if (hqIdleShadowsRef.current && IDLE_SHADOW_PRESETS.has(normalizePresetId(presetName))) {
@@ -3508,15 +3600,18 @@ const VolumeViewer3D = ({
             setSlabEnabled(false);
             slabEnabledRef.current = false;
             ctx.slabClippingActive = false;
-            syncMapperClipping(ctx, false);
             if (presetName === 'sinus') {
-                setTimeout(() => positionCameraForView(ctx, 'front', 1.25), 50);
+                const tSinus = setTimeout(() => {
+                    if (presetGenerationRef.current !== transitionGen || presetRef.current !== 'sinus' || vtkContextRef.current !== ctx) return;
+                    positionCameraForView(ctx, 'front', 1.25);
+                }, 50);
+                presetTransitionTimersRef.current.push(tSinus);
             }
         }
 
         setPreset(presetName);
-        renderWindow.render();
-    }, [applyPreset, updateSlabClipping, resolveStaticShadowOverrides]);
+        syncVolumeRenderState(ctx, { preset: presetName });
+    }, [applyPreset, clearPresetTransitionTimers, resolveStaticShadowOverrides, syncVolumeRenderState, updateSlabClipping]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Camera View Presets (Acteon-style anatomical views)
@@ -3840,14 +3935,18 @@ const VolumeViewer3D = ({
         const ctx = vtkContextRef.current;
         if (!ctx) return;
         positionCameraForView(ctx, 'front', 1.25);
+        ctx.activeCameraView = 'front';
         setActiveCameraView('front');
+        syncVolumeRenderState(ctx);
+        persistCurrent3DViewState(ctx);
         setMeasurementRevision((value) => value + 1);
         setProjectionTick((value) => value + 1);
 
-        if (slabEnabledRef.current) {
-            setTimeout(() => updateSlabClipping(slabThicknessRef.current), 80);
+        if (slabEnabledRef.current && (presetRef.current === 'mip' || presetRef.current === 'xray')) {
+            const t = setTimeout(() => updateSlabClipping(slabThicknessRef.current), 80);
+            presetTransitionTimersRef.current.push(t);
         }
-    }, [updateSlabClipping]);
+    }, [persistCurrent3DViewState, syncVolumeRenderState, updateSlabClipping]);
 
     // Slab handlers
     const handleSlabChange = useCallback((e) => {
@@ -4190,7 +4289,12 @@ const VolumeViewer3D = ({
             const len = Math.hypot(dx, dy, dz);
             if (len > 1e-6) {
                 const rayDir = [dx / len, dy / len, dz / len];
-                const rayHit = pickVolumeRaySurface(nearWorld, rayDir, ctx.imageData, 0.18, true);
+                const dataRange = ctx.dataRange || ctx.imageData.getPointData?.()?.getScalars?.()?.getRange?.() || [0, 1];
+                const span = Math.max(dataRange[1] - dataRange[0], 1e-4);
+                const rayThreshold = Number.isFinite(boneThresholdVtkRef.current)
+                    ? Math.max(dataRange[0] + span * 0.12, boneThresholdVtkRef.current * 0.92)
+                    : Math.max(dataRange[0] + span * 0.18, 0.18);
+                const rayHit = pickVolumeRaySurface(nearWorld, rayDir, ctx.imageData, rayThreshold, true);
                 if (rayHit) {
                     return rayHit;
                 }
@@ -4684,9 +4788,9 @@ const VolumeViewer3D = ({
             .filter(Boolean);
 
         try {
-            const captures = ctx.renderWindow.captureImages('image/png', {
-                scale: Math.max(window.devicePixelRatio || 1, 2),
-            });
+            // Capture at scale: 1 (canvas is already Retina-scaled) to avoid 4x framebuffer spikes
+            // and VTK placeholder resize glitches that can leave the viewport corrupted.
+            const captures = ctx.renderWindow.captureImages('image/png', { scale: 1 });
             if (!Array.isArray(captures) || captures.length === 0) return null;
 
             const dataURL = await captures[0];
@@ -4733,8 +4837,13 @@ const VolumeViewer3D = ({
         } catch (captureError) {
             console.warn('[VolumeViewer3D] Screenshot capture failed:', captureError);
             return null;
+        } finally {
+            try {
+                ctx.resizeHandler?.();
+                syncVolumeRenderState(ctx);
+            } catch (_) { }
         }
-    }, [clinicName, drawProjected3DOverlayAnnotations, metadata?.StudyDate, patientName, preset, projectWorldOverlayAnnotation, screen3DAnnotations.length, viewerSize.width, visible3DAnnotations, worldOverlayAnnotations]);
+    }, [clinicName, drawProjected3DOverlayAnnotations, metadata?.StudyDate, patientName, preset, projectWorldOverlayAnnotation, screen3DAnnotations.length, syncVolumeRenderState, viewerSize.width, visible3DAnnotations, worldOverlayAnnotations]);
 
     const captureScreenshot = useCallback(async () => {
         const dataURL = await captureViewportImage();
@@ -4891,8 +5000,15 @@ const VolumeViewer3D = ({
                     return activeCtx?.surfacePickActor || null;
                 }
 
-                const range = activeCtx.imageData.getPointData()?.getScalars()?.getRange?.() || [0, 1000];
-                const contourValue = range[0] + (0.35 * Math.max(range[1] - range[0], 1));
+                const range = activeCtx.imageData.getPointData()?.getScalars()?.getRange?.() || [0, 1];
+                const span = Math.max(range[1] - range[0], 1e-4);
+                const calibratedThreshold = Number.isFinite(boneThresholdVtkRef.current)
+                    ? boneThresholdVtkRef.current
+                    : (activeCtx.scalarStats?.suggested_bone_threshold_norm ?? (range[0] + 0.35 * span));
+                const contourValue = Math.min(
+                    range[1] - span * 0.05,
+                    Math.max(range[0] + span * 0.08, calibratedThreshold)
+                );
                 let polyData = null;
                 try {
                     polyData = await buildSurfacePickPolyDataInWorker(activeCtx.imageData, contourValue);
@@ -4911,15 +5027,15 @@ const VolumeViewer3D = ({
                 actor.setMapper(mapper);
                 setOverlayResources(actor, { polyData });
                 actor.setPickable?.(true);
-                actor.getProperty().setColor(0.02, 0.03, 0.05);
-                actor.getProperty().setOpacity(0.001);
-                actor.getProperty().setAmbient(0);
-                actor.getProperty().setDiffuse(0);
-                actor.getProperty().setSpecular(0);
+                actor.setVisibility?.(true);
+                actor.getProperty().setOpacity(1.0);
 
-                activeCtx.renderer.addActor(actor);
+                // Keep surfacePickActor strictly OFF-SCREEN (never add to activeCtx.renderer).
+                // VTK.js ForwardPass runs zBufferPass on BOTH opaque and translucent renderer actors
+                // whenever a volume is present, which would Z-cull the entire 3D bone volume behind
+                // an invisible pick shell. vtkCellPicker with pickFromList=true intersects pickList
+                // actors directly in CPU space without requiring renderer membership.
                 activeCtx.surfacePickActor = actor;
-                activeCtx.renderWindow.render();
                 return actor;
             } catch (surfaceError) {
                 console.warn('[VolumeViewer3D] Surface pick actor failed:', surfaceError);
@@ -5432,8 +5548,8 @@ const VolumeViewer3D = ({
         if (nextPreset && (BG_COLORS[nextPreset] || VOLUME_MODE_LUTS[nextPreset])) {
             changePreset(nextPreset);
         }
-        if (QUALITY_SETTINGS[featureState.quality]) {
-            setQuality(featureState.quality);
+        if (featureState.quality) {
+            setQuality(normalizeVolumeTier(featureState.quality));
         }
         if (Number.isFinite(Number(featureState.brush_radius_mm))) {
             setBrushRadiusMm(Math.max(BRUSH_RADIUS_MIN_MM, Math.min(BRUSH_RADIUS_MAX_MM, Number(featureState.brush_radius_mm))));
@@ -5586,15 +5702,14 @@ const VolumeViewer3D = ({
     const disableClipWidget = useCallback(() => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
-        try { ctx.interactionQualitySubs?.forEach?.((sub) => sub?.unsubscribe?.()); } catch (_) { }
-    try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
+        try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
         try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
         try { ctx.clipWidget?.widgetManager?.delete?.(); } catch (_) { }
         try { ctx.clipPlane?.delete?.(); } catch (_) { }
         ctx.clipWidget = null;
         ctx.clipPlane = null;
-        syncMapperClipping(ctx, Boolean(ctx.slabClippingActive));
-    }, []);
+        syncVolumeRenderState(ctx);
+    }, [syncVolumeRenderState]);
 
     const enableClipWidget = useCallback(() => {
         const ctx = vtkContextRef.current;
@@ -5643,6 +5758,7 @@ const VolumeViewer3D = ({
             ctx.clipWidget = { widgetManager, planeWidget, viewWidget, subscription };
             ctx.clipPlane = clipPlane;
             applyPlane();
+            applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
             widgetManager.renderWidgets?.();
             ctx.renderWindow.render();
             setClipError(null);
@@ -5738,10 +5854,12 @@ const VolumeViewer3D = ({
         setOverlayResources(actor, { source });
         const property = actor.getProperty();
         property.setColor(isUnsafe ? 0.94 : 0.22, isUnsafe ? 0.27 : 0.74, isUnsafe ? 0.27 : 0.97);
-        property.setOpacity(0.12);
-        property.setAmbient(0.35);
-        property.setDiffuse(0.55);
-        property.setSpecular(0.25);
+        // Wireframe cage avoids ForwardPass zBufferPass solid-shell occlusion of surrounding cortical bone.
+        property.setRepresentationToWireframe?.();
+        property.setOpacity(0.45);
+        property.setAmbient(0.5);
+        property.setDiffuse(0.5);
+        property.setSpecular(0.15);
         actor.setVisibility(Boolean(implantSafetyZonesVisible));
         return actor;
     }, [implantSafetyZonesVisible]);
@@ -5963,6 +6081,7 @@ const VolumeViewer3D = ({
         ctx.implantActors = actors;
         ctx.implantSafetyActors = safetyActors;
         ctx.overlayActors = [...(ctx.overlayActors || []), ...actors, ...safetyActors];
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow.render();
     }, [cacheKey, createImplantActor, createImplantSafetyActor, error, implantPlacements, implantCollisions, implantBoundaryWarnings, loading]);
 
@@ -6138,6 +6257,7 @@ const VolumeViewer3D = ({
         actors.forEach((actor) => ctx.renderer.addActor(actor));
         ctx.committedMeasurementActors = actors;
         ctx.overlayActors = [...(ctx.overlayActors || []), ...actors];
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow.render();
         setMeasurementRevision((value) => value + 1);
     }, [cacheKey, error, loading, measurements3D, polylineMeasurements]);
@@ -6555,6 +6675,7 @@ const VolumeViewer3D = ({
             ctx.renderer.addActor(actor);
             ctx.nerveActor = actor;
             ctx.overlayActors = [...(ctx.overlayActors || []), actor];
+            applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
             ctx.renderWindow.render();
 
             setNerveInfo(payload);
@@ -6574,20 +6695,20 @@ const VolumeViewer3D = ({
 
         if (showNerveOverlay) {
             ctx.nerveActor?.setVisibility(false);
-            ctx.renderWindow.render();
+            syncVolumeRenderState(ctx);
             setShowNerveOverlay(false);
             return;
         }
 
         if (ctx.nerveActor) {
             ctx.nerveActor.setVisibility(true);
-            ctx.renderWindow.render();
+            syncVolumeRenderState(ctx);
             setShowNerveOverlay(true);
             return;
         }
 
         loadNerveOverlay();
-    }, [loadNerveOverlay, showNerveOverlay]);
+    }, [loadNerveOverlay, showNerveOverlay, syncVolumeRenderState]);
 
     const loadDensityHistogram = useCallback(async (options = {}) => {
         if (!studyKey || densityLoading) return null;
@@ -6916,6 +7037,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         annotateMode,
         annotationTool,
         beginAnnotationInteractionQuality,
+        commitPolyline,
         implantBrand,
         implantDiameter,
         implantLength,
@@ -6928,6 +7050,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         pickWorldAnnotationIdFromPointer,
         pickSurfaceWorldPointFromPointer,
         pickWorldPointFromPointer,
+        polylineMeasureMode,
         updateBrushAnnotationCanvas,
         updateSurfaceAnnotationCanvas,
     ]);
@@ -7363,6 +7486,61 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         setTextDraft3D(null);
     }, [activeAnnotationColor, buildWorldOverlayAnnotation, pushAnnotationChange, textDraft3D]);
 
+    const activateExclusiveTool = useCallback((targetTool, forceActive = null) => {
+        const next = resolveExclusiveToolState({
+            clippingMode,
+            measureMode3D,
+            polylineMeasureMode,
+            annotateMode,
+            implantPlaceMode,
+            mprSyncEnabled,
+        }, targetTool, forceActive);
+
+        setClippingMode(next.clippingMode);
+        setMeasureMode3D(next.measureMode3D);
+        setPolylineMeasureMode(next.polylineMeasureMode);
+        setAnnotateMode(next.annotateMode);
+        setImplantPlaceMode(next.implantPlaceMode);
+        setMprSyncEnabled(next.mprSyncEnabled);
+
+        if (next.clearMeasureDraft) {
+            setMeasurePoints([]);
+            measureHoverPointRef.current = null;
+            lastSyncedMeasureHoverPointRef.current = null;
+            setMeasureHoverPoint(null);
+            measurementInputSchedulerRef.current?.cancel?.();
+        }
+        if (next.clearPolylineDraft) {
+            setPolylineDraft([]);
+        }
+        if (next.clearAnnotateDraft) {
+            brushTraceActiveRef.current = false;
+            brushDraftCentersRef.current = [];
+            brushPointerRef.current = null;
+            brushInputSchedulerRef.current?.cancel?.();
+            surfaceTraceActiveRef.current = false;
+            surfaceTraceDraftRef.current = [];
+            surfacePointerRef.current = null;
+            surfaceInputSchedulerRef.current?.cancel?.();
+            worldOverlayDraftRef.current = null;
+            setWorldOverlayDraft(null);
+            setTextDraft3D(null);
+            annotationCanvasRef.current?.clear?.();
+            endAnnotationInteractionQuality();
+        }
+
+        syncVolumeRenderState(vtkContextRef.current);
+    }, [
+        annotateMode,
+        clippingMode,
+        endAnnotationInteractionQuality,
+        implantPlaceMode,
+        measureMode3D,
+        mprSyncEnabled,
+        polylineMeasureMode,
+        syncVolumeRenderState,
+    ]);
+
     useEffect(() => {
         const handleKeyDown = (event) => {
             const activeTag = document.activeElement?.tagName?.toLowerCase();
@@ -7434,23 +7612,19 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 }
                 if (key === 'escape') {
                     event.preventDefault();
-                    setAnnotateMode(false);
+                    activateExclusiveTool('none');
                     return;
                 }
             }
-            if (measureMode3D && key === 'escape') {
+            if ((measureMode3D || clippingMode || implantPlaceMode || mprSyncEnabled) && key === 'escape') {
                 event.preventDefault();
-                setMeasureMode3D(false);
-                setMeasurePoints([]);
-                measureHoverPointRef.current = null;
-                lastSyncedMeasureHoverPointRef.current = null;
+                activateExclusiveTool('none');
                 return;
             }
             if (polylineMeasureMode) {
                 if (key === 'escape') {
                     event.preventDefault();
-                    setPolylineMeasureMode(false);
-                    setPolylineDraft([]);
+                    activateExclusiveTool('none');
                     return;
                 }
                 if (key === 'enter') {
@@ -7499,7 +7673,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [annotateMode, annotationTool, changePreset, handleRedo, handleUndo, measureMode3D, polylineMeasureMode, commitPolyline, preset, resetCamera, toggleFullscreen, toggleInvert]);
+    }, [activateExclusiveTool, annotateMode, annotationTool, changePreset, clippingMode, handleRedo, handleUndo, implantPlaceMode, measureMode3D, mprSyncEnabled, polylineMeasureMode, commitPolyline, preset, resetCamera, toggleFullscreen, toggleInvert]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Render
@@ -7748,7 +7922,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             <div className="mt-0.5 flex flex-wrap items-center gap-2">
                                 <p className="truncate text-gray-500 text-xs">
                                     {volumeInfo
-                                        ? volumeInfo.dimensions[0] + '×' + volumeInfo.dimensions[1] + '×' + volumeInfo.dimensions[2] + ' • ' + (volumeInfo.voxels / 1e6).toFixed(1) + 'M voxels'
+                                        ? `${volumeInfo.dimensions[0]}×${volumeInfo.dimensions[1]}×${volumeInfo.dimensions[2]} • ${(volumeInfo.voxels / 1e6).toFixed(1)}M voxels • ${QUALITY_SETTINGS[normalizeVolumeTier(volumeInfo.tier || quality)]?.label || 'Standard'}`
                                         : 'Initializing...'}
                                 </p>
                                 {geometryReport && (
@@ -7791,12 +7965,18 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </div>
 
                         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
-                            <AppIcon name={QUALITY_SETTINGS[quality]?.icon || 'Monitor'} size={14} />
+                            <AppIcon name={QUALITY_SETTINGS[volumeTier]?.icon || 'Monitor'} size={14} />
                             <select
-                                value={quality}
-                                onChange={(event) => setQuality(event.target.value)}
+                                value={volumeTier}
+                                onChange={(event) => {
+                                    const nextTier = normalizeVolumeTier(event.target.value);
+                                    if (nextTier === volumeTier) return;
+                                    persistCurrent3DViewState();
+                                    qualityRef.current = nextTier;
+                                    setQuality(nextTier);
+                                }}
                                 className="bg-transparent text-xs font-semibold text-slate-200 outline-none"
-                                title="Rendering quality"
+                                aria-label="Volume resolution quality"
                             >
                                 {QUALITY_KEYS.map((key) => (
                                     <option key={key} value={key}>
@@ -7811,67 +7991,52 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                         <button
-                            onClick={() => setClippingMode((current) => !current)}
+                            onClick={() => activateExclusiveTool('clip')}
                             className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
                                 clippingMode
                                     ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="Interactive clipping plane"
+                            aria-label="Interactive clipping plane"
                         >
                             <AppIcon name="Scissors" size={16} />
                             <span>Clip</span>
                         </button>
 
                         <button
-                            onClick={() => {
-                                setMeasureMode3D((current) => !current);
-                                setPolylineMeasureMode(false);
-                                setImplantPlaceMode(false);
-                                setAnnotateMode(false);
-                            }}
+                            onClick={() => activateExclusiveTool('measure3d')}
                             className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
                                 measureMode3D
                                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="3D distance measurement"
+                            aria-label="3D distance measurement"
                         >
                             <AppIcon name="Ruler" size={16} />
                             <span>Measure 3D</span>
                         </button>
 
                         <button
-                            onClick={() => {
-                                setPolylineMeasureMode((current) => !current);
-                                setMeasureMode3D(false);
-                                setImplantPlaceMode(false);
-                                setAnnotateMode(false);
-                            }}
+                            onClick={() => activateExclusiveTool('polyline')}
                             className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
                                 polylineMeasureMode
                                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="Multi-point polyline measurement"
+                            aria-label="Multi-point polyline measurement"
                         >
                             <AppIcon name="Ruler" size={16} />
                             <span>Ruler +</span>
                         </button>
 
                         <button
-                            onClick={() => {
-                                setAnnotateMode((current) => !current);
-                                setMeasureMode3D(false);
-                                setPolylineMeasureMode(false);
-                                setImplantPlaceMode(false);
-                            }}
+                            onClick={() => activateExclusiveTool('annotate')}
                             className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
                                 annotateMode
                                     ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="Annotation mode"
+                            aria-label="Annotation mode"
                         >
                             <AppIcon name="PencilLine" size={16} />
                             <span>Annotate</span>
@@ -7885,7 +8050,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="Inferior alveolar nerve canal overlay"
+                            aria-label="Inferior alveolar nerve canal overlay"
                         >
                             <AppIcon name={nerveLoading ? 'Loader2' : 'Cable'} size={16} className={nerveLoading ? 'animate-spin' : ''} />
                             <span>Nerve</span>
@@ -7895,7 +8060,14 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             onClick={() => {
                                 setImplantPlannerOpen((current) => {
                                     const next = !current;
-                                    if (next) changePreset('xray');
+                                    if (next) {
+                                        if (presetRef.current === 'mip' || presetRef.current === 'xray') {
+                                            changePreset('implant');
+                                        }
+                                    } else {
+                                        setImplantPlaceMode(false);
+                                        syncVolumeRenderState(vtkContextRef.current);
+                                    }
                                     return next;
                                 });
                             }}
@@ -7904,7 +8076,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            title="Virtual implant planner"
+                            aria-label="Virtual implant planner"
                         >
                             <AppIcon name="CircleDotDashed" size={16} />
                             <span>Implant</span>
@@ -7913,7 +8085,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         <button
                             onClick={() => setReportModalOpen(true)}
                             className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 text-xs font-medium text-gray-400 transition hover:bg-slate-700 hover:text-white"
-                            title="Export planning report"
+                            aria-label="Export planning report"
                         >
                             <AppIcon name="FileText" size={16} />
                             <span>Report</span>
@@ -7944,13 +8116,13 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
                     <div className="flex items-center gap-1.5">
                         <button
-                            onClick={() => setMprSyncEnabled((current) => !current)}
+                            onClick={() => activateExclusiveTool('mprSync')}
                             className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ${
                                 mprSyncEnabled
                                     ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             }`}
-                            title="Pick a 3D surface point and sync MPR crosshair"
+                            aria-label="Pick a 3D surface point and sync MPR crosshair"
                         >
                             <AppIcon name="Crosshair" size={16} />
                             <span>Sync</span>
@@ -7982,7 +8154,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             <button
                                 onClick={() => setShowMoreTools((current) => !current)}
                                 className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 text-xs font-medium text-gray-300 transition hover:bg-slate-700 hover:text-white"
-                                title="More tools"
+                                aria-label="More tools"
                             >
                                 <span>More</span>
                                 <AppIcon name={showMoreTools ? 'ChevronUp' : 'ChevronDown'} size={14} />
@@ -8284,7 +8456,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 </div>
             )}
 
-            <div className="relative flex-1 min-h-[400px]">
+            <div className="relative flex-1 min-h-[400px] overflow-hidden">
                 {!loading && !error && (measureMode3D || annotateMode) && (
                     <div data-xcore-ui="true" className="pointer-events-none absolute left-4 right-4 top-4 z-[90] flex justify-center">
                         <div className="pointer-events-auto">
@@ -8337,7 +8509,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     style={{
                         cursor: annotateMode
                             ? (annotationTool === 'select' ? 'grab' : 'crosshair')
-                            : ((measureMode3D || implantPlaceMode) ? 'crosshair' : undefined),
+                            : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : undefined),
                     }}
                 >
                     {/* Dedicated VTK WebGL canvas host so native VTK interactor pointer capture never hijacks overlay UI buttons */}
@@ -8345,7 +8517,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
                     <Volume3DInteractionLayer
                         active={!loading && !error && viewportInteractionLocked}
-                        cursor={annotateMode && annotationTool !== 'select' ? 'crosshair' : (measureMode3D || implantPlaceMode ? 'crosshair' : 'default')}
+                        cursor={annotateMode && annotationTool !== 'select' ? 'crosshair' : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : 'default')}
                         onPointerDown={handleViewportPointerDown}
                         onPointerMove={handleViewportPointerMove}
                         onPointerUp={handleViewportPointerUp}
@@ -8619,11 +8791,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     onDiameterChange={setImplantDiameter}
                                     onLengthChange={setImplantLength}
                                     onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
-                                    onTogglePlaceMode={() => {
-                                        setImplantPlaceMode((current) => !current);
-                                        setMeasureMode3D(false);
-                                        setAnnotateMode(false);
-                                    }}
+                                    onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                                     onClear={clearImplants}
                                 />
                             )}
@@ -9256,26 +9424,16 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     />
 
                     {/* ─── Mode Label Badge ──────────────────────────── */}
-                    {!loading && !error && (
-                        <div className="absolute top-3 right-3 z-20">
-                            <div className={'px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-widest border backdrop-blur-sm ' + (
-                                preset === 'bone' ? 'bg-amber-500/15 text-amber-400 border-amber-500/30' :
-                                    preset === 'soft' ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' :
-                                        preset === 'mip' ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' :
-                                            preset === 'sinus' ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' :
-                                                preset === 'density' ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30' :
-                                                    'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                            )}>
-                                {preset === 'bone' ? 'Bone / Teeth' :
-                                    preset === 'soft' ? 'Soft Tissue' :
-                                        preset === 'mip' ? 'MIP — Implant View' :
-                                            preset === 'sinus' ? 'Sinus — Air Cavities' :
-                                                preset === 'density' ? 'Density — D1/D4' :
-                                                    'X-Ray — Panoramic'}
-                                {inverted && isMipOrXray ? ' (Inv)' : ''}
+                    {!loading && !error && (() => {
+                        const badge = getPresetBadgeInfo(preset, inverted);
+                        return (
+                            <div className="pointer-events-none absolute top-3 right-3 z-20">
+                                <div className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-widest border backdrop-blur-sm ${badge.toneClass}`}>
+                                    {badge.label}
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        );
+                    })()}
 
                     {/* ─── Bottom Status Bar ─────────────────────────── */}
                     {!loading && !error && (
@@ -9287,7 +9445,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 <span className="text-white/20">{'\u2022'}</span>
                                 <span className="text-gray-400">Scroll: Zoom</span>
                                 <span className="text-white/20">{'\u2022'}</span>
-                                <span className="text-slate-300">Quality: {QUALITY_SETTINGS[quality]?.label || quality}</span>
+                                <span className="text-slate-300">Quality: {QUALITY_SETTINGS[volumeTier]?.label || volumeTier}</span>
                                 {isMipOrXray && (
                                     <>
                                         <span className="text-white/20">{'\u2022'}</span>

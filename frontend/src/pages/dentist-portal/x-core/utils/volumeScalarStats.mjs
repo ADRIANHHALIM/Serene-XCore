@@ -32,9 +32,11 @@ export function computeSolidOpacityUnitDistance(imageData, multiplier = 1) {
 }
 
 const QUALITY_STILL_MULTIPLIER = {
+  fast: 1.45,
   eco: 1.45,
   standard: 1.0,
   high: 0.9,
+  native: 0.8,
   ultra: 0.8,
 };
 

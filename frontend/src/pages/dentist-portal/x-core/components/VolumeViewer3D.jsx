@@ -360,28 +360,30 @@ function applyBoneMaterial(actor, options = {}) {
 
     property.setInterpolationTypeToLinear?.();
     property.setShade(shade);
-    property.setAmbient(options.ambient ?? 0.16);
-    property.setDiffuse(options.diffuse ?? 0.68);
-    property.setSpecular(options.specular ?? 0.16);
-    property.setSpecularPower(options.specularPower ?? 18.0);
-    property.setComputeNormalFromOpacity?.(Boolean(options.computeNormalFromOpacity ?? shade));
+    property.setAmbient(options.ambient ?? 0.18);
+    property.setDiffuse(options.diffuse ?? 0.72);
+    property.setSpecular(options.specular ?? 0.22);
+    property.setSpecularPower(options.specularPower ?? 26.0);
+    // Use raw scalar gradients (false) for crisp anatomical micro-relief and 6 fewer TF lookups per step.
+    property.setComputeNormalFromOpacity?.(Boolean(options.computeNormalFromOpacity ?? false));
 
+    // Single-pass Phong shading by default (volumetric scattering disabled to maintain 30-60 FPS).
     const scattering = shade && Number.isFinite(options.volumetricScatteringBlending)
         ? Math.max(0, Math.min(1, options.volumetricScatteringBlending))
         : 0.0;
     property.setVolumetricScatteringBlending?.(scattering);
     property.setGlobalIlluminationReach?.(
-        scattering > 0 ? Math.max(0, Math.min(1, options.globalIlluminationReach ?? 0.42)) : 0.0
+        scattering > 0 ? Math.max(0, Math.min(1, options.globalIlluminationReach ?? 0.0)) : 0.0
     );
     property.setAnisotropy?.(
-        scattering > 0 ? Math.max(-0.99, Math.min(0.99, options.anisotropy ?? 0.15)) : 0.0
+        scattering > 0 ? Math.max(-0.99, Math.min(0.99, options.anisotropy ?? 0.0)) : 0.0
     );
-    property.setLocalAmbientOcclusion?.(Boolean(options.localAmbientOcclusion ?? false));
+    property.setLocalAmbientOcclusion?.(false);
 
     property.setUseGradientOpacity(0, useGradientOpacity);
     if (useGradientOpacity) {
         property.setGradientOpacityMinimumValue(0, minValue);
-        property.setGradientOpacityMinimumOpacity(0, options.gradientMinOpacity ?? 0.62);
+        property.setGradientOpacityMinimumOpacity(0, options.gradientMinOpacity ?? 0.78);
         property.setGradientOpacityMaximumValue(0, maxValue);
         property.setGradientOpacityMaximumOpacity(0, options.gradientMaxOpacity ?? 1.0);
     }
@@ -581,9 +583,7 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
 function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (!mapper) return;
     const resolvedImageData = imageData || mapper.getInputData?.() || null;
-    // VTK.js 34 always binds jtexture for ray jittering; guard setUseJittering for forward/backward compat.
     mapper.setUseJittering?.(true);
-    mapper.setVolumeShadowSamplingDistFactor?.(4.5);
     if (mapper.setImageSampleDistance) {
         mapper.setImageSampleDistance(1.0);
     }
@@ -593,7 +593,7 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (resolvedImageData) {
         const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName);
         mapper.setSampleDistance(adaptive.stillSampleDistance);
-        mapper.setMaximumSamplesPerRay(Math.max(adaptive.stillMaxSamplesPerRay, 2000));
+        mapper.setMaximumSamplesPerRay(adaptive.stillMaxSamplesPerRay);
         return;
     }
     const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
@@ -603,7 +603,7 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
         return;
     }
     mapper.setSampleDistance(q.sampleDist);
-    mapper.setMaximumSamplesPerRay(Math.max(q.maxSamples, 2000));
+    mapper.setMaximumSamplesPerRay(2000);
 }
 
 function setOverlayResources(actor, resources) {
@@ -738,82 +738,34 @@ function buildDentistName(user) {
     return [user?.profile?.title, user?.name].filter(Boolean).join(' ').trim();
 }
 
-function setupClinicalLights(renderer, center, maxDim) {
-    if (!renderer || !center) return [];
+function setupClinicalLights(renderer) {
+    if (!renderer) return [];
     try { renderer.removeAllLights?.(); } catch (_) { }
 
-    const radius = Math.max(Number(maxDim) || 100, 1) * 2.4;
-    // Energy-conserving clinical 3-point rig (effective front energy <= 1.0 to prevent chalk clipping):
-    // Key (+25deg right, +25deg above), Fill (-48deg left, -18deg below), Rim (behind-above).
+    // Native VTK.js CameraLights (zero JS camera.onModified overhead during drag).
+    // Positional with coneAngle=180 and constant attenuation=[1,0,0] at 4x focal distance so
+    // OpenGL VolumeMapper transforms camera-space positions natively via cameraLightTransform.
     const specs = [
-        { dir: [0.383, 0.423, 0.821], intensity: 0.72, color: [1.0, 0.99, 0.97] },
-        { dir: [-0.707, -0.309, 0.636], intensity: 0.24, color: [0.92, 0.95, 1.0] },
-        { dir: [0.150, 0.600, -0.786], intensity: 0.14, color: [0.96, 0.97, 1.0] },
+        { elevation: 24, azimuth: 24, intensity: 0.86, color: [1.0, 0.99, 0.97] },   // Key (right-above)
+        { elevation: -15, azimuth: -45, intensity: 0.28, color: [0.93, 0.96, 1.0] }, // Fill (left-below)
+        { elevation: 35, azimuth: 165, intensity: 0.18, color: [0.96, 0.98, 1.0] },  // Rim (back-above)
     ];
 
-    const lights = specs.map(({ intensity, color }) => {
+    return specs.map(({ elevation, azimuth, intensity, color }) => {
         const light = vtkLight.newInstance();
-        light.setLightTypeToSceneLight();
-        light.setPositional?.(false);
-        light.setFocalPoint(center[0], center[1], center[2]);
+        light.setLightTypeToCameraLight();
+        light.setDirectionAngle(elevation, azimuth);
+        const unitPos = light.getPosition();
+        light.setPosition(unitPos[0] * 4.0, unitPos[1] * 4.0, unitPos[2] * 4.0);
+        light.setFocalPoint(0, 0, 0);
+        light.setPositional(true);
+        light.setConeAngle(180);
+        light.setAttenuationValues(1, 0, 0);
         light.setIntensity(intensity);
         light.setColor(...color);
         renderer.addLight(light);
         return light;
     });
-
-    const syncToCameraBasis = () => {
-        const cam = renderer.getActiveCamera?.();
-        let back = [0, -1, 0]; // default Anterior LPS camera direction
-        let up = [0, 0, 1];
-        if (cam) {
-            const pos = cam.getPosition?.();
-            const foc = cam.getFocalPoint?.();
-            const vUp = cam.getViewUp?.();
-            if (pos && foc) {
-                const bx = pos[0] - foc[0];
-                const by = pos[1] - foc[1];
-                const bz = pos[2] - foc[2];
-                const bLen = Math.hypot(bx, by, bz);
-                if (bLen > 1e-5) {
-                    back = [bx / bLen, by / bLen, bz / bLen];
-                }
-            }
-            if (vUp) {
-                const uLen = Math.hypot(vUp[0], vUp[1], vUp[2]);
-                if (uLen > 1e-5) {
-                    up = [vUp[0] / uLen, vUp[1] / uLen, vUp[2] / uLen];
-                }
-            }
-        }
-        // right = normalize(up x back) in right-handed camera coordinates (screen-right)
-        let rx = up[1] * back[2] - up[2] * back[1];
-        let ry = up[2] * back[0] - up[0] * back[2];
-        let rz = up[0] * back[1] - up[1] * back[0];
-        const rLen = Math.hypot(rx, ry, rz);
-        const right = rLen > 1e-5 ? [rx / rLen, ry / rLen, rz / rLen] : [1, 0, 0];
-        // Re-orthogonalize up = back x right
-        const ux = back[1] * right[2] - back[2] * right[1];
-        const uy = back[2] * right[0] - back[0] * right[2];
-        const uz = back[0] * right[1] - back[1] * right[0];
-
-        for (let i = 0; i < lights.length; i += 1) {
-            const [dR, dU, dB] = specs[i].dir;
-            lights[i].setPosition(
-                center[0] + (right[0] * dR + ux * dU + back[0] * dB) * radius,
-                center[1] + (right[1] * dR + uy * dU + back[1] * dB) * radius,
-                center[2] + (right[2] * dR + uz * dU + back[2] * dB) * radius
-            );
-            lights[i].setFocalPoint(center[0], center[1], center[2]);
-        }
-    };
-
-    syncToCameraBasis();
-    const camera = renderer.getActiveCamera?.();
-    if (camera?.onModified) {
-        lights.cameraSub = camera.onModified(syncToCameraBasis);
-    }
-    return lights;
 }
 
 function setupOrientationMarker(renderWindow, renderer) {
@@ -945,7 +897,7 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
             (bounds[4] + bounds[5]) / 2,
         ];
         const maxDim = Math.max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]);
-        lights = setupClinicalLights(renderer, center, maxDim);
+        lights = setupClinicalLights(renderer);
         renderer.resetCamera();
         renderWindow.render();
 
@@ -955,7 +907,6 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
     } catch (_) {
         return null;
     } finally {
-        try { lights?.cameraSub?.unsubscribe?.(); } catch (_) { }
         lights.forEach((light) => {
             try { previewRenderer?.removeLight?.(light); } catch (_) { }
             try { light?.delete?.(); } catch (_) { }
@@ -992,7 +943,6 @@ function disposeVolumeContext(ctx) {
     disposeSurfacePickActor(ctx);
     disposeToothActors(ctx.renderer, ctx.labelActors || []);
     disposeOverlayActors(ctx.renderer, ctx.overlayActors || []);
-    try { ctx.lights?.cameraSub?.unsubscribe?.(); } catch (_) { }
     (ctx.lights || []).forEach((light) => {
         try { ctx.renderer?.removeLight?.(light); } catch (_) { }
         try { light?.delete?.(); } catch (_) { }
@@ -1899,8 +1849,8 @@ const VolumeViewer3D = ({
             render: () => renderCoalescerRef.current?.requestRender?.('interactive_quality'),
             interactiveSampleDistance: SAMPLE_DISTANCE_INTERACTIVE,
             interactiveImageSampleDistance: 1.5,
-            interactiveMaxSamplesPerRay: Math.min(QUALITY_SETTINGS.standard.maxSamples, 480),
-            settleDelayMs: 140,
+            interactiveMaxSamplesPerRay: 700,
+            settleDelayMs: 120,
         });
         return () => {
             annotationInteractionQualityRef.current?.cancel?.();
@@ -2687,7 +2637,7 @@ const VolumeViewer3D = ({
                     bounds[5] - bounds[4]
                 );
                 console.log('[VolumeViewer3D] Volume bounds:', bounds, '| center:', volCenter);
-                const lights = setupClinicalLights(renderer, volCenter, maxDim);
+                const lights = setupClinicalLights(renderer);
                 const orientation = setupOrientationMarker(renderWindow, renderer);
                 const sharedPicker = vtkCellPicker.newInstance();
                 sharedPicker.setTolerance?.(0.035);

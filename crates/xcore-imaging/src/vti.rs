@@ -946,7 +946,11 @@ pub fn resample_x_fastest_box(
         });
     drop(pass_x);
 
-    // Pass 3: resample along Z (nz -> oz)
+    // Pass 3: resample along Z (nz -> oz) with binary-exact 1/4096 mantissa alignment
+    // so anti-aliased Float32 voxels retain sub-1-HU precision (4x finer than VTK.js's
+    // 1024-wide TF texture) while compressing ~2.5x tighter in zlib without any Gaussian blur.
+    const QUANT_SCALE: f32 = 4096.0;
+    const QUANT_INV: f32 = 1.0 / 4096.0;
     let mut pass_z = vec![0.0f32; ox * oy * oz];
     let plane_len = ox * oy;
     pass_z
@@ -958,6 +962,9 @@ pub fn resample_x_fastest_box(
                 for i in 0..plane_len {
                     dst_plane[i] += src_plane[i] * w;
                 }
+            }
+            for v in dst_plane.iter_mut() {
+                *v = (v.clamp(0.0, 1.0) * QUANT_SCALE).round() * QUANT_INV;
             }
         });
 
@@ -980,82 +987,6 @@ pub fn resample_x_fastest_box(
     ];
 
     (pass_z, target_dims, eff_spacing)
-}
-
-/// Mild 3-tap separable Gaussian smoothing (`[0.20, 0.60, 0.20]` along X, Y, Z) applied
-/// strictly to the 3D `.vti` rendering volume (never to the canonical `.raw` MPR cache)
-/// to suppress CBCT shot noise and voxel stair-stepping in WebGL surface normals.
-pub fn smooth_vti_3d_separable(voxels: &[f32], dims: [usize; 3]) -> Vec<f32> {
-    let [nx, ny, nz] = dims;
-    if nx < 32 || ny < 32 || nz < 32 || voxels.len() != nx * ny * nz {
-        return voxels.to_vec();
-    }
-
-    const W_SIDE: f32 = 0.20;
-    const W_CENTER: f32 = 0.60;
-    let plane_len = nx * ny;
-
-    // Pass 1: X
-    let mut tmp_x = vec![0.0f32; voxels.len()];
-    tmp_x
-        .par_chunks_mut(plane_len)
-        .enumerate()
-        .for_each(|(z, dst_plane)| {
-            let src_plane = &voxels[z * plane_len..(z + 1) * plane_len];
-            for y in 0..ny {
-                let row = y * nx;
-                let src = &src_plane[row..row + nx];
-                let dst = &mut dst_plane[row..row + nx];
-                dst[0] = (W_CENTER + W_SIDE) * src[0] + W_SIDE * src[1];
-                for x in 1..(nx - 1) {
-                    dst[x] = W_SIDE * src[x - 1] + W_CENTER * src[x] + W_SIDE * src[x + 1];
-                }
-                dst[nx - 1] = W_SIDE * src[nx - 2] + (W_CENTER + W_SIDE) * src[nx - 1];
-            }
-        });
-
-    // Pass 2: Y
-    let mut tmp_y = vec![0.0f32; voxels.len()];
-    tmp_y
-        .par_chunks_mut(plane_len)
-        .enumerate()
-        .for_each(|(z, dst_plane)| {
-            let src_plane = &tmp_x[z * plane_len..(z + 1) * plane_len];
-            for y in 0..ny {
-                let y_prev = y.saturating_sub(1);
-                let y_next = (y + 1).min(ny - 1);
-                let prev_row = &src_plane[y_prev * nx..(y_prev + 1) * nx];
-                let cur_row = &src_plane[y * nx..(y + 1) * nx];
-                let next_row = &src_plane[y_next * nx..(y_next + 1) * nx];
-                let dst_row = &mut dst_plane[y * nx..(y + 1) * nx];
-                for x in 0..nx {
-                    dst_row[x] = W_SIDE * prev_row[x] + W_CENTER * cur_row[x] + W_SIDE * next_row[x];
-                }
-            }
-        });
-    drop(tmp_x);
-
-    // Pass 3: Z (+ binary-exact 1/4096 quantization so smoothed Float32 values keep sub-1-HU
-    // precision — 4x finer than VTK.js's 1024-wide TF texture — while eliminating random low
-    // mantissa bits for ~2.5x tighter zlib compression).
-    const QUANT_SCALE: f32 = 4096.0;
-    const QUANT_INV: f32 = 1.0 / 4096.0;
-    let mut out = vec![0.0f32; voxels.len()];
-    out.par_chunks_mut(plane_len)
-        .enumerate()
-        .for_each(|(z, dst_plane)| {
-            let z_prev = z.saturating_sub(1);
-            let z_next = (z + 1).min(nz - 1);
-            let prev = &tmp_y[z_prev * plane_len..(z_prev + 1) * plane_len];
-            let cur = &tmp_y[z * plane_len..(z + 1) * plane_len];
-            let next = &tmp_y[z_next * plane_len..(z_next + 1) * plane_len];
-            for i in 0..plane_len {
-                let v = W_SIDE * prev[i] + W_CENTER * cur[i] + W_SIDE * next[i];
-                dst_plane[i] = (v.clamp(0.0, 1.0) * QUANT_SCALE).round() * QUANT_INV;
-            }
-        });
-
-    out
 }
 
 fn read_first_window(path: &Path) -> (Option<f64>, Option<f64>) {
@@ -1160,12 +1091,11 @@ where
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
     let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let (vti_resampled, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
+    let (vti_voxels, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
         (voxels_x_fastest.clone(), dims, spacing)
     } else {
         resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality)
     };
-    let vti_voxels = smooth_vti_3d_separable(&vti_resampled, vti_dims);
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 

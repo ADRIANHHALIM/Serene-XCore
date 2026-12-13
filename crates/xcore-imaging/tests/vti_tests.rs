@@ -12,8 +12,8 @@ use xcore_imaging::mmap_slice::MmapVolume;
 use xcore_imaging::vti::{
     convert_series_to_vti, enforce_volume_cache_budget, find_cached_vti_for_quality,
     hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib, resample_x_fastest_box,
-    safe_series_uid, smooth_vti_3d_separable, write_volume_cache, write_vti_zlib, QualityPreset,
-    VolumeCacheMeta, RAW_DTYPE_U16,
+    safe_series_uid, write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta,
+    RAW_DTYPE_U16,
 };
 
 struct TempDir(PathBuf);
@@ -448,7 +448,7 @@ fn vti_binary_trailer_survives_vtkjs_suffix_regex_when_last_zlib_byte_is_newline
 }
 
 #[test]
-fn box_resampling_preserves_thin_cortical_walls_and_smoothing_reduces_noise() {
+fn box_resampling_preserves_thin_cortical_walls_and_sharp_anatomical_edges() {
     let dims = [64, 64, 64];
     let [nx, ny, nz] = dims;
     let mut vol = vec![0.0f32; nx * ny * nz];
@@ -462,31 +462,33 @@ fn box_resampling_preserves_thin_cortical_walls_and_smoothing_reduces_noise() {
 
     let (down, out_dims, out_spacing) =
         resample_x_fastest_box(&vol, dims, [0.25, 0.25, 0.25], QualityPreset::Standard);
-    assert!(out_dims[0] < dims[0] && out_dims[0] >= 40);
-    assert!(out_spacing[0] > 0.30 && out_spacing[0] < 0.42);
+    assert!(out_dims[0] < dims[0] && out_dims[0] >= 36);
+    assert!(out_spacing[0] > 0.35 && out_spacing[0] < 0.45);
     let peak_after_resample = down.iter().copied().fold(0.0f32, f32::max);
     assert!(
         peak_after_resample > 0.45,
         "thin 1-voxel cortical wall must survive box resampling (peak={peak_after_resample})"
     );
 
-    // Checkerboard high-frequency noise must be damped while uniform mean is preserved.
-    let mut noisy = vec![0.0f32; nx * ny * nz];
+    // Sharp tooth/bone step edge must remain crisp (single-voxel transition, no Gaussian smear).
+    let mut step_vol = vec![0.0f32; nx * ny * nz];
     for z in 0..nz {
         for y in 0..ny {
-            for x in 0..nx {
-                let sign = if (x + y + z) % 2 == 0 { 0.2f32 } else { -0.2f32 };
-                noisy[x + nx * (y + ny * z)] = 0.5 + sign;
+            for x in 32..nx {
+                step_vol[x + nx * (y + ny * z)] = 1.0;
             }
         }
     }
-    let smoothed = smooth_vti_3d_separable(&noisy, dims);
-    let mean: f64 = smoothed.iter().map(|&v| v as f64).sum::<f64>() / smoothed.len() as f64;
-    let var_before: f64 = noisy.iter().map(|&v| ((v - 0.5) as f64).powi(2)).sum::<f64>() / noisy.len() as f64;
-    let var_after: f64 = smoothed.iter().map(|&v| ((v - 0.5) as f64).powi(2)).sum::<f64>() / smoothed.len() as f64;
-    assert!((mean - 0.5).abs() < 1e-4, "smoothing must preserve mean");
+    let (step_down, s_dims, _) =
+        resample_x_fastest_box(&step_vol, dims, [0.25, 0.25, 0.25], QualityPreset::Standard);
+    let [ox, oy, oz] = s_dims;
+    let mid_row = (oz / 2) * ox * oy + (oy / 2) * ox;
+    let row = &step_down[mid_row..mid_row + ox];
+    let transition_voxels = row.iter().filter(|&&v| v > 0.05 && v < 0.95).count();
     assert!(
-        var_after < var_before * 0.15,
-        "3D Gaussian smoothing must strongly attenuate Nyquist shot noise ({var_after} vs {var_before})"
+        transition_voxels <= 2,
+        "box resampling must keep anatomical step edges crisp without Gaussian blur (transition={transition_voxels})"
     );
+    assert_eq!(row[0], 0.0);
+    assert_eq!(row[ox - 1], 1.0);
 }

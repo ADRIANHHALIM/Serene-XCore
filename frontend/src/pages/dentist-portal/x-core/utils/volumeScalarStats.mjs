@@ -28,40 +28,29 @@ export function getMinSpacing(imageData) {
 export function computeSolidOpacityUnitDistance(imageData, multiplier = 1) {
   const minSpacing = getMinSpacing(imageData);
   const scale = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : 1;
-  return Math.max(minSpacing * 0.72 * scale, 0.10);
+  return Math.max(minSpacing * 0.55 * scale, 0.09);
 }
 
 const QUALITY_STILL_MULTIPLIER = {
-  eco: 1.5,
+  eco: 1.45,
   standard: 1.0,
   high: 0.9,
-  ultra: 0.78,
+  ultra: 0.8,
 };
 
 export function computeAdaptiveSampleDistances(imageData, qualityKey = 'standard', presetName = 'solid_cortical_bone') {
   const spacing = getSafeSpacing(imageData);
-  const dims = imageData?.getDimensions?.() || [1, 1, 1];
   const minSpacing = Math.min(spacing[0], spacing[1], spacing[2]);
-  const physDiagonalMm = Math.sqrt(
-    ((dims[0] || 1) * spacing[0]) ** 2
-    + ((dims[1] || 1) * spacing[1]) ** 2
-    + ((dims[2] || 1) * spacing[2]) ** 2
-  );
 
   const tierScale = QUALITY_STILL_MULTIPLIER[qualityKey] ?? 1.0;
-  const baseStill = Math.max(minSpacing * 0.35 * tierScale, 0.10);
+  const baseStill = Math.max(minSpacing * 0.45 * tierScale, 0.16);
   const stillSampleDistance = (presetName === 'mip' || presetName === 'xray')
-    ? Math.min(baseStill, Math.max(minSpacing * 0.50, 0.14))
+    ? Math.min(baseStill, Math.max(minSpacing * 0.50, 0.18))
     : baseStill;
 
-  const interactiveSampleDistance = Math.max(minSpacing * 1.25, 0.30);
-  const estimatedRays = Math.ceil(physDiagonalMm / Math.max(stillSampleDistance, 0.08));
-  const stillMaxSamplesPerRay = clamp(Math.ceil(estimatedRays * 1.5), 2000, 6000);
-  const interactiveMaxSamplesPerRay = clamp(
-    Math.ceil((physDiagonalMm / interactiveSampleDistance) * 1.25),
-    420,
-    1400
-  );
+  const interactiveSampleDistance = Math.max(minSpacing * 1.5, 0.45);
+  const stillMaxSamplesPerRay = (presetName === 'mip' || presetName === 'xray') ? 2200 : 2000;
+  const interactiveMaxSamplesPerRay = 700;
 
   return {
     minSpacing,

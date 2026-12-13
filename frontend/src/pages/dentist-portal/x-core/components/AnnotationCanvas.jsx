@@ -2,19 +2,22 @@ import React, { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
 import { ANNOTATION_COLORS, drawAnnotations } from '../utils/reportUtils';
 import useDevicePixelRatio from '../hooks/useDevicePixelRatio';
 import {
+  applyAnnotationDrag,
   centroidOfPath,
   clamp01,
   clientToViewportPoint,
+  computeAnnotationMeasurementMetrics,
+  DEFAULT_SCREEN_HIT_PX,
   distanceNormalizedAsPx,
-  distanceToSegmentPx as geometryDistanceToSegmentPx,
-  moveCoordinates,
+  hitTestAnnotationAtPoint,
   normalizedToImagePoint,
   normalizedToViewportPoint,
-  pointInPolygon,
   polygonAreaPx,
+  resolveNonOverlappingLabelRects,
   simplifyPath,
   viewportToNormalizedPoint,
 } from '../utils/annotationGeometry.mjs';
+import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 
 import {
   normalizeSliceClinicalContext,
@@ -22,8 +25,6 @@ import {
 } from '../utils/annotationClinicalContext.mjs';
 
 const MIN_POINTER_DISTANCE = 0.008;
-const HIT_TEST_EPSILON_PX = 1;
-const HIT_RADIUS_PX = 12;
 const FREEHAND_POINT_DISTANCE_PX = 2.25;
 const FREEHAND_SIMPLIFY_EPSILON_PX = 0.85;
 const FINDING_TYPES = [
@@ -69,6 +70,7 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     hideSurface = false,
     freehandAnnotationType = 'region',
     clinicalContext = null,
+    pixelSpacing = null,
   },
   forwardedRef
 ) {
@@ -78,6 +80,8 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
   const [textDraft, setTextDraft] = useState(null);
   const [selectedAnnotationId, setSelectedAnnotationId] = useState(null);
   const [dragSelection, setDragSelection] = useState(null);
+  const [hoverHit, setHoverHit] = useState(null);
+  const [cursorViewportPoint, setCursorViewportPoint] = useState(null);
   const [metadataDraft, setMetadataDraft] = useState(null);
   const [labelDraft, setLabelDraft] = useState(null);
   const [rejectDraft, setRejectDraft] = useState(null);
@@ -110,7 +114,16 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
       effectiveImageBounds.height / annotationHeight
     );
   }, [annotationHeight, annotationWidth, effectiveImageBounds]);
-  const selectedAnnotation = annotations.find((annotation) => annotation.id === selectedAnnotationId) || null;
+  const displayAnnotations = useMemo(() => {
+    if (!dragSelection?.previewAnnotation) return annotations;
+    return annotations.map((annotation) => (
+      annotation.id === dragSelection.annotationId ? dragSelection.previewAnnotation : annotation
+    ));
+  }, [annotations, dragSelection]);
+  const selectedAnnotation = displayAnnotations.find((annotation) => annotation.id === selectedAnnotationId) || null;
+  const hoveredAnnotation = hoverHit
+    ? displayAnnotations.find((annotation) => annotation.id === hoverHit.annotation?.id) || null
+    : null;
   const resolvedFreehandAnnotationType = freehandAnnotationType === 'freehand' ? 'freehand' : 'region';
   const freehandPointDistancePx = useMemo(
     () => Math.max(0.75, Math.min(3, FREEHAND_POINT_DISTANCE_PX / imageDisplayScale)),
@@ -126,9 +139,19 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
   );
 
   const hasVisibleCanvas = useMemo(
-    () => active || annotations.length > 0 || !!draftAnnotation,
-    [active, annotations.length, draftAnnotation]
+    () => active || displayAnnotations.length > 0 || !!draftAnnotation,
+    [active, displayAnnotations.length, draftAnnotation]
   );
+
+  const liveMetricsReadout = useMemo(() => {
+    const activeItem = draftAnnotation || dragSelection?.previewAnnotation || null;
+    if (!activeItem) return null;
+    return computeAnnotationMeasurementMetrics({
+      annotation: activeItem,
+      imageSize: geometryContext.imageSize,
+      pixelSpacing,
+    });
+  }, [draftAnnotation, dragSelection?.previewAnnotation, geometryContext.imageSize, pixelSpacing]);
 
   const drawCanvas = () => {
     const canvas = canvasRef.current;
@@ -144,14 +167,17 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const drawSelection = (annotation) => {
+    const drawAnnotationHandles = (annotation, options = {}) => {
       if (!annotation) return;
+      const isHoverOnly = Boolean(options.hoverOnly);
+      const hoveredHandle = options.hoveredHandle || null;
+      const hoveredVertexIndex = options.hoveredVertexIndex;
 
       ctx.save();
-      ctx.strokeStyle = '#ffffff';
-      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = isHoverOnly ? 'rgba(56, 189, 248, 0.92)' : '#ffffff';
+      ctx.fillStyle = isHoverOnly ? '#38bdf8' : '#ffffff';
       const invScale = 1 / imageDisplayScale;
-      ctx.lineWidth = 1.25 * invScale;
+      ctx.lineWidth = (isHoverOnly ? 1.5 : 1.35) * invScale;
       ctx.setLineDash([4 * invScale, 3 * invScale]);
 
       const toPx = (point) => normalizedToImagePoint(point, geometryContext.imageSize);
@@ -160,7 +186,7 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         if (annotation.coordinates?.x !== undefined && annotation.coordinates?.y !== undefined) {
           const point = toPx(annotation.coordinates);
           ctx.beginPath();
-          ctx.arc(point.x, point.y, 5 * invScale, 0, Math.PI * 2);
+          ctx.arc(point.x, point.y, (hoveredHandle === 'point' ? 6.5 : 5) * invScale, 0, Math.PI * 2);
           ctx.stroke();
         }
       } else if ((annotation.type === 'region' || annotation.type === 'freehand' || annotation.type === 'brush') && Array.isArray(annotation.coordinates?.path)) {
@@ -180,12 +206,14 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
           ctx.stroke();
           ctx.setLineDash([]);
           path.forEach((point, index) => {
+            const isVertexHovered = hoveredHandle === 'vertex' && hoveredVertexIndex === index;
+            const radius = (isVertexHovered ? 5.2 : (index === 0 && annotation.type === 'region' ? 3.8 : 3.0)) * invScale;
             ctx.beginPath();
-            ctx.arc(point.x, point.y, (index === 0 && annotation.type === 'region' ? 3.4 : 2.6) * invScale, 0, Math.PI * 2);
+            ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+            ctx.fillStyle = isVertexHovered ? '#22d3ee' : (isHoverOnly ? '#38bdf8' : '#ffffff');
             ctx.fill();
             ctx.strokeStyle = '#0f172a';
             ctx.stroke();
-            ctx.strokeStyle = '#ffffff';
           });
         }
       } else if (annotation.coordinates?.start && annotation.coordinates?.end) {
@@ -206,13 +234,14 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         }
 
         ctx.setLineDash([]);
-        [start, end].forEach((point) => {
+        [['start', start], ['end', end]].forEach(([handleName, point]) => {
+          const isHandleHovered = hoveredHandle === handleName;
           ctx.beginPath();
-          ctx.arc(point.x, point.y, 3.5 * invScale, 0, Math.PI * 2);
+          ctx.arc(point.x, point.y, (isHandleHovered ? 5.5 : 4.0) * invScale, 0, Math.PI * 2);
+          ctx.fillStyle = isHandleHovered ? '#22d3ee' : (isHoverOnly ? '#38bdf8' : '#ffffff');
           ctx.fill();
           ctx.strokeStyle = '#0f172a';
           ctx.stroke();
-          ctx.strokeStyle = '#ffffff';
         });
       }
 
@@ -229,26 +258,127 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         ctx.clip();
         ctx.translate(effectiveImageBounds.x, effectiveImageBounds.y);
         ctx.scale(effectiveImageBounds.width / annotationWidth, effectiveImageBounds.height / annotationHeight);
-        drawAnnotations(ctx, items, annotationWidth, annotationHeight, { displayScale: imageDisplayScale });
-        drawSelection(selectedAnnotation);
+        drawAnnotations(ctx, items, annotationWidth, annotationHeight, {
+          displayScale: imageDisplayScale,
+          skipTextLabels: true,
+        });
+        if (hoveredAnnotation && hoveredAnnotation.id !== selectedAnnotation?.id) {
+          drawAnnotationHandles(hoveredAnnotation, {
+            hoverOnly: true,
+            hoveredHandle: hoverHit?.handle,
+            hoveredVertexIndex: hoverHit?.vertexIndex,
+          });
+        }
+        drawAnnotationHandles(selectedAnnotation, {
+          hoveredHandle: hoverHit?.annotation?.id === selectedAnnotation?.id ? hoverHit?.handle : null,
+          hoveredVertexIndex: hoverHit?.annotation?.id === selectedAnnotation?.id ? hoverHit?.vertexIndex : null,
+        });
         ctx.restore();
         return;
       }
 
-      drawAnnotations(ctx, items, annotationWidth, annotationHeight, { displayScale: imageDisplayScale });
-      drawSelection(selectedAnnotation);
+      drawAnnotations(ctx, items, annotationWidth, annotationHeight, {
+        displayScale: imageDisplayScale,
+        skipTextLabels: true,
+      });
+      if (hoveredAnnotation && hoveredAnnotation.id !== selectedAnnotation?.id) {
+        drawAnnotationHandles(hoveredAnnotation, {
+          hoverOnly: true,
+          hoveredHandle: hoverHit?.handle,
+          hoveredVertexIndex: hoverHit?.vertexIndex,
+        });
+      }
+      drawAnnotationHandles(selectedAnnotation, {
+        hoveredHandle: hoverHit?.annotation?.id === selectedAnnotation?.id ? hoverHit?.handle : null,
+        hoveredVertexIndex: hoverHit?.annotation?.id === selectedAnnotation?.id ? hoverHit?.vertexIndex : null,
+      });
     };
 
-    drawInImageSpace(annotations);
+    drawInImageSpace(displayAnnotations);
 
     if (draftAnnotation) {
       drawInImageSpace([draftAnnotation]);
     }
+
+    // Screen-space non-overlapping high-contrast clinical labels
+    const labelItems = [];
+    ctx.save();
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    for (const annotation of displayAnnotations) {
+      const tooth = annotation.metadata?.tooth_number ? `#${annotation.metadata.tooth_number}` : '';
+      const rawText = annotation.type === 'text'
+        ? (annotation.label || '')
+        : [tooth, annotation.label || ''].filter(Boolean).join(' · ');
+      if (!rawText) continue;
+
+      const anchorNorm = getAnnotationAnchor(annotation);
+      if (!anchorNorm) continue;
+      const anchorPx = normalizedToViewportPoint(anchorNorm, {
+        ...geometryContext,
+        viewportSize: viewportSize || geometryContext.viewportSize,
+      });
+      if (!anchorPx || !Number.isFinite(anchorPx.x) || !Number.isFinite(anchorPx.y)) continue;
+      const textWidth = ctx.measureText(rawText).width;
+      labelItems.push({
+        id: annotation.id,
+        text: rawText,
+        color: annotation.color || ANNOTATION_COLORS[annotation.type] || '#f8fafc',
+        opacity: annotation.displayOpacity ?? annotation.opacity ?? 1,
+        selected: annotation.id === selectedAnnotationId,
+        anchorX: anchorPx.x,
+        anchorY: anchorPx.y,
+        width: Math.max(36, Math.ceil(textWidth + 14)),
+        height: 20,
+      });
+    }
+
+    if (labelItems.length > 0) {
+      const laidOut = resolveNonOverlappingLabelRects(labelItems, {
+        padding: 4,
+        defaultOffsetY: -10,
+        bounds: { minX: 6, minY: 6, maxX: Math.max(40, width - 6), maxY: Math.max(40, height - 6) },
+      });
+
+      for (const pill of laidOut) {
+        ctx.save();
+        ctx.globalAlpha = pill.opacity;
+
+        if (pill.needsLeader) {
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.moveTo(pill.leaderStart.x, pill.leaderStart.y);
+          ctx.lineTo(pill.leaderEnd.x, pill.leaderEnd.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+        ctx.strokeStyle = pill.selected ? '#22d3ee' : 'rgba(226, 232, 240, 0.28)';
+        ctx.lineWidth = pill.selected ? 1.4 : 1;
+        ctx.beginPath();
+        ctx.roundRect(pill.x, pill.y, pill.width, pill.height, 6);
+        ctx.fill();
+        ctx.stroke();
+
+        // Small color dot so color meaning stays unmistakable on dark pills
+        ctx.fillStyle = pill.color;
+        ctx.fillRect(pill.x + 1.5, pill.y + 4, 2.5, pill.height - 8);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(pill.text, pill.x + 8, pill.y + (pill.height / 2) + 0.5);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
   };
 
   useEffect(() => {
     drawCanvas();
-  }, [annotationHeight, annotationWidth, annotations, devicePixelRatio, draftAnnotation, effectiveImageBounds, geometryContext, height, imageDisplayScale, selectedAnnotation, width]);
+  }, [annotationHeight, annotationWidth, devicePixelRatio, displayAnnotations, draftAnnotation, effectiveImageBounds, geometryContext, height, hoverHit, hoveredAnnotation, imageDisplayScale, selectedAnnotation, width]);
 
   useEffect(() => {
     if (!active) {
@@ -258,6 +388,8 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
       setLabelDraft(null);
       setRejectDraft(null);
       setDragSelection(null);
+      setHoverHit(null);
+      setCursorViewportPoint(null);
     }
   }, [active]);
 
@@ -275,6 +407,7 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     if (!active || !selectedAnnotationId) return undefined;
 
     const handleKeyDown = (event) => {
+      if (isEditableEventTarget(event.target, document.activeElement)) return;
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
         onChange(annotations.filter((annotation) => annotation.id !== selectedAnnotationId));
@@ -371,55 +504,13 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
 
   const distancePx = (a, b) => distanceNormalizedAsPx(a, b, geometryContext.imageSize);
 
-  const distanceToSegmentPx = (point, start, end) => (
-    geometryDistanceToSegmentPx(point, start, end, geometryContext.imageSize)
-  );
-
-  const hitTestAnnotation = (point) => {
-    for (let index = annotations.length - 1; index >= 0; index -= 1) {
-      const annotation = annotations[index];
-      if (annotation.type === 'text') {
-        if (distancePx(point, annotation.coordinates) <= HIT_RADIUS_PX) {
-          return { annotation, handle: 'point' };
-        }
-        continue;
-      }
-
-      if ((annotation.type === 'region' || annotation.type === 'freehand' || annotation.type === 'brush') && Array.isArray(annotation.coordinates?.path)) {
-        const path = annotation.coordinates.path;
-        const vertexIndex = path.findIndex((pathPoint) => distancePx(point, pathPoint) <= (HIT_RADIUS_PX * 0.9));
-        if (vertexIndex >= 0) {
-          return { annotation, handle: 'vertex', vertexIndex };
-        }
-        const isNearEdge = path.some((pathPoint, pathIndex) => {
-          if (annotation.type === 'brush' && pathIndex === path.length - 1) return false;
-          const nextPoint = path[(pathIndex + 1) % path.length];
-          if (!nextPoint) return false;
-          const hitRadius = annotation.type === 'brush' ? HIT_RADIUS_PX * 1.5 : HIT_RADIUS_PX;
-          return distanceToSegmentPx(point, pathPoint, nextPoint) <= hitRadius;
-        });
-        if (isNearEdge || (annotation.type === 'region' && pointInPolygon(point, path))) {
-          return { annotation, handle: 'move' };
-        }
-        continue;
-      }
-
-      const { start, end } = annotation.coordinates || {};
-      if (!start || !end) continue;
-
-      if (distancePx(point, start) <= HIT_RADIUS_PX) return { annotation, handle: 'start' };
-      if (distancePx(point, end) <= HIT_RADIUS_PX) return { annotation, handle: 'end' };
-
-      const center = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-      if (distancePx(point, center) <= HIT_RADIUS_PX) return { annotation, handle: 'move' };
-
-      if (annotation.type === 'arrow' && distanceToSegmentPx(point, start, end) <= HIT_RADIUS_PX) {
-        return { annotation, handle: 'move' };
-      }
-    }
-
-    return null;
-  };
+  const hitTestAnnotation = (point) => hitTestAnnotationAtPoint({
+    annotations: displayAnnotations,
+    point,
+    imageSize: geometryContext.imageSize,
+    displayScale: imageDisplayScale,
+    screenHitPx: DEFAULT_SCREEN_HIT_PX,
+  });
 
   const getAnnotationAnchor = (annotation) => {
     if (!annotation) return null;
@@ -490,6 +581,9 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     if (!active || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const vpPt = clientToViewportPoint(event, rect, width, height);
+    if (vpPt) setCursorViewportPoint(vpPt);
     const point = normalizePoint(event);
     if (!point) return;
 
@@ -506,7 +600,10 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         handle: hit.handle,
         vertexIndex: hit.vertexIndex,
         startPoint: point,
+        originalAnnotation: hit.annotation,
         originalCoordinates: hit.annotation.coordinates,
+        previewAnnotation: hit.annotation,
+        moved: false,
       });
       event.currentTarget.setPointerCapture?.(event.pointerId);
       return;
@@ -539,61 +636,56 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
 
   const handlePointerMove = (event) => {
     if (!active) return;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const vpPt = clientToViewportPoint(event, rect, width, height);
+    if (vpPt) setCursorViewportPoint(vpPt);
     const point = normalizePoint(event);
-    if (!point) return;
-
-    if (dragSelection) {
-      const dx = point.x - dragSelection.startPoint.x;
-      const dy = point.y - dragSelection.startPoint.y;
-      updateAnnotation(dragSelection.annotationId, (annotation) => {
-        if (annotation.type === 'text') {
-          return {
-            ...annotation,
-            coordinates: {
-              x: clamp01(dragSelection.originalCoordinates.x + dx),
-              y: clamp01(dragSelection.originalCoordinates.y + dy),
-            },
-          };
-        }
-
-        if ((annotation.type === 'region' || annotation.type === 'freehand' || annotation.type === 'brush') && Array.isArray(dragSelection.originalCoordinates.path)) {
-          if (dragSelection.handle === 'vertex' && Number.isInteger(dragSelection.vertexIndex)) {
-            return {
-              ...annotation,
-              coordinates: {
-                ...annotation.coordinates,
-                path: dragSelection.originalCoordinates.path.map((pathPoint, pathIndex) => (
-                  pathIndex === dragSelection.vertexIndex ? point : pathPoint
-                )),
-              },
-            };
-          }
-          return {
-            ...annotation,
-            coordinates: moveCoordinates(dragSelection.originalCoordinates, { x: dx, y: dy }),
-          };
-        }
-
-        const start = dragSelection.originalCoordinates.start;
-        const end = dragSelection.originalCoordinates.end;
-        if (!start || !end) return annotation;
-
-        if (dragSelection.handle === 'start') {
-          return { ...annotation, coordinates: { ...annotation.coordinates, start: point } };
-        }
-        if (dragSelection.handle === 'end') {
-          return { ...annotation, coordinates: { ...annotation.coordinates, end: point } };
-        }
-
-        return {
-          ...annotation,
-          coordinates: moveCoordinates(dragSelection.originalCoordinates, { x: dx, y: dy }),
-        };
-      });
+    if (!point) {
+      if (!dragSelection && !draftAnnotation) setHoverHit(null);
       return;
     }
 
-    if (!draftAnnotation) return;
+    if (dragSelection) {
+      event.preventDefault();
+      event.stopPropagation();
+      const updated = applyAnnotationDrag({
+        annotation: dragSelection.originalAnnotation,
+        dragState: dragSelection,
+        point,
+        imageSize: geometryContext.imageSize,
+      });
+      setDragSelection((current) => (current ? {
+        ...current,
+        previewAnnotation: updated,
+        moved: true,
+      } : null));
+      return;
+    }
+
+    if (!draftAnnotation) {
+      if (tool === 'select') {
+        const hit = hitTestAnnotation(point);
+        setHoverHit((current) => {
+          if (!hit && !current) return current;
+          if (
+            hit
+            && current
+            && hit.annotation?.id === current.annotation?.id
+            && hit.handle === current.handle
+            && hit.vertexIndex === current.vertexIndex
+          ) {
+            return current;
+          }
+          return hit;
+        });
+      } else if (hoverHit) {
+        setHoverHit(null);
+      }
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
     if (draftAnnotation.type === 'region' || draftAnnotation.type === 'freehand' || draftAnnotation.type === 'brush') {
       setDraftAnnotation((current) => {
         if (!current) return null;
@@ -630,6 +722,11 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch (_) { }
 
     if (dragSelection) {
+      if (dragSelection.moved && dragSelection.previewAnnotation) {
+        onChange(annotations.map((annotation) => (
+          annotation.id === dragSelection.annotationId ? dragSelection.previewAnnotation : annotation
+        )));
+      }
       setDragSelection(null);
       return;
     }
@@ -703,6 +800,16 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
   const labelDraftPosition = labelDraft?.anchor ? getCanvasPoint(labelDraft.anchor) : null;
   const rejectDraftPosition = rejectDraft?.anchor ? getCanvasPoint(rejectDraft.anchor) : null;
 
+  const canvasCursor = !active
+    ? undefined
+    : dragSelection
+      ? 'grabbing'
+      : tool === 'text'
+        ? 'text'
+        : tool === 'select'
+          ? (hoverHit ? (hoverHit.handle === 'move' ? 'grab' : 'move') : 'default')
+          : 'crosshair';
+
   return (
     <>
       {hasVisibleCanvas && (
@@ -719,14 +826,39 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
           className={className}
           style={{
             ...style,
+            cursor: canvasCursor,
             pointerEvents: active ? 'auto' : 'none',
             touchAction: active ? 'none' : undefined,
+          }}
+          onMouseDown={(event) => {
+            // Stop left-click mousedown from propagating into underlying pan layer while preserving right-click W/L & middle-click pan
+            if (active && event.button === 0) {
+              event.stopPropagation();
+            }
           }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerLeave={() => {
+            if (!dragSelection && !draftAnnotation) {
+              setHoverHit(null);
+              setCursorViewportPoint(null);
+            }
+          }}
           onClick={handleClick}
         />
+      )}
+
+      {active && liveMetricsReadout && cursorViewportPoint && (
+        <div
+          className="pointer-events-none absolute z-[86] rounded-full border border-cyan-400/50 bg-slate-950/92 px-2.5 py-1 font-mono text-[11px] font-semibold text-white shadow-xl backdrop-blur-sm tabular-nums"
+          style={{
+            left: `${Math.min(Math.max(cursorViewportPoint.x + 14, 8), Math.max(width - 150, 8))}px`,
+            top: `${Math.max(cursorViewportPoint.y - 30, 8)}px`,
+          }}
+        >
+          {liveMetricsReadout.text}
+        </div>
       )}
 
       {active && selectedAnnotation && selectedActionPosition && (

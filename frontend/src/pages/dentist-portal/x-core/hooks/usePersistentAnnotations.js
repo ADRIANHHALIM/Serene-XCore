@@ -66,7 +66,14 @@ export default function usePersistentAnnotations({
   const studyId = studyIdForApi(study);
   const canSaveToApi = Boolean(studyId && !study?.readOnly);
   const storageStudyKey = studyKeyForStorage(study);
-  const instanceKey = scope?.source_instance_key || scope?.sourceInstanceKey || scope?.sop_instance_uid || scope?.sopInstanceUid || '';
+  const instanceKey = scope?.source_instance_key
+    || scope?.sourceInstanceKey
+    || [
+      scope?.sop_instance_uid || scope?.sopInstanceUid || '',
+      scope?.frame_index ?? scope?.frameIndex ?? '',
+      scope?.image_index ?? scope?.imageIndex ?? '',
+    ].filter((part) => part !== '' && part !== null && part !== undefined).join(':')
+    || '';
   const loadKey = `${storageStudyKey || studyId}__${seriesUid || ''}__${viewerType || ''}__${instanceKey}`;
   const draftStorageKey = storageStudyKey && seriesUid && viewerType
     ? `xcore.annotationDraft.${storageStudyKey}.${seriesUid}.${viewerType}.${instanceKey}`
@@ -80,9 +87,9 @@ export default function usePersistentAnnotations({
   ], [annotations, clinicalRecords]);
   const annotationHash = useMemo(() => (
     (persistedItems || []).map((annotation) => {
-      const coordinatesLength = JSON.stringify(annotation?.coordinates || {}).length;
-      const metadataLength = JSON.stringify(annotation?.metadata || {}).length;
-      return `${annotation?.id || ''}:${annotation?.review_status || ''}:${annotation?.type || annotation?.annotation_type || ''}:${coordinatesLength}:${metadataLength}`;
+      const coordinatesPayload = JSON.stringify(annotation?.coordinates || {});
+      const metadataPayload = JSON.stringify(annotation?.metadata || {});
+      return `${annotation?.id || ''}:${annotation?.review_status || ''}:${annotation?.type || annotation?.annotation_type || ''}:${annotation?.label || ''}:${annotation?.color || ''}:${coordinatesPayload}:${metadataPayload}`;
     }).join('|')
   ), [persistedItems]);
 

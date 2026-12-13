@@ -57,6 +57,10 @@ import {
     VIEWER_WL_LIMITS,
     VIEWER_ZOOM_LIMITS,
 } from '../utils/viewerControls.mjs';
+import {
+    createScopedHistory,
+    resolveNonOverlappingLabelRects,
+} from '../utils/annotationGeometry.mjs';
 
 const MEASUREMENT_COLOR = '#1D9E75';
 const SCALE_BAR_OPTIONS_MM = [1, 2, 5, 10, 20, 25, 50, 100];
@@ -216,8 +220,8 @@ const ImageViewer2D = ({
     const [annotateMode, setAnnotateMode] = useState(false);
     const [annotationTool, setAnnotationTool] = useState('arrow');
     const [annotations, setAnnotations] = useState([]);
-    const [annotationsHistory, setAnnotationsHistory] = useState([]);
-    const [annotationsRedo, setAnnotationsRedo] = useState([]);
+    const [annotationsUndoCount, setAnnotationsUndoCount] = useState(0);
+    const [annotationsRedoCount, setAnnotationsRedoCount] = useState(0);
     const [pixelSpacing, setPixelSpacing] = useState(null);
     const [calibrationFactor, setCalibrationFactor] = useState(null);
     const [calibrationMode, setCalibrationMode] = useState(false);
@@ -228,8 +232,8 @@ const ImageViewer2D = ({
     const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
     const [imageBounds, setImageBounds] = useState(null);
     const [measurements, setMeasurements] = useState([]);
-    const [measurementsHistory, setMeasurementsHistory] = useState([]);
-    const [measurementsRedo, setMeasurementsRedo] = useState([]);
+    const [measurementsUndoCount, setMeasurementsUndoCount] = useState(0);
+    const [measurementsRedoCount, setMeasurementsRedoCount] = useState(0);
     const [pendingPoint, setPendingPoint] = useState(null);
     const [selectedMeasurementId, setSelectedMeasurementId] = useState(null);
     const [measurementDragState, setMeasurementDragState] = useState(null);
@@ -253,11 +257,9 @@ const ImageViewer2D = ({
     const [isAiAnalyzing, setIsAiAnalyzing] = useState(false);
     const aiAnalysisAbortRef = useRef(null);
     const annotationsRef = useRef([]);
-    const annotationsHistoryRef = useRef([]);
-    const annotationsRedoRef = useRef([]);
+    const annotationsScopedHistoryRef = useRef(createScopedHistory(50));
     const measurementsRef = useRef([]);
-    const measurementsHistoryRef = useRef([]);
-    const measurementsRedoRef = useRef([]);
+    const measurementsScopedHistoryRef = useRef(createScopedHistory(50));
     // Guard against concurrent capture calls (race condition fix)
     const captureInProgressRef = useRef(false);
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
@@ -414,25 +416,44 @@ const ImageViewer2D = ({
         setAiPanelOpen(false);
     }, [cancelAiAnalysis, isAiAnalyzing]);
 
-    const replaceAnnotationsState = useCallback((updater) => {
-        const next = resolveStateUpdate(updater, annotationsRef.current);
-        annotationsRef.current = Array.isArray(next) ? next : [];
-        annotationsHistoryRef.current = [];
-        annotationsRedoRef.current = [];
-        setAnnotations(annotationsRef.current);
-        setAnnotationsHistory([]);
-        setAnnotationsRedo([]);
+    const instanceScopeKey = useMemo(() => (
+        `${studyKey}::${seriesUid}::2d::${annotationPersistenceScope.source_instance_key || sopInstanceUid || activeInstanceIndex}`
+    ), [activeInstanceIndex, annotationPersistenceScope.source_instance_key, seriesUid, sopInstanceUid, studyKey]);
+    const instanceScopeKeyRef = useRef(instanceScopeKey);
+    instanceScopeKeyRef.current = instanceScopeKey;
+
+    const syncHistoryCounts = useCallback((scopeKey = instanceScopeKeyRef.current) => {
+        const ann = annotationsScopedHistoryRef.current.getCounts(scopeKey);
+        const meas = measurementsScopedHistoryRef.current.getCounts(scopeKey);
+        setAnnotationsUndoCount(ann.undoCount);
+        setAnnotationsRedoCount(ann.redoCount);
+        setMeasurementsUndoCount(meas.undoCount);
+        setMeasurementsRedoCount(meas.redoCount);
     }, []);
 
-    const replaceMeasurementsState = useCallback((updater) => {
+    useEffect(() => {
+        syncHistoryCounts(instanceScopeKey);
+    }, [instanceScopeKey, syncHistoryCounts]);
+
+    const replaceAnnotationsState = useCallback((updater, { clearHistory = false } = {}) => {
+        const next = resolveStateUpdate(updater, annotationsRef.current);
+        annotationsRef.current = Array.isArray(next) ? next : [];
+        if (clearHistory) {
+            annotationsScopedHistoryRef.current.clearScope(instanceScopeKeyRef.current);
+        }
+        setAnnotations(annotationsRef.current);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
+
+    const replaceMeasurementsState = useCallback((updater, { clearHistory = false } = {}) => {
         const next = resolveStateUpdate(updater, measurementsRef.current);
         measurementsRef.current = Array.isArray(next) ? next : [];
-        measurementsHistoryRef.current = [];
-        measurementsRedoRef.current = [];
+        if (clearHistory) {
+            measurementsScopedHistoryRef.current.clearScope(instanceScopeKeyRef.current);
+        }
         setMeasurements(measurementsRef.current);
-        setMeasurementsHistory([]);
-        setMeasurementsRedo([]);
-    }, []);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const measurementClinicalRecords = useMemo(() => (
         measurements
@@ -475,107 +496,74 @@ const ImageViewer2D = ({
         const next = resolveStateUpdate(updater, current);
         if (!Array.isArray(next) || next === current || listHasSameItems(current, next)) return;
 
-        const nextHistory = [...annotationsHistoryRef.current, current];
+        annotationsScopedHistoryRef.current.push(instanceScopeKeyRef.current, current);
         annotationsRef.current = next;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = [];
         setAnnotations(next);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo([]);
-    }, []);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const pushMeasurementsState = useCallback((updater) => {
         const current = measurementsRef.current;
         const next = resolveStateUpdate(updater, current);
         if (!Array.isArray(next) || next === current || listHasSameItems(current, next)) return;
 
-        const nextHistory = [...measurementsHistoryRef.current, current];
+        measurementsScopedHistoryRef.current.push(instanceScopeKeyRef.current, current);
         measurementsRef.current = next;
-        measurementsHistoryRef.current = nextHistory;
-        measurementsRedoRef.current = [];
         setMeasurements(next);
-        setMeasurementsHistory(nextHistory);
-        setMeasurementsRedo([]);
-    }, []);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const pushMeasurementsHistorySnapshot = useCallback((previous) => {
         const current = measurementsRef.current;
         if (!Array.isArray(previous) || previous === current || listHasSameItems(previous, current)) return;
 
-        const nextHistory = [...measurementsHistoryRef.current, previous];
-        measurementsHistoryRef.current = nextHistory;
-        measurementsRedoRef.current = [];
-        setMeasurementsHistory(nextHistory);
-        setMeasurementsRedo([]);
-    }, []);
+        measurementsScopedHistoryRef.current.push(instanceScopeKeyRef.current, previous);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const undoAnnotationsState = useCallback(() => {
-        const history = annotationsHistoryRef.current;
-        if (!history.length) return;
-
-        const current = annotationsRef.current;
-        const previous = history[history.length - 1];
-        const nextHistory = history.slice(0, -1);
-        const nextRedo = [current, ...annotationsRedoRef.current];
-
-        annotationsRef.current = previous;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = nextRedo;
-        setAnnotations(previous);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo(nextRedo);
-    }, []);
+        const result = annotationsScopedHistoryRef.current.undo(
+            instanceScopeKeyRef.current,
+            annotationsRef.current
+        );
+        if (!result) return;
+        annotationsRef.current = result.state;
+        setAnnotations(result.state);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const redoAnnotationsState = useCallback(() => {
-        const redo = annotationsRedoRef.current;
-        if (!redo.length) return;
-
-        const current = annotationsRef.current;
-        const next = redo[0];
-        const nextRedo = redo.slice(1);
-        const nextHistory = [...annotationsHistoryRef.current, current];
-
-        annotationsRef.current = next;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = nextRedo;
-        setAnnotations(next);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo(nextRedo);
-    }, []);
+        const result = annotationsScopedHistoryRef.current.redo(
+            instanceScopeKeyRef.current,
+            annotationsRef.current
+        );
+        if (!result) return;
+        annotationsRef.current = result.state;
+        setAnnotations(result.state);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const undoMeasurementsState = useCallback(() => {
-        const history = measurementsHistoryRef.current;
-        if (!history.length) return;
-
-        const current = measurementsRef.current;
-        const previous = history[history.length - 1];
-        const nextHistory = history.slice(0, -1);
-        const nextRedo = [current, ...measurementsRedoRef.current];
-
-        measurementsRef.current = previous;
-        measurementsHistoryRef.current = nextHistory;
-        measurementsRedoRef.current = nextRedo;
-        setMeasurements(previous);
-        setMeasurementsHistory(nextHistory);
-        setMeasurementsRedo(nextRedo);
-    }, []);
+        const result = measurementsScopedHistoryRef.current.undo(
+            instanceScopeKeyRef.current,
+            measurementsRef.current
+        );
+        if (!result) return;
+        measurementsRef.current = result.state;
+        setMeasurements(result.state);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const redoMeasurementsState = useCallback(() => {
-        const redo = measurementsRedoRef.current;
-        if (!redo.length) return;
-
-        const current = measurementsRef.current;
-        const next = redo[0];
-        const nextRedo = redo.slice(1);
-        const nextHistory = [...measurementsHistoryRef.current, current];
-
-        measurementsRef.current = next;
-        measurementsHistoryRef.current = nextHistory;
-        measurementsRedoRef.current = nextRedo;
-        setMeasurements(next);
-        setMeasurementsHistory(nextHistory);
-        setMeasurementsRedo(nextRedo);
-    }, []);
+        const result = measurementsScopedHistoryRef.current.redo(
+            instanceScopeKeyRef.current,
+            measurementsRef.current
+        );
+        if (!result) return;
+        measurementsRef.current = result.state;
+        setMeasurements(result.state);
+        syncHistoryCounts();
+    }, [syncHistoryCounts]);
 
     const handleUndoMeasurement = useCallback(() => {
         if (pendingPoint) {
@@ -668,7 +656,9 @@ const ImageViewer2D = ({
         setCalibrationDraft(null);
         setCalibrationDialog(null);
         setCalibrationLengthInput('10');
-        replaceMeasurementsState([]);
+        annotationsScopedHistoryRef.current.clearAll();
+        measurementsScopedHistoryRef.current.clearAll();
+        replaceMeasurementsState([], { clearHistory: true });
         setPendingPoint(null);
         setSelectedMeasurementId(null);
         setMeasurementDragState(null);
@@ -676,7 +666,7 @@ const ImageViewer2D = ({
         setMeasureMode(false);
         setAnnotateMode(false);
         setAnnotationTool('arrow');
-        replaceAnnotationsState([]);
+        replaceAnnotationsState([], { clearHistory: true });
         setImageBounds(null);
         setWindowCenter(VIEWER_WL_LIMITS.defaultCenter2D);
         setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
@@ -1535,34 +1525,80 @@ const ImageViewer2D = ({
         pushMeasurementsHistorySnapshot,
     ]);
 
+    const laidOutMeasurementLabels = useMemo(() => {
+        if (!measurements.length) return new Map();
+        const invZoom = 1 / Math.max(zoom, 0.1);
+        const items = measurements.map((measurement) => {
+            const dx = measurement.end.x - measurement.start.x;
+            const dy = measurement.end.y - measurement.start.y;
+            const distancePx = Math.sqrt((dx * dx) + (dy * dy));
+            const distanceMm = effectivePixelSpacing ? distancePx * effectivePixelSpacing : null;
+            const label = distanceMm != null ? `${distanceMm.toFixed(2)} mm` : `${distancePx.toFixed(1)} px`;
+            const pillWidth = Math.max(58, label.length * 6.5 + 16) * invZoom;
+            const pillHeight = 18 * invZoom;
+            return {
+                id: measurement.id,
+                label,
+                anchorX: (measurement.start.x + measurement.end.x) / 2,
+                anchorY: (measurement.start.y + measurement.end.y) / 2,
+                width: pillWidth,
+                height: pillHeight,
+            };
+        });
+        const resolved = resolveNonOverlappingLabelRects(items, {
+            padding: 4 * invZoom,
+            defaultOffsetY: -10 * invZoom,
+            bounds: imageSize.width > 0 && imageSize.height > 0
+                ? { minX: 4, minY: 4, maxX: imageSize.width - 4, maxY: imageSize.height - 4 }
+                : null,
+        });
+        return new Map(resolved.map((entry) => [entry.id, entry]));
+    }, [effectivePixelSpacing, imageSize.height, imageSize.width, measurements, zoom]);
+
     const renderMeasurementLabel = useCallback((measurement, options = {}) => {
+        const invZoom = 1 / Math.max(zoom, 0.1);
+        const isPreview = Boolean(options.preview);
+        const laidOut = !isPreview ? laidOutMeasurementLabels.get(measurement.id) : null;
+
         const dx = measurement.end.x - measurement.start.x;
         const dy = measurement.end.y - measurement.start.y;
         const distancePx = Math.sqrt((dx * dx) + (dy * dy));
         const distanceMm = effectivePixelSpacing ? distancePx * effectivePixelSpacing : null;
-        const label = distanceMm != null ? `${distanceMm.toFixed(2)} mm` : `${distancePx.toFixed(1)} px`;
+        const label = laidOut?.label || (distanceMm != null ? `${distanceMm.toFixed(2)} mm` : `${distancePx.toFixed(1)} px`);
         const midX = (measurement.start.x + measurement.end.x) / 2;
         const midY = (measurement.start.y + measurement.end.y) / 2;
-        const pillWidth = Math.max(56, label.length * 6.5 + 14);
-        const invZoom = 1 / Math.max(zoom, 0.1);
-        const isPreview = Boolean(options.preview);
+        const boxW = laidOut ? laidOut.width : (Math.max(58, label.length * 6.5 + 16) * invZoom);
+        const boxH = laidOut ? laidOut.height : (18 * invZoom);
+        const boxX = laidOut ? laidOut.x : (midX - (boxW / 2));
+        const boxY = laidOut ? laidOut.y : (midY - (22 * invZoom));
 
         return (
             <g key={`${measurement.id}-${isPreview ? 'preview' : 'label'}`}>
+                {laidOut?.needsLeader && (
+                    <line
+                        x1={laidOut.leaderStart.x}
+                        y1={laidOut.leaderStart.y}
+                        x2={laidOut.leaderEnd.x}
+                        y2={laidOut.leaderEnd.y}
+                        stroke="rgba(226, 232, 240, 0.65)"
+                        strokeWidth={Math.max(0.8 * invZoom, 0.15)}
+                        strokeDasharray={`${2.5 * invZoom} ${2.5 * invZoom}`}
+                    />
+                )}
                 <rect
-                    x={midX - ((pillWidth * invZoom) / 2)}
-                    y={midY - (22 * invZoom)}
-                    width={pillWidth * invZoom}
-                    height={17 * invZoom}
+                    x={boxX}
+                    y={boxY}
+                    width={boxW}
+                    height={boxH}
                     rx={8.5 * invZoom}
-                    fill={isPreview ? 'rgba(15, 23, 42, 0.82)' : 'rgba(15, 23, 42, 0.92)'}
-                    stroke={isPreview ? 'rgba(29, 158, 117, 0.35)' : 'rgba(29, 158, 117, 0.55)'}
-                    strokeWidth={Math.max(0.5 * invZoom, 0.1)}
+                    fill={isPreview ? 'rgba(9, 13, 22, 0.88)' : 'rgba(9, 13, 22, 0.94)'}
+                    stroke={isPreview ? 'rgba(34, 211, 238, 0.55)' : 'rgba(29, 158, 117, 0.72)'}
+                    strokeWidth={Math.max(0.75 * invZoom, 0.15)}
                 />
                 <text
-                    x={midX}
-                    y={midY - (10 * invZoom)}
-                    fill="#ffffff"
+                    x={boxX + (boxW / 2)}
+                    y={boxY + (boxH / 2) + (0.5 * invZoom)}
+                    fill="#f8fafc"
                     fontSize={10 * invZoom}
                     fontWeight="600"
                     textAnchor="middle"
@@ -1572,7 +1608,7 @@ const ImageViewer2D = ({
                 </text>
             </g>
         );
-    }, [effectivePixelSpacing, zoom]);
+    }, [effectivePixelSpacing, laidOutMeasurementLabels, zoom]);
 
     const previewMeasurement = useMemo(() => {
         if (!pendingPoint || !previewPoint) return null;
@@ -2337,6 +2373,7 @@ const ImageViewer2D = ({
                             activeToothContext={activeToothContext}
                             reviewMode={reviewMode}
                             onReviewAnnotation={handleReviewAnnotation}
+                            pixelSpacing={effectivePixelSpacing}
                             className="absolute inset-0 z-[70]"
                             hideSurface={true}
                         />
@@ -2390,7 +2427,7 @@ const ImageViewer2D = ({
                                 <button
                                     type="button"
                                     onClick={handleUndoMeasurement}
-                                    disabled={!pendingPoint && measurementsHistory.length === 0}
+                                    disabled={!pendingPoint && measurementsUndoCount === 0}
                                     className="rounded-md bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-slate-800 disabled:hover:text-gray-400"
                                     title="Undo Measurement"
                                 >
@@ -2399,7 +2436,7 @@ const ImageViewer2D = ({
                                 <button
                                     type="button"
                                     onClick={handleRedoMeasurement}
-                                    disabled={measurementsRedo.length === 0}
+                                    disabled={measurementsRedoCount === 0}
                                     className="rounded-md bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-slate-800 disabled:hover:text-gray-400"
                                     title="Redo Measurement"
                                 >
@@ -2446,7 +2483,7 @@ const ImageViewer2D = ({
                                 <button
                                     type="button"
                                     onClick={handleUndoAnnotation}
-                                    disabled={annotationsHistory.length === 0}
+                                    disabled={annotationsUndoCount === 0}
                                     className="rounded-xl bg-slate-800 p-1.5 text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-slate-800 disabled:hover:text-slate-400"
                                     title="Undo last annotation"
                                 >
@@ -2455,7 +2492,7 @@ const ImageViewer2D = ({
                                 <button
                                     type="button"
                                     onClick={handleRedoAnnotation}
-                                    disabled={annotationsRedo.length === 0}
+                                    disabled={annotationsRedoCount === 0}
                                     className="rounded-xl bg-slate-800 p-1.5 text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-slate-800 disabled:hover:text-slate-400"
                                     title="Redo last annotation"
                                 >

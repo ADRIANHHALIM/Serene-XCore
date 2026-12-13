@@ -249,7 +249,7 @@ export const drawAnnotations = (ctx, annotations, width, height, options = {}) =
     ctx.globalAlpha = opacity;
 
     if (annotation.type === 'text') {
-      if (annotation.coordinates?.x !== undefined && annotation.coordinates?.y !== undefined) {
+      if (!options.skipTextLabels && annotation.coordinates?.x !== undefined && annotation.coordinates?.y !== undefined) {
         drawTextAnnotation(
           ctx,
           {

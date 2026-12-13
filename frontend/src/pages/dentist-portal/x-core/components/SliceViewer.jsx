@@ -62,6 +62,10 @@ import {
     VIEWER_ZOOM_LIMITS,
 } from '../utils/viewerControls.mjs';
 import { buildProjectedImageBounds, isProjectionFrameCurrent } from '../utils/annotationProjection.mjs';
+import {
+    createScopedHistory,
+    resolveNonOverlappingLabelRects,
+} from '../utils/annotationGeometry.mjs';
 import { normalizeSliceClinicalContext } from '../utils/annotationClinicalContext.mjs';
 import AnnotationCanvas from './AnnotationCanvas';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
@@ -249,8 +253,7 @@ const SliceViewer = ({
     const hydrateClinicalRecordsRef = useRef(() => {});
     const pendingMeasurementRecordsRef = useRef([]);
     const annotationsRef = useRef([]);
-    const annotationsHistoryRef = useRef([]);
-    const annotationsRedoRef = useRef([]);
+    const annotationsScopedHistoryRef = useRef(createScopedHistory(ANNOTATION_HISTORY_LIMIT));
     // Guard against concurrent capture calls (race condition fix)
     const captureInProgressRef = useRef(false);
     const [paneRecoveryNonce, setPaneRecoveryNonce] = useState(0);
@@ -300,8 +303,8 @@ const SliceViewer = ({
     const [annotateMode, setAnnotateMode] = useState(false);
     const [annotationTool, setAnnotationTool] = useState('arrow');
     const [annotations, setAnnotations] = useState([]);
-    const [annotationsHistory, setAnnotationsHistory] = useState([]);
-    const [annotationsRedo, setAnnotationsRedo] = useState([]);
+    const [annotationsUndoCount, setAnnotationsUndoCount] = useState(0);
+    const [annotationsRedoCount, setAnnotationsRedoCount] = useState(0);
     const [historyOpen, setHistoryOpen] = useState(false);
     const [snapshots, setSnapshots] = useState([]);
     const [snapshotsLoading, setSnapshotsLoading] = useState(false);
@@ -398,16 +401,36 @@ const SliceViewer = ({
     useEffect(() => {
         annotationsRef.current = annotations;
     }, [annotations]);
-    const replaceAnnotationsState = useCallback((updater) => {
+    const getSliceHistoryScopeKey = useCallback((axisName, currentSliceIndex) => (
+        `${studyKey}::${seriesUid}::slice::${axisName}::${currentSliceIndex}`
+    ), [seriesUid, studyKey]);
+    const activeSliceScopeKey = useMemo(
+        () => getSliceHistoryScopeKey(axis, sliceIndex),
+        [axis, getSliceHistoryScopeKey, sliceIndex]
+    );
+    const activeSliceScopeRef = useRef({ axis, sliceIndex, scopeKey: activeSliceScopeKey });
+    activeSliceScopeRef.current = { axis, sliceIndex, scopeKey: activeSliceScopeKey };
+
+    const syncSliceHistoryCounts = useCallback((scopeKey = activeSliceScopeRef.current.scopeKey) => {
+        const counts = annotationsScopedHistoryRef.current.getCounts(scopeKey);
+        setAnnotationsUndoCount(counts.undoCount);
+        setAnnotationsRedoCount(counts.redoCount);
+    }, []);
+
+    useEffect(() => {
+        syncSliceHistoryCounts(activeSliceScopeKey);
+    }, [activeSliceScopeKey, syncSliceHistoryCounts]);
+
+    const replaceAnnotationsState = useCallback((updater, { clearHistory = false } = {}) => {
         const next = resolveStateUpdate(updater, annotationsRef.current);
         const normalized = Array.isArray(next) ? next : [];
         annotationsRef.current = normalized;
-        annotationsHistoryRef.current = [];
-        annotationsRedoRef.current = [];
+        if (clearHistory) {
+            annotationsScopedHistoryRef.current.clearAll();
+        }
         setAnnotations(normalized);
-        setAnnotationsHistory([]);
-        setAnnotationsRedo([]);
-    }, []);
+        syncSliceHistoryCounts();
+    }, [syncSliceHistoryCounts]);
     const applyPersistenceAnnotationsState = useCallback((updater) => {
         if (typeof updater !== 'function') {
             replaceAnnotationsState(updater);
@@ -419,52 +442,68 @@ const SliceViewer = ({
         annotationsRef.current = normalized;
         setAnnotations(normalized);
     }, [replaceAnnotationsState]);
+    const isAnnotationOnSlice = useCallback((annotation, axisName, targetSlice) => {
+        const annAxis = annotation?.slice_axis || annotation?.sliceAxis || axisName;
+        const annSlice = annotation?.slice_index ?? annotation?.sliceIndex ?? targetSlice;
+        return annAxis === axisName && Number(annSlice) === Number(targetSlice);
+    }, []);
+    const pushScopedSliceAnnotations = useCallback((axisName, currentSliceIndex, nextSliceItems) => {
+        const currentAll = annotationsRef.current;
+        const currentSliceItems = currentAll.filter((ann) => isAnnotationOnSlice(ann, axisName, currentSliceIndex));
+        if (!Array.isArray(nextSliceItems) || listHasSameItems(currentSliceItems, nextSliceItems)) return;
+
+        const scopeKey = getSliceHistoryScopeKey(axisName, currentSliceIndex);
+        annotationsScopedHistoryRef.current.push(scopeKey, currentSliceItems);
+        const merged = [
+            ...currentAll.filter((ann) => !isAnnotationOnSlice(ann, axisName, currentSliceIndex)),
+            ...nextSliceItems,
+        ];
+        annotationsRef.current = merged;
+        setAnnotations(merged);
+        syncSliceHistoryCounts();
+    }, [getSliceHistoryScopeKey, isAnnotationOnSlice, syncSliceHistoryCounts]);
     const pushAnnotationsState = useCallback((updater) => {
         const current = annotationsRef.current;
         const next = resolveStateUpdate(updater, current);
         if (!Array.isArray(next) || next === current || listHasSameItems(current, next)) return;
 
-        const nextHistory = [...annotationsHistoryRef.current, current]
-            .slice(-ANNOTATION_HISTORY_LIMIT);
+        const { axis: activeAxis, sliceIndex: activeSlice, scopeKey } = activeSliceScopeRef.current;
+        const prevSliceItems = current.filter((ann) => isAnnotationOnSlice(ann, activeAxis, activeSlice));
+        annotationsScopedHistoryRef.current.push(scopeKey, prevSliceItems);
         annotationsRef.current = next;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = [];
         setAnnotations(next);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo([]);
-    }, []);
+        syncSliceHistoryCounts();
+    }, [isAnnotationOnSlice, syncSliceHistoryCounts]);
     const undoAnnotationsState = useCallback(() => {
-        const history = annotationsHistoryRef.current;
-        if (!history.length) return;
+        const { axis: activeAxis, sliceIndex: activeSlice, scopeKey } = activeSliceScopeRef.current;
+        const currentAll = annotationsRef.current;
+        const currentSliceItems = currentAll.filter((ann) => isAnnotationOnSlice(ann, activeAxis, activeSlice));
+        const result = annotationsScopedHistoryRef.current.undo(scopeKey, currentSliceItems);
+        if (!result) return;
 
-        const current = annotationsRef.current;
-        const previous = history[history.length - 1];
-        const nextHistory = history.slice(0, -1);
-        const nextRedo = [current, ...annotationsRedoRef.current]
-            .slice(0, ANNOTATION_HISTORY_LIMIT);
-        annotationsRef.current = previous;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = nextRedo;
-        setAnnotations(previous);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo(nextRedo);
-    }, []);
+        const merged = [
+            ...currentAll.filter((ann) => !isAnnotationOnSlice(ann, activeAxis, activeSlice)),
+            ...result.state,
+        ];
+        annotationsRef.current = merged;
+        setAnnotations(merged);
+        syncSliceHistoryCounts();
+    }, [isAnnotationOnSlice, syncSliceHistoryCounts]);
     const redoAnnotationsState = useCallback(() => {
-        const redo = annotationsRedoRef.current;
-        if (!redo.length) return;
+        const { axis: activeAxis, sliceIndex: activeSlice, scopeKey } = activeSliceScopeRef.current;
+        const currentAll = annotationsRef.current;
+        const currentSliceItems = currentAll.filter((ann) => isAnnotationOnSlice(ann, activeAxis, activeSlice));
+        const result = annotationsScopedHistoryRef.current.redo(scopeKey, currentSliceItems);
+        if (!result) return;
 
-        const current = annotationsRef.current;
-        const next = redo[0];
-        const nextHistory = [...annotationsHistoryRef.current, current]
-            .slice(-ANNOTATION_HISTORY_LIMIT);
-        const nextRedo = redo.slice(1);
-        annotationsRef.current = next;
-        annotationsHistoryRef.current = nextHistory;
-        annotationsRedoRef.current = nextRedo;
-        setAnnotations(next);
-        setAnnotationsHistory(nextHistory);
-        setAnnotationsRedo(nextRedo);
-    }, []);
+        const merged = [
+            ...currentAll.filter((ann) => !isAnnotationOnSlice(ann, activeAxis, activeSlice)),
+            ...result.state,
+        ];
+        annotationsRef.current = merged;
+        setAnnotations(merged);
+        syncSliceHistoryCounts();
+    }, [isAnnotationOnSlice, syncSliceHistoryCounts]);
     const measurementClinicalRecords = useMemo(() => buildSliceMeasurementRecords(measurementStoreRef.current, {
         seriesUid,
         sourceWidth: viewerSize.width,
@@ -1318,8 +1357,6 @@ const SliceViewer = ({
     }, [redoAnnotationsState]);
 
     const handleAxisAnnotationsChange = useCallback((axisName, currentSliceIndex, nextVisibleAnnotations) => {
-        const currentVisible = getCurrentSliceAnnotationsForAxis(axisName, currentSliceIndex);
-        const visibleIds = new Set(currentVisible.map((annotation) => annotation.id));
         const sourceSize = getAxisSourceDimensions(axisName);
         const sliceClinicalContext = normalizeSliceClinicalContext({
             sliceAxis: axisName,
@@ -1341,11 +1378,8 @@ const SliceViewer = ({
             },
         }));
 
-        pushAnnotationsState((current) => [
-            ...current.filter((annotation) => !visibleIds.has(annotation.id)),
-            ...scopedNext,
-        ]);
-    }, [dimensions, getAxisSourceDimensions, getCurrentSliceAnnotationsForAxis, pushAnnotationsState, seriesUid]);
+        pushScopedSliceAnnotations(axisName, currentSliceIndex, scopedNext);
+    }, [dimensions, getAxisSourceDimensions, pushScopedSliceAnnotations, seriesUid]);
 
     const handleVisibleAnnotationsChange = useCallback((nextVisibleAnnotations) => {
         handleAxisAnnotationsChange(axis, sliceIndex, nextVisibleAnnotations);
@@ -1450,7 +1484,7 @@ const SliceViewer = ({
             if (saveBeforeClear && hasWork) {
                 await persistAnnotationSession({ note, source: 'new-session' });
             }
-            replaceAnnotationsState([]);
+            replaceAnnotationsState([], { clearHistory: true });
             clearAllMeasurements();
             setSnapshotOverlay(null);
             setAnnotateMode(false);
@@ -2420,7 +2454,7 @@ const SliceViewer = ({
         setQuadCrosshairPositions({});
         setAnnotateMode(false);
         setAnnotationTool('arrow');
-        replaceAnnotationsState([]);
+        replaceAnnotationsState([], { clearHistory: true });
         setWindowLevelDrag(null);
         setReportModalOpen(false);
         setReportWarningMessage('');
@@ -2951,22 +2985,65 @@ const SliceViewer = ({
             : 'Scroll to navigate slices';
 
     const renderMeasurementPills = useCallback((axisName) => {
-        return (measurementLabels[axisName] || []).map((label) => (
-            <div
-                key={label.id}
-                className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full rounded-full px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg"
-                style={{
-                    left: `${label.x}px`,
-                    top: `${Math.max(label.y - 10, 22)}px`,
-                    backgroundColor: 'rgba(15, 23, 42, 0.92)',
-                    border: `1px solid ${MEASUREMENT_COLOR}`,
-                    boxShadow: '0 10px 25px rgba(29, 158, 117, 0.18)',
-                }}
-            >
-                {label.text}
-            </div>
-        ));
-    }, [measurementLabels]);
+        const rawLabels = measurementLabels[axisName] || [];
+        if (!rawLabels.length) return null;
+
+        const paneCtx = getPaneContext(axisName);
+        const paneWidth = paneCtx?.container?.clientWidth || viewerSize.width || 600;
+        const paneHeight = paneCtx?.container?.clientHeight || viewerSize.height || 400;
+        const laidOut = resolveNonOverlappingLabelRects(
+            rawLabels.map((label) => ({
+                ...label,
+                anchorX: label.x,
+                anchorY: label.y,
+                width: Math.max(64, (label.text?.length || 6) * 7 + 18),
+                height: 24,
+            })),
+            {
+                padding: 5,
+                defaultOffsetY: -10,
+                bounds: { minX: 6, minY: 6, maxX: Math.max(80, paneWidth - 6), maxY: Math.max(60, paneHeight - 6) },
+            }
+        );
+
+        return (
+            <>
+                {laidOut.some((item) => item.needsLeader) && (
+                    <svg className="pointer-events-none absolute inset-0 z-[19] h-full w-full">
+                        {laidOut.filter((item) => item.needsLeader).map((item) => (
+                            <line
+                                key={`${item.id}-leader`}
+                                x1={item.leaderStart.x}
+                                y1={item.leaderStart.y}
+                                x2={item.leaderEnd.x}
+                                y2={item.leaderEnd.y}
+                                stroke="rgba(226, 232, 240, 0.55)"
+                                strokeWidth="1"
+                                strokeDasharray="3 3"
+                            />
+                        ))}
+                    </svg>
+                )}
+                {laidOut.map((label) => (
+                    <div
+                        key={label.id}
+                        className="pointer-events-none absolute z-20 flex items-center justify-center rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-50 shadow-lg tabular-nums"
+                        style={{
+                            left: `${label.x}px`,
+                            top: `${label.y}px`,
+                            width: `${label.width}px`,
+                            height: `${label.height}px`,
+                            backgroundColor: 'rgba(9, 13, 22, 0.94)',
+                            border: `1px solid ${MEASUREMENT_COLOR}`,
+                            boxShadow: '0 8px 20px rgba(0, 0, 0, 0.45)',
+                        }}
+                    >
+                        {label.text}
+                    </div>
+                ))}
+            </>
+        );
+    }, [getPaneContext, measurementLabels, viewerSize.height, viewerSize.width]);
 
     const renderQuadCrosshair = useCallback((axisName) => {
         const position = quadCrosshairPositions[axisName];
@@ -3105,6 +3182,7 @@ const SliceViewer = ({
                         }}
                         reviewMode={reviewMode}
                         onReviewAnnotation={handleReviewAnnotation}
+                        pixelSpacing={axisName === 'sagittal' ? (spacing?.[1] || spacing?.[0] || null) : (spacing?.[0] || null)}
                         className="absolute inset-0 z-[70]"
                     />
                 )}
@@ -3498,17 +3576,17 @@ const SliceViewer = ({
                                     <button
                                         type="button"
                                         onClick={handleUndoAnnotation}
-                                        disabled={annotationsHistory.length === 0}
+                                        disabled={annotationsUndoCount === 0}
                                         className="relative grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-slate-800 text-slate-300 transition-colors duration-150 hover:bg-slate-700 hover:text-white active:bg-slate-600 disabled:cursor-not-allowed disabled:text-slate-500 disabled:hover:bg-slate-800"
-                                        title={`Undo annotation (${annotationsHistory.length} available)`}
-                                        aria-label={`Undo annotation, ${annotationsHistory.length} available`}
+                                        title={`Undo annotation on this slice (${annotationsUndoCount} available)`}
+                                        aria-label={`Undo annotation, ${annotationsUndoCount} available`}
                                     >
                                         <AppIcon name="Undo2" size={15} />
                                         <AnimatePresence>
-                                            {annotationsHistory.length > 0 && (
+                                            {annotationsUndoCount > 0 && (
                                                 <AnnotationCounterBadge
                                                     key="undo-badge"
-                                                    value={annotationsHistory.length}
+                                                    value={annotationsUndoCount}
                                                     activeClassName="bg-cyan-400 text-slate-950"
                                                 />
                                             )}
@@ -3517,17 +3595,17 @@ const SliceViewer = ({
                                     <button
                                         type="button"
                                         onClick={handleRedoAnnotation}
-                                        disabled={annotationsRedo.length === 0}
+                                        disabled={annotationsRedoCount === 0}
                                         className="relative grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-slate-800 text-slate-300 transition-colors duration-150 hover:bg-slate-700 hover:text-white active:bg-slate-600 disabled:cursor-not-allowed disabled:text-slate-500 disabled:hover:bg-slate-800"
-                                        title={`Redo annotation (${annotationsRedo.length} available)`}
-                                        aria-label={`Redo annotation, ${annotationsRedo.length} available`}
+                                        title={`Redo annotation on this slice (${annotationsRedoCount} available)`}
+                                        aria-label={`Redo annotation, ${annotationsRedoCount} available`}
                                     >
                                         <AppIcon name="Redo2" size={15} />
                                         <AnimatePresence>
-                                            {annotationsRedo.length > 0 && (
+                                            {annotationsRedoCount > 0 && (
                                                 <AnnotationCounterBadge
                                                     key="redo-badge"
-                                                    value={annotationsRedo.length}
+                                                    value={annotationsRedoCount}
                                                     activeClassName="bg-violet-400 text-slate-950"
                                                 />
                                             )}
@@ -3535,18 +3613,18 @@ const SliceViewer = ({
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => pushAnnotationsState([])}
-                                        disabled={annotations.length === 0}
+                                        onClick={() => pushScopedSliceAnnotations(axis, sliceIndex, [])}
+                                        disabled={visibleAnnotations.length === 0}
                                         className="relative grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-slate-800 text-slate-300 transition-colors duration-150 hover:bg-rose-900/60 hover:text-rose-200 active:bg-rose-900/80 disabled:cursor-not-allowed disabled:text-slate-500 disabled:hover:bg-slate-800"
-                                        title={`Clear annotations (${annotations.length})`}
-                                        aria-label={`Clear ${annotations.length} annotations`}
+                                        title={`Clear annotations on this slice (${visibleAnnotations.length})`}
+                                        aria-label={`Clear ${visibleAnnotations.length} annotations on this slice`}
                                     >
                                         <AppIcon name="Trash2" size={15} />
                                         <AnimatePresence>
-                                            {annotations.length > 0 && (
+                                            {visibleAnnotations.length > 0 && (
                                                 <AnnotationCounterBadge
                                                     key="clear-badge"
-                                                    value={annotations.length}
+                                                    value={visibleAnnotations.length}
                                                     activeClassName="bg-rose-400 text-slate-950"
                                                 />
                                             )}
@@ -3673,6 +3751,7 @@ const SliceViewer = ({
                                 }}
                                 reviewMode={reviewMode}
                                 onReviewAnnotation={handleReviewAnnotation}
+                                pixelSpacing={axis === 'sagittal' ? (spacing?.[1] || spacing?.[0] || null) : (spacing?.[0] || null)}
                                 className="absolute inset-0 z-[70]"
                             />
                         )}

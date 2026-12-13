@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  applyAnnotationDrag,
+  computeAnnotationMeasurementMetrics,
+  createScopedHistory,
+  getZoomInvariantHitRadiusPx,
+  hitTestAnnotationAtPoint,
+  resolveNonOverlappingLabelRects,
+} from './annotationGeometry.mjs';
+
+const IMAGE_SIZE = { width: 1000, height: 1000 };
+
+test('hitTestAnnotationAtPoint stays zoom-invariant at 0.25x, 1x, and 4x', () => {
+  const arrow = {
+    id: 'a1',
+    type: 'arrow',
+    coordinates: {
+      start: { x: 0.2, y: 0.2 },
+      end: { x: 0.5, y: 0.2 },
+    },
+  };
+  const circle = {
+    id: 'c1',
+    type: 'circle',
+    coordinates: {
+      start: { x: 0.6, y: 0.6 },
+      end: { x: 0.8, y: 0.8 },
+    },
+  };
+
+  // At 0.25x zoom, 10 screen px == 40 image px (0.04 normalized on 1000px image)
+  assert.equal(getZoomInvariantHitRadiusPx(12, 0.25), 48);
+  const hitZoomedOut = hitTestAnnotationAtPoint({
+    annotations: [arrow],
+    point: { x: 0.2 + 0.038, y: 0.2 },
+    imageSize: IMAGE_SIZE,
+    displayScale: 0.25,
+    screenHitPx: 12,
+  });
+  assert.equal(hitZoomedOut?.annotation?.id, 'a1');
+  assert.equal(hitZoomedOut?.handle, 'start');
+
+  // At 4x zoom, 12 screen px == 3 image px (0.003 normalized); 0.015 away must NOT hit endpoint
+  assert.equal(getZoomInvariantHitRadiusPx(12, 4), 3);
+  const missZoomedIn = hitTestAnnotationAtPoint({
+    annotations: [arrow],
+    point: { x: 0.2, y: 0.2 + 0.015 },
+    imageSize: IMAGE_SIZE,
+    displayScale: 4,
+    screenHitPx: 12,
+  });
+  assert.equal(missZoomedIn, null);
+
+  // At 4x zoom, within 2.5 image px (10 screen px) hits cleanly
+  const hitZoomedIn = hitTestAnnotationAtPoint({
+    annotations: [arrow],
+    point: { x: 0.2, y: 0.2 + 0.0025 },
+    imageSize: IMAGE_SIZE,
+    displayScale: 4,
+    screenHitPx: 12,
+  });
+  assert.equal(hitZoomedIn?.handle, 'start');
+
+  // Circle rim hit test (rightmost rim of circle centered at 0.7, 0.7 with r=0.1 -> x=0.8, y=0.7)
+  const rimHit = hitTestAnnotationAtPoint({
+    annotations: [circle],
+    point: { x: 0.802, y: 0.7 },
+    imageSize: IMAGE_SIZE,
+    displayScale: 1,
+    screenHitPx: 12,
+  });
+  assert.equal(rimHit?.annotation?.id, 'c1');
+  assert.equal(rimHit?.handle, 'move');
+});
+
+test('applyAnnotationDrag edits endpoints and translates bodies without squashing proportions at edges', () => {
+  const arrow = {
+    id: 'a1',
+    type: 'arrow',
+    coordinates: {
+      start: { x: 0.2, y: 0.2 },
+      end: { x: 0.4, y: 0.2 },
+    },
+  };
+
+  // Endpoint drag updates end only
+  const draggedEnd = applyAnnotationDrag({
+    annotation: arrow,
+    dragState: { handle: 'end', startPoint: { x: 0.4, y: 0.2 }, originalCoordinates: arrow.coordinates },
+    point: { x: 0.6, y: 0.35 },
+    imageSize: IMAGE_SIZE,
+  });
+  assert.deepEqual(draggedEnd.coordinates.start, { x: 0.2, y: 0.2 });
+  assert.deepEqual(draggedEnd.coordinates.end, { x: 0.6, y: 0.35 });
+
+  // Body translation pushed past right edge preserves exact arrow span (0.2)
+  const translatedToEdge = applyAnnotationDrag({
+    annotation: arrow,
+    dragState: { handle: 'move', startPoint: { x: 0.3, y: 0.2 }, originalCoordinates: arrow.coordinates },
+    point: { x: 1.5, y: 0.2 },
+    imageSize: IMAGE_SIZE,
+  });
+  const span = Number((translatedToEdge.coordinates.end.x - translatedToEdge.coordinates.start.x).toFixed(4));
+  assert.equal(span, 0.2);
+  assert.equal(translatedToEdge.coordinates.end.x, 1);
+  assert.equal(Number(translatedToEdge.coordinates.start.x.toFixed(4)), 0.8);
+});
+
+test('computeAnnotationMeasurementMetrics returns calibrated mm/mm2 and uncalibrated px/px2 accurately', () => {
+  const segment = {
+    type: 'arrow',
+    coordinates: { start: { x: 0.1, y: 0.5 }, end: { x: 0.2, y: 0.5 } }, // 100 px
+  };
+  const mmMetrics = computeAnnotationMeasurementMetrics({
+    annotation: segment,
+    imageSize: IMAGE_SIZE,
+    pixelSpacing: 0.25,
+  });
+  assert.equal(mmMetrics.unit, 'mm');
+  assert.equal(mmMetrics.text, '25.00 mm');
+
+  const pxMetrics = computeAnnotationMeasurementMetrics({
+    annotation: segment,
+    imageSize: IMAGE_SIZE,
+    pixelSpacing: null,
+  });
+  assert.equal(pxMetrics.unit, 'px');
+  assert.equal(pxMetrics.text, '100.0 px');
+
+  const polyline = {
+    type: 'freehand',
+    coordinates: { path: [{ x: 0, y: 0 }, { x: 0.1, y: 0 }, { x: 0.1, y: 0.1 }] }, // 200 px
+  };
+  const polyMm = computeAnnotationMeasurementMetrics({
+    annotation: polyline,
+    imageSize: IMAGE_SIZE,
+    pixelSpacing: 0.1,
+  });
+  assert.equal(polyMm.text, '20.00 mm');
+
+  const region = {
+    type: 'region',
+    coordinates: {
+      path: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.2, y: 0.1 },
+        { x: 0.2, y: 0.2 },
+        { x: 0.1, y: 0.2 },
+      ], // 100 x 100 = 10,000 px^2
+    },
+  };
+  const regionMm = computeAnnotationMeasurementMetrics({
+    annotation: region,
+    imageSize: IMAGE_SIZE,
+    pixelSpacing: 0.1, // 10mm x 10mm = 100 mm^2
+  });
+  assert.equal(regionMm.unit, 'mm²');
+  assert.equal(regionMm.text, '100.0 mm²');
+});
+
+test('resolveNonOverlappingLabelRects resolves 6 stacked labels with 0 overlaps deterministically', () => {
+  const stacked = Array.from({ length: 6 }, (_, i) => ({
+    id: `lbl-${i}`,
+    anchorX: 300,
+    anchorY: 240,
+    width: 78,
+    height: 22,
+  }));
+
+  const firstRun = resolveNonOverlappingLabelRects(stacked, {
+    padding: 4,
+    bounds: { minX: 0, minY: 0, maxX: 800, maxY: 600 },
+  });
+  const secondRun = resolveNonOverlappingLabelRects(stacked, {
+    padding: 4,
+    bounds: { minX: 0, minY: 0, maxX: 800, maxY: 600 },
+  });
+
+  assert.deepEqual(firstRun, secondRun, 'layout must be 100% deterministic');
+  assert.equal(firstRun.length, 6);
+
+  for (let i = 0; i < firstRun.length; i += 1) {
+    const a = firstRun[i];
+    for (let j = i + 1; j < firstRun.length; j += 1) {
+      const b = firstRun[j];
+      const overlaps = !(
+        a.x + a.width <= b.x
+        || b.x + b.width <= a.x
+        || a.y + a.height <= b.y
+        || b.y + b.height <= a.y
+      );
+      assert.equal(overlaps, false, `labels ${a.id} and ${b.id} must not overlap`);
+    }
+  }
+  assert.ok(firstRun.some((rect) => rect.displaced), 'stacked labels must displace cleanly');
+});
+
+test('createScopedHistory strictly isolates undo/redo across instances and slices', () => {
+  const history = createScopedHistory(20);
+  const scopeA = 'study1::series1::slice::axial::120';
+  const scopeB = 'study1::series1::slice::axial::140';
+
+  history.push(scopeA, []);
+  history.push(scopeA, [{ id: 'ann-1' }]);
+  history.push(scopeB, []);
+
+  assert.deepEqual(history.getCounts(scopeA), { undoCount: 2, redoCount: 0 });
+  assert.deepEqual(history.getCounts(scopeB), { undoCount: 1, redoCount: 0 });
+
+  // Undoing in scopeB must NOT touch scopeA
+  const undoB = history.undo(scopeB, [{ id: 'ann-b1' }]);
+  assert.deepEqual(undoB.state, []);
+  assert.deepEqual(history.getCounts(scopeA), { undoCount: 2, redoCount: 0 });
+  assert.deepEqual(history.getCounts(scopeB), { undoCount: 0, redoCount: 1 });
+
+  // Redo in scopeB restores scopeB cleanly
+  const redoB = history.redo(scopeB, []);
+  assert.deepEqual(redoB.state, [{ id: 'ann-b1' }]);
+
+  // Undo in scopeA steps back scopeA independently
+  const undoA = history.undo(scopeA, [{ id: 'ann-1' }, { id: 'ann-2' }]);
+  assert.deepEqual(undoA.state, [{ id: 'ann-1' }]);
+  assert.deepEqual(history.getCounts(scopeB), { undoCount: 1, redoCount: 0 });
+});

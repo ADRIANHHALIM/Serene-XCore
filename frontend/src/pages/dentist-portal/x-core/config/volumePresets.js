@@ -446,23 +446,34 @@ function resolveAnchors(scalarStats, dataRange) {
 
 function applySharpnessToMaterial(baseMaterial, sharpness) {
   const s = clamp(Number.isFinite(sharpness) ? sharpness : 0.65, 0, 1);
-  // Higher sharpness tightens gradient opacity to reject homogeneous haze and adds crisp highlights.
-  const gradMinFactor = 0.002 + s * 0.010;
-  const gradMaxFactor = Math.max(gradMinFactor + 0.015, 0.095 - s * 0.050);
-  const gradMinOpacity = baseMaterial.gradientMinOpacity ?? (0.18 * (1 - s));
+  // Keep gradient opacity gentle so broad flat enamel/ramus surfaces remain solid (no gray mottling)
+  // while low-gradient air haze is softly attenuated.
+  const gradMinFactor = 0.0015 + s * 0.0055;
+  const gradMaxFactor = Math.max(gradMinFactor + 0.012, 0.052 - s * 0.022);
+  const baseGradMinOpacity = baseMaterial.gradientMinOpacity ?? 0.62;
+  const gradMinOpacity = clamp(baseGradMinOpacity + (0.65 - s) * 0.14, 0.08, 0.92);
   const gradMaxOpacity = baseMaterial.gradientMaxOpacity ?? 1.0;
+  const baseScattering = baseMaterial.volumetricScatteringBlending ?? 0.0;
+  const scattering = baseScattering > 0
+    ? clamp(baseScattering * (0.75 + s * 0.40), 0.15, 0.55)
+    : 0.0;
 
   return {
     shade: baseMaterial.shade ?? true,
+    computeNormalFromOpacity: baseMaterial.computeNormalFromOpacity ?? true,
     useGradientOpacity: baseMaterial.useGradientOpacity ?? (s > 0.04),
-    ambient: clamp((baseMaterial.ambient ?? 0.22) + (0.65 - s) * 0.08, 0.12, 0.45),
-    diffuse: clamp((baseMaterial.diffuse ?? 0.78) + (s - 0.65) * 0.06, 0.55, 0.92),
-    specular: clamp((baseMaterial.specular ?? 0.32) * (0.45 + s * 0.85), 0.02, 0.55),
-    specularPower: clamp((baseMaterial.specularPower ?? 28.0) * (0.65 + s * 0.60), 8, 48),
+    ambient: clamp((baseMaterial.ambient ?? 0.16) + (0.65 - s) * 0.06, 0.10, 0.36),
+    diffuse: clamp((baseMaterial.diffuse ?? 0.68) + (s - 0.65) * 0.05, 0.50, 0.84),
+    specular: clamp((baseMaterial.specular ?? 0.16) * (0.55 + s * 0.70), 0.02, 0.34),
+    specularPower: clamp((baseMaterial.specularPower ?? 18.0) * (0.75 + s * 0.45), 8, 36),
     gradientMinFactor: gradMinFactor,
     gradientMaxFactor: gradMaxFactor,
     gradientMinOpacity: gradMinOpacity,
     gradientMaxOpacity: gradMaxOpacity,
+    volumetricScatteringBlending: scattering,
+    globalIlluminationReach: scattering > 0 ? clamp(baseMaterial.globalIlluminationReach ?? 0.42, 0.2, 0.65) : 0.0,
+    anisotropy: scattering > 0 ? clamp(baseMaterial.anisotropy ?? 0.15, -0.5, 0.5) : 0.0,
+    localAmbientOcclusion: false,
   };
 }
 
@@ -499,10 +510,18 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
     : a.defaultBone;
   const boneEnamelDelta = Math.max(a.defaultEnamel - a.defaultBone, a.rangeSpan * 0.07);
   const enamelVtk = Math.min(a.dMax, boneVtk + boneEnamelDelta);
-  const midBoneVtk = boneVtk + boneEnamelDelta * 0.48;
-  const cliffWidth = Math.max(boneEnamelDelta * 0.14, a.rangeSpan * 0.012);
+  const midBoneVtk = boneVtk + boneEnamelDelta * 0.38;
+  const denseCorticalVtk = boneVtk + boneEnamelDelta * 0.72;
+  // Soft-tissue floor prevents thin-bone S-curve from catching facial cheek haze.
+  const softCeiling = a.softMidVtk + Math.max(boneVtk - a.softMidVtk, 0) * 0.38;
+  const preThinBone = Math.max(
+    a.lo + 1e-4,
+    Math.min(boneVtk - a.rangeSpan * 0.015, Math.max(softCeiling, boneVtk - boneEnamelDelta * 0.20))
+  );
+  const thinBoneVtk = preThinBone + (boneVtk - preThinBone) * 0.48;
+  const cliffWidth = Math.max(boneEnamelDelta * 0.14, a.rangeSpan * 0.014);
   const preCliff = Math.max(a.lo + 1e-4, boneVtk - cliffWidth);
-  const postCliff = Math.min(a.dMax, boneVtk + cliffWidth * 0.65);
+  const postCliff = Math.min(a.dMax, boneVtk + cliffWidth * 0.85);
 
   let colorPoints;
   let opacityPoints;
@@ -512,29 +531,35 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
     case 'solid_cortical_bone': {
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.56, 0.48, 0.39],
-        [boneVtk, 0.796, 0.741, 0.651], // #cbbda6 natural ivory cortex
-        [midBoneVtk, 0.922, 0.890, 0.827], // #ebe3d3 dense cortical bone
-        [enamelVtk, 1.0, 0.996, 0.985], // #ffffff enamel / restorations
-        [a.hi, 1.0, 1.0, 1.0],
+        [preThinBone, 0.52, 0.39, 0.29], // shadowed thin-bone onset
+        [thinBoneVtk, 0.62, 0.48, 0.36], // warm tan / muted ochre (sinus wall & trabecular bone)
+        [boneVtk, 0.76, 0.64, 0.50], // alveolar cortex transition
+        [midBoneVtk, 0.86, 0.78, 0.66], // natural anatomical ivory (capped <0.95 to prevent highlight clip)
+        [denseCorticalVtk, 0.91, 0.85, 0.76], // dense cortical ridge
+        [enamelVtk, 0.95, 0.94, 0.91], // crisp pearl white tooth crowns
+        [a.hi, 0.96, 0.95, 0.93],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preCliff, 0.0],
-        [boneVtk, surfaceOpacity * 0.42],
-        [postCliff, Math.min(1.0, surfaceOpacity * 0.98)],
-        [midBoneVtk, Math.min(1.0, surfaceOpacity)],
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, Math.min(1.0, surfaceOpacity + 0.04)],
+        [preThinBone, 0.0],
+        [thinBoneVtk, surfaceOpacity * 0.22], // preserves 1-2 voxel sinus wall, ramus & buccal plate
+        [boneVtk, surfaceOpacity * 0.72], // smooth S-curve onset (eliminates wood-grain contour rings)
+        [midBoneVtk, Math.min(0.98, surfaceOpacity * 0.94)],
+        [enamelVtk, Math.min(0.99, surfaceOpacity + 0.03)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.22,
-        diffuse: 0.78,
-        specular: 0.32,
-        specularPower: 28.0,
-        gradientMinOpacity: 0.0,
+        computeNormalFromOpacity: true,
+        ambient: 0.16,
+        diffuse: 0.68,
+        specular: 0.16,
+        specularPower: 18.0,
+        gradientMinOpacity: 0.64,
         gradientMaxOpacity: 1.0,
+        volumetricScatteringBlending: 0.36,
+        globalIlluminationReach: 0.42,
+        anisotropy: 0.15,
       };
       break;
     }
@@ -543,29 +568,34 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const enamelCliffStart = Math.max(midBoneVtk, enamelVtk - boneEnamelDelta * 0.22);
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.52, 0.36, 0.20],
-        [boneVtk, 0.78, 0.58, 0.35], // warm ochre alveolar bone
-        [enamelCliffStart, 0.88, 0.73, 0.52], // dense warm bone
-        [enamelVtk, 0.95, 0.98, 1.0], // crisp bright enamel
-        [a.hi, 1.0, 1.0, 1.0],
+        [preThinBone, 0.48, 0.33, 0.20],
+        [thinBoneVtk, 0.60, 0.43, 0.27],
+        [boneVtk, 0.74, 0.56, 0.36], // warm ochre alveolar bone
+        [enamelCliffStart, 0.84, 0.70, 0.50], // dense warm bone
+        [enamelVtk, 0.93, 0.95, 0.97], // crisp bright enamel without clipping
+        [a.hi, 0.96, 0.97, 0.98],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preCliff, 0.0],
-        [boneVtk, surfaceOpacity * 0.48],
-        [postCliff, Math.min(1.0, surfaceOpacity * 0.96)],
-        [enamelCliffStart, Math.min(1.0, surfaceOpacity * 0.98)],
-        [enamelVtk, 1.0],
-        [a.hi, 1.0],
+        [preThinBone, 0.0],
+        [thinBoneVtk, surfaceOpacity * 0.24],
+        [boneVtk, surfaceOpacity * 0.74],
+        [enamelCliffStart, Math.min(0.98, surfaceOpacity * 0.95)],
+        [enamelVtk, 0.99],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.20,
-        diffuse: 0.80,
-        specular: 0.36,
-        specularPower: 32.0,
-        gradientMinOpacity: 0.0,
+        computeNormalFromOpacity: true,
+        ambient: 0.15,
+        diffuse: 0.70,
+        specular: 0.20,
+        specularPower: 22.0,
+        gradientMinOpacity: 0.62,
         gradientMaxOpacity: 1.0,
+        volumetricScatteringBlending: 0.36,
+        globalIlluminationReach: 0.42,
+        anisotropy: 0.15,
       };
       break;
     }
@@ -573,28 +603,34 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
     case 'dental_surface_matte': {
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.58, 0.55, 0.50],
-        [boneVtk, 0.82, 0.79, 0.74],
-        [midBoneVtk, 0.91, 0.89, 0.85],
-        [enamelVtk, 0.98, 0.98, 0.97],
-        [a.hi, 1.0, 1.0, 1.0],
+        [preThinBone, 0.52, 0.48, 0.43],
+        [thinBoneVtk, 0.66, 0.62, 0.56],
+        [boneVtk, 0.78, 0.74, 0.68],
+        [midBoneVtk, 0.86, 0.83, 0.78],
+        [enamelVtk, 0.93, 0.92, 0.90],
+        [a.hi, 0.95, 0.94, 0.92],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preCliff, 0.0],
-        [boneVtk, surfaceOpacity * 0.45],
-        [postCliff, Math.min(1.0, surfaceOpacity * 0.98)],
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, Math.min(1.0, surfaceOpacity + 0.04)],
+        [preThinBone, 0.0],
+        [thinBoneVtk, surfaceOpacity * 0.24],
+        [boneVtk, surfaceOpacity * 0.74],
+        [midBoneVtk, Math.min(0.98, surfaceOpacity * 0.95)],
+        [enamelVtk, Math.min(0.99, surfaceOpacity + 0.03)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.26,
-        diffuse: 0.86,
-        specular: 0.07,
+        computeNormalFromOpacity: true,
+        ambient: 0.20,
+        diffuse: 0.74,
+        specular: 0.06,
         specularPower: 10.0,
-        gradientMinOpacity: 0.0,
+        gradientMinOpacity: 0.68,
         gradientMaxOpacity: 1.0,
+        volumetricScatteringBlending: 0.38,
+        globalIlluminationReach: 0.44,
+        anisotropy: 0.10,
       };
       break;
     }
@@ -604,30 +640,34 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const rootSolid = boneVtk + boneEnamelDelta * 0.78;
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.50, 0.44, 0.38],
-        [boneVtk, 0.76, 0.68, 0.56], // translucent alveolar bone
-        [rootStart, 0.88, 0.86, 0.80], // dentin / roots
-        [rootSolid, 0.96, 0.98, 1.0], // dense roots & crowns
-        [enamelVtk, 1.0, 1.0, 1.0],
-        [a.hi, 1.0, 1.0, 1.0],
+        [preCliff, 0.50, 0.42, 0.34],
+        [boneVtk, 0.74, 0.64, 0.52], // translucent alveolar bone
+        [rootStart, 0.86, 0.83, 0.76], // dentin / roots
+        [rootSolid, 0.93, 0.94, 0.95], // dense roots & crowns
+        [enamelVtk, 0.96, 0.96, 0.97],
+        [a.hi, 0.97, 0.97, 0.98],
       ];
       opacityPoints = [
         [a.lo, 0.0],
         [preCliff, 0.0],
         [boneVtk, 0.16 * surfaceOpacity],
         [rootStart, 0.28 * surfaceOpacity],
-        [rootSolid, Math.min(1.0, 0.95 * surfaceOpacity)],
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, 1.0],
+        [rootSolid, Math.min(0.98, 0.94 * surfaceOpacity)],
+        [enamelVtk, Math.min(0.99, surfaceOpacity + 0.03)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.24,
-        diffuse: 0.76,
-        specular: 0.30,
-        specularPower: 26.0,
-        gradientMinOpacity: 0.08,
+        computeNormalFromOpacity: true,
+        ambient: 0.18,
+        diffuse: 0.68,
+        specular: 0.18,
+        specularPower: 20.0,
+        gradientMinOpacity: 0.45,
         gradientMaxOpacity: 1.0,
+        volumetricScatteringBlending: 0.25,
+        globalIlluminationReach: 0.35,
+        anisotropy: 0.15,
       };
       break;
     }
@@ -636,29 +676,35 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const metalVtk = Math.min(a.dMax, enamelVtk + boneEnamelDelta * 0.55);
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.55, 0.44, 0.32],
-        [boneVtk, 0.84, 0.73, 0.58],
-        [midBoneVtk, 0.94, 0.89, 0.80],
-        [enamelVtk, 0.97, 0.98, 1.0],
-        [metalVtk, 0.62, 0.88, 1.0], // metallic fixtures/crowns highlight
-        [a.hi, 0.72, 0.94, 1.0],
+        [preThinBone, 0.50, 0.39, 0.28],
+        [thinBoneVtk, 0.64, 0.52, 0.39],
+        [boneVtk, 0.80, 0.69, 0.54],
+        [midBoneVtk, 0.89, 0.83, 0.74],
+        [enamelVtk, 0.94, 0.95, 0.96],
+        [metalVtk, 0.58, 0.84, 0.96], // metallic fixtures/crowns highlight
+        [a.hi, 0.68, 0.90, 0.98],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preCliff, 0.0],
-        [boneVtk, surfaceOpacity * 0.45],
-        [postCliff, Math.min(1.0, surfaceOpacity * 0.95)],
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, 1.0],
+        [preThinBone, 0.0],
+        [thinBoneVtk, surfaceOpacity * 0.22],
+        [boneVtk, surfaceOpacity * 0.72],
+        [postCliff, Math.min(0.98, surfaceOpacity * 0.95)],
+        [enamelVtk, Math.min(0.99, surfaceOpacity + 0.03)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.22,
-        diffuse: 0.78,
-        specular: 0.34,
-        specularPower: 30.0,
-        gradientMinOpacity: 0.0,
+        computeNormalFromOpacity: true,
+        ambient: 0.16,
+        diffuse: 0.68,
+        specular: 0.20,
+        specularPower: 22.0,
+        gradientMinOpacity: 0.62,
         gradientMaxOpacity: 1.0,
+        volumetricScatteringBlending: 0.34,
+        globalIlluminationReach: 0.40,
+        anisotropy: 0.15,
       };
       break;
     }
@@ -667,28 +713,32 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const trabecular = Math.max(a.softMidVtk, boneVtk - boneEnamelDelta * 0.25);
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [trabecular, 0.20, 0.55, 0.62],
-        [boneVtk, 0.76, 0.70, 0.60],
-        [midBoneVtk, 0.88, 0.85, 0.78],
-        [enamelVtk, 0.98, 0.98, 0.98],
-        [a.hi, 1.0, 1.0, 1.0],
+        [trabecular, 0.20, 0.52, 0.58],
+        [boneVtk, 0.74, 0.66, 0.56],
+        [midBoneVtk, 0.86, 0.82, 0.74],
+        [enamelVtk, 0.94, 0.94, 0.94],
+        [a.hi, 0.96, 0.96, 0.96],
       ];
       opacityPoints = [
         [a.lo, 0.0],
         [trabecular, 0.0],
         [boneVtk, 0.22 * surfaceOpacity],
         [midBoneVtk, 0.48 * surfaceOpacity],
-        [enamelVtk, Math.min(1.0, 0.92 * surfaceOpacity)],
-        [a.hi, Math.min(1.0, surfaceOpacity)],
+        [enamelVtk, Math.min(0.98, 0.92 * surfaceOpacity)],
+        [a.hi, Math.min(0.99, surfaceOpacity)],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.28,
-        diffuse: 0.74,
-        specular: 0.22,
-        specularPower: 20.0,
-        gradientMinOpacity: 0.05,
+        computeNormalFromOpacity: true,
+        ambient: 0.22,
+        diffuse: 0.68,
+        specular: 0.16,
+        specularPower: 18.0,
+        gradientMinOpacity: 0.38,
         gradientMaxOpacity: 0.95,
+        volumetricScatteringBlending: 0.22,
+        globalIlluminationReach: 0.32,
+        anisotropy: 0.10,
       };
       break;
     }
@@ -702,30 +752,35 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
         [airLow, 0.10, 0.42, 0.96],
         [airPeak, 0.08, 0.56, 1.0],
         [airEnd, 0.26, 0.45, 0.66],
-        [preCliff, 0.58, 0.55, 0.50],
-        [boneVtk, 0.84, 0.80, 0.72],
-        [enamelVtk, 0.98, 0.98, 0.99],
-        [a.hi, 1.0, 1.0, 1.0],
+        [preThinBone, 0.54, 0.46, 0.38],
+        [boneVtk, 0.80, 0.74, 0.64],
+        [enamelVtk, 0.94, 0.94, 0.95],
+        [a.hi, 0.96, 0.96, 0.97],
       ];
       opacityPoints = [
         [a.lo, 0.0],
         [airLow, 0.0],
         [airPeak, 0.05],
         [airEnd, 0.0],
-        [preCliff, 0.0],
-        [boneVtk, 0.35 * surfaceOpacity],
-        [postCliff, 0.82 * surfaceOpacity],
-        [enamelVtk, Math.min(1.0, surfaceOpacity)],
-        [a.hi, Math.min(1.0, surfaceOpacity)],
+        [preThinBone, 0.0],
+        [thinBoneVtk, 0.25 * surfaceOpacity],
+        [boneVtk, 0.62 * surfaceOpacity],
+        [postCliff, 0.86 * surfaceOpacity],
+        [enamelVtk, Math.min(0.99, surfaceOpacity)],
+        [a.hi, Math.min(0.99, surfaceOpacity)],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.32,
-        diffuse: 0.70,
-        specular: 0.18,
+        computeNormalFromOpacity: true,
+        ambient: 0.24,
+        diffuse: 0.66,
+        specular: 0.14,
         specularPower: 16.0,
-        gradientMinOpacity: 0.0,
-        gradientMaxOpacity: 0.88,
+        gradientMinOpacity: 0.48,
+        gradientMaxOpacity: 0.92,
+        volumetricScatteringBlending: 0.24,
+        globalIlluminationReach: 0.35,
+        anisotropy: 0.10,
       };
       break;
     }
@@ -735,12 +790,12 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const softPeak = Math.min(preCliff, Math.max(softStart + a.rangeSpan * 0.04, a.softMidVtk));
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [softStart, 0.72, 0.46, 0.40],
-        [softPeak, 0.86, 0.62, 0.54],
-        [preCliff, 0.84, 0.66, 0.56],
-        [boneVtk, 0.92, 0.87, 0.78],
-        [enamelVtk, 1.0, 0.99, 0.97],
-        [a.hi, 1.0, 1.0, 1.0],
+        [softStart, 0.68, 0.44, 0.38],
+        [softPeak, 0.82, 0.58, 0.50],
+        [preCliff, 0.80, 0.62, 0.52],
+        [boneVtk, 0.88, 0.82, 0.72],
+        [enamelVtk, 0.95, 0.94, 0.92],
+        [a.hi, 0.96, 0.95, 0.94],
       ];
       opacityPoints = [
         [a.lo, 0.0],
@@ -748,17 +803,21 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
         [softPeak, 0.12 * surfaceOpacity],
         [preCliff, 0.16 * surfaceOpacity],
         [boneVtk, 0.52 * surfaceOpacity],
-        [enamelVtk, Math.min(1.0, 0.95 * surfaceOpacity)],
-        [a.hi, Math.min(1.0, surfaceOpacity)],
+        [enamelVtk, Math.min(0.98, 0.94 * surfaceOpacity)],
+        [a.hi, Math.min(0.99, surfaceOpacity)],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.30,
-        diffuse: 0.72,
-        specular: 0.16,
+        computeNormalFromOpacity: true,
+        ambient: 0.24,
+        diffuse: 0.66,
+        specular: 0.12,
         specularPower: 14.0,
-        gradientMinOpacity: 0.0,
-        gradientMaxOpacity: 0.82,
+        gradientMinOpacity: 0.35,
+        gradientMaxOpacity: 0.88,
+        volumetricScatteringBlending: 0.22,
+        globalIlluminationReach: 0.32,
+        anisotropy: 0.12,
       };
       break;
     }
@@ -771,30 +830,36 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const d1 = enamelVtk;
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preCliff, 0.0, 0.0, 0.0],
-        [d4, 0.94, 0.22, 0.14], // D4 poor density (red)
-        [d3, 0.98, 0.78, 0.12], // D3 adequate (amber/yellow)
-        [d2, 0.14, 0.84, 0.38], // D2 good bone (emerald)
-        [d1, 0.16, 0.48, 0.98], // D1 dense cortical (blue)
-        [a.hi, 0.12, 0.36, 0.92],
+        [preThinBone, 0.0, 0.0, 0.0],
+        [thinBoneVtk, 0.82, 0.20, 0.14],
+        [d4, 0.90, 0.24, 0.16], // D4 poor density (red)
+        [d3, 0.94, 0.74, 0.14], // D3 adequate (amber/yellow)
+        [d2, 0.16, 0.78, 0.38], // D2 good bone (emerald)
+        [d1, 0.18, 0.46, 0.92], // D1 dense cortical (blue)
+        [a.hi, 0.14, 0.36, 0.86],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preCliff, 0.0],
-        [d4, 0.45 * surfaceOpacity],
-        [d3, 0.76 * surfaceOpacity],
-        [d2, 0.92 * surfaceOpacity],
-        [d1, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, Math.min(1.0, surfaceOpacity + 0.04)],
+        [preThinBone, 0.0],
+        [thinBoneVtk, 0.24 * surfaceOpacity],
+        [d4, 0.62 * surfaceOpacity],
+        [d3, 0.82 * surfaceOpacity],
+        [d2, 0.94 * surfaceOpacity],
+        [d1, Math.min(0.99, surfaceOpacity + 0.03)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
-        ambient: 0.24,
-        diffuse: 0.76,
-        specular: 0.24,
-        specularPower: 22.0,
-        gradientMinOpacity: 0.0,
-        gradientMaxOpacity: 0.94,
+        computeNormalFromOpacity: true,
+        ambient: 0.18,
+        diffuse: 0.68,
+        specular: 0.16,
+        specularPower: 18.0,
+        gradientMinOpacity: 0.58,
+        gradientMaxOpacity: 0.96,
+        volumetricScatteringBlending: 0.30,
+        globalIlluminationReach: 0.36,
+        anisotropy: 0.12,
       };
       break;
     }
@@ -835,11 +900,16 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
         ];
       baseMaterial = {
         shade: false,
+        computeNormalFromOpacity: false,
         useGradientOpacity: false,
         ambient: 1.0,
         diffuse: 0.0,
         specular: 0.0,
         specularPower: 1.0,
+        volumetricScatteringBlending: 0.0,
+        globalIlluminationReach: 0.0,
+        anisotropy: 0.0,
+        localAmbientOcclusion: false,
       };
       break;
     }

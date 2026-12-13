@@ -62,9 +62,18 @@ pub enum QualityPreset {
 impl QualityPreset {
     pub fn requested_spacing(self) -> Option<[f64; 3]> {
         match self {
-            Self::Fast => Some([1.0, 1.0, 1.0]),
-            Self::Standard => Some([0.5, 0.5, 0.5]),
-            Self::High => Some([0.3, 0.3, 0.3]),
+            Self::Fast => Some([0.85, 0.85, 0.85]),
+            Self::Standard => Some([0.39, 0.39, 0.39]),
+            Self::High => Some([0.30, 0.30, 0.30]),
+            Self::Native => None,
+        }
+    }
+
+    pub fn max_vti_dimension(self) -> Option<usize> {
+        match self {
+            Self::Fast => Some(160),
+            Self::Standard => Some(256),
+            Self::High => Some(352),
             Self::Native => None,
         }
     }
@@ -807,48 +816,246 @@ pub fn enforce_volume_cache_budget(
     freed
 }
 
-fn downsample_x_fastest(
+/// Precomputed 1D area-weighted box-filter tap list for resampling `src_len` samples
+/// to `dst_len` samples without dropping thin (1-2 voxel) cortical structures.
+fn build_box_resample_weights(src_len: usize, dst_len: usize) -> Vec<Vec<(usize, f32)>> {
+    let scale = src_len as f64 / dst_len as f64;
+    let half_support = (scale * 0.5).max(0.5);
+    (0..dst_len)
+        .map(|dst| {
+            let center = (dst as f64 + 0.5) * scale;
+            let left = (center - half_support).max(0.0);
+            let right = (center + half_support).min(src_len as f64);
+            let first = (left.floor() as usize).min(src_len.saturating_sub(1));
+            let last = ((right.ceil() as usize).saturating_sub(1)).min(src_len.saturating_sub(1));
+            let mut taps = Vec::with_capacity((last - first) + 1);
+            let mut weight_sum = 0.0f64;
+            for src in first..=last {
+                let lo = left.max(src as f64);
+                let hi = right.min((src + 1) as f64);
+                let overlap = (hi - lo).max(0.0);
+                if overlap > 1e-9 {
+                    taps.push((src, overlap as f32));
+                    weight_sum += overlap;
+                }
+            }
+            if weight_sum > 0.0 {
+                let inv = (1.0 / weight_sum) as f32;
+                for (_, w) in &mut taps {
+                    *w *= inv;
+                }
+            } else {
+                let clamped = (center.floor() as usize).min(src_len.saturating_sub(1));
+                taps.push((clamped, 1.0));
+            }
+            taps
+        })
+        .collect()
+}
+
+/// Separable 3-pass area-weighted box downsampling in X-fastest order (`idx = x + nx * (y + ny * z)`).
+/// Preserves thin bone walls (sinus anterior wall, buccal plate, mandibular ramus) without aliasing.
+pub fn resample_x_fastest_box(
     voxels: &[f32],
     dims: [usize; 3],
     spacing: [f64; 3],
-    requested_spacing: Option<[f64; 3]>,
+    quality: QualityPreset,
 ) -> (Vec<f32>, [usize; 3], [f64; 3]) {
     let [nx, ny, nz] = dims;
-    let Some(req) = requested_spacing else {
-        return (voxels.to_vec(), dims, spacing);
-    };
-    if nx < 64 || ny < 64 || nz < 64 {
-        return (voxels.to_vec(), dims, spacing);
-    }
-    let min_src = spacing.iter().copied().fold(f64::INFINITY, f64::min);
-    let target = req.iter().copied().fold(f64::INFINITY, f64::min);
-    if !min_src.is_finite() || min_src <= 0.0 || !target.is_finite() {
-        return (voxels.to_vec(), dims, spacing);
-    }
-    let stride = ((target / min_src).floor() as usize).max(1);
-    if stride <= 1 {
+    if nx < 32 || ny < 32 || nz < 32 {
         return (voxels.to_vec(), dims, spacing);
     }
 
-    let out_x = nx.div_ceil(stride);
-    let out_y = ny.div_ceil(stride);
-    let out_z = nz.div_ceil(stride);
-    let mut down = Vec::with_capacity(out_x * out_y * out_z);
-    for z in (0..nz).step_by(stride) {
-        let z_off = z * nx * ny;
-        for y in (0..ny).step_by(stride) {
-            let row_off = z_off + y * nx;
-            for x in (0..nx).step_by(stride) {
-                down.push(voxels[row_off + x]);
+    let req = quality.requested_spacing();
+    let max_dim = quality.max_vti_dimension();
+    if req.is_none() && max_dim.is_none() {
+        return (voxels.to_vec(), dims, spacing);
+    }
+
+    let mut target_dims = dims;
+    if let Some(req_sp) = req {
+        for axis in 0..3 {
+            if spacing[axis].is_finite()
+                && spacing[axis] > 0.0
+                && req_sp[axis].is_finite()
+                && req_sp[axis] > spacing[axis] * 1.05
+            {
+                let phys_extent = spacing[axis] * (dims[axis].saturating_sub(1)) as f64;
+                let desired = ((phys_extent / req_sp[axis]).round() as usize + 1).clamp(16, dims[axis]);
+                target_dims[axis] = desired;
             }
         }
     }
+
+    if let Some(cap) = max_dim {
+        let current_max = target_dims[0].max(target_dims[1]).max(target_dims[2]);
+        if current_max > cap {
+            let ratio = cap as f64 / current_max as f64;
+            for axis in 0..3 {
+                target_dims[axis] = ((target_dims[axis] as f64 * ratio).round() as usize)
+                    .clamp(16, dims[axis]);
+            }
+        }
+    }
+
+    if target_dims == dims {
+        return (voxels.to_vec(), dims, spacing);
+    }
+
+    let [ox, oy, oz] = target_dims;
+    let x_weights = build_box_resample_weights(nx, ox);
+    let y_weights = build_box_resample_weights(ny, oy);
+    let z_weights = build_box_resample_weights(nz, oz);
+
+    // Pass 1: resample along X (nx -> ox)
+    let mut pass_x = vec![0.0f32; ox * ny * nz];
+    pass_x
+        .par_chunks_mut(ox * ny)
+        .enumerate()
+        .for_each(|(z, dst_slice)| {
+            let src_z = z * nx * ny;
+            for y in 0..ny {
+                let src_row = &voxels[src_z + y * nx..src_z + (y + 1) * nx];
+                let dst_row = &mut dst_slice[y * ox..(y + 1) * ox];
+                for (dx, taps) in x_weights.iter().enumerate() {
+                    let mut acc = 0.0f32;
+                    for &(sx, w) in taps {
+                        acc += src_row[sx] * w;
+                    }
+                    dst_row[dx] = acc;
+                }
+            }
+        });
+
+    // Pass 2: resample along Y (ny -> oy)
+    let mut pass_y = vec![0.0f32; ox * oy * nz];
+    pass_y
+        .par_chunks_mut(ox * oy)
+        .enumerate()
+        .for_each(|(z, dst_slice)| {
+            let src_slice = &pass_x[z * ox * ny..(z + 1) * ox * ny];
+            for (dy, taps) in y_weights.iter().enumerate() {
+                let dst_row = &mut dst_slice[dy * ox..(dy + 1) * ox];
+                for &(sy, w) in taps {
+                    let src_row = &src_slice[sy * ox..(sy + 1) * ox];
+                    for x in 0..ox {
+                        dst_row[x] += src_row[x] * w;
+                    }
+                }
+            }
+        });
+    drop(pass_x);
+
+    // Pass 3: resample along Z (nz -> oz)
+    let mut pass_z = vec![0.0f32; ox * oy * oz];
+    let plane_len = ox * oy;
+    pass_z
+        .par_chunks_mut(plane_len)
+        .enumerate()
+        .for_each(|(dz, dst_plane)| {
+            for &(sz, w) in &z_weights[dz] {
+                let src_plane = &pass_y[sz * plane_len..(sz + 1) * plane_len];
+                for i in 0..plane_len {
+                    dst_plane[i] += src_plane[i] * w;
+                }
+            }
+        });
+
     let eff_spacing = [
-        spacing[0] * stride as f64,
-        spacing[1] * stride as f64,
-        spacing[2] * stride as f64,
+        if ox > 1 {
+            spacing[0] * (nx.saturating_sub(1)) as f64 / (ox - 1) as f64
+        } else {
+            spacing[0]
+        },
+        if oy > 1 {
+            spacing[1] * (ny.saturating_sub(1)) as f64 / (oy - 1) as f64
+        } else {
+            spacing[1]
+        },
+        if oz > 1 {
+            spacing[2] * (nz.saturating_sub(1)) as f64 / (oz - 1) as f64
+        } else {
+            spacing[2]
+        },
     ];
-    (down, [out_x, out_y, out_z], eff_spacing)
+
+    (pass_z, target_dims, eff_spacing)
+}
+
+/// Mild 3-tap separable Gaussian smoothing (`[0.20, 0.60, 0.20]` along X, Y, Z) applied
+/// strictly to the 3D `.vti` rendering volume (never to the canonical `.raw` MPR cache)
+/// to suppress CBCT shot noise and voxel stair-stepping in WebGL surface normals.
+pub fn smooth_vti_3d_separable(voxels: &[f32], dims: [usize; 3]) -> Vec<f32> {
+    let [nx, ny, nz] = dims;
+    if nx < 32 || ny < 32 || nz < 32 || voxels.len() != nx * ny * nz {
+        return voxels.to_vec();
+    }
+
+    const W_SIDE: f32 = 0.20;
+    const W_CENTER: f32 = 0.60;
+    let plane_len = nx * ny;
+
+    // Pass 1: X
+    let mut tmp_x = vec![0.0f32; voxels.len()];
+    tmp_x
+        .par_chunks_mut(plane_len)
+        .enumerate()
+        .for_each(|(z, dst_plane)| {
+            let src_plane = &voxels[z * plane_len..(z + 1) * plane_len];
+            for y in 0..ny {
+                let row = y * nx;
+                let src = &src_plane[row..row + nx];
+                let dst = &mut dst_plane[row..row + nx];
+                dst[0] = (W_CENTER + W_SIDE) * src[0] + W_SIDE * src[1];
+                for x in 1..(nx - 1) {
+                    dst[x] = W_SIDE * src[x - 1] + W_CENTER * src[x] + W_SIDE * src[x + 1];
+                }
+                dst[nx - 1] = W_SIDE * src[nx - 2] + (W_CENTER + W_SIDE) * src[nx - 1];
+            }
+        });
+
+    // Pass 2: Y
+    let mut tmp_y = vec![0.0f32; voxels.len()];
+    tmp_y
+        .par_chunks_mut(plane_len)
+        .enumerate()
+        .for_each(|(z, dst_plane)| {
+            let src_plane = &tmp_x[z * plane_len..(z + 1) * plane_len];
+            for y in 0..ny {
+                let y_prev = y.saturating_sub(1);
+                let y_next = (y + 1).min(ny - 1);
+                let prev_row = &src_plane[y_prev * nx..(y_prev + 1) * nx];
+                let cur_row = &src_plane[y * nx..(y + 1) * nx];
+                let next_row = &src_plane[y_next * nx..(y_next + 1) * nx];
+                let dst_row = &mut dst_plane[y * nx..(y + 1) * nx];
+                for x in 0..nx {
+                    dst_row[x] = W_SIDE * prev_row[x] + W_CENTER * cur_row[x] + W_SIDE * next_row[x];
+                }
+            }
+        });
+    drop(tmp_x);
+
+    // Pass 3: Z (+ binary-exact 1/4096 quantization so smoothed Float32 values keep sub-1-HU
+    // precision — 4x finer than VTK.js's 1024-wide TF texture — while eliminating random low
+    // mantissa bits for ~2.5x tighter zlib compression).
+    const QUANT_SCALE: f32 = 4096.0;
+    const QUANT_INV: f32 = 1.0 / 4096.0;
+    let mut out = vec![0.0f32; voxels.len()];
+    out.par_chunks_mut(plane_len)
+        .enumerate()
+        .for_each(|(z, dst_plane)| {
+            let z_prev = z.saturating_sub(1);
+            let z_next = (z + 1).min(nz - 1);
+            let prev = &tmp_y[z_prev * plane_len..(z_prev + 1) * plane_len];
+            let cur = &tmp_y[z * plane_len..(z + 1) * plane_len];
+            let next = &tmp_y[z_next * plane_len..(z_next + 1) * plane_len];
+            for i in 0..plane_len {
+                let v = W_SIDE * prev[i] + W_CENTER * cur[i] + W_SIDE * next[i];
+                dst_plane[i] = (v.clamp(0.0, 1.0) * QUANT_SCALE).round() * QUANT_INV;
+            }
+        });
+
+    out
 }
 
 fn read_first_window(path: &Path) -> (Option<f64>, Option<f64>) {
@@ -953,11 +1160,12 @@ where
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
     let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let (vti_voxels, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
+    let (vti_resampled, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
         (voxels_x_fastest.clone(), dims, spacing)
     } else {
-        downsample_x_fastest(&voxels_x_fastest, dims, spacing, quality.requested_spacing())
+        resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality)
     };
+    let vti_voxels = smooth_vti_3d_separable(&vti_resampled, vti_dims);
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 

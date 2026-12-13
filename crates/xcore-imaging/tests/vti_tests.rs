@@ -11,8 +11,9 @@ use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::mmap_slice::MmapVolume;
 use xcore_imaging::vti::{
     convert_series_to_vti, enforce_volume_cache_budget, find_cached_vti_for_quality,
-    hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib, safe_series_uid,
-    write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta, RAW_DTYPE_U16,
+    hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib, resample_x_fastest_box,
+    safe_series_uid, smooth_vti_3d_separable, write_volume_cache, write_vti_zlib, QualityPreset,
+    VolumeCacheMeta, RAW_DTYPE_U16,
 };
 
 struct TempDir(PathBuf);
@@ -444,4 +445,48 @@ fn vti_binary_trailer_survives_vtkjs_suffix_regex_when_last_zlib_byte_is_newline
     let (decoded, dec_dims, _, _) = read_vti_zlib(&vti_path).unwrap();
     assert_eq!(dec_dims, dims);
     assert_eq!(decoded, voxels);
+}
+
+#[test]
+fn box_resampling_preserves_thin_cortical_walls_and_smoothing_reduces_noise() {
+    let dims = [64, 64, 64];
+    let [nx, ny, nz] = dims;
+    let mut vol = vec![0.0f32; nx * ny * nz];
+
+    // Place a 1-voxel thin cortical sheet on an odd X plane (x = 31) that stride-2 sampling would drop.
+    for z in 10..54 {
+        for y in 10..54 {
+            vol[31 + nx * (y + ny * z)] = 1.0;
+        }
+    }
+
+    let (down, out_dims, out_spacing) =
+        resample_x_fastest_box(&vol, dims, [0.25, 0.25, 0.25], QualityPreset::Standard);
+    assert!(out_dims[0] < dims[0] && out_dims[0] >= 40);
+    assert!(out_spacing[0] > 0.30 && out_spacing[0] < 0.42);
+    let peak_after_resample = down.iter().copied().fold(0.0f32, f32::max);
+    assert!(
+        peak_after_resample > 0.45,
+        "thin 1-voxel cortical wall must survive box resampling (peak={peak_after_resample})"
+    );
+
+    // Checkerboard high-frequency noise must be damped while uniform mean is preserved.
+    let mut noisy = vec![0.0f32; nx * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let sign = if (x + y + z) % 2 == 0 { 0.2f32 } else { -0.2f32 };
+                noisy[x + nx * (y + ny * z)] = 0.5 + sign;
+            }
+        }
+    }
+    let smoothed = smooth_vti_3d_separable(&noisy, dims);
+    let mean: f64 = smoothed.iter().map(|&v| v as f64).sum::<f64>() / smoothed.len() as f64;
+    let var_before: f64 = noisy.iter().map(|&v| ((v - 0.5) as f64).powi(2)).sum::<f64>() / noisy.len() as f64;
+    let var_after: f64 = smoothed.iter().map(|&v| ((v - 0.5) as f64).powi(2)).sum::<f64>() / smoothed.len() as f64;
+    assert!((mean - 0.5).abs() < 1e-4, "smoothing must preserve mean");
+    assert!(
+        var_after < var_before * 0.15,
+        "3D Gaussian smoothing must strongly attenuate Nyquist shot noise ({var_after} vs {var_before})"
+    );
 }

@@ -360,14 +360,28 @@ function applyBoneMaterial(actor, options = {}) {
 
     property.setInterpolationTypeToLinear?.();
     property.setShade(shade);
-    property.setAmbient(options.ambient ?? 0.22);
-    property.setDiffuse(options.diffuse ?? 0.78);
-    property.setSpecular(options.specular ?? 0.32);
-    property.setSpecularPower(options.specularPower ?? 28.0);
+    property.setAmbient(options.ambient ?? 0.16);
+    property.setDiffuse(options.diffuse ?? 0.68);
+    property.setSpecular(options.specular ?? 0.16);
+    property.setSpecularPower(options.specularPower ?? 18.0);
+    property.setComputeNormalFromOpacity?.(Boolean(options.computeNormalFromOpacity ?? shade));
+
+    const scattering = shade && Number.isFinite(options.volumetricScatteringBlending)
+        ? Math.max(0, Math.min(1, options.volumetricScatteringBlending))
+        : 0.0;
+    property.setVolumetricScatteringBlending?.(scattering);
+    property.setGlobalIlluminationReach?.(
+        scattering > 0 ? Math.max(0, Math.min(1, options.globalIlluminationReach ?? 0.42)) : 0.0
+    );
+    property.setAnisotropy?.(
+        scattering > 0 ? Math.max(-0.99, Math.min(0.99, options.anisotropy ?? 0.15)) : 0.0
+    );
+    property.setLocalAmbientOcclusion?.(Boolean(options.localAmbientOcclusion ?? false));
+
     property.setUseGradientOpacity(0, useGradientOpacity);
     if (useGradientOpacity) {
         property.setGradientOpacityMinimumValue(0, minValue);
-        property.setGradientOpacityMinimumOpacity(0, options.gradientMinOpacity ?? 0.0);
+        property.setGradientOpacityMinimumOpacity(0, options.gradientMinOpacity ?? 0.62);
         property.setGradientOpacityMaximumValue(0, maxValue);
         property.setGradientOpacityMaximumOpacity(0, options.gradientMaxOpacity ?? 1.0);
     }
@@ -447,6 +461,8 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
     const boneThreshold = Number.isFinite(configuredThreshold) && configuredThreshold > 0.02
         ? Math.min(configuredThreshold, 0.85)
         : 0.34;
+    // Include thin cortical walls (ramus, condyle, sinus wall) when computing anatomical bounds.
+    const thinBoneThreshold = Math.max(0.05, boneThreshold * 0.72);
     const marginMm = 32;
     const zWindowMm = 10;
     const sx = Math.max(Number(spacing[0]) || 1, 0.1);
@@ -469,7 +485,7 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
             for (let y = 0; y < ny; y += 1) {
                 const rowOffset = zOffset + nx * y;
                 for (let x = 0; x < nx; x += 1) {
-                    if (values[rowOffset + x] >= boneThreshold) {
+                    if (values[rowOffset + x] >= thinBoneThreshold) {
                         if (x < minX) minX = x;
                         if (x > maxX) maxX = x;
                         if (y < minY) minY = y;
@@ -524,10 +540,12 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
             minY = Math.max(0, minY - marginY);
             maxY = Math.min(ny - 1, maxY + marginY);
 
+            // Circumscribe the bounding box (sqrt(2) semi-axes) so posterior-lateral ramus
+            // corners inside the anatomical box are never clipped.
             const cx = (minX + maxX) / 2;
             const cy = (minY + maxY) / 2;
-            const rx = Math.max((maxX - minX) / 2, 1);
-            const ry = Math.max((maxY - minY) / 2, 1);
+            const rx = Math.max((maxX - minX) / 2, 1) * Math.SQRT2;
+            const ry = Math.max((maxY - minY) / 2, 1) * Math.SQRT2;
             const rx2 = rx * rx;
             const ry2 = ry * ry;
 
@@ -563,6 +581,9 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
 function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (!mapper) return;
     const resolvedImageData = imageData || mapper.getInputData?.() || null;
+    // VTK.js 34 always binds jtexture for ray jittering; guard setUseJittering for forward/backward compat.
+    mapper.setUseJittering?.(true);
+    mapper.setVolumeShadowSamplingDistFactor?.(4.5);
     if (mapper.setImageSampleDistance) {
         mapper.setImageSampleDistance(1.0);
     }
@@ -572,7 +593,7 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (resolvedImageData) {
         const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName);
         mapper.setSampleDistance(adaptive.stillSampleDistance);
-        mapper.setMaximumSamplesPerRay(adaptive.stillMaxSamplesPerRay);
+        mapper.setMaximumSamplesPerRay(Math.max(adaptive.stillMaxSamplesPerRay, 2000));
         return;
     }
     const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
@@ -582,7 +603,7 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
         return;
     }
     mapper.setSampleDistance(q.sampleDist);
-    mapper.setMaximumSamplesPerRay(q.maxSamples);
+    mapper.setMaximumSamplesPerRay(Math.max(q.maxSamples, 2000));
 }
 
 function setOverlayResources(actor, resources) {
@@ -721,26 +742,78 @@ function setupClinicalLights(renderer, center, maxDim) {
     if (!renderer || !center) return [];
     try { renderer.removeAllLights?.(); } catch (_) { }
 
-    const makeLight = ({ position, intensity, color }) => {
+    const radius = Math.max(Number(maxDim) || 100, 1) * 2.4;
+    // Energy-conserving clinical 3-point rig (effective front energy <= 1.0 to prevent chalk clipping):
+    // Key (+25deg right, +25deg above), Fill (-48deg left, -18deg below), Rim (behind-above).
+    const specs = [
+        { dir: [0.383, 0.423, 0.821], intensity: 0.72, color: [1.0, 0.99, 0.97] },
+        { dir: [-0.707, -0.309, 0.636], intensity: 0.24, color: [0.92, 0.95, 1.0] },
+        { dir: [0.150, 0.600, -0.786], intensity: 0.14, color: [0.96, 0.97, 1.0] },
+    ];
+
+    const lights = specs.map(({ intensity, color }) => {
         const light = vtkLight.newInstance();
         light.setLightTypeToSceneLight();
-        light.setPosition(
-            center[0] + position[0] * maxDim,
-            center[1] + position[1] * maxDim,
-            center[2] + position[2] * maxDim
-        );
+        light.setPositional?.(false);
         light.setFocalPoint(center[0], center[1], center[2]);
         light.setIntensity(intensity);
         light.setColor(...color);
         renderer.addLight(light);
         return light;
+    });
+
+    const syncToCameraBasis = () => {
+        const cam = renderer.getActiveCamera?.();
+        let back = [0, -1, 0]; // default Anterior LPS camera direction
+        let up = [0, 0, 1];
+        if (cam) {
+            const pos = cam.getPosition?.();
+            const foc = cam.getFocalPoint?.();
+            const vUp = cam.getViewUp?.();
+            if (pos && foc) {
+                const bx = pos[0] - foc[0];
+                const by = pos[1] - foc[1];
+                const bz = pos[2] - foc[2];
+                const bLen = Math.hypot(bx, by, bz);
+                if (bLen > 1e-5) {
+                    back = [bx / bLen, by / bLen, bz / bLen];
+                }
+            }
+            if (vUp) {
+                const uLen = Math.hypot(vUp[0], vUp[1], vUp[2]);
+                if (uLen > 1e-5) {
+                    up = [vUp[0] / uLen, vUp[1] / uLen, vUp[2] / uLen];
+                }
+            }
+        }
+        // right = normalize(up x back) in right-handed camera coordinates (screen-right)
+        let rx = up[1] * back[2] - up[2] * back[1];
+        let ry = up[2] * back[0] - up[0] * back[2];
+        let rz = up[0] * back[1] - up[1] * back[0];
+        const rLen = Math.hypot(rx, ry, rz);
+        const right = rLen > 1e-5 ? [rx / rLen, ry / rLen, rz / rLen] : [1, 0, 0];
+        // Re-orthogonalize up = back x right
+        const ux = back[1] * right[2] - back[2] * right[1];
+        const uy = back[2] * right[0] - back[0] * right[2];
+        const uz = back[0] * right[1] - back[1] * right[0];
+
+        for (let i = 0; i < lights.length; i += 1) {
+            const [dR, dU, dB] = specs[i].dir;
+            lights[i].setPosition(
+                center[0] + (right[0] * dR + ux * dU + back[0] * dB) * radius,
+                center[1] + (right[1] * dR + uy * dU + back[1] * dB) * radius,
+                center[2] + (right[2] * dR + uz * dU + back[2] * dB) * radius
+            );
+            lights[i].setFocalPoint(center[0], center[1], center[2]);
+        }
     };
 
-    return [
-        makeLight({ position: [1.5, 2.0, 1.2], intensity: 1.15, color: [1.0, 0.97, 0.93] }),
-        makeLight({ position: [-1.8, 0.8, 0.9], intensity: 0.45, color: [0.90, 0.94, 1.0] }),
-        makeLight({ position: [0.3, -1.2, -2.0], intensity: 0.34, color: [0.96, 0.97, 1.0] }),
-    ];
+    syncToCameraBasis();
+    const camera = renderer.getActiveCamera?.();
+    if (camera?.onModified) {
+        lights.cameraSub = camera.onModified(syncToCameraBasis);
+    }
+    return lights;
 }
 
 function setupOrientationMarker(renderWindow, renderer) {
@@ -882,6 +955,7 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
     } catch (_) {
         return null;
     } finally {
+        try { lights?.cameraSub?.unsubscribe?.(); } catch (_) { }
         lights.forEach((light) => {
             try { previewRenderer?.removeLight?.(light); } catch (_) { }
             try { light?.delete?.(); } catch (_) { }
@@ -918,6 +992,7 @@ function disposeVolumeContext(ctx) {
     disposeSurfacePickActor(ctx);
     disposeToothActors(ctx.renderer, ctx.labelActors || []);
     disposeOverlayActors(ctx.renderer, ctx.overlayActors || []);
+    try { ctx.lights?.cameraSub?.unsubscribe?.(); } catch (_) { }
     (ctx.lights || []).forEach((light) => {
         try { ctx.renderer?.removeLight?.(light); } catch (_) { }
         try { light?.delete?.(); } catch (_) { }

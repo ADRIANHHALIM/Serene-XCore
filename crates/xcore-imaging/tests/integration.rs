@@ -1,0 +1,10 @@
+#[path = "integration/dicom_2d_rendering.rs"]
+mod dicom_2d_rendering;
+#[path = "integration/parser_tests.rs"]
+mod parser_tests;
+#[path = "integration/scalar_stats_tests.rs"]
+mod scalar_stats_tests;
+#[path = "integration/slice_and_sr_tests.rs"]
+mod slice_and_sr_tests;
+#[path = "integration/vti_tests.rs"]
+mod vti_tests;

@@ -203,12 +203,22 @@ fn rsgm_p0193_export_reports_pseudo_hu_stats_when_available() {
     std::fs::create_dir_all(&tmp).unwrap();
     let converted =
         convert_series_to_vti(&tmp, series, QualityPreset::Standard, |_, _| {}).unwrap();
+    let vti_bytes = std::fs::metadata(&converted.vti_path).unwrap().len();
+    let raw_bytes = std::fs::metadata(&converted.raw_path).unwrap().len();
     let meta: VolumeCacheMeta =
         serde_json::from_slice(&std::fs::read(&converted.meta_path).unwrap()).unwrap();
     std::fs::remove_dir_all(&tmp).ok();
 
     let stats = meta.scalar_stats.expect("conversion must record scalar stats");
-    println!("RSGM_P0193 scalar_stats: {stats:#?}");
+    println!(
+        "RSGM_P0193 cache sizes: vti={:.2} MB ({} B), raw={:.2} MB ({} B)",
+        vti_bytes as f64 / 1_048_576.0,
+        vti_bytes,
+        raw_bytes as f64 / 1_048_576.0,
+        raw_bytes
+    );
+    assert_eq!(raw_bytes, (401 * 401 * 401 * 2) as u64);
+    assert!(vti_bytes < 25 * 1024 * 1024, "Standard .vti should be compact, got {vti_bytes} B");
     assert!(!stats.is_true_hu);
     assert_eq!(stats.spacing, [0.25; 3]);
     assert!(stats.dicom_window_center.is_some());

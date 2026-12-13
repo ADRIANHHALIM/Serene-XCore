@@ -9,16 +9,23 @@ import LinkedViewer from './LinkedViewer';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 
+const isStudySeries3D = (studyObj) => {
+    const seriesType = studyObj?.selectedSeriesType;
+    if (seriesType === '3D Volume' || seriesType === '3D') return true;
+    if (seriesType === '2D Image' || seriesType === '2D' || seriesType === 'Structured Report' || seriesType === 'Non-image') {
+        return false;
+    }
+    return studyObj?.classification === '3D';
+};
+
 const resolveInitialViewMode = (activeStudy, analysisCaseContext) => {
     const seriesType = activeStudy?.selectedSeriesType;
-    const classification = activeStudy?.classification;
     const modality = activeStudy?.modality;
 
     if (modality === '3D_SCAN' || seriesType === '3D Mesh') return '3d-scan';
-    const is3D = seriesType === '3D Volume' || seriesType === '3D' || classification === '3D';
-    const is2D = seriesType === '2D Image' || seriesType === '2D' || classification === '2D' || modality === 'Panoramic' || modality === 'Cephalometric' || modality === 'OPG';
+    const is3D = isStudySeries3D(activeStudy);
+    const is2D = !is3D || modality === 'Panoramic' || modality === 'Cephalometric' || modality === 'OPG';
 
-    if (analysisCaseContext && activeStudy?.selectedSeriesType === '3D Volume') return 'slice';
     if (analysisCaseContext && is3D) return 'slice';
     if (is3D) return '3d';
     if (is2D) return '2d';
@@ -196,27 +203,22 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
         </div>
     ), [copyStructuredReport, showSrPanel, srReport]);
 
-    // Handle series switching from any viewer component
+    // Handle series switching from any viewer component (strict 2D vs 3D classification)
     const handleSwitchSeries = useCallback((series) => {
+        const nextIs3D = series.type === '3D Volume' || series.classification === '3D';
         const newStudy = {
             ...activeStudy,
             selectedSeriesUid: series.series_uid,
             selectedSeriesType: series.type,
+            classification: series.classification || (nextIs3D ? '3D' : '2D'),
         };
         setActiveStudy(newStudy);
-        // Set view mode based on new series type
-        if (series.type === '3D Volume') {
-            setViewMode('3d');
-        } else {
-            setViewMode('2d');
-        }
+        setViewMode(nextIs3D ? '3d' : '2d');
     }, [activeStudy]);
-
-
 
     const renderActiveViewer = () => {
         const seriesType = activeStudy?.selectedSeriesType;
-        const is3D = seriesType === '3D Volume' || seriesType === '3D' || activeStudy?.classification === '3D';
+        const is3D = isStudySeries3D(activeStudy);
 
         // Phase 10-11: 3D Surface Reconstruction Scan Viewer (with measurement & annotation)
         if (activeStudy?.modality === '3D_SCAN' || seriesType === '3D Mesh' || viewMode === '3d-scan') {
@@ -232,38 +234,8 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
             );
         }
 
-        if (viewMode === '3d' && is3D) {
-            return (
-                <VolumeViewer3D
-                    study={activeStudy}
-                    onBack={onBack}
-                    onSwitchToSliceMode={() => setViewMode('slice')}
-                    onSwitchToLinkedMode={() => setViewMode('linked')}
-                    onSwitchSeries={handleSwitchSeries}
-                    comparisonPaneId={comparisonPaneId}
-                    comparisonSyncEnabled={comparisonSyncEnabled}
-                    isFullscreen={isFullscreen}
-                    toggleFullscreen={toggleFullscreen}
-                    analysisCaseContext={analysisCaseContext}
-                    onCaptureForCase={onCaptureForCase}
-                />
-            );
-        }
-
-        if (viewMode === 'linked' && is3D) {
-            return (
-                <LinkedViewer
-                    study={activeStudy}
-                    onBack={onBack}
-                    onExit={() => setViewMode('3d')}
-                    onSwitchSeries={handleSwitchSeries}
-                    isFullscreen={isFullscreen}
-                    comparisonPaneId={comparisonPaneId}
-                />
-            );
-        }
-
-        if (viewMode === '2d') {
+        // Strict guard: non-3D series (2D radiographs, SR) NEVER mount VolumeViewer3D, LinkedViewer, or SliceViewer
+        if (!is3D || viewMode === '2d') {
             const seriesInfo = allSeries.find(s => s.series_uid === activeStudy?.selectedSeriesUid) || {
                 series_uid: activeStudy?.selectedSeriesUid,
                 series_description: 'Panoramic Image',
@@ -281,6 +253,37 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                     toggleFullscreen={toggleFullscreen}
                     analysisCaseContext={analysisCaseContext}
                     onCaptureForCase={onCaptureForCase}
+                />
+            );
+        }
+
+        if (viewMode === '3d') {
+            return (
+                <VolumeViewer3D
+                    study={activeStudy}
+                    onBack={onBack}
+                    onSwitchToSliceMode={() => setViewMode('slice')}
+                    onSwitchToLinkedMode={() => setViewMode('linked')}
+                    onSwitchSeries={handleSwitchSeries}
+                    comparisonPaneId={comparisonPaneId}
+                    comparisonSyncEnabled={comparisonSyncEnabled}
+                    isFullscreen={isFullscreen}
+                    toggleFullscreen={toggleFullscreen}
+                    analysisCaseContext={analysisCaseContext}
+                    onCaptureForCase={onCaptureForCase}
+                />
+            );
+        }
+
+        if (viewMode === 'linked') {
+            return (
+                <LinkedViewer
+                    study={activeStudy}
+                    onBack={onBack}
+                    onExit={() => setViewMode('3d')}
+                    onSwitchSeries={handleSwitchSeries}
+                    isFullscreen={isFullscreen}
+                    comparisonPaneId={comparisonPaneId}
                 />
             );
         }

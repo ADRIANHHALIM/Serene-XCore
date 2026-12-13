@@ -759,24 +759,6 @@ const Gallery = ({
     };
 
 
-    const readyVtiPrefetchKey = useMemo(() => (
-        seriesCards
-            .filter((card) => card.status === 'ready' && card.type === '3D Volume')
-            .map((card) => `${getStudyKey(card.study)}:${card.series_uid}`)
-            .join('|')
-    ), [seriesCards]);
-
-    useEffect(() => {
-        const readyCards = seriesCards.filter((card) => card.status === 'ready' && card.type === '3D Volume');
-        readyCards.slice(0, 8).forEach((card) => {
-            const vtiUrl = buildImagingUrl(
-                `/volume/${getStudyKey(card.study)}`,
-                buildStudyAssetParams(card.study, { series_uid: card.series_uid })
-            );
-            fetch(vtiUrl, { method: 'HEAD' }).catch(() => { });
-        });
-    }, [readyVtiPrefetchKey]);
-
     const selectedCompareCards = seriesCards.filter((card) => selectedCompareIds.includes(card.id));
     const buildStudyFromCard = (card) => ({
         ...card.study,

@@ -9,8 +9,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch, Mutex};
 use xcore_imaging::types::SeriesInfo;
-use xcore_imaging::vti::{convert_series_to_vti, ConvertedVolume, QualityPreset};
+use xcore_imaging::vti::{
+    convert_series_to_vti, enforce_volume_cache_budget, find_cached_vti_for_quality,
+    ConvertedVolume, QualityPreset,
+};
 
+use crate::config::volume_cache_max_bytes;
 use crate::AppState;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,30 +187,63 @@ impl ConversionManager {
         quality: QualityPreset,
     ) -> JobOutcome {
         let series_uid = series.series_uid.clone();
+
+        // Fast-path cache hit: skip re-conversion and WebSocket wait when the
+        // matching quality tier is already valid on disk.
+        if let Some(cached) = find_cached_vti_for_quality(&study_dir, &series_uid, quality) {
+            self.emit(ConversionEvent {
+                study_id,
+                series_uid: Some(series_uid),
+                status: "complete".to_string(),
+                stage: Some("cache_hit".to_string()),
+                progress: 100,
+                message: Some("VTI cache ready".to_string()),
+                error: None,
+                updated_at: Utc::now(),
+            })
+            .await;
+            return Ok(cached);
+        }
+
         let study_id_for_cb = study_id.clone();
         let series_uid_for_cb = series_uid.clone();
+        let budget_study_dir = study_dir.clone();
 
-        self.run_singleflight(study_id, series_uid, quality, move |tx| {
-            convert_series_to_vti(&study_dir, &series, quality, |stage, progress| {
-                let status = if progress >= 100 {
-                    "complete"
-                } else {
-                    "converting"
-                };
-                let _ = tx.send(ConversionEvent {
-                    study_id: study_id_for_cb.clone(),
-                    series_uid: Some(series_uid_for_cb.clone()),
-                    status: status.to_string(),
-                    stage: Some(stage.to_string()),
-                    progress,
-                    message: None,
-                    error: None,
-                    updated_at: Utc::now(),
-                });
+        let outcome = self
+            .run_singleflight(study_id, series_uid, quality, move |tx| {
+                convert_series_to_vti(&study_dir, &series, quality, |stage, progress| {
+                    let status = if progress >= 100 {
+                        "complete"
+                    } else {
+                        "converting"
+                    };
+                    let _ = tx.send(ConversionEvent {
+                        study_id: study_id_for_cb.clone(),
+                        series_uid: Some(series_uid_for_cb.clone()),
+                        status: status.to_string(),
+                        stage: Some(stage.to_string()),
+                        progress,
+                        message: None,
+                        error: None,
+                        updated_at: Utc::now(),
+                    });
+                })
+                .map_err(|e| e.to_string())
             })
-            .map_err(|e| e.to_string())
-        })
-        .await
+            .await;
+
+        if outcome.is_ok() {
+            if let (Some(max_bytes), Some(storage_root)) =
+                (volume_cache_max_bytes(), budget_study_dir.parent().map(PathBuf::from))
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    enforce_volume_cache_budget(&storage_root, max_bytes, Some(&budget_study_dir))
+                })
+                .await;
+            }
+        }
+
+        outcome
     }
 }
 

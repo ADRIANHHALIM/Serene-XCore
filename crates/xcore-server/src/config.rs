@@ -76,3 +76,14 @@ impl ServerConfig {
         }
     }
 }
+
+/// Optional derived volume cache ceiling (`VOLUME_CACHE_MAX_MB`) in bytes.
+/// When configured, oldest derived `.vti`/`.raw` caches outside the active study
+/// are evicted automatically without touching original study DICOM/image files.
+pub fn volume_cache_max_bytes() -> Option<u64> {
+    env::var("VOLUME_CACHE_MAX_MB")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&mb| mb > 0)
+        .and_then(|mb| mb.checked_mul(1024 * 1024))
+}

@@ -11,7 +11,13 @@ import {
     normalizePresetId,
     resolvePresetTransferFunction,
 } from '../config/volumePresets';
-import { VOLUME_CACHE_VERSION, volumeCache } from '../utils/volumeCache';
+import {
+    VOLUME_CACHE_VERSION,
+    buildViewStateKey,
+    buildVolumeCacheKey,
+    volumeCache,
+    volumeViewStateCache,
+} from '../utils/volumeCache';
 import { toothOverlayCache } from '../utils/toothOverlayCache';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import useStudyMetadata from '../hooks/useStudyMetadata';
@@ -1366,10 +1372,20 @@ const VolumeViewer3D = ({
     const [toothOverlayLoaded, setToothOverlayLoaded] = useState(false);
     const [toothOverlayAvailable, setToothOverlayAvailable] = useState(false);
 
-    // Stable study key for caching
-    const studyKey = useMemo(() => study?.folderName || study?.id || '', [study]);
-    const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study]);
-    const cacheKey = useMemo(() => `${studyKey}__${seriesUid}`, [studyKey, seriesUid]);
+    // Stable study key & 3D view state key for caching (decoupled from unstable study object identity)
+    const studyRef = useRef(study);
+    studyRef.current = study;
+    const studyKey = useMemo(() => study?.folderName || study?.id || '', [study?.folderName, study?.id]);
+    const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study?.selectedSeriesUid]);
+    const volumeTier = 'standard';
+    const cacheKey = useMemo(
+        () => buildVolumeCacheKey(studyKey, seriesUid, volumeTier),
+        [studyKey, seriesUid, volumeTier]
+    );
+    const viewStateKey = useMemo(
+        () => buildViewStateKey(studyKey, seriesUid),
+        [studyKey, seriesUid]
+    );
     const implantStorageKey = useMemo(() => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
     const measurementStorageKey = useMemo(() => `xcore.measurements3d.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
     const clipStorageKey = useMemo(() => `xcore.clipPlane.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
@@ -1406,7 +1422,34 @@ const VolumeViewer3D = ({
         if (vtkContextRef.current) {
             vtkContextRef.current.scalarStats = effectiveScalarStats;
         }
-    }, [effectiveScalarStats]);
+        if (effectiveScalarStats && cacheKey) {
+            volumeCache.updateMeta(cacheKey, { scalarStats: effectiveScalarStats });
+        }
+    }, [effectiveScalarStats, cacheKey]);
+
+    const persistCurrent3DViewState = useCallback((ctxOverride = null) => {
+        if (!viewStateKey) return;
+        const ctx = ctxOverride || vtkContextRef.current;
+        const camera = ctx?.renderer?.getActiveCamera?.();
+        const cameraPose = camera ? {
+            position: [...camera.getPosition()],
+            focalPoint: [...camera.getFocalPoint()],
+            viewUp: [...camera.getViewUp()],
+            parallelScale: camera.getParallelScale?.(),
+            clippingRange: [...camera.getClippingRange()],
+        } : null;
+
+        volumeViewStateCache.set(viewStateKey, {
+            preset: presetRef.current,
+            boneThresholdVtk: boneThresholdVtkRef.current,
+            thresholdOverridden: thresholdOverriddenRef.current,
+            surfaceOpacity: surfaceOpacityRef.current,
+            shadingSharpness: shadingSharpnessRef.current,
+            cropBounds: cropBoundsRef.current,
+            activeCameraView: ctx?.activeCameraView || 'front',
+            camera: cameraPose,
+        });
+    }, [viewStateKey]);
     const dentistName = useMemo(() => buildDentistName(user), [user]);
     const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
     const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
@@ -2102,21 +2145,26 @@ const VolumeViewer3D = ({
     }, []);
 
     // ═══════════════════════════════════════════════════════════════════
-    // Main Volume Loading Effect
+    // Main Volume Loading Effect (keyed on stable primitives, not study object identity)
     // ═══════════════════════════════════════════════════════════════════
     useEffect(() => {
-        if (!study || !containerReady) return;
+        const currentStudy = studyRef.current;
+        if (!currentStudy || !studyKey || !containerReady) return undefined;
 
         let cancelled = false;
         let previewAbortController = null;
         let resizeHandler = null;
 
-        const isCached = volumeCache.has(cacheKey);
+        const cachedEntry = volumeCache.getEntry(cacheKey);
+        const isCached = Boolean(cachedEntry?.imageData);
+        const savedViewState = volumeViewStateCache.get(viewStateKey);
+        volumeCache.pin(cacheKey);
         setVolumeWasCached(isCached);
-        console.log('[VolumeViewer3D] Mount | cacheKey:', cacheKey, '| cached:', isCached, '| globalCacheSize:', volumeCache.size);
 
         const loadVolume = async () => {
-            setLoading(true);
+            if (!isCached) {
+                setLoading(true);
+            }
             setError(null);
             setVtiChunkProgress([]);
             setSuppressionProgress(0);
@@ -2130,10 +2178,10 @@ const VolumeViewer3D = ({
             setNerveError(null);
             setImplantError(null);
             setClippingMode(false);
-            const resetCrop = createDefaultCropBounds();
-            cropBoundsRef.current = resetCrop;
-            setCropBounds(resetCrop);
-            setActiveCameraView('front');
+            const initialCrop = savedViewState?.cropBounds || createDefaultCropBounds();
+            cropBoundsRef.current = initialCrop;
+            setCropBounds(initialCrop);
+            setActiveCameraView(savedViewState?.activeCameraView || 'front');
             setMeasureMode3D(false);
             setMeasurePoints([]);
             measurementLabelStoreRef.current.reset();
@@ -2149,14 +2197,15 @@ const VolumeViewer3D = ({
             setDensityHistogram(null);
             setDensityError(null);
             setShowMischPanel(true);
-            setShowSinusPanel(false);
+            setShowSinusPanel((savedViewState?.preset || DEFAULT_VOLUME_PRESET_ID) === 'sinus');
             setReportModalOpen(false);
             setReportWarningMessage('');
             setToothOverlayLoaded(false);
             setToothOverlayAvailable(false);
-            setPreset(DEFAULT_VOLUME_PRESET_ID);
-            presetRef.current = DEFAULT_VOLUME_PRESET_ID;
-            thresholdOverriddenRef.current = false;
+            const restoredPreset = normalizePresetId(savedViewState?.preset || DEFAULT_VOLUME_PRESET_ID);
+            setPreset(restoredPreset);
+            presetRef.current = restoredPreset;
+            thresholdOverriddenRef.current = Boolean(savedViewState?.thresholdOverridden);
             setAnnotateMode(false);
             setAnnotationTool('arrow');
             setAnnotations([]);
@@ -2207,24 +2256,23 @@ const VolumeViewer3D = ({
 
             try {
                 let imageData;
+                let cachedStats = cachedEntry?.scalarStats || null;
 
                 if (isCached) {
-                    console.log('[VolumeViewer3D] ✅ Cache HIT:', cacheKey, '| Cache size:', volumeCache.size);
-                    imageData = volumeCache.get(cacheKey);
+                    imageData = cachedEntry.imageData;
                 } else {
-                    console.log('[VolumeViewer3D] ❌ Cache MISS:', cacheKey, '| Cached keys:', [...volumeCache.keys()]);
                     const url = buildImagingUrl(
                         `/volume/${studyKey}`,
-                        buildStudyAssetParams(study, {
+                        buildStudyAssetParams(currentStudy, {
                             series_uid: seriesUid || undefined,
+                            quality: volumeTier,
                             v: VOLUME_CACHE_VERSION,
                         })
                     );
-                    console.log('[VolumeViewer3D] Fetching VTI from:', url);
                     previewAbortController = new AbortController();
                     const previewUrl = buildImagingUrl(
                         `/preview/${studyKey}`,
-                        buildStudyAssetParams(study, {
+                        buildStudyAssetParams(currentStudy, {
                             series_uid: seriesUid || undefined,
                         })
                     );
@@ -2400,7 +2448,10 @@ const VolumeViewer3D = ({
 
                 if (cancelled) return;
 
-                const computedClientStats = computeClientScalarStats(imageData);
+                const computedClientStats = cachedStats || computeClientScalarStats(imageData);
+                if (!cachedStats && computedClientStats) {
+                    volumeCache.updateMeta(cacheKey, { scalarStats: computedClientStats });
+                }
                 setClientScalarStats(computedClientStats);
                 const resolvedStats = resolveVolumeScalarStats(
                     scalarStatsRef.current?.source === 'backend' ? scalarStatsRef.current : null,
@@ -2408,21 +2459,23 @@ const VolumeViewer3D = ({
                 );
                 scalarStatsRef.current = resolvedStats;
 
-                setLoadingStage('Suppressing field of view...');
-                setSuppressionProgress(0);
-                await suppressFovBackgroundInPlace(imageData, {
-                    batchSize: 16,
-                    boneThreshold: resolvedStats?.suggested_bone_threshold_norm,
-                    onProgress: (progress) => {
-                        if (cancelled) return;
-                        setSuppressionProgress(progress);
-                        setLoadingStage(`Suppressing field of view... ${progress}%`);
-                        setLoadingProgress(78 + Math.round(progress * 0.07));
-                    },
-                    onComplete: () => {
-                        setSuppressionProgress(100);
-                    },
-                });
+                if (!fovSuppressedImageData.has(imageData)) {
+                    setLoadingStage('Suppressing field of view...');
+                    setSuppressionProgress(0);
+                    await suppressFovBackgroundInPlace(imageData, {
+                        batchSize: 16,
+                        boneThreshold: resolvedStats?.suggested_bone_threshold_norm,
+                        onProgress: (progress) => {
+                            if (cancelled) return;
+                            setSuppressionProgress(progress);
+                            setLoadingStage(`Suppressing field of view... ${progress}%`);
+                            setLoadingProgress(78 + Math.round(progress * 0.07));
+                        },
+                        onComplete: () => {
+                            setSuppressionProgress(100);
+                        },
+                    });
+                }
                 const scalars = imageData.getPointData().getScalars();
                 const dataRange = scalars.getRange();
                 const dims = imageData.getDimensions();
@@ -2438,9 +2491,21 @@ const VolumeViewer3D = ({
                 setLoadingStage('Building 3D scene...');
                 setLoadingProgress(85);
 
+                const initialMeta = getPresetMeta(restoredPreset);
+                const initialOpacity = Number.isFinite(savedViewState?.surfaceOpacity)
+                    ? savedViewState.surfaceOpacity
+                    : initialMeta.defaultSurfaceOpacity;
+                const initialSharpness = Number.isFinite(savedViewState?.shadingSharpness)
+                    ? savedViewState.shadingSharpness
+                    : initialMeta.defaultShadingSharpness;
+                const initialThresholdOverride = savedViewState?.thresholdOverridden
+                    && Number.isFinite(savedViewState?.boneThresholdVtk)
+                    ? savedViewState.boneThresholdVtk
+                    : undefined;
+
                 const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
                     container: containerRef.current,
-                    background: BG_COLORS.bone,
+                    background: initialMeta.background || BG_COLORS.solid_cortical_bone,
                     listenWindowResize: false
                 });
                 pendingVtkRef.current = fullScreenRenderer;
@@ -2474,8 +2539,12 @@ const VolumeViewer3D = ({
 
                 const mapper = vtkVolumeMapper.newInstance();
                 mapper.setInputData(imageData);
-                applyMapperQuality(mapper, qualityRef.current, DEFAULT_VOLUME_PRESET_ID, imageData);
-                mapper.setBlendModeToComposite();
+                applyMapperQuality(mapper, qualityRef.current, restoredPreset, imageData);
+                if (restoredPreset === 'mip') {
+                    mapper.setBlendModeToMaximumIntensity();
+                } else {
+                    mapper.setBlendModeToComposite();
+                }
 
                 const actor = vtkVolume.newInstance();
                 actor.setMapper(mapper);
@@ -2483,21 +2552,21 @@ const VolumeViewer3D = ({
                 const ctfun = vtkColorTransferFunction.newInstance();
                 const ofun = vtkPiecewiseFunction.newInstance();
 
-                const initialMeta = getPresetMeta(DEFAULT_VOLUME_PRESET_ID);
-                const resolvedInitial = applyPreset(ctfun, ofun, DEFAULT_VOLUME_PRESET_ID, dataRange, {
+                const resolvedInitial = applyPreset(ctfun, ofun, restoredPreset, dataRange, {
                     scalarStats: resolvedStats,
-                    surfaceOpacity: initialMeta.defaultSurfaceOpacity,
-                    shadingSharpness: initialMeta.defaultShadingSharpness,
+                    thresholdValue: initialThresholdOverride,
+                    surfaceOpacity: initialOpacity,
+                    shadingSharpness: initialSharpness,
                     isInverted: false,
                 });
 
-                boneThresholdVtkRef.current = resolvedInitial.defaultThresholdVtk;
-                surfaceOpacityRef.current = resolvedInitial.defaultSurfaceOpacity;
-                shadingSharpnessRef.current = resolvedInitial.defaultShadingSharpness;
-                setBoneThresholdVtk(resolvedInitial.defaultThresholdVtk);
+                boneThresholdVtkRef.current = resolvedInitial.resolvedBoneVtk;
+                surfaceOpacityRef.current = initialOpacity;
+                shadingSharpnessRef.current = initialSharpness;
+                setBoneThresholdVtk(resolvedInitial.resolvedBoneVtk);
                 setThresholdBoundsVtk(resolvedInitial.thresholdBoundsVtk);
-                setSurfaceOpacity(resolvedInitial.defaultSurfaceOpacity);
-                setShadingSharpness(resolvedInitial.defaultShadingSharpness);
+                setSurfaceOpacity(initialOpacity);
+                setShadingSharpness(initialSharpness);
 
                 actor.getProperty().setRGBTransferFunction(0, ctfun);
                 actor.getProperty().setScalarOpacity(0, ofun);
@@ -2515,12 +2584,13 @@ const VolumeViewer3D = ({
                     () => vtkPlane.newInstance()
                 );
 
-                // Adaptive sampling: interactive during drag, precision lock on idle
+                // Adaptive sampling: interactive during drag, precision lock on idle + persist camera pose
                 const startQualitySub = interactor.onStartInteraction(() => {
                     annotationInteractionQualityRef.current?.begin?.();
                 });
                 const endQualitySub = interactor.onEndInteraction(() => {
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 140 });
+                    persistCurrent3DViewState();
                 });
 
                 setLoadingStage('Rendering...');
@@ -2565,6 +2635,7 @@ const VolumeViewer3D = ({
                     slabPlanes,
                     cropPlanes,
                     cropBounds: cropBoundsRef.current,
+                    activeCameraView: savedViewState?.activeCameraView || 'front',
                     sharedPicker,
                     labelActors,
                     overlayActors: [],
@@ -2585,8 +2656,27 @@ const VolumeViewer3D = ({
                 vtkContextRef.current = volumeContext;
                 interactorEventsBoundRef.current = true;
                 pendingVtkRef.current = null;
-                positionCameraForView(volumeContext, 'front', 1.25);
-                const geoValidation = validateVolumeGeometry(imageData, study?.metadata);
+                if (savedViewState?.camera?.position && savedViewState?.camera?.focalPoint) {
+                    const cam = renderer.getActiveCamera();
+                    cam.setFocalPoint(...savedViewState.camera.focalPoint);
+                    cam.setPosition(...savedViewState.camera.position);
+                    if (savedViewState.camera.viewUp) {
+                        cam.setViewUp(...savedViewState.camera.viewUp);
+                    }
+                    if (Number.isFinite(savedViewState.camera.parallelScale)) {
+                        cam.setParallelScale?.(savedViewState.camera.parallelScale);
+                    }
+                    cam.orthogonalizeViewUp?.();
+                    renderer.resetCameraClippingRange?.();
+                } else {
+                    positionCameraForView(volumeContext, 'front', 1.25);
+                }
+                if (isCropBoundsActive(cropBoundsRef.current)) {
+                    syncMapperClipping(volumeContext, false);
+                } else {
+                    renderWindow.render();
+                }
+                const geoValidation = validateVolumeGeometry(imageData, currentStudy?.metadata);
                 setGeometryReport(geoValidation);
                 onVolumeLoadedRef.current?.(imageData);
 
@@ -2657,6 +2747,7 @@ const VolumeViewer3D = ({
             }
             const ctx = vtkContextRef.current;
             if (ctx) {
+                persistCurrent3DViewState(ctx);
                 if (heatmapVolumeActorRef.current) {
                     disposeHeatmapVolumeActor(ctx, heatmapVolumeActorRef.current);
                     heatmapVolumeActorRef.current = null;
@@ -2671,6 +2762,7 @@ const VolumeViewer3D = ({
                 disposeVolumeContext(ctx);
                 vtkContextRef.current = null;
             }
+            volumeCache.unpin(cacheKey);
             if (pendingVtkRef.current) {
                 try { pendingVtkRef.current.delete(); } catch (_) { }
                 pendingVtkRef.current = null;
@@ -2678,7 +2770,7 @@ const VolumeViewer3D = ({
             setGeometryReport(null);
             onVolumeLoadedRef.current?.(null);
         };
-    }, [study, containerReady, cacheKey, studyKey, seriesUid, applyPreset, revokePreviewObjectUrl, updatePreviewImageUrl]);
+    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, applyPreset, persistCurrent3DViewState, revokePreviewObjectUrl, updatePreviewImageUrl]);
 
     const attachToothActors = useCallback((actors, visible) => {
         const ctx = vtkContextRef.current;
@@ -3317,14 +3409,16 @@ const VolumeViewer3D = ({
         if (!ctx) return;
 
         if (!positionCameraForView(ctx, viewName, 1.25)) return;
+        ctx.activeCameraView = viewName;
         setActiveCameraView(viewName);
+        persistCurrent3DViewState(ctx);
         setMeasurementRevision((value) => value + 1);
         setProjectionTick((value) => value + 1);
 
         if (slabEnabledRef.current) {
             setTimeout(() => updateSlabClipping(slabThicknessRef.current), 80);
         }
-    }, [updateSlabClipping]);
+    }, [persistCurrent3DViewState, updateSlabClipping]);
 
     const drawProjected3DOverlayAnnotations = useCallback((drawCtx, projectedAnnotations, targetWidth, targetHeight) => {
         if (!drawCtx || !Array.isArray(projectedAnnotations) || projectedAnnotations.length === 0) return;

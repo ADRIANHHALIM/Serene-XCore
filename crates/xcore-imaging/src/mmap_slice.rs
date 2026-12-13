@@ -13,7 +13,9 @@ use xcore_domain::models::SliceAxis;
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
 use crate::scalar_stats::{compute_scalar_stats_from_normalized_samples, VolumeScalarStats};
-use crate::vti::{decode_dicom_frame, normalized_to_hu, write_volume_meta, VolumeCacheMeta};
+use crate::vti::{
+    decode_dicom_frame, normalized_to_hu, write_volume_meta, VolumeCacheMeta, RAW_DTYPE_U16,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WindowLevel {
@@ -52,6 +54,7 @@ pub struct BoneDensityHistogram {
 
 pub struct MmapVolume {
     mmap: Mmap,
+    is_u16: bool,
     pub meta: VolumeCacheMeta,
 }
 
@@ -66,7 +69,10 @@ impl MmapVolume {
             .unwrap_or_else(|| Path::new("."))
             .join(&meta.raw_file);
         let file = File::open(&raw_path)?;
-        let expected_bytes = meta.dimensions[0] * meta.dimensions[1] * meta.dimensions[2] * 4;
+        let is_u16 = meta.raw_dtype.as_deref() == Some(RAW_DTYPE_U16);
+        let bytes_per_voxel = if is_u16 { 2 } else { 4 };
+        let expected_bytes =
+            meta.dimensions[0] * meta.dimensions[1] * meta.dimensions[2] * bytes_per_voxel;
 
         // SAFETY: The raw volume cache file is written atomically via temp-file rename
         // and treated as immutable read-only memory while mapped.
@@ -78,20 +84,31 @@ impl MmapVolume {
             )));
         }
 
-        Ok(Self { mmap, meta })
+        Ok(Self { mmap, is_u16, meta })
+    }
+
+    #[inline]
+    fn voxel_at(&self, idx: usize) -> f32 {
+        if self.is_u16 {
+            let off = idx * 2;
+            let raw = u16::from_le_bytes([self.mmap[off], self.mmap[off + 1]]);
+            raw as f32 / 65535.0
+        } else {
+            let off = idx * 4;
+            f32::from_le_bytes([
+                self.mmap[off],
+                self.mmap[off + 1],
+                self.mmap[off + 2],
+                self.mmap[off + 3],
+            ])
+        }
     }
 
     #[inline]
     fn voxel(&self, x: usize, y: usize, z: usize) -> f32 {
         let [nx, ny, _] = self.meta.dimensions;
         let idx = x + nx * (y + ny * z);
-        let off = idx * 4;
-        f32::from_le_bytes([
-            self.mmap[off],
-            self.mmap[off + 1],
-            self.mmap[off + 2],
-            self.mmap[off + 3],
-        ])
+        self.voxel_at(idx)
     }
 
     /// Deterministic strided sample of the stored `[0, 1]` scalars (at most ~2M voxels).
@@ -101,15 +118,7 @@ impl MmapVolume {
         let stride = total.div_ceil(MAX_SAMPLES).max(1);
         (0..total)
             .step_by(stride)
-            .map(|idx| {
-                let off = idx * 4;
-                f32::from_le_bytes([
-                    self.mmap[off],
-                    self.mmap[off + 1],
-                    self.mmap[off + 2],
-                    self.mmap[off + 3],
-                ])
-            })
+            .map(|idx| self.voxel_at(idx))
             .collect()
     }
 
@@ -210,13 +219,7 @@ impl MmapVolume {
         let mut d4: u64 = 0;
 
         for idx in 0..total {
-            let off = idx * 4;
-            let norm = f32::from_le_bytes([
-                self.mmap[off],
-                self.mmap[off + 1],
-                self.mmap[off + 2],
-                self.mmap[off + 3],
-            ]);
+            let norm = self.voxel_at(idx);
             let hu = normalized_to_hu(norm);
             if hu > 1250.0 {
                 d1 += 1;

@@ -23,7 +23,7 @@ import { useAuth } from '../../../../contexts/AuthContext';
 import { VOLUME_PRESETS, WL_LUT_LABELS, WL_LUTS } from '../config/volumePresets';
 import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
-import { volumeCache } from '../utils/volumeCache';
+import { buildVolumeCacheKey, volumeCache } from '../utils/volumeCache';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { drawAnnotations, exportAnnotationsJson, exportPdfReport } from '../utils/reportUtils';
 import {
@@ -353,7 +353,12 @@ const SliceViewer = ({
         || study?.seriesList?.[0]?.series_uid
         || ''
     ), [study]);
-    const cacheKey = useMemo(() => `${studyKey}__${seriesUid}`, [studyKey, seriesUid]);
+    const studyRef = useRef(study);
+    studyRef.current = study;
+    const cacheKey = useMemo(
+        () => buildVolumeCacheKey(studyKey, seriesUid, 'standard'),
+        [studyKey, seriesUid]
+    );
     const canUseBackendSessions = useMemo(() => /^\d+$/.test(String(study?.id || '')), [study?.id]);
     const sessionScope = useMemo(() => ({
         study,
@@ -2101,27 +2106,30 @@ const SliceViewer = ({
     }, [cacheKey, replaceAnnotationsState, resetMeasurementState]);
 
     useEffect(() => {
-        if (!study) return undefined;
+        const currentStudy = studyRef.current;
+        if (!currentStudy || !studyKey) return undefined;
 
         let cancelled = false;
+        volumeCache.pin(cacheKey);
 
         const init = async () => {
-            setLoading(true);
+            if (!volumeCache.has(cacheKey)) {
+                setLoading(true);
+            }
             setError(null);
 
             try {
                 let nextImageData = null;
 
                 if (volumeCache.has(cacheKey)) {
-                    console.log('[SliceViewer] Cache HIT:', cacheKey);
-                    setLoadingStage('Restoring from cache...');
-                    setLoadingProgress(82);
                     nextImageData = volumeCache.get(cacheKey);
                 } else {
-                    console.log('[SliceViewer] Cache MISS:', cacheKey, '| Downloading VTI...');
                     const url = buildImagingUrl(
                         `/volume/${studyKey}`,
-                        buildStudyAssetParams(study, { series_uid: seriesUid || undefined })
+                        buildStudyAssetParams(currentStudy, {
+                            series_uid: seriesUid || undefined,
+                            quality: 'standard',
+                        })
                     );
 
                     setLoadingStage('Connecting...');
@@ -2221,8 +2229,9 @@ const SliceViewer = ({
 
         return () => {
             cancelled = true;
+            volumeCache.unpin(cacheKey);
         };
-    }, [cacheKey, seriesUid, study, studyKey]);
+    }, [cacheKey, seriesUid, studyKey]);
 
     // Pane creation is split from slice/window updates so widgets survive normal interaction.
     // eslint-disable-next-line react-hooks/exhaustive-deps

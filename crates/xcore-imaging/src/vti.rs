@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use dicom_dictionary_std::tags;
@@ -20,6 +22,33 @@ use crate::types::SeriesInfo;
 pub const HU_MIN: f32 = -1000.0;
 pub const HU_MAX: f32 = 3000.0;
 pub const VTI_ZLIB_BLOCK_SIZE: usize = 32_768;
+pub const VTI_ZLIB_LEVEL: u32 = 5;
+pub const RAW_DTYPE_U16: &str = "u16";
+pub const RAW_DTYPE_F32: &str = "f32";
+
+/// Removes a temporary file automatically if dropped before being renamed into place.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +77,15 @@ impl QualityPreset {
             Self::Native => "native",
         }
     }
+
+    pub fn from_str_opt(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+            "fast" | "eco" => Self::Fast,
+            "high" => Self::High,
+            "native" | "ultra" => Self::Native,
+            _ => Self::Standard,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +97,10 @@ pub struct VolumeCacheMeta {
     pub hu_max: f32,
     pub raw_file: String,
     pub vti_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_dtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vti_quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scalar_stats: Option<VolumeScalarStats>,
 }
@@ -308,7 +350,7 @@ pub fn write_vti_zlib(
     let compressed_blocks: Result<Vec<Vec<u8>>, ImagingError> = chunks
         .par_iter()
         .map(|chunk| {
-            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(VTI_ZLIB_LEVEL));
             encoder.write_all(chunk)?;
             Ok(encoder.finish()?)
         })
@@ -346,6 +388,7 @@ pub fn write_vti_zlib(
     }
 
     let tmp_path = path.with_extension("vti.tmp");
+    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
         let mut out = File::create(&tmp_path)?;
         out.write_all(xml_header.as_bytes())?;
@@ -362,6 +405,7 @@ pub fn write_vti_zlib(
         out.flush()?;
     }
     fs::rename(&tmp_path, path)?;
+    tmp_guard.disarm();
     Ok(())
 }
 
@@ -488,22 +532,60 @@ pub fn write_volume_cache_with_stats(
     origin: [f64; 3],
     scalar_stats: Option<VolumeScalarStats>,
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    write_volume_cache_with_quality(
+        study_dir,
+        safe_uid,
+        voxels_x_fastest,
+        dims,
+        spacing,
+        origin,
+        scalar_stats,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_volume_cache_with_quality(
+    study_dir: &Path,
+    safe_uid: &str,
+    voxels_x_fastest: &[f32],
+    dims: [usize; 3],
+    spacing: [f64; 3],
+    origin: [f64; 3],
+    scalar_stats: Option<VolumeScalarStats>,
+    vti_quality: Option<QualityPreset>,
+) -> Result<(PathBuf, PathBuf), ImagingError> {
     let raw_name = format!("volume_{safe_uid}.raw");
     let vti_name = format!("volume_{safe_uid}.vti");
     let raw_path = study_dir.join(&raw_name);
     let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
 
-    let tmp_raw = study_dir.join(format!("volume_{safe_uid}.raw.tmp"));
-    {
-        let mut out = File::create(&tmp_raw)?;
-        let mut buf = Vec::with_capacity(voxels_x_fastest.len() * 4);
-        for &val in voxels_x_fastest {
-            buf.extend_from_slice(&val.to_le_bytes());
+    let expected_u16_bytes = (dims[0] * dims[1] * dims[2] * 2) as u64;
+    let can_reuse_canonical_raw = raw_path.exists()
+        && fs::metadata(&raw_path).is_ok_and(|m| m.len() == expected_u16_bytes)
+        && fs::read(&meta_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<VolumeCacheMeta>(&b).ok())
+            .is_some_and(|existing| {
+                existing.dimensions == dims && existing.raw_dtype.as_deref() == Some(RAW_DTYPE_U16)
+            });
+
+    if !can_reuse_canonical_raw {
+        let tmp_raw = study_dir.join(format!("volume_{safe_uid}.raw.tmp"));
+        let mut raw_guard = TempFileGuard::new(tmp_raw.clone());
+        {
+            let mut out = File::create(&tmp_raw)?;
+            let mut buf = Vec::with_capacity(voxels_x_fastest.len() * 2);
+            for &val in voxels_x_fastest {
+                let q = (val.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                buf.extend_from_slice(&q.to_le_bytes());
+            }
+            out.write_all(&buf)?;
+            out.flush()?;
         }
-        out.write_all(&buf)?;
-        out.flush()?;
+        fs::rename(&tmp_raw, &raw_path)?;
+        raw_guard.disarm();
     }
-    fs::rename(&tmp_raw, &raw_path)?;
 
     let meta = VolumeCacheMeta {
         dimensions: dims,
@@ -513,6 +595,8 @@ pub fn write_volume_cache_with_stats(
         hu_max: HU_MAX,
         raw_file: raw_name,
         vti_file: vti_name,
+        raw_dtype: Some(RAW_DTYPE_U16.to_string()),
+        vti_quality: vti_quality.map(|q| q.as_str().to_string()),
         scalar_stats,
     };
     write_volume_meta(&meta_path, &meta)?;
@@ -523,11 +607,245 @@ pub fn write_volume_cache_with_stats(
 /// Atomically rewrites a `.meta.json` sidecar.
 pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(), ImagingError> {
     let tmp = meta_path.with_extension("json.tmp");
+    let mut guard = TempFileGuard::new(tmp.clone());
     let bytes = serde_json::to_vec_pretty(meta)
         .map_err(|e| ImagingError::InvalidInput(format!("Cannot serialize volume meta: {e}")))?;
     fs::write(&tmp, bytes)?;
     fs::rename(&tmp, meta_path)?;
+    guard.disarm();
     Ok(())
+}
+
+/// Removes stale multi-tier `.vti` or orphan `.tmp` files for one series so only
+/// the active `.vti` and canonical `.raw` remain on disk.
+pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
+    let Ok(entries) = fs::read_dir(study_dir) else {
+        return 0;
+    };
+    let active_vti = format!("volume_{safe_uid}.vti");
+    let active_raw = format!("volume_{safe_uid}.raw");
+    let active_meta = format!("volume_{safe_uid}.meta.json");
+    let tier_prefix = format!("volume_{safe_uid}_");
+    let base_prefix = format!("volume_{safe_uid}.");
+
+    let mut freed = 0u64;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_stale_tier = name.starts_with(&tier_prefix)
+            && (name.ends_with(".vti") || name.ends_with(".raw") || name.ends_with(".meta.json"));
+        let is_orphan_tmp = (name.starts_with(&base_prefix) || name.starts_with(&tier_prefix))
+            && name.ends_with(".tmp");
+
+        if (is_stale_tier || is_orphan_tmp)
+            && name != active_vti
+            && name != active_raw
+            && name != active_meta
+        {
+            if let Ok(meta) = fs::metadata(&path) {
+                freed += meta.len();
+            }
+            let _ = fs::remove_file(&path);
+        }
+    }
+    freed
+}
+
+/// Fast-path lookup: returns an existing valid `ConvertedVolume` if the active
+/// `.vti`, `.raw`, and `.meta.json` on disk already match `quality`.
+pub fn find_cached_vti_for_quality(
+    study_dir: &Path,
+    series_uid: &str,
+    quality: QualityPreset,
+) -> Option<ConvertedVolume> {
+    let safe_uid = safe_series_uid(series_uid);
+    let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
+    let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
+    if !vti_path.is_file() || !meta_path.is_file() {
+        return None;
+    }
+
+    let meta_bytes = fs::read(&meta_path).ok()?;
+    let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+    let raw_path = study_dir.join(&meta.raw_file);
+    if !raw_path.is_file() {
+        return None;
+    }
+
+    let quality_matches = match meta.vti_quality.as_deref() {
+        Some(recorded) => recorded == quality.as_str(),
+        None => quality == QualityPreset::Standard,
+    };
+    if !quality_matches {
+        return None;
+    }
+
+    Some(ConvertedVolume {
+        series_uid: series_uid.to_string(),
+        vti_path,
+        raw_path,
+        meta_path,
+        dimensions: meta.dimensions,
+        spacing: meta.spacing,
+        origin: meta.origin,
+    })
+}
+
+/// Enforces an optional global byte budget on derived volume caches (`volume_*.vti`,
+/// `volume_*.raw`, `volume_*.meta.json`, `*.tmp`) across `storage_root` using LRU
+/// by last-modified time. Original DICOM, `.vol`, static images, and analysis
+/// reports are never touched.
+pub fn enforce_volume_cache_budget(
+    storage_root: &Path,
+    max_bytes: u64,
+    protected_study_dir: Option<&Path>,
+) -> u64 {
+    if max_bytes == 0 || !storage_root.is_dir() {
+        return 0;
+    }
+
+    struct CacheGroup {
+        study_dir: PathBuf,
+        files: Vec<PathBuf>,
+        bytes: u64,
+        mtime: SystemTime,
+    }
+
+    let protected_canon = protected_study_dir.and_then(|p| fs::canonicalize(p).ok());
+    let mut groups: HashMap<(PathBuf, String), CacheGroup> = HashMap::new();
+    let mut total_bytes = 0u64;
+
+    let Ok(study_entries) = fs::read_dir(storage_root) else {
+        return 0;
+    };
+
+    for study_entry in study_entries.filter_map(Result::ok) {
+        let study_dir = study_entry.path();
+        if !study_dir.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&study_dir) else {
+            continue;
+        };
+        for file_entry in files.filter_map(Result::ok) {
+            let path = file_entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let stem_key = if let Some(s) = name.strip_suffix(".meta.json") {
+                if s.starts_with("volume_") { Some(s.to_string()) } else { None }
+            } else if let Some(s) = name.strip_suffix(".vti") {
+                if s.starts_with("volume_") || s == "volume" { Some(s.to_string()) } else { None }
+            } else if let Some(s) = name.strip_suffix(".raw") {
+                if s.starts_with("volume_") { Some(s.to_string()) } else { None }
+            } else if name.starts_with("volume_") && name.ends_with(".tmp") {
+                Some(name.to_string())
+            } else {
+                None
+            };
+
+            let Some(stem) = stem_key else {
+                continue;
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            let len = meta.len();
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            total_bytes = total_bytes.saturating_add(len);
+
+            let entry = groups
+                .entry((study_dir.clone(), stem))
+                .or_insert_with(|| CacheGroup {
+                    study_dir: study_dir.clone(),
+                    files: Vec::new(),
+                    bytes: 0,
+                    mtime,
+                });
+            entry.files.push(path);
+            entry.bytes = entry.bytes.saturating_add(len);
+            if mtime > entry.mtime {
+                entry.mtime = mtime;
+            }
+        }
+    }
+
+    if total_bytes <= max_bytes {
+        return 0;
+    }
+
+    let mut evictable: Vec<CacheGroup> = groups
+        .into_values()
+        .filter(|g| {
+            let Some(ref prot) = protected_canon else {
+                return true;
+            };
+            fs::canonicalize(&g.study_dir).ok().as_ref() != Some(prot)
+        })
+        .collect();
+    evictable.sort_by_key(|g| g.mtime);
+
+    let mut freed = 0u64;
+    for group in evictable {
+        if total_bytes.saturating_sub(freed) <= max_bytes {
+            break;
+        }
+        for file in group.files {
+            let _ = fs::remove_file(&file);
+        }
+        freed = freed.saturating_add(group.bytes);
+    }
+
+    freed
+}
+
+fn downsample_x_fastest(
+    voxels: &[f32],
+    dims: [usize; 3],
+    spacing: [f64; 3],
+    requested_spacing: Option<[f64; 3]>,
+) -> (Vec<f32>, [usize; 3], [f64; 3]) {
+    let [nx, ny, nz] = dims;
+    let Some(req) = requested_spacing else {
+        return (voxels.to_vec(), dims, spacing);
+    };
+    if nx < 64 || ny < 64 || nz < 64 {
+        return (voxels.to_vec(), dims, spacing);
+    }
+    let min_src = spacing.iter().copied().fold(f64::INFINITY, f64::min);
+    let target = req.iter().copied().fold(f64::INFINITY, f64::min);
+    if !min_src.is_finite() || min_src <= 0.0 || !target.is_finite() {
+        return (voxels.to_vec(), dims, spacing);
+    }
+    let stride = ((target / min_src).floor() as usize).max(1);
+    if stride <= 1 {
+        return (voxels.to_vec(), dims, spacing);
+    }
+
+    let out_x = nx.div_ceil(stride);
+    let out_y = ny.div_ceil(stride);
+    let out_z = nz.div_ceil(stride);
+    let mut down = Vec::with_capacity(out_x * out_y * out_z);
+    for z in (0..nz).step_by(stride) {
+        let z_off = z * nx * ny;
+        for y in (0..ny).step_by(stride) {
+            let row_off = z_off + y * nx;
+            for x in (0..nx).step_by(stride) {
+                down.push(voxels[row_off + x]);
+            }
+        }
+    }
+    let eff_spacing = [
+        spacing[0] * stride as f64,
+        spacing[1] * stride as f64,
+        spacing[2] * stride as f64,
+    ];
+    (down, [out_x, out_y, out_z], eff_spacing)
 }
 
 fn read_first_window(path: &Path) -> (Option<f64>, Option<f64>) {
@@ -632,19 +950,25 @@ where
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
     let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    write_vti_zlib(&vti_path, &voxels_x_fastest, dims, spacing, origin)?;
+    let (vti_voxels, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
+        (voxels_x_fastest.clone(), dims, spacing)
+    } else {
+        downsample_x_fastest(&voxels_x_fastest, dims, spacing, quality.requested_spacing())
+    };
+    write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
+    prune_stale_series_vti_caches(study_dir, &safe_uid);
 
     on_progress("writing_mmap_cache", 90);
-    let (raw_path, meta_path) =
-        write_volume_cache_with_stats(
-            study_dir,
-            &safe_uid,
-            &voxels_x_fastest,
-            dims,
-            spacing,
-            origin,
-            scalar_stats,
-        )?;
+    let (raw_path, meta_path) = write_volume_cache_with_quality(
+        study_dir,
+        &safe_uid,
+        &voxels_x_fastest,
+        dims,
+        spacing,
+        origin,
+        scalar_stats,
+        Some(quality),
+    )?;
 
     on_progress("complete", 100);
 

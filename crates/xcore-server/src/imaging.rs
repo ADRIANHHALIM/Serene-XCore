@@ -1,13 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use axum::extract::{FromRequestParts, Path as AxumPath, Query, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
@@ -17,7 +19,7 @@ use xcore_imaging::mmap_slice::{
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
 use xcore_imaging::types::SeriesClassification;
-use xcore_imaging::vti::{convert_series_to_vti, safe_series_uid, QualityPreset};
+use xcore_imaging::vti::{find_cached_vti_for_quality, safe_series_uid, QualityPreset};
 
 use crate::access_policy::{require_study_access, validate_public_share_token};
 use crate::auth::{authenticate_token_str, AuthenticatedUser};
@@ -75,6 +77,8 @@ pub struct ImagingQuery {
     pub wc: Option<f32>,
     #[serde(default)]
     pub ww: Option<f32>,
+    #[serde(default)]
+    pub quality: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -737,14 +741,68 @@ pub async fn get_study_metadata(
     })))
 }
 
+fn compute_file_etag(len: u64, modified: Option<std::time::SystemTime>) -> String {
+    let mtime_ns = modified
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("\"{len}-{mtime_ns}\"")
+}
+
+fn if_none_match_matches(req_headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let clean_target = etag.trim_start_matches("W/");
+    raw.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        trimmed == "*" || trimmed == etag || trimmed.trim_start_matches("W/") == clean_target
+    })
+}
+
+fn parse_single_byte_range(req_headers: &HeaderMap, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let raw = req_headers.get(header::RANGE)?.to_str().ok()?.trim();
+    let spec = raw.strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_str, end_str) = spec.split_once('-')?;
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_str.trim().parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_str.trim().is_empty() {
+        total_len - 1
+    } else {
+        end_str.trim().parse::<u64>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
 pub async fn get_volume_vti(
     State(state): State<AppState>,
     OptionalAuthUser(auth_user): OptionalAuthUser,
+    method: Method,
+    req_headers: HeaderMap,
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.require_db()?;
-    let (_study_id, study_dir) = resolve_authorized_study_dir(
+    let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
         &state.config.storage_root,
         &study_key,
@@ -753,78 +811,139 @@ pub async fn get_volume_vti(
     )
     .await?;
 
-    let vti_path = if let Some(uid) = query.series_uid.as_deref().filter(|s| !s.is_empty()) {
-        let safe = safe_series_uid(uid);
-        let candidate = study_dir.join(format!("volume_{safe}.vti"));
-        if candidate.exists() {
-            candidate
-        } else {
-            let dir_clone = study_dir.clone();
-            let uid_owned = uid.to_string();
-            let result = tokio::task::spawn_blocking(move || {
-                let scanned = scan_study_directory(&dir_clone)?;
-                let target = scanned
-                    .series
-                    .iter()
-                    .find(|s| s.series_uid == uid_owned)
-                    .or_else(|| {
-                        scanned
-                            .series
-                            .iter()
-                            .find(|s| s.classification == SeriesClassification::ThreeD)
-                    })
-                    .ok_or_else(|| {
-                        xcore_imaging::error::ImagingError::InvalidInput(
-                            "No 3D series found".to_string(),
-                        )
-                    })?;
-                convert_series_to_vti(&dir_clone, target, QualityPreset::Standard, |_, _| {})
-            })
-            .await
-            .map_err(|e| ApiError::internal(format!("VTI task failed: {e}")))?
-            .map_err(|e| ApiError::not_found("volume_not_found", e.to_string()))?;
-            result.vti_path
-        }
-    } else {
-        let default_vti = study_dir.join("volume.vti");
-        if default_vti.exists() {
-            default_vti
-        } else {
-            let dir_clone = study_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let scanned = scan_study_directory(&dir_clone)?;
-                let target = scanned
-                    .series
-                    .iter()
-                    .find(|s| s.classification == SeriesClassification::ThreeD)
-                    .ok_or_else(|| {
-                        xcore_imaging::error::ImagingError::InvalidInput(
-                            "No 3D series found".to_string(),
-                        )
-                    })?;
-                convert_series_to_vti(&dir_clone, target, QualityPreset::Standard, |_, _| {})
-            })
-            .await
-            .map_err(|e| ApiError::internal(format!("VTI task failed: {e}")))?
-            .map_err(|e| ApiError::not_found("volume_not_found", e.to_string()))?;
-            result.vti_path
+    let quality = QualityPreset::from_str_opt(query.quality.as_deref());
+    let requested_uid = query
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let cached_vti = match requested_uid {
+        Some(uid) => find_cached_vti_for_quality(&study_dir, uid, quality).map(|c| c.vti_path),
+        None => {
+            let default_vti = study_dir.join("volume.vti");
+            if default_vti.is_file() && quality == QualityPreset::Standard {
+                Some(default_vti)
+            } else {
+                find_existing_volume_meta(&study_dir, None).and_then(|meta_path| {
+                    let meta: xcore_imaging::vti::VolumeCacheMeta =
+                        serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
+                    let quality_ok = match meta.vti_quality.as_deref() {
+                        Some(q) => q == quality.as_str(),
+                        None => quality == QualityPreset::Standard,
+                    };
+                    let vti = study_dir.join(&meta.vti_file);
+                    (quality_ok && vti.is_file()).then_some(vti)
+                })
+            }
         }
     };
 
-    let bytes = tokio::fs::read(&vti_path)
+    let vti_path = if let Some(path) = cached_vti {
+        path
+    } else {
+        let dir_clone = study_dir.clone();
+        let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
+            .await
+            .map_err(|e| ApiError::internal(format!("Scan task failed: {e}")))?
+            .map_err(|e| ApiError::not_found("volume_not_found", e.to_string()))?;
+
+        let target = match requested_uid {
+            Some(uid) => {
+                let matched = scanned.series.into_iter().find(|s| s.series_uid == uid);
+                match matched {
+                    Some(series) if series.classification == SeriesClassification::ThreeD => series,
+                    Some(_) => {
+                        return Err(ApiError::bad_request(
+                            "series_not_3d",
+                            "Requested series is not a 3D volume",
+                        ));
+                    }
+                    None => {
+                        return Err(ApiError::not_found(
+                            "volume_not_found",
+                            "Requested 3D series not found",
+                        ));
+                    }
+                }
+            }
+            None => scanned
+                .series
+                .into_iter()
+                .find(|s| s.classification == SeriesClassification::ThreeD)
+                .ok_or_else(|| ApiError::not_found("volume_not_found", "No 3D series found"))?,
+        };
+
+        let converted = state
+            .conversions
+            .convert_study_series(study_id.to_string(), study_dir.clone(), target, quality)
+            .await
+            .map_err(|e| ApiError::internal(format!("VTI conversion failed: {e}")))?;
+        converted.vti_path
+    };
+
+    let file_meta = tokio::fs::metadata(&vti_path)
         .await
         .map_err(|_| ApiError::not_found("volume_not_found", "Volume VTI file not found"))?;
-    let len = bytes.len();
+    let total_len = file_meta.len();
+    let etag = compute_file_etag(total_len, file_meta.modified().ok());
 
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/xml"),
     );
-    if let Ok(cl) = HeaderValue::from_str(&len.to_string()) {
-        headers.insert(header::CONTENT_LENGTH, cl);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, etag_val);
     }
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(vti_size) = HeaderValue::from_str(&total_len.to_string()) {
+        headers.insert(header::HeaderName::from_static("x-vti-size"), vti_size);
+    }
+
+    if if_none_match_matches(&req_headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
+    }
+
+    if method == Method::HEAD {
+        if let Ok(cl) = HeaderValue::from_str(&total_len.to_string()) {
+            headers.insert(header::CONTENT_LENGTH, cl);
+        }
+        return Ok((StatusCode::OK, headers).into_response());
+    }
+
+    if let Some((start, end)) = parse_single_byte_range(&req_headers, total_len) {
+        let chunk_len = (end - start + 1) as usize;
+        let mut file = tokio::fs::File::open(&vti_path)
+            .await
+            .map_err(|_| ApiError::not_found("volume_not_found", "Volume VTI file not found"))?;
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|e| ApiError::internal(format!("Seek failed: {e}")))?;
+        let mut buf = vec![0u8; chunk_len];
+        file.read_exact(&mut buf)
+            .await
+            .map_err(|e| ApiError::internal(format!("Range read failed: {e}")))?;
+
+        if let Ok(cl) = HeaderValue::from_str(&chunk_len.to_string()) {
+            headers.insert(header::CONTENT_LENGTH, cl);
+        }
+        if let Ok(cr) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_len}")) {
+            headers.insert(header::CONTENT_RANGE, cr);
+        }
+        return Ok((StatusCode::PARTIAL_CONTENT, headers, buf).into_response());
+    }
+
+    let bytes = tokio::fs::read(&vti_path)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume VTI file not found"))?;
+    if let Ok(cl) = HeaderValue::from_str(&bytes.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, cl);
+    }
 
     Ok((StatusCode::OK, headers, bytes).into_response())
 }

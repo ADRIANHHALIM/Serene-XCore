@@ -15,6 +15,7 @@ import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
 import ReportExportModal from './ReportExportModal';
 import XCoreAiAnalysisPanel from './XCoreAiAnalysisPanel';
+import { isDeepDentalAiEnabled } from '../config/featureFlags';
 import { exportAnnotationsJson, exportPdfReport, drawAnnotations } from '../utils/reportUtils';
 import {
     deleteAnnotationSnapshot,
@@ -277,13 +278,17 @@ const ImageViewer2D = ({
         imageEndpoint,
         buildStudyAssetParams(study, { retry: retryCount })
     );
-    const aiClient = useMemo(() => createDeepDentalClient({
-        config: resolveDeepDentalConfig({
-            VITE_DEEPDENTAL_PROXY_BASE_URL: import.meta.env.VITE_DEEPDENTAL_PROXY_BASE_URL,
-        }),
-        getAccessToken,
-        retries: 0,
-    }), []);
+    const deepDentalAiEnabled = isDeepDentalAiEnabled();
+    const aiClient = useMemo(() => {
+        if (!deepDentalAiEnabled) return null;
+        return createDeepDentalClient({
+            config: resolveDeepDentalConfig({
+                VITE_DEEPDENTAL_PROXY_BASE_URL: import.meta.env.VITE_DEEPDENTAL_PROXY_BASE_URL,
+            }),
+            getAccessToken,
+            retries: 0,
+        });
+    }, [deepDentalAiEnabled]);
     const canUseBackendSessions = useMemo(() => /^\d+$/.test(String(study?.id || '')), [study?.id]);
     const sessionScope = useMemo(() => ({
         study,
@@ -345,7 +350,7 @@ const ImageViewer2D = ({
     }, []);
 
     const handleAiAnalyze = useCallback(async () => {
-        if (!imageLoaded || isAiAnalyzing) return;
+        if (!deepDentalAiEnabled || !aiClient || !imageLoaded || isAiAnalyzing) return;
 
         setShowSeriesPanel(false);
         setAiPanelOpen(true);
@@ -382,7 +387,7 @@ const ImageViewer2D = ({
                 setIsAiAnalyzing(false);
             }
         }
-    }, [aiClient, imageLoaded, imageUrl, isAiAnalyzing, modality, seriesTitle]);
+    }, [aiClient, deepDentalAiEnabled, imageLoaded, imageUrl, isAiAnalyzing, modality, seriesTitle]);
 
     const handleCloseAiPanel = useCallback(() => {
         if (isAiAnalyzing) cancelAiAnalysis();
@@ -2133,30 +2138,32 @@ const ImageViewer2D = ({
                     )}
                 </div>
 
-                {/* Floating AI Analyze button — top-left corner of canvas */}
-                <div className="pointer-events-none absolute left-3 top-3 z-[75]" onPointerDown={(e) => e.stopPropagation()}>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            if (aiAnalysis || aiAnalysisError || isAiAnalyzing) {
-                                setAiPanelOpen(true);
-                                return;
-                            }
-                            handleAiAnalyze();
-                        }}
-                        disabled={!imageLoaded}
-                        className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-lg backdrop-blur-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${aiAnalysis
-                            ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200 shadow-emerald-900/30'
-                            : isAiAnalyzing
-                                ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-200 shadow-cyan-900/30'
-                                : 'border-cyan-500/30 bg-slate-950/80 text-cyan-200 hover:bg-cyan-500/15 shadow-black/40'
-                            }`}
-                        title="Run DeepDental detection and clinical reasoning"
-                    >
-                        <AppIcon name={isAiAnalyzing ? 'Loader2' : aiAnalysis ? 'ScanSearch' : 'Brain'} size={14} className={isAiAnalyzing ? 'animate-spin' : ''} />
-                        <span>{isAiAnalyzing ? 'Analyzing…' : aiAnalysis ? 'AI Analyzed' : 'AI Analyze'}</span>
-                    </button>
-                </div>
+                {/* Floating AI Analyze button — gated behind DeepDental AI feature flag */}
+                {deepDentalAiEnabled && (
+                    <div className="pointer-events-none absolute left-3 top-3 z-[75]" onPointerDown={(e) => e.stopPropagation()}>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (aiAnalysis || aiAnalysisError || isAiAnalyzing) {
+                                    setAiPanelOpen(true);
+                                    return;
+                                }
+                                handleAiAnalyze();
+                            }}
+                            disabled={!imageLoaded}
+                            className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold shadow-lg backdrop-blur-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${aiAnalysis
+                                ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200 shadow-emerald-900/30'
+                                : isAiAnalyzing
+                                    ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-200 shadow-cyan-900/30'
+                                    : 'border-cyan-500/30 bg-slate-950/80 text-cyan-200 hover:bg-cyan-500/15 shadow-black/40'
+                                }`}
+                            title="Run DeepDental detection and clinical reasoning"
+                        >
+                            <AppIcon name={isAiAnalyzing ? 'Loader2' : aiAnalysis ? 'ScanSearch' : 'Brain'} size={14} className={isAiAnalyzing ? 'animate-spin' : ''} />
+                            <span>{isAiAnalyzing ? 'Analyzing…' : aiAnalysis ? 'AI Analyzed' : 'AI Analyze'}</span>
+                        </button>
+                    </div>
+                )}
 
                 {imageLoaded && imageSize.width > 0 && imageSize.height > 0 && viewportSize.width > 0 && viewportSize.height > 0 && (
                     <>
@@ -2412,17 +2419,19 @@ const ImageViewer2D = ({
                     </div>
                 )}
 
-                <XCoreAiAnalysisPanel
-                    visible={aiPanelOpen}
-                    findings={aiAnalysis}
-                    loading={isAiAnalyzing}
-                    error={aiAnalysisError}
-                    overlayVisible={aiOverlayVisible}
-                    onClose={handleCloseAiPanel}
-                    onRetry={handleAiAnalyze}
-                    onCancel={handleCloseAiPanel}
-                    onToggleOverlay={() => setAiOverlayVisible((current) => !current)}
-                />
+                {deepDentalAiEnabled && (
+                    <XCoreAiAnalysisPanel
+                        visible={aiPanelOpen}
+                        findings={aiAnalysis}
+                        loading={isAiAnalyzing}
+                        error={aiAnalysisError}
+                        overlayVisible={aiOverlayVisible}
+                        onClose={handleCloseAiPanel}
+                        onRetry={handleAiAnalyze}
+                        onCancel={handleCloseAiPanel}
+                        onToggleOverlay={() => setAiOverlayVisible((current) => !current)}
+                    />
+                )}
 
                 <AnnotationHistoryPanel
                     visible={historyOpen}

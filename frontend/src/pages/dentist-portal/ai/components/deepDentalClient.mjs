@@ -17,7 +17,9 @@ function trimTrailingSlash(value) {
 }
 
 export function resolveDeepDentalConfig(env = {}) {
-  const rawBase = env.VITE_DEEPDENTAL_PROXY_BASE_URL || DEFAULT_DEEPDENTAL_PROXY_BASE_URL;
+  const rawBase = typeof env?.VITE_DEEPDENTAL_PROXY_BASE_URL === 'string'
+    ? env.VITE_DEEPDENTAL_PROXY_BASE_URL.trim()
+    : '';
   const baseUrl = trimTrailingSlash(rawBase);
   const usesProductionFallback = baseUrl.includes('api.dentalization.id');
 
@@ -25,9 +27,11 @@ export function resolveDeepDentalConfig(env = {}) {
     baseUrl,
     authMode: 'bearer-proxy',
     isConfigured: Boolean(baseUrl) && !usesProductionFallback,
-    configurationError: usesProductionFallback
-      ? 'DeepDental browser client must use a server-side proxy, not the production API directly.'
-      : null,
+    configurationError: !baseUrl
+      ? 'DeepDental AI proxy is disabled (VITE_DEEPDENTAL_PROXY_BASE_URL is not configured).'
+      : (usesProductionFallback
+        ? 'DeepDental browser client must use a server-side proxy, not the production API directly.'
+        : null),
   };
 }
 
@@ -39,7 +43,12 @@ export function createDeepDentalHeaders({ accessToken = '', contentType = '' } =
 }
 
 export function buildApiUrl(baseUrl, path) {
-  const cleanBase = trimTrailingSlash(baseUrl || DEFAULT_DEEPDENTAL_PROXY_BASE_URL);
+  const cleanBase = trimTrailingSlash(baseUrl || '');
+  if (!cleanBase) {
+    throw new DeepDentalApiError('DeepDental proxy base URL is not configured.', {
+      code: 'deepdental_not_configured',
+    });
+  }
   const cleanPath = String(path || '').startsWith('/') ? path : `/${path || ''}`;
   return `${cleanBase}${cleanPath}`;
 }

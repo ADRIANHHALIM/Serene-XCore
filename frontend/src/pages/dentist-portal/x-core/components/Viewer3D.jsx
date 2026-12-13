@@ -8,6 +8,7 @@ import SeriesSidebar from './SeriesSidebar';
 import LinkedViewer from './LinkedViewer';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
+import { isScan3DMeshEnabled } from '../config/featureFlags';
 
 const isStudySeries3D = (studyObj) => {
     const seriesType = studyObj?.selectedSeriesType;
@@ -18,11 +19,11 @@ const isStudySeries3D = (studyObj) => {
     return studyObj?.classification === '3D';
 };
 
-const resolveInitialViewMode = (activeStudy, analysisCaseContext) => {
+const resolveInitialViewMode = (activeStudy, analysisCaseContext, scan3DEnabled = isScan3DMeshEnabled()) => {
     const seriesType = activeStudy?.selectedSeriesType;
     const modality = activeStudy?.modality;
 
-    if (modality === '3D_SCAN' || seriesType === '3D Mesh') return '3d-scan';
+    if (scan3DEnabled && (modality === '3D_SCAN' || seriesType === '3D Mesh')) return '3d-scan';
     const is3D = isStudySeries3D(activeStudy);
     const is2D = !is3D || modality === 'Panoramic' || modality === 'Cephalometric' || modality === 'OPG';
 
@@ -220,8 +221,33 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
         const seriesType = activeStudy?.selectedSeriesType;
         const is3D = isStudySeries3D(activeStudy);
 
-        // Phase 10-11: 3D Surface Reconstruction Scan Viewer (with measurement & annotation)
+        // 3D Surface Reconstruction Scan Viewer (gated behind VITE_ENABLE_3D_MESH)
         if (activeStudy?.modality === '3D_SCAN' || seriesType === '3D Mesh' || viewMode === '3d-scan') {
+            if (!isScan3DMeshEnabled()) {
+                return (
+                    <div className="flex h-full flex-col items-center justify-center gap-4 bg-slate-950 p-8 text-center text-slate-200">
+                        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 text-slate-400">
+                            <AppIcon name="Box" size={26} />
+                        </div>
+                        <div className="max-w-sm space-y-1">
+                            <h3 className="text-base font-semibold text-white">3D Surface Mesh Viewer Disabled</h3>
+                            <p className="text-xs text-slate-400">
+                                This workspace does not have the experimental 3D mesh module enabled.
+                            </p>
+                        </div>
+                        {typeof onBack === 'function' && (
+                            <button
+                                type="button"
+                                onClick={onBack}
+                                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-700"
+                            >
+                                <AppIcon name="ArrowLeft" size={14} />
+                                Back to Gallery
+                            </button>
+                        )}
+                    </div>
+                );
+            }
             return (
                 <Scan3DMeshViewer
                     study={activeStudy}

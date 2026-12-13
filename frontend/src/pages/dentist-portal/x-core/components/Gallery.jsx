@@ -9,6 +9,7 @@ import { useToast } from '../../../../contexts/ToastContext';
 import { useAuth } from '../../../../contexts/AuthContext';
 import AssignStudyPatientModal from './AssignStudyPatientModal';
 import { formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
+import { isScan3DMeshEnabled } from '../config/featureFlags';
 
 async function batchFetch(items, asyncFn, concurrency = 5) {
     const results = [];
@@ -26,7 +27,7 @@ const SERIES_LOAD_STATE = {
     SERVICE_ERROR: 'service-error'
 };
 
-const IMAGING_SERVICE_OFFLINE_MESSAGE = 'Cannot connect to the imaging service. Start the X-Core Python service and retry.';
+const IMAGING_SERVICE_OFFLINE_MESSAGE = 'Cannot connect to the X-Core imaging service. Check the server and retry.';
 const SERIES_CACHE_STALE_AFTER_MS = 5 * 60 * 1000;
 
 function getStudyKey(study) {
@@ -348,7 +349,10 @@ const Gallery = ({
         const fetchStudies = async () => {
             const start = Date.now();
             if (cachedStudies) {
-                const normalizedCache = cachedStudies.map(normalizeStudySeriesState);
+                const scan3DAllowed = isScan3DMeshEnabled();
+                const normalizedCache = cachedStudies
+                    .filter((study) => scan3DAllowed || study?.modality !== '3D_SCAN')
+                    .map(normalizeStudySeriesState);
                 setStudies(normalizedCache);
                 setStudiesWithSeries(normalizedCache);
                 setLoading(false);
@@ -377,7 +381,10 @@ const Gallery = ({
                 const text = await response.text();
                 try {
                     const data = JSON.parse(text);
-                    const formattedStudies = data.map(formatGalleryStudy);
+                    const scan3DAllowed = isScan3DMeshEnabled();
+                    const formattedStudies = data
+                        .map(formatGalleryStudy)
+                        .filter((study) => scan3DAllowed || study.modality !== '3D_SCAN');
                     setStudies(formattedStudies);
 
                     // Fetch series information for each study
@@ -408,11 +415,14 @@ const Gallery = ({
         studiesRef.current = studiesWithSeries;
     }, [studiesWithSeries]);
 
-    const scanStudyIds = useMemo(() => studiesWithSeries
-        .filter((study) => study.modality === '3D_SCAN')
-        .map((study) => String(study.id))
-        .sort()
-        .join(','), [studiesWithSeries]);
+    const scan3DMeshEnabled = isScan3DMeshEnabled();
+    const scanStudyIds = useMemo(() => (scan3DMeshEnabled
+        ? studiesWithSeries
+            .filter((study) => study.modality === '3D_SCAN')
+            .map((study) => String(study.id))
+            .sort()
+            .join(',')
+        : ''), [scan3DMeshEnabled, studiesWithSeries]);
 
     // 3D scans live in the Node study store, not the Python DICOM progress stream.
     // Re-read the authorized study list so retries and failures replace cached cards.
@@ -639,8 +649,10 @@ const Gallery = ({
     }, [connectionStatus, fallbackPollingKey]);
 
     const filteredStudies = studiesWithSeries.filter(s =>
-        s.patientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.patientIdDisplay.toLowerCase().includes(searchQuery.toLowerCase())
+        (scan3DMeshEnabled || s.modality !== '3D_SCAN') && (
+            s.patientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+            s.patientIdDisplay.toLowerCase().includes(searchQuery.toLowerCase())
+        )
     );
 
     const serviceErrorStudies = filteredStudies.filter(study => study.seriesLoadState === SERIES_LOAD_STATE.SERVICE_ERROR);
@@ -651,7 +663,9 @@ const Gallery = ({
 
     // Flatten to series cards for gallery display (Smart Series Grouping)
     const seriesCards = healthyStudies.flatMap(study =>
-        (study.series || []).map(series => {
+        (study.series || [])
+            .filter(series => scan3DMeshEnabled || (study.modality !== '3D_SCAN' && series.modality !== '3D_SCAN'))
+            .map(series => {
             const thumbnailPath = series.thumbnail_url || `/thumbnail/${study.folderName || study.id}/${series.series_uid}`;
             const is3DScan = study.modality === '3D_SCAN' || series.modality === '3D_SCAN';
             const thumbnailUrl = is3DScan

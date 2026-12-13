@@ -10,6 +10,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { getAccessToken } from '../../../utils/auth/tokenStorage';
 import AnalysisCaseWorkspace from '../../../features/x-core-analysis/AnalysisCaseWorkspace';
 import { saveAnalysisRender } from '../../../features/x-core-analysis/api';
+import { isDeepDentalAiEnabled } from './config/featureFlags';
 
 const XCore = ({
     portal = 'dentist',
@@ -27,6 +28,7 @@ const XCore = ({
     const [showAnalysisCases, setShowAnalysisCases] = useState(false);
     const [analysisContext, setAnalysisContext] = useState(null);
     const showStorageStats = !readOnly;
+    const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
@@ -93,7 +95,9 @@ const XCore = ({
                                 </div>
                                 <div>
                                     <h1 className="text-3xl font-bold tracking-tight">X-Core Series</h1>
-                                    <p className="text-slate-300">Advanced Imaging & AI Hub</p>
+                                    <p className="text-slate-300">
+                                        {deepDentalAiEnabled ? 'Advanced Imaging & AI Hub' : 'Clinical 2D & 3D CBCT Imaging Workspace'}
+                                    </p>
                                 </div>
                             </div>
 
@@ -116,7 +120,7 @@ const XCore = ({
                                 )}
                                 <div className="flex items-center gap-2 text-sm text-slate-300 bg-white/5 px-4 py-2 rounded-lg border border-white/10">
                                     <AppIcon name="Activity" size={16} className="text-accent" />
-                                    <span>{readOnly ? 'Clinic Scope: Restricted' : 'AI Engine: Online'}</span>
+                                    <span>{readOnly ? 'Clinic Scope: Restricted' : (deepDentalAiEnabled ? 'AI Engine: Online' : 'Imaging Engine: Online')}</span>
                                 </div>
                             </div>
                         </div>

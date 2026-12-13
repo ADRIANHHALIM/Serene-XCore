@@ -155,6 +155,7 @@ import {
     sanitizeCropBounds,
     sanitizeTransferFunctionPoints,
 } from '../utils/volumeStateIntegrity.mjs';
+import { isDeepDentalAiEnabled } from '../config/featureFlags';
 
 // ─── Constants ──────────────────────────────────────────────────────────
 const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
@@ -1106,6 +1107,7 @@ const VolumeViewer3D = ({
     comparisonPaneId = null,
 }) => {
     const { user } = useAuth();
+    const deepDentalAiEnabled = isDeepDentalAiEnabled();
     const containerRef = useRef(null);
     const vtkCanvasContainerRef = useRef(null);
     const wrapperRef = useRef(null);
@@ -6756,7 +6758,7 @@ const VolumeViewer3D = ({
     }, []);
 
     const generateAIReport = useCallback(async () => {
-        if (!studyKey || aiReportLoading) return;
+        if (!deepDentalAiEnabled || !studyKey || aiReportLoading) return;
         setAiReportLoading(true);
         setAiReportError(null);
         setAiReportOpen(true);
@@ -6805,13 +6807,13 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         } finally {
             setAiReportLoading(false);
         }
-    }, [aiReportLoading, implantPlacements.length, makeFallbackAIReport, metadata, seriesUid, study, studyKey]);
+    }, [aiReportLoading, deepDentalAiEnabled, implantPlacements.length, makeFallbackAIReport, metadata, seriesUid, study, studyKey]);
 
     useEffect(() => {
-        if (toothOverlayLoaded && !aiReport && !aiReportLoading && !aiReportError) {
+        if (deepDentalAiEnabled && toothOverlayLoaded && !aiReport && !aiReportLoading && !aiReportError) {
             generateAIReport();
         }
-    }, [aiReport, aiReportError, aiReportLoading, generateAIReport, toothOverlayLoaded]);
+    }, [aiReport, aiReportError, aiReportLoading, deepDentalAiEnabled, generateAIReport, toothOverlayLoaded]);
 
     const handleExportReport = useCallback(async (formValues) => {
         setExportingReport(true);
@@ -8249,17 +8251,19 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                         </button>
                                     )}
 
-                                    <button
-                                        onClick={() => {
-                                            generateAIReport();
-                                            setShowMoreTools(false);
-                                        }}
-                                        disabled={aiReportLoading}
-                                        className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
-                                    >
-                                        <AppIcon name={aiReportLoading ? 'Loader2' : 'Sparkles'} size={14} className={aiReportLoading ? 'animate-spin' : ''} />
-                                        Generate AI report
-                                    </button>
+                                    {deepDentalAiEnabled && (
+                                        <button
+                                            onClick={() => {
+                                                generateAIReport();
+                                                setShowMoreTools(false);
+                                            }}
+                                            disabled={aiReportLoading}
+                                            className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-60"
+                                        >
+                                            <AppIcon name={aiReportLoading ? 'Loader2' : 'Sparkles'} size={14} className={aiReportLoading ? 'animate-spin' : ''} />
+                                            Generate AI report
+                                        </button>
+                                    )}
 
                                     {toothOverlayLoaded && (
                                         <button
@@ -9332,7 +9336,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </div>
                     )}
 
-                    {!loading && !error && preset === 'density' && (
+                    {!loading && !error && (preset === 'density' || preset === 'bone_density') && (
                         <div
                             data-xcore-ui="true"
                             className="absolute bottom-12 right-3 z-20 rounded-xl border border-slate-700 bg-black/70 p-2 backdrop-blur-sm"
@@ -9349,7 +9353,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </div>
                     )}
 
-                    {(aiReportOpen || aiReport || aiReportLoading || aiReportError) && (
+                    {deepDentalAiEnabled && (aiReportOpen || aiReport || aiReportLoading || aiReportError) && (
                         <div className="absolute bottom-14 left-1/2 z-30 w-[min(720px,calc(100%-32px))] -translate-x-1/2 overflow-hidden rounded-2xl border border-cyan-500/20 bg-slate-950/90 text-slate-100 shadow-2xl backdrop-blur">
                             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2">
                                 <div className="flex items-center gap-2">

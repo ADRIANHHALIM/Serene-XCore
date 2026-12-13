@@ -29,13 +29,17 @@ export default defineConfig({
         secure: false,
         ws: true,
       },
-      '/py-api': {
-        target: backendTarget,
-        changeOrigin: true,
-        secure: false,
-        ws: true,
-        rewrite: (path) => path.replace(/^\/py-api/, ''),
-      },
+      ...(process.env.VITE_DEEPDENTAL_PROXY_BASE_URL
+        ? {
+            '/py-api': {
+              target: process.env.VITE_DEEPDENTAL_PROXY_TARGET || backendTarget,
+              changeOrigin: true,
+              secure: false,
+              ws: true,
+              rewrite: (path) => path.replace(/^\/py-api/, ''),
+            },
+          }
+        : {}),
       '/stream/': {
         target: backendTarget,
         changeOrigin: true,

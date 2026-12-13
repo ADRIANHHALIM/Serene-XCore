@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow';
 import vtkInteractorStyleImage from '@kitware/vtk.js/Interaction/Style/InteractorStyleImage';
@@ -7,7 +7,17 @@ import vtkImageSlice from '@kitware/vtk.js/Rendering/Core/ImageSlice';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
 import { SlicingMode } from '@kitware/vtk.js/Rendering/Core/ImageMapper/Constants';
-import { attachWebGLContextListeners, disposeVtkPipeline } from '../utils/vtkDisposal.mjs';
+import { attachWebGLContextListeners, disposeVtkPipeline, safeVtkDelete } from '../utils/vtkDisposal.mjs';
+import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
+import {
+    clamp,
+    computePhysicalScaleBar,
+    computeWheelSliceStep,
+    computeWindowLevelDelta,
+    createRafCoalescer,
+    VIEWER_WL_LIMITS,
+    VIEWER_ZOOM_LIMITS,
+} from '../utils/viewerControls.mjs';
 
 const AXES = {
     axial: {
@@ -36,13 +46,12 @@ const AXES = {
     },
 };
 
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
-const buildColorFunction = () => {
+const buildColorFunction = (center = VIEWER_WL_LIMITS.defaultCenterMpr, width = VIEWER_WL_LIMITS.defaultWidthMpr) => {
     const ctf = vtkColorTransferFunction.newInstance();
-    ctf.addRGBPoint(0.0, 0.0, 0.0, 0.0);
-    ctf.addRGBPoint(0.42, 0.74, 0.74, 0.74);
-    ctf.addRGBPoint(1.0, 1.0, 1.0, 1.0);
+    const low = center - (width / 2);
+    const high = center + (width / 2);
+    ctf.addRGBPoint(low, 0.0, 0.0, 0.0);
+    ctf.addRGBPoint(high, 1.0, 1.0, 1.0);
     return ctf;
 };
 
@@ -53,19 +62,58 @@ const buildOpacityFunction = () => {
     return ofun;
 };
 
-const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange }) => {
+const SliceViewerMini = ({
+    axis,
+    imageData,
+    crosshairWorld,
+    onCrosshairChange,
+    windowLevel = null,
+    onWindowLevelChange = null,
+}) => {
     const containerRef = useRef(null);
     const ctxRef = useRef(null);
+    const crosshairWorldRef = useRef(crosshairWorld);
+    crosshairWorldRef.current = crosshairWorld;
+    const onCrosshairChangeRef = useRef(onCrosshairChange);
+    onCrosshairChangeRef.current = onCrosshairChange;
+    const coalescerRef = useRef(null);
+    const wlDragRef = useRef(null);
     const axisDef = AXES[axis] || AXES.axial;
     const [sliceIndex, setSliceIndex] = useState(0);
     const [dims, setDims] = useState([0, 0, 0]);
     const [cameraModifiedTick, setCameraModifiedTick] = useState(0);
     const [crosshairScreen, setCrosshairScreen] = useState(null);
     const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+    const [scaleBar, setScaleBar] = useState(null);
     const [contextLost, setContextLost] = useState(false);
     const [recoveryNonce, setRecoveryNonce] = useState(0);
+    const [isPointerDown, setIsPointerDown] = useState(false);
+    const [localWl, setLocalWl] = useState({
+        center: VIEWER_WL_LIMITS.defaultCenterMpr,
+        width: VIEWER_WL_LIMITS.defaultWidthMpr,
+    });
+    const [wlDragging, setWlDragging] = useState(false);
+
+    const activeWl = windowLevel || localWl;
+    const activeWlRef = useRef(activeWl);
+    activeWlRef.current = activeWl;
 
     const maxSlice = useMemo(() => Math.max((dims[axisDef.dimIndex] || 1) - 1, 0), [axisDef.dimIndex, dims]);
+
+    const updateScaleBar = useCallback((ctx) => {
+        const height = containerRef.current?.clientHeight || 0;
+        const parallelScale = ctx?.renderer?.getActiveCamera?.()?.getParallelScale?.();
+        if (height <= 0 || !Number.isFinite(parallelScale) || parallelScale <= 0) {
+            setScaleBar(null);
+            return;
+        }
+        setScaleBar(computePhysicalScaleBar({
+            mmPerScreenPx: (2 * parallelScale) / height,
+            isCalibrated: true,
+            minScreenPx: 28,
+            maxScreenPx: 96,
+        }));
+    }, []);
 
     useEffect(() => {
         if (!imageData || !containerRef.current) return undefined;
@@ -74,7 +122,8 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
         const nextDims = imageData.getDimensions();
         const spacing = imageData.getSpacing();
         const origin = imageData.getOrigin();
-        const centeredSlice = Math.floor(Math.max(nextDims[axisDef.dimIndex] - 1, 0) / 2);
+        const centered = computeCenteredSliceIndices(nextDims);
+        const centeredSlice = centered[axis] ?? 0;
         setDims(nextDims);
         setSliceIndex(centeredSlice);
 
@@ -95,7 +144,7 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
         mapper.setSlicingMode(axisDef.slicingMode);
         mapper.setSlice(centeredSlice);
 
-        const ctfun = buildColorFunction();
+        const ctfun = buildColorFunction(activeWlRef.current.center, activeWlRef.current.width);
         const ofun = buildOpacityFunction();
         const actor = vtkImageSlice.newInstance();
         actor.setMapper(mapper);
@@ -122,25 +171,6 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
         camera.zoom(1.05);
         renderWindow.render();
 
-        const subscription = camera.onModified(() => {
-            setCameraModifiedTick((t) => t + 1);
-        });
-
-        const observer = new ResizeObserver((entries) => {
-            const entry = entries[0];
-            if (!entry) return;
-            const width = Math.round(entry.contentRect.width);
-            const height = Math.round(entry.contentRect.height);
-            if (width > 0 && height > 0) {
-                grw.resize();
-                renderer.resetCamera();
-                camera.zoom(1.05);
-                setContainerSize({ width, height });
-                renderWindow.render();
-            }
-        });
-        observer.observe(containerRef.current);
-
         const glCanvas = apiSpecificRenderWindow?.getCanvas?.() || containerRef.current.querySelector?.('canvas') || null;
         const detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
             onLost: () => setContextLost(true),
@@ -162,11 +192,36 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
             ctfun,
             ofun,
             imageData,
-            subscriptions: [subscription],
-            resizeObserver: observer,
+            subscriptions: [],
+            resizeObserver: null,
             detachWebGLContextListeners,
         };
+
+        const subscription = camera.onModified(() => {
+            setCameraModifiedTick((t) => t + 1);
+            updateScaleBar(ctx);
+        });
+        ctx.subscriptions.push(subscription);
+
+        const observer = new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            const width = Math.round(entry.contentRect.width);
+            const height = Math.round(entry.contentRect.height);
+            if (width > 0 && height > 0) {
+                grw.resize();
+                renderer.resetCamera();
+                camera.zoom(1.05);
+                setContainerSize({ width, height });
+                updateScaleBar(ctx);
+                renderWindow.render();
+            }
+        });
+        observer.observe(containerRef.current);
+        ctx.resizeObserver = observer;
+
         ctxRef.current = ctx;
+        updateScaleBar(ctx);
 
         return () => {
             if (ctxRef.current === ctx) {
@@ -174,30 +229,43 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
             }
             disposeVtkPipeline(ctx);
         };
-    }, [axisDef.camDir, axisDef.camUp, axisDef.dimIndex, axisDef.slicingMode, imageData, recoveryNonce]);
+    }, [axis, axisDef.camDir, axisDef.camUp, axisDef.dimIndex, axisDef.slicingMode, imageData, recoveryNonce, updateScaleBar]);
+
+    useEffect(() => {
+        const ctx = ctxRef.current;
+        if (!ctx?.actor) return;
+        const prop = ctx.actor.getProperty?.();
+        if (!prop) return;
+        const prevCtf = prop.getRGBTransferFunction?.(0);
+        const nextCtf = buildColorFunction(activeWl.center, activeWl.width);
+        prop.setRGBTransferFunction(0, nextCtf);
+        ctx.ctfun = nextCtf;
+        if (prevCtf && prevCtf !== nextCtf) safeVtkDelete(prevCtf);
+        ctx.renderWindow.render();
+    }, [activeWl.center, activeWl.width]);
 
     useEffect(() => {
         const ctx = ctxRef.current;
         if (!ctx || !crosshairWorld || !imageData) return;
 
-        const indexPoint = imageData.worldToIndex(crosshairWorld);
-        if (!Array.isArray(indexPoint) || indexPoint.some((value) => !Number.isFinite(value))) return;
+        const clampedIdx = clampVolumeIndexPoint(imageData.worldToIndex(crosshairWorld), imageData.getDimensions());
+        if (!clampedIdx) return;
 
-        const nextSlice = clamp(Math.round(indexPoint[axisDef.dimIndex]), 0, maxSlice);
+        const nextSlice = clamp(Math.round(clampedIdx[axisDef.dimIndex]), 0, maxSlice);
         ctx.mapper.setSlice(nextSlice);
         ctx.renderWindow.render();
         setSliceIndex(nextSlice);
 
         try {
             const view = ctx.grw.getRenderWindow().getViews?.()?.[0] || ctx.grw.getInteractor?.()?.getView?.();
-            if (view?.worldToDisplay) {
+            if (view?.worldToDisplay && containerRef.current) {
                 const display = view.worldToDisplay(crosshairWorld[0], crosshairWorld[1], crosshairWorld[2], ctx.renderer);
                 const rect = containerRef.current.getBoundingClientRect();
                 const viewSize = view.getSize?.() || [rect.width, rect.height];
-                if (rect.width > 0 && rect.height > 0) {
+                if (rect.width > 0 && rect.height > 0 && Number.isFinite(display?.[0]) && Number.isFinite(display?.[1])) {
                     setCrosshairScreen({
-                        x: (display[0] / Math.max(viewSize[0], 1)) * rect.width,
-                        y: rect.height - ((display[1] / Math.max(viewSize[1], 1)) * rect.height),
+                        x: clamp((display[0] / Math.max(viewSize[0], 1)) * rect.width, 0, rect.width),
+                        y: clamp(rect.height - ((display[1] / Math.max(viewSize[1], 1)) * rect.height), 0, rect.height),
                     });
                 }
             }
@@ -206,84 +274,144 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
         }
     }, [axisDef.dimIndex, crosshairWorld, imageData, maxSlice, cameraModifiedTick, containerSize]);
 
-    const displayToWorld = (displayX, displayY) => {
+    const applyClientCrosshair = useCallback(({ clientX, clientY }) => {
         const ctx = ctxRef.current;
-        if (!ctx) return null;
+        const container = containerRef.current;
+        if (!ctx || !container || !imageData || !onCrosshairChangeRef.current) return;
+
         try {
+            const rect = container.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
             const view = ctx.grw.getRenderWindow().getViews?.()?.[0] || ctx.grw.getInteractor?.()?.getView?.();
-            if (!view?.displayToWorld) return null;
+            if (!view?.displayToWorld || !view?.worldToDisplay) return;
+
+            const viewSize = view.getSize?.() || [rect.width, rect.height];
+            const displayX = ((clientX - rect.left) / rect.width) * viewSize[0];
+            const displayY = (1 - (clientY - rect.top) / rect.height) * viewSize[1];
             const camera = ctx.renderer.getActiveCamera();
             const focalPoint = camera.getFocalPoint();
             const displayFocal = view.worldToDisplay(focalPoint[0], focalPoint[1], focalPoint[2], ctx.renderer);
-            const displayZ = displayFocal[2];
-            const world = view.displayToWorld(displayX, displayY, displayZ, ctx.renderer);
-            return Array.isArray(world) ? world.slice(0, 3) : null;
-        } catch (_) {
-            return null;
-        }
-    };
+            const world = view.displayToWorld(displayX, displayY, displayFocal[2], ctx.renderer);
+            if (!Array.isArray(world) || world.length < 3) return;
 
-    const getDisplayPoint = (event) => {
-        if (!containerRef.current) return null;
-        const rect = containerRef.current.getBoundingClientRect();
-        const ctx = ctxRef.current;
-        if (!ctx || !rect) return null;
-        const view = ctx.grw.getRenderWindow().getViews?.()?.[0] || ctx.grw.getInteractor?.()?.getView?.();
-        const viewSize = view.getSize?.() || [rect.width, rect.height];
-        const x = ((event.clientX - rect.left) / rect.width) * viewSize[0];
-        const y = (1 - (event.clientY - rect.top) / rect.height) * viewSize[1];
-        return { x, y };
-    };
+            const volDims = imageData.getDimensions();
+            const rawIdx = imageData.worldToIndex(world.slice(0, 3));
+            const clamped = clampVolumeIndexPoint(rawIdx, volDims);
+            if (!clamped) return;
 
-    const handlePointerAction = (event) => {
-        const displayPoint = getDisplayPoint(event);
-        if (!displayPoint) return;
-        const world = displayToWorld(displayPoint.x, displayPoint.y);
-        if (world && imageData && onCrosshairChange) {
-            const indexPoint = imageData.worldToIndex(world);
-            if (Array.isArray(indexPoint)) {
-                indexPoint[axisDef.dimIndex] = sliceIndex;
-                const correctedWorld = imageData.indexToWorld(indexPoint);
-                if (correctedWorld) {
-                    onCrosshairChange(correctedWorld);
-                }
+            // Anchor plane axis to the live crosshair's current slice index (never stale closure)
+            const currentWorld = crosshairWorldRef.current;
+            const currentIdx = currentWorld ? clampVolumeIndexPoint(imageData.worldToIndex(currentWorld), volDims) : null;
+            clamped[axisDef.dimIndex] = currentIdx
+                ? Math.round(currentIdx[axisDef.dimIndex])
+                : sliceIndex;
+
+            const correctedWorld = imageData.indexToWorld(clamped);
+            if (Array.isArray(correctedWorld) && correctedWorld.length >= 3) {
+                onCrosshairChangeRef.current(correctedWorld.slice(0, 3));
             }
+        } catch (_) {
+            // Ignore transient projection errors during resize
         }
-    };
+    }, [axisDef.dimIndex, imageData, sliceIndex]);
 
-    const [isPointerDown, setIsPointerDown] = useState(false);
+    useEffect(() => {
+        const coalescer = createRafCoalescer(applyClientCrosshair);
+        coalescerRef.current = coalescer;
+        return () => {
+            coalescer.cancel();
+            if (coalescerRef.current === coalescer) {
+                coalescerRef.current = null;
+            }
+        };
+    }, [applyClientCrosshair]);
 
     const handlePointerDown = (event) => {
+        if (event.button === 2) {
+            event.preventDefault();
+            event.stopPropagation();
+            wlDragRef.current = {
+                startX: event.clientX,
+                startY: event.clientY,
+                startCenter: activeWlRef.current.center,
+                startWidth: activeWlRef.current.width,
+            };
+            setWlDragging(true);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            return;
+        }
         if (event.button !== 0) return;
         setIsPointerDown(true);
-        event.currentTarget.setPointerCapture(event.pointerId);
-        handlePointerAction(event);
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        applyClientCrosshair({ clientX: event.clientX, clientY: event.clientY });
     };
 
     const handlePointerMove = (event) => {
+        if (wlDragRef.current) {
+            event.preventDefault();
+            const next = computeWindowLevelDelta({
+                startCenter: wlDragRef.current.startCenter,
+                startWidth: wlDragRef.current.startWidth,
+                dx: event.clientX - wlDragRef.current.startX,
+                dy: event.clientY - wlDragRef.current.startY,
+            });
+            if (onWindowLevelChange) {
+                onWindowLevelChange(next);
+            } else {
+                setLocalWl(next);
+            }
+            return;
+        }
         if (!isPointerDown) return;
-        handlePointerAction(event);
+        coalescerRef.current?.schedule({ clientX: event.clientX, clientY: event.clientY });
     };
 
     const handlePointerUp = (event) => {
+        if (wlDragRef.current) {
+            wlDragRef.current = null;
+            setWlDragging(false);
+            try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch (_) {}
+            return;
+        }
         if (!isPointerDown) return;
         setIsPointerDown(false);
-        try { event.currentTarget.releasePointerCapture(event.pointerId); } catch (_) {}
+        coalescerRef.current?.schedule({ clientX: event.clientX, clientY: event.clientY });
+        coalescerRef.current?.flush();
+        try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch (_) {}
     };
 
     const handleWheel = (event) => {
         const ctx = ctxRef.current;
         if (!ctx || !imageData) return;
         event.preventDefault();
-        const delta = event.deltaY > 0 ? 1 : -1;
-        const nextSlice = clamp(sliceIndex + delta, 0, maxSlice);
+        const wheelAction = computeWheelSliceStep(event);
+        if (wheelAction.action === 'zoom') {
+            const camera = ctx.renderer.getActiveCamera();
+            if (!camera) return;
+            const factor = wheelAction.direction > 0 ? VIEWER_ZOOM_LIMITS.wheelFactor : (1 / VIEWER_ZOOM_LIMITS.wheelFactor);
+            const volDims = imageData.getDimensions();
+            const sp = imageData.getSpacing();
+            const maxExtent = Math.max(volDims[0] * sp[0], volDims[1] * sp[1], volDims[2] * sp[2], 10);
+            const nextScale = clamp(camera.getParallelScale() / factor, Math.max(maxExtent * 0.05, 1), maxExtent * 4);
+            camera.setParallelScale(nextScale);
+            ctx.renderWindow.render();
+            updateScaleBar(ctx);
+            return;
+        }
 
-        const indexPoint = crosshairWorld ? imageData.worldToIndex(crosshairWorld) : imageData.getDimensions().map(d => Math.floor(d / 2));
+        if (wheelAction.action !== 'slice') return;
+        const volDims = imageData.getDimensions();
+        const currentIdx = crosshairWorldRef.current
+            ? clampVolumeIndexPoint(imageData.worldToIndex(crosshairWorldRef.current), volDims)
+            : null;
+        const centered = computeCenteredSliceIndices(volDims);
+        const indexPoint = currentIdx || [centered.sagittal, centered.coronal, centered.axial];
+        const nextSlice = clamp(Math.round(indexPoint[axisDef.dimIndex]) + wheelAction.step, 0, maxSlice);
         indexPoint[axisDef.dimIndex] = nextSlice;
 
         const nextWorld = imageData.indexToWorld(indexPoint);
-        if (nextWorld && onCrosshairChange) {
-            onCrosshairChange(nextWorld);
+        if (nextWorld && onCrosshairChangeRef.current) {
+            onCrosshairChangeRef.current(nextWorld.slice(0, 3));
         }
     };
 
@@ -295,6 +423,7 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onContextMenu={(event) => event.preventDefault()}
         >
             <div ref={containerRef} className="h-full w-full" />
             {contextLost && (
@@ -315,9 +444,26 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
             <div className="pointer-events-none absolute left-2 top-2 rounded-lg bg-slate-950/80 px-2 py-1 text-[11px] font-bold uppercase tracking-wider" style={{ color: axisDef.color }}>
                 {axisDef.label}
             </div>
-            <div className="pointer-events-none absolute right-2 top-2 rounded-lg bg-black/60 px-2 py-1 font-mono text-[10px] text-slate-300">
+            <div className="pointer-events-none absolute right-2 top-2 rounded-lg bg-black/60 px-2 py-1 font-mono text-[10px] text-slate-300 tabular-nums">
                 {sliceIndex + 1}/{maxSlice + 1}
             </div>
+            {wlDragging && (
+                <div className="pointer-events-none absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-full border border-amber-400/40 bg-slate-950/90 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                    W:{activeWl.width.toFixed(2)} L:{activeWl.center.toFixed(2)}
+                </div>
+            )}
+            {scaleBar?.calibrated && (
+                <div className="pointer-events-none absolute bottom-1.5 left-2 z-10 flex flex-col items-start gap-0.5 rounded bg-slate-950/75 px-1.5 py-0.5">
+                    <span className="font-mono text-[9px] font-bold leading-none text-white tabular-nums">
+                        {scaleBar.label}
+                    </span>
+                    <div className="flex items-center">
+                        <div className="h-1.5 w-px bg-white" />
+                        <div className="h-px bg-white" style={{ width: `${scaleBar.lengthPx}px` }} />
+                        <div className="h-1.5 w-px bg-white" />
+                    </div>
+                </div>
+            )}
             {crosshairScreen ? (
                 <>
                     <div

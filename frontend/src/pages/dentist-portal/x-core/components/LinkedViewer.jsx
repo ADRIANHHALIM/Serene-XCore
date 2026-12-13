@@ -1,46 +1,79 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
 import AppIcon from '../../../../components/AppIcon';
 import VolumeViewer3D from './VolumeViewer3D';
 import SliceViewerMini from './SliceViewerMini';
+import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
+import { VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
 const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = false, comparisonPaneId = null }) => {
     const [sharedImageData, setSharedImageData] = useState(null);
     const [crosshairWorld, setCrosshairWorld] = useState(null);
+    const [mprWindowLevel, setMprWindowLevel] = useState({
+        center: VIEWER_WL_LIMITS.defaultCenterMpr,
+        width: VIEWER_WL_LIMITS.defaultWidthMpr,
+    });
 
+    const studyKey = study?.folderName || study?.id || '';
     const title = study?.patientName || study?.originalName || study?.folderName || 'Linked Study';
+
+    useEffect(() => {
+        setCrosshairWorld(null);
+        setMprWindowLevel({
+            center: VIEWER_WL_LIMITS.defaultCenterMpr,
+            width: VIEWER_WL_LIMITS.defaultWidthMpr,
+        });
+    }, [studyKey]);
 
     useEffect(() => {
         if (sharedImageData && !crosshairWorld) {
             const dims = sharedImageData.getDimensions();
-            const centerIndices = [Math.floor(dims[0] / 2), Math.floor(dims[1] / 2), Math.floor(dims[2] / 2)];
-            const centerWorld = sharedImageData.indexToWorld(centerIndices);
+            const centered = computeCenteredSliceIndices(dims);
+            const centerWorld = sharedImageData.indexToWorld([
+                centered.sagittal,
+                centered.coronal,
+                centered.axial,
+            ]);
             setCrosshairWorld(centerWorld);
         }
     }, [sharedImageData, crosshairWorld]);
 
     useEffect(() => {
         const handleCrosshairSync = (event) => {
-            const point = event?.detail?.worldPoint;
-            if (Array.isArray(point) && point.length === 3) {
+            const detail = event?.detail || {};
+            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
+            const point = detail.worldPoint;
+            if (Array.isArray(point) && point.length === 3 && point.every(Number.isFinite)) {
                 setCrosshairWorld(point);
             }
         };
         window.addEventListener('xcore:mpr_crosshair_sync', handleCrosshairSync);
         return () => window.removeEventListener('xcore:mpr_crosshair_sync', handleCrosshairSync);
-    }, []);
+    }, [studyKey]);
 
-    const handleCrosshairChange = (point) => {
-        if (Array.isArray(point) && point.length === 3) {
-            setCrosshairWorld(point);
-            window.dispatchEvent(new CustomEvent('xcore:mpr_crosshair_sync', {
-                detail: {
-                    worldPoint: point,
-                    studyKey: study?.studyKey,
+    const handleCrosshairChange = useCallback((point) => {
+        if (!Array.isArray(point) || point.length < 3 || !point.slice(0, 3).every(Number.isFinite)) return;
+        let normalizedPoint = point.slice(0, 3);
+        if (sharedImageData) {
+            const clampedIdx = clampVolumeIndexPoint(
+                sharedImageData.worldToIndex(normalizedPoint),
+                sharedImageData.getDimensions()
+            );
+            if (clampedIdx) {
+                const clampedWorld = sharedImageData.indexToWorld(clampedIdx);
+                if (Array.isArray(clampedWorld) && clampedWorld.length >= 3) {
+                    normalizedPoint = clampedWorld.slice(0, 3);
                 }
-            }));
+            }
         }
-    };
+        setCrosshairWorld(normalizedPoint);
+        window.dispatchEvent(new CustomEvent('xcore:mpr_crosshair_sync', {
+            detail: {
+                worldPoint: normalizedPoint,
+                studyKey,
+            },
+        }));
+    }, [sharedImageData, studyKey]);
 
     const isComparison = comparisonPaneId !== null;
     const containerClasses = `linked-viewer-container flex h-full flex-col overflow-hidden bg-slate-950 text-slate-100 outline-none ${
@@ -65,7 +98,7 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                     </div>
                 </div>
                 <div className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200">
-                    Click 3D to move MPR crosshair
+                    Drag MPR crosshairs • Shift+Scroll ±5 • Right-drag W/L
                 </div>
             </div>
 
@@ -81,9 +114,30 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                     />
                 </div>
                 <div className="grid min-h-0 grid-rows-3 gap-1">
-                    <SliceViewerMini axis="axial" imageData={sharedImageData} crosshairWorld={crosshairWorld} onCrosshairChange={handleCrosshairChange} />
-                    <SliceViewerMini axis="coronal" imageData={sharedImageData} crosshairWorld={crosshairWorld} onCrosshairChange={handleCrosshairChange} />
-                    <SliceViewerMini axis="sagittal" imageData={sharedImageData} crosshairWorld={crosshairWorld} onCrosshairChange={handleCrosshairChange} />
+                    <SliceViewerMini
+                        axis="axial"
+                        imageData={sharedImageData}
+                        crosshairWorld={crosshairWorld}
+                        onCrosshairChange={handleCrosshairChange}
+                        windowLevel={mprWindowLevel}
+                        onWindowLevelChange={setMprWindowLevel}
+                    />
+                    <SliceViewerMini
+                        axis="coronal"
+                        imageData={sharedImageData}
+                        crosshairWorld={crosshairWorld}
+                        onCrosshairChange={handleCrosshairChange}
+                        windowLevel={mprWindowLevel}
+                        onWindowLevelChange={setMprWindowLevel}
+                    />
+                    <SliceViewerMini
+                        axis="sagittal"
+                        imageData={sharedImageData}
+                        crosshairWorld={crosshairWorld}
+                        onCrosshairChange={handleCrosshairChange}
+                        windowLevel={mprWindowLevel}
+                        onWindowLevelChange={setMprWindowLevel}
+                    />
                 </div>
             </div>
         </div>

@@ -52,6 +52,7 @@ import { useAuth } from '../../../../contexts/AuthContext';
 import MetadataPanel from './MetadataPanel';
 import ReportExportModal from './ReportExportModal';
 import SeriesSidebar from './SeriesSidebar';
+import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
 import SinusVolumePanel from './SinusVolumePanel';
@@ -170,22 +171,7 @@ const SLAB_MAX_MM = 100;
 const SLAB_DEFAULT_MM = 20;
 const QUALITY_SETTINGS = VOLUME_TIERS;
 const QUALITY_KEYS = VOLUME_TIER_KEYS;
-const VOLUME_SHORTCUTS = [
-    { key: 'B', label: 'Bone preset' },
-    { key: 'T', label: 'Soft tissue preset' },
-    { key: 'M', label: 'MIP preset' },
-    { key: 'X', label: 'X-ray preset' },
-    { key: 'N', label: 'Sinus preset' },
-    { key: 'D', label: 'Density map preset' },
-    { key: 'R', label: 'Auto-rotate' },
-    { key: 'I', label: 'Invert MIP/X-ray' },
-    { key: 'Space', label: 'Reset camera' },
-    { key: 'F', label: 'Fullscreen' },
-    { key: 'A/C/P/K/L', label: 'Annotation tool switch' },
-    { key: '[ / ]', label: 'Brush radius decrease / increase' },
-    { key: 'Z', label: 'Undo last annotation' },
-    { key: 'Escape', label: 'Exit annotate/measure mode' },
-];
+const VOLUME_SHORTCUTS = VOLUME_VIEWER_SHORTCUTS;
 const MAX_UNDO_STEPS = 20;
 
 // Window/Level defaults per render mode
@@ -7595,10 +7581,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
     useEffect(() => {
         const handleKeyDown = (event) => {
-            const activeTag = document.activeElement?.tagName?.toLowerCase();
-            const isTextInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+            if (isEditableEventTarget(event.target, document.activeElement)) return;
             const viewerFocused = wrapperRef.current?.contains(document.activeElement);
-            if (isTextInput) return;
             if (document.activeElement !== document.body && !viewerFocused) return;
 
             const key = event.key.toLowerCase();

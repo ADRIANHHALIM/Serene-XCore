@@ -45,7 +45,22 @@ import {
     sliceMeasurementSpecFromRecord,
 } from '../utils/clinicalPersistenceRecords.mjs';
 import { getAnnotationReviewIssues } from '../utils/annotationQuality';
-import { computeSyncedSliceIndices, quantizeDisplayCoordinate } from '../utils/sliceSyncMath';
+import {
+    computeCenteredSliceIndices,
+    computeSyncedSliceIndices,
+    quantizeDisplayCoordinate,
+} from '../utils/sliceSyncMath';
+import {
+    clamp,
+    computePhysicalScaleBar,
+    computeWheelSliceStep,
+    computeWindowLevelDelta,
+    createRafCoalescer,
+    isEditableEventTarget,
+    MPR_VIEWER_SHORTCUTS,
+    VIEWER_WL_LIMITS,
+    VIEWER_ZOOM_LIMITS,
+} from '../utils/viewerControls.mjs';
 import { buildProjectedImageBounds, isProjectionFrameCurrent } from '../utils/annotationProjection.mjs';
 import { normalizeSliceClinicalContext } from '../utils/annotationClinicalContext.mjs';
 import AnnotationCanvas from './AnnotationCanvas';
@@ -117,8 +132,10 @@ const MEASUREMENT_COLOR = '#1D9E75';
 const MEASUREMENT_RGB = [29, 158, 117];
 const SINGLE_CAMERA_ZOOM = 1.3;
 const QUAD_CAMERA_ZOOM = 1.05;
-const WL_DRAG_SENSITIVITY = 0.005;
-const DEFAULT_WINDOW_LEVEL = { center: 0.38, width: 0.70 };
+const DEFAULT_WINDOW_LEVEL = {
+    center: VIEWER_WL_LIMITS.defaultCenterMpr,
+    width: VIEWER_WL_LIMITS.defaultWidthMpr,
+};
 const LUT_OPTION_KEYS = Object.keys(WL_LUTS);
 const COMPARISON_RATIO_EPSILON = 1e-4;
 const SLICE_TOLERANCE = 10;
@@ -128,21 +145,7 @@ const SLICE_WL_SHORTCUT_PRESETS = {
     '3': { label: 'Soft W/L', center: 0.28, width: 0.25 },
     '4': { label: 'Full W/L', center: 0.50, width: 1.00 },
 };
-const SLICE_SHORTCUTS = [
-    { key: '↑ / ←', label: 'Previous slice' },
-    { key: '↓ / →', label: 'Next slice' },
-    { key: 'A', label: 'Axial plane' },
-    { key: 'C', label: 'Coronal plane' },
-    { key: 'S', label: 'Sagittal plane' },
-    { key: '1 / 2 / 3 / 4', label: 'Dental / Bone / Soft / Full W/L' },
-    { key: 'Ctrl/Cmd + Z', label: 'Undo annotation/measurement' },
-    { key: 'Ctrl/Cmd + Shift + Z', label: 'Redo annotation' },
-    { key: 'I', label: 'Invert image' },
-    { key: 'Right-drag', label: 'Window/Level adjust' },
-    { key: 'F', label: 'Fullscreen' },
-];
 
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const ANNOTATION_HISTORY_LIMIT = 50;
 
 const AnnotationCounterBadge = ({ value, activeClassName }) => {
@@ -183,11 +186,7 @@ const listHasSameItems = (first = [], second = []) => (
     && first.every((item, index) => item === second[index])
 );
 
-const buildCenteredSlices = (dims) => ({
-    axial: Math.floor(Math.max((dims?.[2] ?? 1) - 1, 0) / 2),
-    coronal: Math.floor(Math.max((dims?.[1] ?? 1) - 1, 0) / 2),
-    sagittal: Math.floor(Math.max((dims?.[0] ?? 1) - 1, 0) / 2),
-});
+const buildCenteredSlices = computeCenteredSliceIndices;
 
 const emptyMeasurementLabels = () => ({
     axial: [],
@@ -274,6 +273,15 @@ const SliceViewer = ({
     const [windowCenter, setWindowCenter] = useState(DEFAULT_WINDOW_LEVEL.center);
     const [windowWidth, setWindowWidth] = useState(DEFAULT_WINDOW_LEVEL.width);
     const [windowLevelDrag, setWindowLevelDrag] = useState(null);
+    const [wlHudVisible, setWlHudVisible] = useState(false);
+    const wlHudTimerRef = useRef(null);
+    const [spacePanning, setSpacePanning] = useState(false);
+    const spacePanningRef = useRef(false);
+    const panDragRef = useRef(null);
+    const quadCrosshairDragRef = useRef(null);
+    const quadCrosshairCoalescerRef = useRef(null);
+    const [scaleBarInfo, setScaleBarInfo] = useState(null);
+    const [quadScaleBars, setQuadScaleBars] = useState({});
     const [inverted, setInverted] = useState(false);
     const [localIsFullscreen, setLocalIsFullscreen] = useState(false);
     const isFullscreen = passedIsFullscreen !== undefined ? passedIsFullscreen : localIsFullscreen;
@@ -643,7 +651,38 @@ const SliceViewer = ({
         };
     }, [applyWindowLevelToActor]);
 
-    const updateSlicePaneContext = useCallback((ctx, axisName, sliceValue, zoomFactor = SINGLE_CAMERA_ZOOM) => {
+    const computePaneScaleBar = useCallback((ctx) => {
+        const containerHeight = ctx?.container?.clientHeight || 0;
+        const parallelScale = ctx?.renderer?.getActiveCamera?.()?.getParallelScale?.();
+        if (containerHeight <= 0 || !Number.isFinite(parallelScale) || parallelScale <= 0) {
+            return null;
+        }
+        return computePhysicalScaleBar({
+            mmPerScreenPx: (2 * parallelScale) / containerHeight,
+            isCalibrated: true,
+        });
+    }, []);
+
+    const syncScaleBars = useCallback(() => {
+        if (quadView) {
+            const next = {};
+            AXIS_ORDER.forEach((axisName) => {
+                const bar = computePaneScaleBar(quadRefs.current[axisName]);
+                if (bar) next[axisName] = bar;
+            });
+            setQuadScaleBars(next);
+            return;
+        }
+        setScaleBarInfo(computePaneScaleBar(vtkRef.current));
+    }, [computePaneScaleBar, quadView]);
+
+    const updateSlicePaneContext = useCallback((
+        ctx,
+        axisName,
+        sliceValue,
+        zoomFactor = SINGLE_CAMERA_ZOOM,
+        { resetCamera = true } = {}
+    ) => {
         if (!ctx) return;
 
         const axisDef = AXIS[axisName];
@@ -652,29 +691,33 @@ const SliceViewer = ({
         const origin = ctx.imageData.getOrigin();
         const clampedSlice = clamp(sliceValue, 0, dims[axisDef.dimIndex] - 1);
 
+        const axisChanged = ctx.axisName !== axisName || !ctx.cameraInitialized;
         ctx.axisName = axisName;
         ctx.zoomFactor = zoomFactor;
         ctx.mapper.setSlicingMode(axisDef.slicingMode);
         ctx.mapper.setSlice(clampedSlice);
 
-        const camera = ctx.renderer.getActiveCamera();
-        camera.setParallelProjection(true);
+        if (resetCamera || axisChanged) {
+            const camera = ctx.renderer.getActiveCamera();
+            camera.setParallelProjection(true);
 
-        const cx = origin[0] + (dims[0] * sp[0]) / 2;
-        const cy = origin[1] + (dims[1] * sp[1]) / 2;
-        const cz = origin[2] + (dims[2] * sp[2]) / 2;
-        const dist = Math.max(dims[0] * sp[0], dims[1] * sp[1], dims[2] * sp[2]) * 2;
+            const cx = origin[0] + (dims[0] * sp[0]) / 2;
+            const cy = origin[1] + (dims[1] * sp[1]) / 2;
+            const cz = origin[2] + (dims[2] * sp[2]) / 2;
+            const dist = Math.max(dims[0] * sp[0], dims[1] * sp[1], dims[2] * sp[2]) * 2;
 
-        camera.setPosition(
-            cx + axisDef.camDir[0] * dist,
-            cy + axisDef.camDir[1] * dist,
-            cz + axisDef.camDir[2] * dist
-        );
-        camera.setFocalPoint(cx, cy, cz);
-        camera.setViewUp(...axisDef.camUp);
+            camera.setPosition(
+                cx + axisDef.camDir[0] * dist,
+                cy + axisDef.camDir[1] * dist,
+                cz + axisDef.camDir[2] * dist
+            );
+            camera.setFocalPoint(cx, cy, cz);
+            camera.setViewUp(...axisDef.camUp);
 
-        ctx.renderer.resetCamera();
-        camera.zoom(zoomFactor);
+            ctx.renderer.resetCamera();
+            camera.zoom(zoomFactor);
+            ctx.cameraInitialized = true;
+        }
         ctx.renderWindow.render();
     }, []);
 
@@ -1551,18 +1594,18 @@ const SliceViewer = ({
         };
     }, [showMoreTools]);
 
-    const handleQuadPaneClick = useCallback((axisName, event) => {
-        if (!imageData || !currentWorldPoint || event.button !== 0) return;
+    const projectQuadPointerToWorld = useCallback((axisName, clientX, clientY) => {
+        if (!imageData || !currentWorldPoint) return null;
 
         const ctx = quadRefs.current[axisName];
-        if (!ctx?.container || !ctx.apiSpecificRenderWindow) return;
+        if (!ctx?.container || !ctx.apiSpecificRenderWindow) return null;
 
         const rect = ctx.container.getBoundingClientRect();
         const currentPosition = getPaneDisplayPosition(ctx, currentWorldPoint);
-        if (!currentPosition) return;
+        if (!currentPosition) return null;
 
-        const cssX = event.clientX - rect.left;
-        const cssY = event.clientY - rect.top;
+        const cssX = clientX - rect.left;
+        const cssY = clientY - rect.top;
         const displayX = cssX * currentPosition.dpr;
         const displayY = currentPosition.viewportHeight - (cssY * currentPosition.dpr);
 
@@ -1572,9 +1615,31 @@ const SliceViewer = ({
             currentPosition.z,
             ctx.renderer
         );
+        return Array.isArray(worldPoint) && worldPoint.length >= 3 ? worldPoint.slice(0, 3) : null;
+    }, [currentWorldPoint, getPaneDisplayPosition, imageData]);
 
+    const applyQuadCrosshairFromClient = useCallback(({ axisName, clientX, clientY }) => {
+        const worldPoint = projectQuadPointerToWorld(axisName, clientX, clientY);
+        if (!worldPoint) return;
         syncSlicesFromWorldPoint(axisName, worldPoint);
-    }, [currentWorldPoint, getPaneDisplayPosition, imageData, syncSlicesFromWorldPoint]);
+        window.dispatchEvent(new CustomEvent('xcore:mpr_crosshair_sync', {
+            detail: {
+                worldPoint,
+                studyKey,
+            },
+        }));
+    }, [projectQuadPointerToWorld, studyKey, syncSlicesFromWorldPoint]);
+
+    useEffect(() => {
+        const coalescer = createRafCoalescer(applyQuadCrosshairFromClient);
+        quadCrosshairCoalescerRef.current = coalescer;
+        return () => {
+            coalescer.cancel();
+            if (quadCrosshairCoalescerRef.current === coalescer) {
+                quadCrosshairCoalescerRef.current = null;
+            }
+        };
+    }, [applyQuadCrosshairFromClient]);
 
     const switchAxis = useCallback((nextAxis) => {
         if (quadView || nextAxis === axis) return;
@@ -1587,20 +1652,149 @@ const SliceViewer = ({
         setSliceForAxis(axis, indexValue);
     }, [axis, setSliceForAxis]);
 
+    const zoomSlicePane = useCallback((ctx, axisName, direction) => {
+        if (!ctx?.renderer) return;
+        const camera = ctx.renderer.getActiveCamera();
+        if (!camera) return;
+        const factor = direction > 0 ? VIEWER_ZOOM_LIMITS.wheelFactor : (1 / VIEWER_ZOOM_LIMITS.wheelFactor);
+        const currentScale = camera.getParallelScale();
+        const nextScale = currentScale / factor;
+        const dims = ctx.imageData?.getDimensions?.() || [1, 1, 1];
+        const sp = ctx.imageData?.getSpacing?.() || [1, 1, 1];
+        const maxExtent = Math.max(dims[0] * sp[0], dims[1] * sp[1], dims[2] * sp[2], 10);
+        const minScale = Math.max(maxExtent * 0.04, 1);
+        const maxScale = maxExtent * 4;
+        camera.setParallelScale(clamp(nextScale, minScale, maxScale));
+        ctx.renderWindow.render();
+        syncScaleBars();
+        syncMeasurementLabelForAxis(axisName);
+        if (quadView) {
+            syncQuadCrosshairs();
+        }
+        scheduleProjectionRefresh();
+    }, [quadView, scheduleProjectionRefresh, syncMeasurementLabelForAxis, syncQuadCrosshairs, syncScaleBars]);
+
+    const startPaneCameraPan = useCallback((ctx, axisName, event) => {
+        if (!ctx?.renderer || !ctx?.container) return false;
+        const camera = ctx.renderer.getActiveCamera();
+        if (!camera) return false;
+        const containerHeight = Math.max(ctx.container.clientHeight || 1, 1);
+        const position = camera.getPosition().slice(0, 3);
+        const focalPoint = camera.getFocalPoint().slice(0, 3);
+        const viewUp = camera.getViewUp().slice(0, 3);
+        const dop = [
+            focalPoint[0] - position[0],
+            focalPoint[1] - position[1],
+            focalPoint[2] - position[2],
+        ];
+        const dopLen = Math.hypot(dop[0], dop[1], dop[2]) || 1;
+        const fwd = [dop[0] / dopLen, dop[1] / dopLen, dop[2] / dopLen];
+        const upLen = Math.hypot(viewUp[0], viewUp[1], viewUp[2]) || 1;
+        const up = [viewUp[0] / upLen, viewUp[1] / upLen, viewUp[2] / upLen];
+        // Right = forward x up
+        const right = [
+            fwd[1] * up[2] - fwd[2] * up[1],
+            fwd[2] * up[0] - fwd[0] * up[2],
+            fwd[0] * up[1] - fwd[1] * up[0],
+        ];
+        const rightLen = Math.hypot(right[0], right[1], right[2]) || 1;
+        const unitRight = [right[0] / rightLen, right[1] / rightLen, right[2] / rightLen];
+        const mmPerPx = (2 * camera.getParallelScale()) / containerHeight;
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        panDragRef.current = {
+            ctx,
+            axisName,
+            startX: event.clientX,
+            startY: event.clientY,
+            startPosition: position,
+            startFocalPoint: focalPoint,
+            unitRight,
+            unitUp: up,
+            mmPerPx,
+        };
+
+        const handleMove = (moveEvent) => {
+            const drag = panDragRef.current;
+            if (!drag) return;
+            moveEvent.preventDefault();
+            const dx = moveEvent.clientX - drag.startX;
+            const dy = moveEvent.clientY - drag.startY;
+            const shiftRight = -dx * drag.mmPerPx;
+            const shiftUp = dy * drag.mmPerPx;
+            const delta = [
+                drag.unitRight[0] * shiftRight + drag.unitUp[0] * shiftUp,
+                drag.unitRight[1] * shiftRight + drag.unitUp[1] * shiftUp,
+                drag.unitRight[2] * shiftRight + drag.unitUp[2] * shiftUp,
+            ];
+            const cam = drag.ctx.renderer.getActiveCamera();
+            cam.setPosition(
+                drag.startPosition[0] + delta[0],
+                drag.startPosition[1] + delta[1],
+                drag.startPosition[2] + delta[2]
+            );
+            cam.setFocalPoint(
+                drag.startFocalPoint[0] + delta[0],
+                drag.startFocalPoint[1] + delta[1],
+                drag.startFocalPoint[2] + delta[2]
+            );
+            drag.ctx.renderWindow.render();
+            if (quadView) {
+                syncQuadCrosshairs();
+            }
+            syncMeasurementLabelForAxis(drag.axisName);
+        };
+
+        const handleUp = () => {
+            panDragRef.current = null;
+            document.removeEventListener('mousemove', handleMove);
+            document.removeEventListener('mouseup', handleUp);
+            scheduleProjectionRefresh();
+        };
+
+        document.addEventListener('mousemove', handleMove);
+        document.addEventListener('mouseup', handleUp);
+        return true;
+    }, [quadView, scheduleProjectionRefresh, syncMeasurementLabelForAxis, syncQuadCrosshairs]);
+
     const handleSingleWheel = useCallback((event) => {
         event.preventDefault();
         event.stopPropagation();
-        const delta = event.deltaY > 0 ? 1 : -1;
-        setSliceForAxis(axis, (current) => current + delta);
-    }, [axis, setSliceForAxis]);
+        const wheelAction = computeWheelSliceStep(event);
+        if (wheelAction.action === 'zoom') {
+            zoomSlicePane(vtkRef.current, axis, wheelAction.direction);
+            return;
+        }
+        if (wheelAction.action === 'slice') {
+            setSliceForAxis(axis, (current) => current + wheelAction.step);
+        }
+    }, [axis, setSliceForAxis, zoomSlicePane]);
+
+    const showTransientWlHud = useCallback(() => {
+        setWlHudVisible(true);
+        if (wlHudTimerRef.current) {
+            clearTimeout(wlHudTimerRef.current);
+        }
+        wlHudTimerRef.current = setTimeout(() => {
+            setWlHudVisible(false);
+            wlHudTimerRef.current = null;
+        }, 1200);
+    }, []);
 
     const updateWindowLevelFromDrag = useCallback((event, dragState) => {
-        const dx = event.clientX - dragState.startX;
-        const dy = event.clientY - dragState.startY;
+        const next = computeWindowLevelDelta({
+            startCenter: dragState.startCenter,
+            startWidth: dragState.startWidth,
+            dx: event.clientX - dragState.startX,
+            dy: event.clientY - dragState.startY,
+        });
         setWlPreset('custom');
-        setWindowCenter(clamp(dragState.startCenter - (dy * WL_DRAG_SENSITIVITY), 0, 1));
-        setWindowWidth(clamp(dragState.startWidth + (dx * WL_DRAG_SENSITIVITY), 0.05, 2.0));
-    }, []);
+        setWindowCenter(next.center);
+        setWindowWidth(next.width);
+        showTransientWlHud();
+    }, [showTransientWlHud]);
 
     const startWindowLevelDrag = useCallback((event) => {
         if (event.button !== 2 || loading || error) return false;
@@ -1612,8 +1806,50 @@ const SliceViewer = ({
             startCenter: windowCenter,
             startWidth: windowWidth,
         });
+        setWlHudVisible(true);
         return true;
     }, [error, loading, windowCenter, windowWidth]);
+
+    const fitViewport = useCallback(() => {
+        if (!imageData) return;
+        if (quadView) {
+            AXIS_ORDER.forEach((axisName) => {
+                updateSlicePaneContext(quadRefs.current[axisName], axisName, sliceIndices[axisName] ?? 0, QUAD_CAMERA_ZOOM, { resetCamera: true });
+            });
+            syncAllMeasurementLabels();
+            syncQuadCrosshairs();
+        } else if (vtkRef.current) {
+            updateSlicePaneContext(vtkRef.current, axis, sliceIndices[axis] ?? 0, SINGLE_CAMERA_ZOOM, { resetCamera: true });
+            syncMeasurementLabelForAxis(axis);
+        }
+        syncScaleBars();
+        scheduleProjectionRefresh();
+    }, [
+        axis,
+        imageData,
+        quadView,
+        scheduleProjectionRefresh,
+        sliceIndices,
+        syncAllMeasurementLabels,
+        syncMeasurementLabelForAxis,
+        syncQuadCrosshairs,
+        syncScaleBars,
+        updateSlicePaneContext,
+    ]);
+
+    const resetView = useCallback(() => {
+        setWlPreset('dental');
+        setWindowCenter(DEFAULT_WINDOW_LEVEL.center);
+        setWindowWidth(DEFAULT_WINDOW_LEVEL.width);
+        setInverted(false);
+        fitViewport();
+    }, [fitViewport]);
+
+    const cancelActiveTool = useCallback(() => {
+        setMeasurementMode(false);
+        setAnnotateMode(false);
+        setShowMoreTools(false);
+    }, []);
 
     const selectWlPreset = useCallback((key) => {
         if (!WL_LUTS[key]) return;
@@ -1655,11 +1891,18 @@ const SliceViewer = ({
 
     useEffect(() => {
         const handleKeyDown = (event) => {
-            const activeTag = document.activeElement?.tagName?.toLowerCase();
-            const isTextInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+            if (isEditableEventTarget(event.target, document.activeElement)) return;
             const viewerFocused = wrapperRef.current?.contains(document.activeElement);
-            if (isTextInput) return;
             if (document.activeElement !== document.body && !viewerFocused) return;
+
+            if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                event.preventDefault();
+                if (!spacePanningRef.current) {
+                    spacePanningRef.current = true;
+                    setSpacePanning(true);
+                }
+                return;
+            }
 
             const key = event.key.toLowerCase();
             const isUndoShortcut = (event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey;
@@ -1680,12 +1923,21 @@ const SliceViewer = ({
                 return;
             }
 
-            if (['arrowup', 'arrowleft'].includes(key)) {
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+            const stepMagnitude = event.shiftKey ? 5 : 1;
+
+            if (key === 'escape') {
+                if (measurementMode || annotateMode || showMoreTools) {
+                    event.preventDefault();
+                    cancelActiveTool();
+                }
+            } else if (['arrowup', 'arrowleft', '['].includes(key)) {
                 event.preventDefault();
-                goToSlice((current) => current - 1);
-            } else if (['arrowdown', 'arrowright'].includes(key)) {
+                goToSlice((current) => current - stepMagnitude);
+            } else if (['arrowdown', 'arrowright', ']'].includes(key)) {
                 event.preventDefault();
-                goToSlice((current) => current + 1);
+                goToSlice((current) => current + stepMagnitude);
             } else if (key === 'a') {
                 event.preventDefault();
                 switchAxis('axial');
@@ -1698,17 +1950,53 @@ const SliceViewer = ({
             } else if (key === 'i') {
                 event.preventDefault();
                 setInverted((current) => !current);
-            } else if (selectWlShortcutPreset(key)) {
-                event.preventDefault();
             } else if (key === 'f') {
                 event.preventDefault();
-                toggleFullscreen();
+                fitViewport();
+            } else if (key === 'r') {
+                event.preventDefault();
+                resetView();
+            } else if (selectWlShortcutPreset(key)) {
+                event.preventDefault();
+            }
+        };
+
+        const handleKeyUp = (event) => {
+            if (event.code === 'Space' && spacePanningRef.current) {
+                spacePanningRef.current = false;
+                setSpacePanning(false);
+            }
+        };
+
+        const handleWindowBlur = () => {
+            if (spacePanningRef.current) {
+                spacePanningRef.current = false;
+                setSpacePanning(false);
             }
         };
 
         document.addEventListener('keydown', handleKeyDown);
-        return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [annotateMode, goToSlice, handleRedoAnnotation, handleUndoAnnotation, handleUndoMeasurement, measurementMode, selectWlShortcutPreset, switchAxis, toggleFullscreen]);
+        document.addEventListener('keyup', handleKeyUp);
+        window.addEventListener('blur', handleWindowBlur);
+        return () => {
+            document.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('keyup', handleKeyUp);
+            window.removeEventListener('blur', handleWindowBlur);
+        };
+    }, [
+        annotateMode,
+        cancelActiveTool,
+        fitViewport,
+        goToSlice,
+        handleRedoAnnotation,
+        handleUndoAnnotation,
+        handleUndoMeasurement,
+        measurementMode,
+        resetView,
+        selectWlShortcutPreset,
+        showMoreTools,
+        switchAxis,
+    ]);
 
     const handleToggleQuadView = useCallback(() => {
         clearAllMeasurements();
@@ -2389,30 +2677,32 @@ const SliceViewer = ({
     useEffect(() => {
         if (quadView || !vtkRef.current || !imageData) return;
 
-        updateSlicePaneContext(vtkRef.current, axis, sliceIndices[axis] ?? 0, SINGLE_CAMERA_ZOOM);
+        updateSlicePaneContext(vtkRef.current, axis, sliceIndices[axis] ?? 0, SINGLE_CAMERA_ZOOM, { resetCamera: false });
         const frameId = window.requestAnimationFrame(() => {
             syncMeasurementLabelForAxis(axis);
+            syncScaleBars();
             scheduleProjectionRefresh();
         });
 
         return () => window.cancelAnimationFrame(frameId);
-    }, [axis, imageData, quadView, scheduleProjectionRefresh, sliceIndices, syncMeasurementLabelForAxis, updateSlicePaneContext]);
+    }, [axis, imageData, quadView, scheduleProjectionRefresh, sliceIndices, syncMeasurementLabelForAxis, syncScaleBars, updateSlicePaneContext]);
 
     useEffect(() => {
         if (!quadView || !imageData) return;
 
         AXIS_ORDER.forEach((axisName) => {
-            updateSlicePaneContext(quadRefs.current[axisName], axisName, sliceIndices[axisName] ?? 0, QUAD_CAMERA_ZOOM);
+            updateSlicePaneContext(quadRefs.current[axisName], axisName, sliceIndices[axisName] ?? 0, QUAD_CAMERA_ZOOM, { resetCamera: false });
         });
 
         const frameId = window.requestAnimationFrame(() => {
             syncAllMeasurementLabels();
             syncQuadCrosshairs();
+            syncScaleBars();
             scheduleProjectionRefresh();
         });
 
         return () => window.cancelAnimationFrame(frameId);
-    }, [imageData, quadView, scheduleProjectionRefresh, sliceIndices, syncAllMeasurementLabels, syncQuadCrosshairs, updateSlicePaneContext]);
+    }, [imageData, quadView, scheduleProjectionRefresh, sliceIndices, syncAllMeasurementLabels, syncQuadCrosshairs, syncScaleBars, updateSlicePaneContext]);
 
     const syncRenderableLayout = useCallback(() => {
         const viewerArea = viewerAreaRef.current;
@@ -2434,17 +2724,19 @@ const SliceViewer = ({
             resizePaneContext(quadRefs.current.volume);
             syncAllMeasurementLabels();
             syncQuadCrosshairs();
+            syncScaleBars();
             scheduleProjectionRefresh();
             return;
         }
 
         resizePaneContext(vtkRef.current);
         if (vtkRef.current) {
-            updateSlicePaneContext(vtkRef.current, axis, sliceIndices[axis] ?? 0, SINGLE_CAMERA_ZOOM);
+            updateSlicePaneContext(vtkRef.current, axis, sliceIndices[axis] ?? 0, SINGLE_CAMERA_ZOOM, { resetCamera: false });
             syncMeasurementLabelForAxis(axis);
+            syncScaleBars();
             scheduleProjectionRefresh();
         }
-    }, [axis, quadView, resizePaneContext, scheduleProjectionRefresh, sliceIndices, syncAllMeasurementLabels, syncMeasurementLabelForAxis, syncQuadCrosshairs, updateSlicePaneContext]);
+    }, [axis, quadView, resizePaneContext, scheduleProjectionRefresh, sliceIndices, syncAllMeasurementLabels, syncMeasurementLabelForAxis, syncQuadCrosshairs, syncScaleBars, updateSlicePaneContext]);
 
     useLayoutEffect(() => {
         const onResize = () => {
@@ -2490,6 +2782,13 @@ const SliceViewer = ({
                 return;
             }
 
+            const isQuickPan = event.button === 1 || (event.button === 0 && spacePanningRef.current);
+            if (isQuickPan || (event.button === 0 && !measurementMode && !annotateMode)) {
+                if (startPaneCameraPan(vtkRef.current, axis, event)) {
+                    return;
+                }
+            }
+
             if (measurementMode && event.button === 0) {
                 ensureMeasurementWidget(axis);
             }
@@ -2504,7 +2803,7 @@ const SliceViewer = ({
             element.removeEventListener('contextmenu', handleContextMenu, true);
             element.removeEventListener('mousedown', handleMouseDownCapture, true);
         };
-    }, [axis, ensureMeasurementWidget, handleSingleWheel, measurementMode, quadView, startWindowLevelDrag]);
+    }, [annotateMode, axis, ensureMeasurementWidget, handleSingleWheel, measurementMode, quadView, startPaneCameraPan, startWindowLevelDrag]);
 
     useEffect(() => {
         if (!quadView) return undefined;
@@ -2515,14 +2814,45 @@ const SliceViewer = ({
             ['sagittal', quadSagittalRef.current],
         ];
 
+        const handleQuadMouseMove = (event) => {
+            const activeAxis = quadCrosshairDragRef.current;
+            if (!activeAxis) return;
+            event.preventDefault();
+            quadCrosshairCoalescerRef.current?.schedule({
+                axisName: activeAxis,
+                clientX: event.clientX,
+                clientY: event.clientY,
+            });
+        };
+
+        const handleQuadMouseUp = (event) => {
+            const activeAxis = quadCrosshairDragRef.current;
+            if (!activeAxis) return;
+            quadCrosshairDragRef.current = null;
+            quadCrosshairCoalescerRef.current?.schedule({
+                axisName: activeAxis,
+                clientX: event.clientX,
+                clientY: event.clientY,
+            });
+            quadCrosshairCoalescerRef.current?.flush();
+            document.removeEventListener('mousemove', handleQuadMouseMove);
+            document.removeEventListener('mouseup', handleQuadMouseUp);
+        };
+
         const cleanups = panes.map(([axisName, element]) => {
             if (!element) return () => {};
 
             const handlePaneWheel = (event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                const delta = event.deltaY > 0 ? 1 : -1;
-                setSliceForAxis(axisName, (current) => current + delta);
+                const wheelAction = computeWheelSliceStep(event);
+                if (wheelAction.action === 'zoom') {
+                    zoomSlicePane(quadRefs.current[axisName], axisName, wheelAction.direction);
+                    return;
+                }
+                if (wheelAction.action === 'slice') {
+                    setSliceForAxis(axisName, (current) => current + wheelAction.step);
+                }
             };
 
             const handlePaneMouseDown = (event) => {
@@ -2530,11 +2860,30 @@ const SliceViewer = ({
                     return;
                 }
 
+                const isQuickPan = event.button === 1 || (event.button === 0 && spacePanningRef.current);
+                if (isQuickPan) {
+                    if (startPaneCameraPan(quadRefs.current[axisName], axisName, event)) {
+                        return;
+                    }
+                }
+
                 if (measurementMode && event.button === 0) {
                     ensureMeasurementWidget(axisName);
                     return;
                 }
-                handleQuadPaneClick(axisName, event);
+
+                if (annotateMode || event.button !== 0) return;
+
+                event.preventDefault();
+                event.stopPropagation();
+                quadCrosshairDragRef.current = axisName;
+                applyQuadCrosshairFromClient({
+                    axisName,
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                });
+                document.addEventListener('mousemove', handleQuadMouseMove);
+                document.addEventListener('mouseup', handleQuadMouseUp);
             };
 
             const handlePaneContextMenu = (event) => {
@@ -2552,12 +2901,31 @@ const SliceViewer = ({
             };
         });
 
-        return () => cleanups.forEach((cleanup) => cleanup());
-    }, [ensureMeasurementWidget, handleQuadPaneClick, measurementMode, quadView, setSliceForAxis, startWindowLevelDrag]);
+        return () => {
+            quadCrosshairDragRef.current = null;
+            document.removeEventListener('mousemove', handleQuadMouseMove);
+            document.removeEventListener('mouseup', handleQuadMouseUp);
+            cleanups.forEach((cleanup) => cleanup());
+        };
+    }, [
+        annotateMode,
+        applyQuadCrosshairFromClient,
+        ensureMeasurementWidget,
+        measurementMode,
+        quadView,
+        setSliceForAxis,
+        startPaneCameraPan,
+        startWindowLevelDrag,
+        zoomSlicePane,
+    ]);
 
     useEffect(() => {
         return () => {
             clearAllMeasurements();
+            if (wlHudTimerRef.current) {
+                clearTimeout(wlHudTimerRef.current);
+                wlHudTimerRef.current = null;
+            }
             if (comparisonSyncGuardFrameRef.current != null) {
                 window.cancelAnimationFrame(comparisonSyncGuardFrameRef.current);
                 comparisonSyncGuardFrameRef.current = null;
@@ -2672,6 +3040,18 @@ const SliceViewer = ({
                 <div ref={ref} className="absolute inset-0" />
                 {renderQuadCrosshair(axisName)}
                 {renderPaneLabel(axisName)}
+                {quadScaleBars[axisName]?.calibrated && (
+                    <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex flex-col items-start gap-0.5 rounded bg-slate-950/80 px-2 py-1">
+                        <span className="font-mono text-[10px] font-bold leading-none text-white tabular-nums">
+                            {quadScaleBars[axisName].label}
+                        </span>
+                        <div className="flex items-center">
+                            <div className="h-1.5 w-[1.5px] bg-white" />
+                            <div className="h-[1.5px] bg-white" style={{ width: `${quadScaleBars[axisName].lengthPx}px` }} />
+                            <div className="h-1.5 w-[1.5px] bg-white" />
+                        </div>
+                    </div>
+                )}
                 {renderMeasurementPills(axisName)}
                 {snapshotOverlay?.annotations?.length > 0 && paneSize.width > 0 && paneSize.height > 0 && hasAnnotationProjection && (
                     <AnnotationCanvas
@@ -2714,7 +3094,7 @@ const SliceViewer = ({
                         sourceHeight={annotationProjection.sourceHeight}
                         viewportSize={annotationProjection.viewportSize}
                         imageBounds={annotationProjection.imageBounds}
-                        active={annotateMode}
+                        active={annotateMode && !spacePanning}
                         tool={annotationTool}
                         annotations={getCurrentSliceAnnotationsForAxis(axisName, paneSlice)}
                         onChange={(nextAnnotations) => handleAxisAnnotationsChange(axisName, paneSlice, nextAnnotations)}
@@ -2741,6 +3121,7 @@ const SliceViewer = ({
         handleAxisAnnotationsChange,
         handleReviewAnnotation,
         measurementMode,
+        quadScaleBars,
         renderMeasurementPills,
         renderPaneLabel,
         renderQuadCrosshair,
@@ -2748,6 +3129,7 @@ const SliceViewer = ({
         reviewMode,
         sliceIndices,
         snapshotOverlay,
+        spacePanning,
         viewerSize.height,
         viewerSize.width,
         windowLevelDrag,
@@ -2913,7 +3295,7 @@ const SliceViewer = ({
                         <span>Quad View</span>
                     </button>
 
-                    <ShortcutHelpButton shortcuts={SLICE_SHORTCUTS} />
+                    <ShortcutHelpButton shortcuts={MPR_VIEWER_SHORTCUTS} />
 
                     <div className="relative" ref={moreToolsMenuRef}>
                         <button
@@ -3188,7 +3570,7 @@ const SliceViewer = ({
                     <div
                         ref={vtkContainerRef}
                         className="absolute inset-0"
-                        style={{ cursor: windowLevelDrag || annotateMode || measurementMode ? 'crosshair' : 'crosshair' }}
+                        style={{ cursor: spacePanning ? 'grab' : (windowLevelDrag || annotateMode || measurementMode ? 'crosshair' : 'grab') }}
                     />
                 )}
 
@@ -3231,9 +3613,9 @@ const SliceViewer = ({
                     </div>
                 )}
 
-                {!loading && !error && windowLevelDrag && (
+                {!loading && !error && (windowLevelDrag || wlHudVisible) && (
                     <div className="pointer-events-none absolute left-1/2 top-4 z-30 -translate-x-1/2 rounded-full border border-amber-400/40 bg-slate-950/90 px-4 py-2 font-mono text-xs font-semibold text-white shadow-2xl backdrop-blur">
-                        W: {windowWidth.toFixed(3)}&nbsp;&nbsp;L: {windowCenter.toFixed(3)}
+                        W: {windowWidth.toFixed(3)}&nbsp;&nbsp;L: {windowCenter.toFixed(3)}{inverted ? ' • INV' : ''}
                     </div>
                 )}
 
@@ -3280,7 +3662,7 @@ const SliceViewer = ({
                                 sourceHeight={singlePaneAnnotationProjection.sourceHeight}
                                 viewportSize={singlePaneAnnotationProjection.viewportSize}
                                 imageBounds={singlePaneAnnotationProjection.imageBounds}
-                                active={annotateMode}
+                                active={annotateMode && !spacePanning}
                                 tool={annotationTool}
                                 annotations={visibleAnnotations}
                                 onChange={handleVisibleAnnotationsChange}
@@ -3374,8 +3756,22 @@ const SliceViewer = ({
                 />
 
                 {!loading && !error && (
-                    <div className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-lg bg-black/60 px-2.5 py-1 font-mono text-[10px] text-slate-400">
-                        Spacing: {spacing.map((value) => value.toFixed(2)).join(' × ')} mm
+                    <div className="pointer-events-none absolute bottom-12 left-4 z-10 flex items-end gap-2">
+                        {!quadView && scaleBarInfo?.calibrated && (
+                            <div className="flex flex-col items-start gap-1 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 backdrop-blur-sm">
+                                <span className="font-mono text-[11px] font-bold leading-none text-white tabular-nums">
+                                    {scaleBarInfo.label}
+                                </span>
+                                <div className="flex items-center">
+                                    <div className="h-2 w-[2px] bg-white" />
+                                    <div className="h-[2px] bg-white" style={{ width: `${scaleBarInfo.lengthPx}px` }} />
+                                    <div className="h-2 w-[2px] bg-white" />
+                                </div>
+                            </div>
+                        )}
+                        <div className="rounded-lg bg-black/60 px-2.5 py-1 font-mono text-[10px] text-slate-400">
+                            Spacing: {spacing.map((value) => value.toFixed(2)).join(' × ')} mm
+                        </div>
                     </div>
                 )}
 

@@ -46,24 +46,23 @@ import {
 import ShortcutHelpButton from './ShortcutHelpButton';
 import SeriesSidebar from './SeriesSidebar';
 import { buildCanonical2DReportRenders } from '../../../../features/x-core-analysis/canonicalReportRender.mjs';
+import {
+    clamp,
+    computePhysicalScaleBar,
+    computeWindowLevelDelta,
+    computeZoomTowardCursor,
+    IMAGE_VIEWER_SHORTCUTS,
+    isEditableEventTarget,
+    resolve2DCalibration,
+    VIEWER_WL_LIMITS,
+    VIEWER_ZOOM_LIMITS,
+} from '../utils/viewerControls.mjs';
 
 const MEASUREMENT_COLOR = '#1D9E75';
-const WL_DRAG_SENSITIVITY = 0.005;
-const SCALE_BAR_OPTIONS_MM = [5, 10, 20, 50, 100];
+const SCALE_BAR_OPTIONS_MM = [1, 2, 5, 10, 20, 25, 50, 100];
 const MEASUREMENT_HIT_RADIUS_SCREEN_PX = 14;
 const MEASUREMENT_DRAG_THRESHOLD_SCREEN_PX = 5;
-const IMAGE_SHORTCUTS = [
-    { key: '+ / =', label: 'Zoom in' },
-    { key: '-', label: 'Zoom out' },
-    { key: '0', label: 'Fit to screen' },
-    { key: 'Ctrl/Cmd + Z', label: 'Undo annotation/measurement' },
-    { key: 'Ctrl/Cmd + Shift + Z / Y', label: 'Redo annotation/measurement' },
-    { key: 'Right-drag', label: 'Window/Level adjust' },
-    { key: 'I', label: 'Invert image' },
-    { key: 'F', label: 'Fullscreen' },
-];
 
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const distanceBetweenPoints = (a, b) => Math.hypot((b?.x || 0) - (a?.x || 0), (b?.y || 0) - (a?.y || 0));
 
 const distancePointToSegment = (point, start, end) => {
@@ -197,10 +196,16 @@ const ImageViewer2D = ({
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState(false);
+    const [spacePanning, setSpacePanning] = useState(false);
     const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-    const [windowCenter, setWindowCenter] = useState(0.5);
-    const [windowWidth, setWindowWidth] = useState(1.0);
+    const [windowCenter, setWindowCenter] = useState(VIEWER_WL_LIMITS.defaultCenter2D);
+    const [windowWidth, setWindowWidth] = useState(VIEWER_WL_LIMITS.defaultWidth2D);
     const [windowLevelDrag, setWindowLevelDrag] = useState(null);
+    const [wlHudVisible, setWlHudVisible] = useState(false);
+    const wlHudTimerRef = useRef(null);
+    const spacePanningRef = useRef(false);
+    const [seriesInstances, setSeriesInstances] = useState([]);
+    const [activeInstanceIndex, setActiveInstanceIndex] = useState(0);
     const [inverted, setInverted] = useState(false);
     const [localIsFullscreen, setLocalIsFullscreen] = useState(false);
     const isFullscreen = passedIsFullscreen !== undefined ? passedIsFullscreen : localIsFullscreen;
@@ -270,10 +275,18 @@ const ImageViewer2D = ({
     const showBack = typeof onBack === 'function';
     const allowSeriesSwitch = !study?.readOnly && typeof onSwitchSeries === 'function';
 
-    const sopInstanceUid = analysisCaseContext?.sopInstanceUid || analysisCaseContext?.sop_instance_uid || null;
-    const imageEndpoint = sopInstanceUid
-        ? `/image/${studyKey}/${seriesUid}?sop_instance_uid=${encodeURIComponent(sopInstanceUid)}`
-        : `/image/${studyKey}/${seriesUid}`;
+    const explicitSopInstanceUid = analysisCaseContext?.sopInstanceUid || analysisCaseContext?.sop_instance_uid || null;
+    const activeInstance = seriesInstances[activeInstanceIndex] || null;
+    const sopInstanceUid = explicitSopInstanceUid || activeInstance?.sop_instance_uid || null;
+    const imageEndpoint = (() => {
+        const params = new URLSearchParams();
+        if (sopInstanceUid) params.set('sop_instance_uid', sopInstanceUid);
+        if (activeInstance?.frame_index != null && !explicitSopInstanceUid) {
+            params.set('frame', String(activeInstance.frame_index));
+        }
+        const qs = params.toString();
+        return qs ? `/image/${studyKey}/${seriesUid}?${qs}` : `/image/${studyKey}/${seriesUid}`;
+    })();
     const imageUrl = buildImagingUrl(
         imageEndpoint,
         buildStudyAssetParams(study, { retry: retryCount })
@@ -301,15 +314,22 @@ const ImageViewer2D = ({
     const dentistName = useMemo(() => buildDentistName(user), [user]);
     const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
     const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
-    const effectivePixelSpacing = calibrationFactor || pixelSpacing || 1;
-    const calibrationMethod = calibrationFactor
-        ? 'manual'
-        : (pixelSpacing && pixelSpacing !== 1 ? 'dicom_header' : 'estimated');
-    const calibrationNeedsReview = !pixelSpacing || pixelSpacing === 1;
+    const calibrationInfo = useMemo(() => resolve2DCalibration({
+        calibrationFactor,
+        pixelSpacing,
+        seriesUid,
+    }), [calibrationFactor, pixelSpacing, seriesUid]);
+    const effectivePixelSpacing = calibrationInfo.mmPerPixel;
+    const calibrationMethod = calibrationInfo.method;
+    const calibrationNeedsReview = !calibrationInfo.isCalibrated;
     const scaleBar = useMemo(
-        () => getScaleBar(imageSize.width, imageSize.height, zoom, effectivePixelSpacing),
-        [effectivePixelSpacing, imageSize.height, imageSize.width, zoom]
+        () => (calibrationInfo.isCalibrated ? getScaleBar(imageSize.width, imageSize.height, zoom, effectivePixelSpacing) : null),
+        [calibrationInfo.isCalibrated, effectivePixelSpacing, imageSize.height, imageSize.width, zoom]
     );
+    const screenScaleBar = useMemo(() => computePhysicalScaleBar({
+        mmPerScreenPx: effectivePixelSpacing ? effectivePixelSpacing / Math.max(zoom, VIEWER_ZOOM_LIMITS.min) : null,
+        isCalibrated: calibrationInfo.isCalibrated,
+    }), [calibrationInfo.isCalibrated, effectivePixelSpacing, zoom]);
     const aiAnnotatedImageUrl = useMemo(
         () => (aiAnalysis ? buildAnnotatedImageDataUrl(aiAnalysis) : ''),
         [aiAnalysis]
@@ -328,12 +348,12 @@ const ImageViewer2D = ({
     const annotationPersistenceScope = useMemo(() => ({
         sourceWidth: imageSize.width,
         sourceHeight: imageSize.height,
-        source_instance_key: analysisCaseContext?.sourceInstanceKey || analysisCaseContext?.source_instance_key || null,
-        sop_instance_uid: analysisCaseContext?.sopInstanceUid || analysisCaseContext?.sop_instance_uid || null,
-        instance_number: analysisCaseContext?.instanceNumber ?? analysisCaseContext?.instance_number ?? null,
-        frame_index: analysisCaseContext?.frameIndex ?? analysisCaseContext?.frame_index ?? null,
-        image_index: analysisCaseContext?.imageIndex ?? analysisCaseContext?.image_index ?? null,
-    }), [analysisCaseContext, imageSize.height, imageSize.width]);
+        source_instance_key: analysisCaseContext?.sourceInstanceKey || analysisCaseContext?.source_instance_key || activeInstance?.source_instance_key || null,
+        sop_instance_uid: sopInstanceUid || null,
+        instance_number: analysisCaseContext?.instanceNumber ?? analysisCaseContext?.instance_number ?? activeInstance?.instance_number ?? null,
+        frame_index: analysisCaseContext?.frameIndex ?? analysisCaseContext?.frame_index ?? activeInstance?.frame_index ?? null,
+        image_index: analysisCaseContext?.imageIndex ?? analysisCaseContext?.image_index ?? activeInstance?.image_index ?? null,
+    }), [activeInstance, analysisCaseContext, imageSize.height, imageSize.width, sopInstanceUid]);
 
     useEffect(() => {
         annotationsRef.current = annotations;
@@ -658,9 +678,12 @@ const ImageViewer2D = ({
         setAnnotationTool('arrow');
         replaceAnnotationsState([]);
         setImageBounds(null);
-        setWindowCenter(0.5);
-        setWindowWidth(1.0);
+        setWindowCenter(VIEWER_WL_LIMITS.defaultCenter2D);
+        setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
         setWindowLevelDrag(null);
+        setWlHudVisible(false);
+        setSeriesInstances([]);
+        setActiveInstanceIndex(0);
         setReportModalOpen(false);
         setHistoryOpen(false);
         setSnapshots([]);
@@ -674,7 +697,40 @@ const ImageViewer2D = ({
 
     useEffect(() => () => {
         aiAnalysisAbortRef.current?.abort();
+        if (wlHudTimerRef.current) {
+            clearTimeout(wlHudTimerRef.current);
+            wlHudTimerRef.current = null;
+        }
     }, []);
+
+    useEffect(() => {
+        const expectedCount = Number(seriesInfo?.slice_count ?? seriesInfo?.num_slices ?? 1);
+        if (!studyKey || !seriesUid || explicitSopInstanceUid || expectedCount <= 1) {
+            setSeriesInstances([]);
+            setActiveInstanceIndex(0);
+            return undefined;
+        }
+
+        let cancelled = false;
+        const controller = new AbortController();
+        const url = buildImagingUrl(
+            `/instances/${studyKey}/${seriesUid}`,
+            buildStudyAssetParams(study)
+        );
+        fetch(url, { signal: controller.signal })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (cancelled || !Array.isArray(data?.instances)) return;
+                setSeriesInstances(data.instances);
+                setActiveInstanceIndex(0);
+            })
+            .catch(() => {});
+
+        return () => {
+            cancelled = true;
+            controller.abort();
+        };
+    }, [explicitSopInstanceUid, seriesInfo?.num_slices, seriesInfo?.slice_count, seriesUid, study, studyKey]);
 
     useEffect(() => {
         const img = imgRef.current;
@@ -709,8 +765,7 @@ const ImageViewer2D = ({
 
         const handleKeyDown = (event) => {
             if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-            const activeTag = document.activeElement?.tagName?.toLowerCase();
-            if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') return;
+            if (isEditableEventTarget(event.target, document.activeElement)) return;
             event.preventDefault();
             pushMeasurementsState((current) => current.filter((measurement) => measurement.id !== selectedMeasurementId));
             setSelectedMeasurementId(null);
@@ -805,44 +860,64 @@ const ImageViewer2D = ({
                 ...current,
                 x: current.x - event.deltaX,
             }));
-        } else {
-            // Otherwise zoom (standard vertical scroll zooms)
-            const delta = event.deltaY > 0 ? -0.1 : 0.1;
-            const nextZoom = Math.max(0.1, Math.min(10, zoom + delta));
-            if (nextZoom === zoom) return;
-
-            const rect = containerRef.current?.getBoundingClientRect();
-            if (rect) {
-                const mouseX = event.clientX - rect.left;
-                const mouseY = event.clientY - rect.top;
-                const centerX = rect.width / 2;
-                const centerY = rect.height / 2;
-                const relX = mouseX - centerX;
-                const relY = mouseY - centerY;
-                const ratio = nextZoom / zoom;
-
-                setPan((current) => ({
-                    x: relX - (relX - current.x) * ratio,
-                    y: relY - (relY - current.y) * ratio,
-                }));
-            }
-            setZoom(nextZoom);
+            return;
         }
-    }, [zoom]);
 
-    const zoomIn = useCallback(() => setZoom((current) => Math.min(10, current + 0.25)), []);
-    const zoomOut = useCallback(() => setZoom((current) => Math.max(0.1, current - 0.25)), []);
+        const rect = containerRef.current?.getBoundingClientRect();
+        const cursorOffsetX = rect ? (event.clientX - rect.left) - (rect.width / 2) : 0;
+        const cursorOffsetY = rect ? (event.clientY - rect.top) - (rect.height / 2) : 0;
+        const next = computeZoomTowardCursor({
+            currentZoom: zoom,
+            currentPan: pan,
+            deltaY: event.deltaY,
+            cursorOffsetX,
+            cursorOffsetY,
+        });
+        if (!next.changed) return;
+        setZoom(next.zoom);
+        setPan(next.pan);
+    }, [pan, zoom]);
+
+    const zoomIn = useCallback(() => {
+        setZoom((current) => clamp(Number((current + VIEWER_ZOOM_LIMITS.buttonStep).toFixed(3)), VIEWER_ZOOM_LIMITS.min, VIEWER_ZOOM_LIMITS.max));
+    }, []);
+    const zoomOut = useCallback(() => {
+        setZoom((current) => clamp(Number((current - VIEWER_ZOOM_LIMITS.buttonStep).toFixed(3)), VIEWER_ZOOM_LIMITS.min, VIEWER_ZOOM_LIMITS.max));
+    }, []);
     const fitToScreen = useCallback(() => {
         setZoom(1);
         setPan({ x: 0, y: 0 });
     }, []);
+    const resetView = useCallback(() => {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        setWindowCenter(VIEWER_WL_LIMITS.defaultCenter2D);
+        setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
+        setInverted(false);
+    }, []);
+
+    const showTransientWlHud = useCallback(() => {
+        setWlHudVisible(true);
+        if (wlHudTimerRef.current) {
+            clearTimeout(wlHudTimerRef.current);
+        }
+        wlHudTimerRef.current = setTimeout(() => {
+            setWlHudVisible(false);
+            wlHudTimerRef.current = null;
+        }, 1200);
+    }, []);
 
     const updateWindowLevelFromDrag = useCallback((event, dragState) => {
-        const dx = event.clientX - dragState.startX;
-        const dy = event.clientY - dragState.startY;
-        setWindowCenter(clamp(dragState.startCenter - (dy * WL_DRAG_SENSITIVITY), 0, 1));
-        setWindowWidth(clamp(dragState.startWidth + (dx * WL_DRAG_SENSITIVITY), 0.05, 2.0));
-    }, []);
+        const next = computeWindowLevelDelta({
+            startCenter: dragState.startCenter,
+            startWidth: dragState.startWidth,
+            dx: event.clientX - dragState.startX,
+            dy: event.clientY - dragState.startY,
+        });
+        setWindowCenter(next.center);
+        setWindowWidth(next.width);
+        showTransientWlHud();
+    }, [showTransientWlHud]);
 
     const handleMouseDown = useCallback((event) => {
         if (event.button === 2) {
@@ -855,6 +930,16 @@ const ImageViewer2D = ({
                 startCenter: windowCenter,
                 startWidth: windowWidth,
             });
+            setWlHudVisible(true);
+            return;
+        }
+
+        const isQuickPan = event.button === 1 || (event.button === 0 && spacePanningRef.current);
+        if (isQuickPan) {
+            event.preventDefault();
+            event.stopPropagation();
+            setIsDragging(true);
+            setDragStart({ x: event.clientX - pan.x, y: event.clientY - pan.y });
             return;
         }
 
@@ -936,13 +1021,32 @@ const ImageViewer2D = ({
         document.exitFullscreen();
     }, [passedToggleFullscreen]);
 
+    const cancelActiveTool = useCallback(() => {
+        setPendingPoint(null);
+        setPreviewPoint(null);
+        setMeasurementDragState(null);
+        setSelectedMeasurementId(null);
+        setCalibrationDraft(null);
+        setCalibrationDialog(null);
+        setCalibrationMode(false);
+        setMeasureMode(false);
+        setAnnotateMode(false);
+    }, []);
+
     useEffect(() => {
         const handleKeyDown = (event) => {
-            const activeTag = document.activeElement?.tagName?.toLowerCase();
-            const isTextInput = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+            if (isEditableEventTarget(event.target, document.activeElement)) return;
             const viewerFocused = wrapperRef.current?.contains(document.activeElement);
-            if (isTextInput) return;
             if (document.activeElement !== document.body && !viewerFocused) return;
+
+            if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                event.preventDefault();
+                if (!spacePanningRef.current) {
+                    spacePanningRef.current = true;
+                    setSpacePanning(true);
+                }
+                return;
+            }
 
             const key = event.key.toLowerCase();
             const isUndoShortcut = (event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey;
@@ -963,21 +1067,37 @@ const ImageViewer2D = ({
                         handleUndoMeasurement();
                     }
                 }
+                return;
+            }
+
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+            if (key === 'escape') {
+                if (measureMode || annotateMode || calibrationMode || pendingPoint || calibrationDraft || calibrationDialog) {
+                    event.preventDefault();
+                    cancelActiveTool();
+                }
             } else if (key === '+' || key === '=') {
                 event.preventDefault();
                 zoomIn();
             } else if (key === '-') {
                 event.preventDefault();
                 zoomOut();
-            } else if (key === '0') {
+            } else if (key === '0' || key === 'f') {
                 event.preventDefault();
                 fitToScreen();
+            } else if (key === 'r') {
+                event.preventDefault();
+                resetView();
             } else if (key === 'i') {
                 event.preventDefault();
                 setInverted((current) => !current);
-            } else if (key === 'f') {
+            } else if ((key === 'arrowup' || key === '[') && seriesInstances.length > 1) {
                 event.preventDefault();
-                toggleFullscreen();
+                setActiveInstanceIndex((current) => clamp(current - 1, 0, seriesInstances.length - 1));
+            } else if ((key === 'arrowdown' || key === ']') && seriesInstances.length > 1) {
+                event.preventDefault();
+                setActiveInstanceIndex((current) => clamp(current + 1, 0, seriesInstances.length - 1));
             } else if (key === 'arrowleft') {
                 event.preventDefault();
                 setPan((current) => ({ ...current, x: current.x + 30 }));
@@ -993,17 +1113,43 @@ const ImageViewer2D = ({
             }
         };
 
+        const handleKeyUp = (event) => {
+            if (event.code === 'Space' && spacePanningRef.current) {
+                spacePanningRef.current = false;
+                setSpacePanning(false);
+            }
+        };
+
+        const handleWindowBlur = () => {
+            if (spacePanningRef.current) {
+                spacePanningRef.current = false;
+                setSpacePanning(false);
+            }
+        };
+
         document.addEventListener('keydown', handleKeyDown);
-        return () => document.removeEventListener('keydown', handleKeyDown);
+        document.addEventListener('keyup', handleKeyUp);
+        window.addEventListener('blur', handleWindowBlur);
+        return () => {
+            document.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('keyup', handleKeyUp);
+            window.removeEventListener('blur', handleWindowBlur);
+        };
     }, [
         annotateMode,
+        calibrationDialog,
+        calibrationDraft,
+        calibrationMode,
+        cancelActiveTool,
         fitToScreen,
         handleRedoAnnotation,
         handleRedoMeasurement,
         handleUndoAnnotation,
         handleUndoMeasurement,
         measureMode,
-        toggleFullscreen,
+        pendingPoint,
+        resetView,
+        seriesInstances.length,
         zoomIn,
         zoomOut,
     ]);
@@ -1715,9 +1861,35 @@ const ImageViewer2D = ({
                     <button onClick={zoomIn} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom In">
                         <AppIcon name="ZoomIn" size={18} />
                     </button>
-                    <button onClick={fitToScreen} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Fit to Screen">
+                    <button onClick={fitToScreen} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Fit to Viewport (F)">
                         <AppIcon name="Maximize" size={18} />
                     </button>
+                    <button onClick={resetView} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Reset View & W/L (R)">
+                        <AppIcon name="RotateCcw" size={16} />
+                    </button>
+                    {seriesInstances.length > 1 && (
+                        <div className="ml-1 flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 px-2 py-1 font-mono text-[11px] text-slate-300">
+                            <button
+                                type="button"
+                                onClick={() => setActiveInstanceIndex((current) => clamp(current - 1, 0, seriesInstances.length - 1))}
+                                disabled={activeInstanceIndex <= 0}
+                                className="rounded p-0.5 text-slate-400 transition hover:text-white disabled:opacity-30"
+                                title="Previous image (↑ or [)"
+                            >
+                                <AppIcon name="ChevronLeft" size={14} />
+                            </button>
+                            <span className="tabular-nums">{activeInstanceIndex + 1}/{seriesInstances.length}</span>
+                            <button
+                                type="button"
+                                onClick={() => setActiveInstanceIndex((current) => clamp(current + 1, 0, seriesInstances.length - 1))}
+                                disabled={activeInstanceIndex >= seriesInstances.length - 1}
+                                className="rounded p-0.5 text-slate-400 transition hover:text-white disabled:opacity-30"
+                                title="Next image (↓ or ])"
+                            >
+                                <AppIcon name="ChevronRight" size={14} />
+                            </button>
+                        </div>
+                    )}
                 </div>
 
                 <div className="flex items-center gap-2 flex-nowrap">
@@ -1893,7 +2065,7 @@ const ImageViewer2D = ({
                         <button onClick={toggleFullscreen} className="rounded-lg bg-transparent p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white" title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
                             <AppIcon name={isFullscreen ? 'Minimize2' : 'Maximize2'} size={15} />
                         </button>
-                        <ShortcutHelpButton shortcuts={IMAGE_SHORTCUTS} />
+                        <ShortcutHelpButton shortcuts={IMAGE_VIEWER_SHORTCUTS} />
                     </div>
 
                     {allowSeriesSwitch && (
@@ -1923,7 +2095,7 @@ const ImageViewer2D = ({
             <div
                 ref={containerRef}
                 className="relative flex-1 select-none overflow-hidden bg-black"
-                style={{ cursor: windowLevelDrag || annotateMode || measureMode || calibrationMode ? 'crosshair' : (isDragging ? 'grabbing' : 'grab'), minHeight: '400px' }}
+                style={{ cursor: spacePanning || isDragging ? (isDragging ? 'grabbing' : 'grab') : (windowLevelDrag || annotateMode || measureMode || calibrationMode ? 'crosshair' : 'grab'), minHeight: '400px' }}
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}
                 onContextMenu={(event) => event.preventDefault()}
@@ -2007,7 +2179,7 @@ const ImageViewer2D = ({
                                 height={imageSize.height}
                                 viewBox={`0 0 ${imageSize.width} ${imageSize.height}`}
                                 className="absolute inset-0"
-                                style={{ pointerEvents: measureMode || calibrationMode ? 'auto' : 'none' }}
+                                style={{ pointerEvents: !spacePanning && (measureMode || calibrationMode) ? 'auto' : 'none' }}
                                 onPointerDown={handleMeasurementPointerDown}
                                 onPointerMove={handleMeasurementPointerMove}
                                 onPointerUp={handleMeasurementPointerUp}
@@ -2093,46 +2265,6 @@ const ImageViewer2D = ({
                                         strokeWidth={Math.max(1 / Math.max(zoom, 0.1), 0.15)}
                                     />
                                 )}
-                                {scaleBar && (
-                                    <g className="pointer-events-none">
-                                        <line
-                                            x1={scaleBar.x}
-                                            y1={scaleBar.y}
-                                            x2={scaleBar.x + scaleBar.lengthPx}
-                                            y2={scaleBar.y}
-                                            stroke="rgba(0,0,0,0.9)"
-                                            strokeWidth="5"
-                                            strokeLinecap="square"
-                                        />
-                                        <line
-                                            x1={scaleBar.x}
-                                            y1={scaleBar.y}
-                                            x2={scaleBar.x + scaleBar.lengthPx}
-                                            y2={scaleBar.y}
-                                            stroke="#ffffff"
-                                            strokeWidth="3"
-                                            strokeLinecap="square"
-                                        />
-                                        <rect
-                                            x={scaleBar.x - 4}
-                                            y={scaleBar.y - 26}
-                                            width={Math.max(54, scaleBar.label.length * 8)}
-                                            height="18"
-                                            fill="rgba(0,0,0,0.78)"
-                                        />
-                                        <text
-                                            x={scaleBar.x + 3}
-                                            y={scaleBar.y - 17}
-                                            fill="#ffffff"
-                                            fontSize="12"
-                                            fontWeight="700"
-                                            fontFamily="monospace"
-                                            dominantBaseline="middle"
-                                        >
-                                            {scaleBar.label}
-                                        </text>
-                                    </g>
-                                )}
                             </svg>
                         </>
                     )}
@@ -2198,7 +2330,7 @@ const ImageViewer2D = ({
                             pan={pan}
                             viewportSize={viewportSize}
                             imageBounds={imageBounds}
-                            active={annotateMode}
+                            active={annotateMode && !spacePanning}
                             tool={annotationTool}
                             annotations={annotations}
                             onChange={pushAnnotationsState}
@@ -2209,6 +2341,33 @@ const ImageViewer2D = ({
                             hideSurface={true}
                         />
                     </>
+                )}
+
+                {imageLoaded && (windowLevelDrag || wlHudVisible) && (
+                    <div className="pointer-events-none absolute left-1/2 top-4 z-[85] -translate-x-1/2 rounded-full border border-amber-400/40 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-semibold text-white shadow-2xl backdrop-blur">
+                        W: {windowWidth.toFixed(2)}&nbsp;&nbsp;L: {windowCenter.toFixed(2)}{inverted ? ' • INV' : ''}
+                    </div>
+                )}
+
+                {imageLoaded && (
+                    <div className="pointer-events-none absolute bottom-4 left-4 z-[75]">
+                        {screenScaleBar.calibrated ? (
+                            <div className="flex flex-col items-start gap-1 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 backdrop-blur-sm">
+                                <span className="font-mono text-[11px] font-bold leading-none text-white tabular-nums">
+                                    {screenScaleBar.label}
+                                </span>
+                                <div className="flex items-center">
+                                    <div className="h-2 w-[2px] bg-white" />
+                                    <div className="h-[2px] bg-white" style={{ width: `${screenScaleBar.lengthPx}px` }} />
+                                    <div className="h-2 w-[2px] bg-white" />
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="rounded-lg border border-amber-500/35 bg-slate-950/85 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 backdrop-blur-sm">
+                                {screenScaleBar.badgeLabel}
+                            </div>
+                        )}
+                    </div>
                 )}
 
                 {imageLoaded && (measureMode || annotateMode) && (

@@ -10,29 +10,58 @@ export const quantizeDisplayCoordinate = (value, step = DISPLAY_COORDINATE_STEP)
 
 export const quantizeSliceIndex = (value, max, epsilon = SLICE_QUANTIZATION_EPSILON) => {
   if (!Number.isFinite(value)) return 0;
-  const safeMax = Math.max(Number.isFinite(max) ? max : 0, 0);
+  const safeMax = Math.max(Number.isFinite(max) ? Math.floor(max) : 0, 0);
   const quantizedValue = Math.round(value / epsilon) * epsilon;
   return clamp(Math.round(quantizedValue), 0, safeMax);
 };
 
+export const computeCenteredSliceIndices = (dimensions) => {
+  const dims = Array.isArray(dimensions) && dimensions.length >= 3 ? dimensions : [1, 1, 1];
+  return {
+    axial: Math.floor(Math.max((Number(dims[2]) || 1) - 1, 0) / 2),
+    coronal: Math.floor(Math.max((Number(dims[1]) || 1) - 1, 0) / 2),
+    sagittal: Math.floor(Math.max((Number(dims[0]) || 1) - 1, 0) / 2),
+  };
+};
+
+export const clampVolumeIndexPoint = (indexPoint, dimensions) => {
+  if (!Array.isArray(indexPoint) || indexPoint.length < 3) return null;
+  const dims = Array.isArray(dimensions) && dimensions.length >= 3 ? dimensions : [1, 1, 1];
+  const out = [0, 0, 0];
+  for (let axis = 0; axis < 3; axis += 1) {
+    const raw = indexPoint[axis];
+    if (!Number.isFinite(raw)) return null;
+    const maxIdx = Math.max((Number(dims[axis]) || 1) - 1, 0);
+    out[axis] = clamp(raw, 0, maxIdx);
+  }
+  return out;
+};
+
 export const computeSyncedSliceIndices = ({ sourceAxis, currentIndices, worldIndexPoint, dimensions }) => {
+  const safeCurrent = currentIndices || { axial: 0, coronal: 0, sagittal: 0 };
   if (!Array.isArray(worldIndexPoint) || worldIndexPoint.length < 3) {
-    return currentIndices;
+    return safeCurrent;
   }
 
-  const safeCurrent = currentIndices || { axial: 0, coronal: 0, sagittal: 0 };
-  const dims = Array.isArray(dimensions) ? dimensions : [1, 1, 1];
+  const dims = Array.isArray(dimensions) && dimensions.length >= 3 ? dimensions : [1, 1, 1];
+  const maxSagittal = Math.max((Number(dims[0]) || 1) - 1, 0);
+  const maxCoronal = Math.max((Number(dims[1]) || 1) - 1, 0);
+  const maxAxial = Math.max((Number(dims[2]) || 1) - 1, 0);
+
+  if (worldIndexPoint.slice(0, 3).some((v) => !Number.isFinite(v))) {
+    return safeCurrent;
+  }
 
   const nextIndices = {
     axial: sourceAxis === 'axial'
-      ? safeCurrent.axial
-      : quantizeSliceIndex(worldIndexPoint[2], Math.max((dims[2] || 1) - 1, 0)),
+      ? clamp(Math.round(Number(safeCurrent.axial) || 0), 0, maxAxial)
+      : quantizeSliceIndex(worldIndexPoint[2], maxAxial),
     coronal: sourceAxis === 'coronal'
-      ? safeCurrent.coronal
-      : quantizeSliceIndex(worldIndexPoint[1], Math.max((dims[1] || 1) - 1, 0)),
+      ? clamp(Math.round(Number(safeCurrent.coronal) || 0), 0, maxCoronal)
+      : quantizeSliceIndex(worldIndexPoint[1], maxCoronal),
     sagittal: sourceAxis === 'sagittal'
-      ? safeCurrent.sagittal
-      : quantizeSliceIndex(worldIndexPoint[0], Math.max((dims[0] || 1) - 1, 0)),
+      ? clamp(Math.round(Number(safeCurrent.sagittal) || 0), 0, maxSagittal)
+      : quantizeSliceIndex(worldIndexPoint[0], maxSagittal),
   };
 
   if (

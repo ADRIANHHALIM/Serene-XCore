@@ -512,3 +512,182 @@ async fn upload_failures_clean_up_disk_and_preserve_quota_atomically() {
 
     let _ = fs::remove_dir_all(storage_root);
 }
+
+#[tokio::test]
+async fn manual_2d_calibration_persists_validates_clears_and_blocks_readonly() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+    let storage_root = std::env::temp_dir().join(format!("xcore-cal-test-{}", Uuid::new_v4()));
+    fs::create_dir_all(&storage_root).unwrap();
+
+    let cfg = ServerConfig {
+        port: 8080,
+        database_url: None,
+        storage_root: storage_root.clone(),
+        jwt_secret: "phase5-calibration-secret".to_string(),
+        allowed_origins: vec!["http://localhost:5174".to_string()],
+        embed_frame_ancestors: "'self'".to_string(),
+        frontend_dist_dir: None,
+    };
+    let app = build_router(AppState::new(cfg, Some(pool.clone())));
+
+    let email = format!("cal-owner-{}@xcore.test", Uuid::new_v4());
+    let (s, reg) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": email,
+            "password": "Password123!",
+            "full_name": "Dr. Calibration"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = reg["accessToken"].as_str().unwrap().to_string();
+
+    // Upload a simple study with a 2D image
+    let boundary = "----XCoreCalBoundary";
+    let body = build_multipart_body(
+        boundary,
+        "Cal_OPG_Study",
+        &[("Cal_OPG_Study/opg.png", b"png-placeholder-bytes")],
+    );
+    let upload_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/x-core/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload_resp.status(), StatusCode::OK);
+    let upload_bytes = upload_resp.into_body().collect().await.unwrap().to_bytes();
+    let upload_json: Value = serde_json::from_slice(&upload_bytes).unwrap();
+    let study_id = upload_json["study"]["id"].as_i64().unwrap();
+    let folder_name = upload_json["folderName"].as_str().unwrap().to_string();
+    let series_uid = "static_2d_opg_png";
+
+    // 1. Out-of-range mm_per_pixel rejected with 400
+    let (bad_s, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/x-core/studies/{study_id}/calibration"),
+        Some(&token),
+        Some(json!({
+            "series_uid": series_uid,
+            "mm_per_pixel": 99.5,
+            "reference_label": "10 mm Implant"
+        })),
+    )
+    .await;
+    assert_eq!(bad_s, StatusCode::BAD_REQUEST);
+
+    // 2. Valid calibration persists in study metadata and shows up in detail + /metadata
+    let (ok_s, ok_json) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/x-core/studies/{study_id}/calibration"),
+        Some(&token),
+        Some(json!({
+            "series_uid": series_uid,
+            "mm_per_pixel": 0.125,
+            "reference_label": "10 mm Implant",
+            "reference_length_mm": 10.0
+        })),
+    )
+    .await;
+    assert_eq!(ok_s, StatusCode::OK);
+    assert_eq!(ok_json["calibration"]["mm_per_pixel"], 0.125);
+    assert_eq!(ok_json["calibration"]["reference_label"], "10 mm Implant");
+
+    let (det_s, det_json) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(det_s, StatusCode::OK);
+    let study_meta = det_json
+        .get("study")
+        .and_then(|s| s.get("metadata"))
+        .or_else(|| det_json.get("metadata"))
+        .unwrap();
+    assert_eq!(
+        study_meta["manual_calibrations"][series_uid]["mm_per_pixel"],
+        0.125
+    );
+
+    let (meta_s, meta_json) = send_json(
+        &app,
+        Method::GET,
+        &format!("/metadata/{folder_name}?series_uid={series_uid}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(meta_s, StatusCode::OK);
+    assert_eq!(
+        meta_json["manual_calibrations"][series_uid]["mm_per_pixel"],
+        0.125
+    );
+
+    // 3. Read-only embed token is strictly blocked with 403 Forbidden
+    let (emb_s, emb_json) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/embed-token",
+        Some(&token),
+        Some(json!({
+            "study_id": study_id,
+            "readonly": true,
+            "ttl_seconds": 300
+        })),
+    )
+    .await;
+    assert_eq!(emb_s, StatusCode::CREATED);
+    let embed_token = emb_json["embed_token"].as_str().unwrap().to_string();
+
+    let (ro_s, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/x-core/studies/{study_id}/calibration"),
+        Some(&embed_token),
+        Some(json!({
+            "series_uid": series_uid,
+            "mm_per_pixel": 0.2
+        })),
+    )
+    .await;
+    assert_eq!(ro_s, StatusCode::FORBIDDEN);
+
+    // 4. Clearing calibration (mm_per_pixel: null) removes the entry cleanly
+    let (clr_s, clr_json) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/x-core/studies/{study_id}/calibration"),
+        Some(&token),
+        Some(json!({
+            "series_uid": series_uid,
+            "mm_per_pixel": null
+        })),
+    )
+    .await;
+    assert_eq!(clr_s, StatusCode::OK);
+    assert!(clr_json["calibration"].is_null());
+    assert!(clr_json["manual_calibrations"].get(series_uid).is_none());
+
+    let _ = fs::remove_dir_all(storage_root);
+}

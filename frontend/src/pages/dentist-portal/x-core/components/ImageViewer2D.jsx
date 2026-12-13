@@ -67,6 +67,11 @@ import {
     toggleOrientationFlipV,
 } from '../utils/imageOrientation.mjs';
 import {
+    CALIBRATION_REFERENCE_PRESETS,
+    computeCalibratedPixelSpacing,
+    extractSeriesManualCalibration,
+} from '../utils/calibrationPresets.mjs';
+import {
     clamp,
     computePhysicalScaleBar,
     computeWindowLevelDelta,
@@ -365,6 +370,10 @@ const ImageViewer2D = ({
     const [annotationsRedoCount, setAnnotationsRedoCount] = useState(0);
     const [pixelSpacing, setPixelSpacing] = useState(null);
     const [calibrationFactor, setCalibrationFactor] = useState(null);
+    const [calibrationRefLabel, setCalibrationRefLabel] = useState(null);
+    const [calibrationPresetId, setCalibrationPresetId] = useState('implant_10mm');
+    const [calibrationSaving, setCalibrationSaving] = useState(false);
+    const [calibrationError, setCalibrationError] = useState('');
     const [calibrationMode, setCalibrationMode] = useState(false);
     const [calibrationDraft, setCalibrationDraft] = useState(null);
     const [calibrationDialog, setCalibrationDialog] = useState(null);
@@ -799,6 +808,9 @@ const ImageViewer2D = ({
         setImageError(false);
         setPixelSpacing(null);
         setCalibrationFactor(null);
+        setCalibrationRefLabel(null);
+        setCalibrationPresetId('implant_10mm');
+        setCalibrationError('');
         setCalibrationMode(false);
         setCalibrationDraft(null);
         setCalibrationDialog(null);
@@ -950,6 +962,47 @@ const ImageViewer2D = ({
             setPixelSpacing(metadata.pixel_spacing);
         }
     }, [metadata, pixelSpacing]);
+
+    // Auto-restore persisted manual calibration for this series from backend metadata / study
+    useEffect(() => {
+        const saved = extractSeriesManualCalibration(study, seriesUid, metadata);
+        if (saved && saved.mmPerPixel > 0) {
+            setCalibrationFactor(saved.mmPerPixel);
+            setCalibrationRefLabel(saved.referenceLabel);
+        }
+    }, [metadata, seriesUid, study]);
+
+    const persistSeriesCalibration = useCallback(async ({ mmPerPixel, referenceLabel = null, referenceLengthMm = null }) => {
+        if (study?.readOnly || !canUseBackendSessions || !seriesUid) return true;
+        setCalibrationSaving(true);
+        setCalibrationError('');
+        try {
+            const token = getAccessToken();
+            const res = await fetch(`/api/v1/x-core/studies/${study.id}/calibration`, {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                    series_uid: seriesUid,
+                    mm_per_pixel: mmPerPixel,
+                    reference_label: referenceLabel,
+                    reference_length_mm: referenceLengthMm,
+                }),
+            });
+            if (!res.ok) {
+                const payload = await res.json().catch(() => ({}));
+                throw new Error(payload?.message || payload?.error || `HTTP ${res.status}`);
+            }
+            return true;
+        } catch (err) {
+            setCalibrationError(err?.message || 'Failed to save calibration');
+            return false;
+        } finally {
+            setCalibrationSaving(false);
+        }
+    }, [canUseBackendSessions, seriesUid, study?.id, study?.readOnly]);
 
     useEffect(() => {
         const element = containerRef.current;
@@ -2643,27 +2696,37 @@ const ImageViewer2D = ({
                             <span className="hidden xl:inline">Measure</span>
                         </button>
 
-                        {calibrationNeedsReview && (
-                            <button
-                                onClick={() => {
-                                    setCalibrationMode((current) => !current);
-                                    setMeasureMode(false);
-                                    setAnnotateMode(false);
-                                    setPendingPoint(null);
-                                    setCalibrationDraft(null);
-                                    setMeasurementDragState(null);
-                                    setPreviewPoint(null);
-                                }}
-                                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${calibrationMode
-                                    ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                                    }`}
-                                title="Manual calibration"
-                            >
-                                <AppIcon name="Gauge" size={15} />
-                                <span className="hidden xl:inline">Calibrate</span>
-                            </button>
-                        )}
+                        <button
+                            disabled={Boolean(study?.readOnly)}
+                            onClick={() => {
+                                if (study?.readOnly) return;
+                                setCalibrationMode((current) => !current);
+                                setMeasureMode(false);
+                                setAnnotateMode(false);
+                                setPendingPoint(null);
+                                setPendingPoints([]);
+                                setCalibrationDraft(null);
+                                setCalibrationError('');
+                                setMeasurementDragState(null);
+                                setPreviewPoint(null);
+                            }}
+                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${calibrationMode
+                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                                : calibrationMethod === 'manual'
+                                    ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                                    : calibrationNeedsReview
+                                        ? 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                                        : 'bg-slate-800 text-gray-400 hover:text-white'
+                                }`}
+                            title={calibrationMethod === 'manual'
+                                ? `Manual Calibration active (${effectivePixelSpacing?.toFixed(3)} mm/px) — click to recalibrate`
+                                : 'Manual calibration (draw reference line)'}
+                        >
+                            <AppIcon name="Gauge" size={15} />
+                            <span className="hidden xl:inline">
+                                {calibrationMethod === 'manual' ? 'Calibrated' : 'Calibrate'}
+                            </span>
+                        </button>
 
                         <button
                             disabled={Boolean(study?.readOnly)}
@@ -3517,63 +3580,146 @@ const ImageViewer2D = ({
                             <span className="text-white/20">{'\u2022'}</span>
                             <span className="text-amber-300/90">W/L: {windowWidth.toFixed(3)} / {windowCenter.toFixed(3)}</span>
                             <span className="text-white/20">{'\u2022'}</span>
-                            <span className={calibrationMethod === 'estimated' ? 'text-amber-300/90' : 'text-emerald-300/90'}>
+                            <span className={calibrationInfo.isCalibrated ? 'text-emerald-300/90' : 'text-amber-300/90'}>
                                 {calibrationMethod === 'manual'
-                                    ? `Calibrated: ${effectivePixelSpacing.toFixed(3)} mm/px`
+                                    ? `Calibrated (Manual${calibrationRefLabel ? ` • ${calibrationRefLabel}` : ''} • ${effectivePixelSpacing.toFixed(3)} mm/px)`
                                     : calibrationMethod === 'dicom_header'
-                                        ? `Spacing: ${effectivePixelSpacing.toFixed(3)} mm/px`
-                                        : 'Estimated: 1.000 mm/px'}
+                                        ? `DICOM Calibrated (${effectivePixelSpacing.toFixed(3)} mm/px)`
+                                        : 'Uncalibrated (px)'}
                             </span>
                         </span>
                     </div>
                 )}
 
-                {calibrationDialog && (
-                    <div className="absolute inset-0 z-[90] flex items-center justify-center bg-black/40 backdrop-blur-sm">
-                        <div className="w-80 rounded-2xl border border-emerald-500/25 bg-slate-950 p-4 text-white shadow-2xl">
-                            <div className="mb-2 flex items-center gap-2">
-                                <AppIcon name="Gauge" size={16} className="text-emerald-300" />
-                                <h3 className="text-sm font-semibold">Manual Calibration</h3>
-                            </div>
-                            <p className="mb-3 text-xs text-slate-400">
-                                This line represents how many millimeters?
-                            </p>
-                            <input
-                                type="number"
-                                min="0.1"
-                                step="0.1"
-                                value={calibrationLengthInput}
-                                onChange={(event) => setCalibrationLengthInput(event.target.value)}
-                                className="mb-3 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-white outline-none focus:border-emerald-400"
-                            />
-                            <div className="flex justify-end gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => setCalibrationDialog(null)}
-                                    className="rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        const knownMm = Number.parseFloat(calibrationLengthInput);
-                                        const dx = calibrationDialog.end.x - calibrationDialog.start.x;
-                                        const dy = calibrationDialog.end.y - calibrationDialog.start.y;
-                                        const distancePx = Math.sqrt((dx * dx) + (dy * dy));
-                                        if (Number.isFinite(knownMm) && knownMm > 0 && distancePx > 0) {
-                                            setCalibrationFactor(knownMm / distancePx);
-                                        }
-                                        setCalibrationDialog(null);
-                                    }}
-                                    className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
-                                >
-                                    Apply
-                                </button>
+                {calibrationDialog && (() => {
+                    const knownMm = Number.parseFloat(calibrationLengthInput);
+                    const previewCal = computeCalibratedPixelSpacing({
+                        start: calibrationDialog.start,
+                        end: calibrationDialog.end,
+                        referenceLengthMm: knownMm,
+                    });
+                    const activePreset = CALIBRATION_REFERENCE_PRESETS.find((p) => p.id === calibrationPresetId);
+                    const resolvedRefLabel = activePreset && activePreset.id !== 'custom'
+                        ? activePreset.shortLabel
+                        : (Number.isFinite(knownMm) && knownMm > 0 ? `${knownMm} mm Custom` : 'Manual');
+                    return (
+                        <div className="absolute inset-0 z-[90] flex items-center justify-center bg-black/50 backdrop-blur-sm">
+                            <div className="w-[360px] rounded-2xl border border-emerald-500/30 bg-slate-950 p-4 text-white shadow-2xl">
+                                <div className="mb-2 flex items-center justify-between">
+                                    <div className="flex items-center gap-2">
+                                        <AppIcon name="Gauge" size={16} className="text-emerald-300" />
+                                        <h3 className="text-sm font-semibold">2D Clinical Calibration</h3>
+                                    </div>
+                                    <span className="font-mono text-[11px] text-slate-400">
+                                        {previewCal.pixelLength?.toFixed(1) || '0'} px
+                                    </span>
+                                </div>
+                                <p className="mb-2.5 text-xs text-slate-400">
+                                    Select a clinical reference or enter the known length (mm):
+                                </p>
+                                <div className="mb-3 flex flex-wrap gap-1.5">
+                                    {CALIBRATION_REFERENCE_PRESETS.map((preset) => (
+                                        <button
+                                            key={preset.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setCalibrationPresetId(preset.id);
+                                                if (preset.lengthMm != null) {
+                                                    setCalibrationLengthInput(String(preset.lengthMm));
+                                                }
+                                                setCalibrationError('');
+                                            }}
+                                            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                                                calibrationPresetId === preset.id
+                                                    ? 'bg-emerald-500 text-slate-950'
+                                                    : 'border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white'
+                                            }`}
+                                        >
+                                            {preset.shortLabel}
+                                        </button>
+                                    ))}
+                                </div>
+                                <div className="mb-2 flex items-center gap-2">
+                                    <input
+                                        type="number"
+                                        min="0.1"
+                                        step="0.1"
+                                        value={calibrationLengthInput}
+                                        onChange={(event) => {
+                                            setCalibrationLengthInput(event.target.value);
+                                            setCalibrationPresetId('custom');
+                                            setCalibrationError('');
+                                        }}
+                                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm text-white outline-none focus:border-emerald-400"
+                                    />
+                                    <span className="font-mono text-xs text-slate-400">mm</span>
+                                </div>
+                                {previewCal.valid ? (
+                                    <div className="mb-3 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 font-mono text-[11px] text-emerald-300">
+                                        Scale: {previewCal.mmPerPixel.toFixed(4)} mm/px ({resolvedRefLabel})
+                                    </div>
+                                ) : (
+                                    <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
+                                        {previewCal.error}
+                                    </div>
+                                )}
+                                {calibrationError && (
+                                    <div className="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-300">
+                                        {calibrationError}
+                                    </div>
+                                )}
+                                <div className="flex items-center justify-between gap-2">
+                                    {calibrationMethod === 'manual' ? (
+                                        <button
+                                            type="button"
+                                            disabled={calibrationSaving}
+                                            onClick={async () => {
+                                                const ok = await persistSeriesCalibration({ mmPerPixel: null });
+                                                if (ok) {
+                                                    setCalibrationFactor(null);
+                                                    setCalibrationRefLabel(null);
+                                                    setCalibrationDialog(null);
+                                                }
+                                            }}
+                                            className="rounded-lg border border-rose-500/30 px-2.5 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/15 disabled:opacity-40"
+                                        >
+                                            Clear Calibration
+                                        </button>
+                                    ) : <span />}
+                                    <div className="flex gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setCalibrationDialog(null)}
+                                            className="rounded-lg px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!previewCal.valid || calibrationSaving}
+                                            onClick={async () => {
+                                                if (!previewCal.valid) return;
+                                                const ok = await persistSeriesCalibration({
+                                                    mmPerPixel: previewCal.mmPerPixel,
+                                                    referenceLabel: resolvedRefLabel,
+                                                    referenceLengthMm: knownMm,
+                                                });
+                                                if (ok) {
+                                                    setCalibrationFactor(previewCal.mmPerPixel);
+                                                    setCalibrationRefLabel(resolvedRefLabel);
+                                                    setCalibrationDialog(null);
+                                                }
+                                            }}
+                                            className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+                                        >
+                                            {calibrationSaving ? 'Saving…' : 'Apply & Save'}
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                    </div>
-                )}
+                    );
+                })()}
 
                 {deepDentalAiEnabled && (
                     <XCoreAiAnalysisPanel

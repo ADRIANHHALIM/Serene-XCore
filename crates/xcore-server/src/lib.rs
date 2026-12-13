@@ -103,6 +103,10 @@ pub fn build_router(state: AppState) -> Router {
             get(studies::get_study_detail).delete(studies::delete_study),
         )
         .route(
+            "/api/v1/x-core/studies/{id}/calibration",
+            axum::routing::patch(studies::update_series_calibration),
+        )
+        .route(
             "/api/v1/x-core/studies/{id}/share/eligible-dentists",
             get(shares::get_eligible_dentists),
         )

@@ -702,7 +702,7 @@ pub async fn get_study_metadata(
     Query(query): Query<ImagingQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    let (_study_id, study_dir) = resolve_authorized_study_dir(
+    let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
         &state.config.storage_root,
         &study_key,
@@ -710,6 +710,14 @@ pub async fn get_study_metadata(
         query.share_token.as_deref(),
     )
     .await?;
+
+    let manual_calibrations: Value = sqlx::query_scalar(
+        "SELECT COALESCE(metadata->'manual_calibrations', '{}'::jsonb) FROM imaging_studies WHERE id = $1",
+    )
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or_else(|| json!({}));
 
     let dir_clone = study_dir.clone();
     let scanned = tokio::task::spawn_blocking(move || scan_study_directory(&dir_clone))
@@ -767,6 +775,10 @@ pub async fn get_study_metadata(
         ])
     });
 
+    let manual_calibration = selected
+        .and_then(|s| manual_calibrations.get(&s.series_uid))
+        .cloned();
+
     Ok(Json(json!({
         "study_id": study_key,
         "study_uid": scanned.metadata.study_instance_uid,
@@ -779,6 +791,8 @@ pub async fn get_study_metadata(
         "dimensions": dimensions,
         "series": series_list,
         "scalar_stats": scalar_stats,
+        "manual_calibration": manual_calibration,
+        "manual_calibrations": manual_calibrations,
     })))
 }
 

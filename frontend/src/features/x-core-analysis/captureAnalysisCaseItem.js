@@ -6,6 +6,11 @@ import {
   isPersistedMeasurementRecord,
   measurement2DFromRecord,
 } from '../../pages/dentist-portal/x-core/utils/clinicalPersistenceRecords.mjs';
+import {
+  computePerioBoneLoss,
+  computeThreePointAngle,
+} from '../../pages/dentist-portal/x-core/utils/annotationGeometry.mjs';
+import { extractSeriesManualCalibration } from '../../pages/dentist-portal/x-core/utils/calibrationPresets.mjs';
 import { resolve2DCalibration } from '../../pages/dentist-portal/x-core/utils/viewerControls.mjs';
 import { computeSourceInstanceKey } from './domain.mjs';
 
@@ -16,6 +21,92 @@ const drawMeasurementOverlayOffscreen = (ctx, measurements = [], pixelSpacing = 
   if (!measurements.length) return;
   ctx.save();
   measurements.forEach((measurement) => {
+    if ((measurement.kind === 'angle' || measurement.kind === 'perio') && Array.isArray(measurement.points) && measurement.points.length === 3) {
+      const [p0, p1, p2] = measurement.points;
+      if (measurement.kind === 'angle') {
+        const calc = computeThreePointAngle(p0, p1, p2);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.fillStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        if (calc.valid) {
+          const arcR = Math.max(14, Math.min(34, Math.min(calc.arm1Length, calc.arm2Length) * 0.32));
+          ctx.beginPath();
+          ctx.arc(p1.x, p1.y, arcR, calc.startAngle, calc.endAngle, !calc.sweepClockwise);
+          ctx.stroke();
+        }
+        [p0, p1, p2].forEach((pt) => {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        const label = calc.label;
+        const pillWidth = Math.max(54, label.length * 7.2 + 14);
+        const lx = p1.x + ((calc.bisector?.x || 0) * 32);
+        const ly = p1.y + ((calc.bisector?.y || -1) * 32);
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.92)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(lx - (pillWidth / 2), ly - 10, pillWidth, 20, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '600 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, lx, ly + 0.5);
+        return;
+      }
+
+      const perio = computePerioBoneLoss(p0, p1, p2, pixelSpacing);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.9)';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (perio.projectedCrest) {
+        ctx.strokeStyle = perio.color;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(perio.projectedCrest.x, perio.projectedCrest.y);
+        ctx.stroke();
+      }
+      [p0, p1, p2].forEach((pt, idx) => {
+        ctx.fillStyle = idx === 1 ? perio.color : '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      const label = perio.label;
+      const pillWidth = Math.max(82, label.length * 6.8 + 16);
+      const midX = (p0.x + p1.x) / 2;
+      const midY = (p0.y + p1.y) / 2;
+      ctx.fillStyle = 'rgba(9, 13, 22, 0.94)';
+      ctx.strokeStyle = perio.color;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.roundRect(midX - (pillWidth / 2), midY - 24, pillWidth, 20, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, midX, midY - 13.5);
+      return;
+    }
+
+    if (!measurement.start || !measurement.end) return;
     ctx.strokeStyle = MEASUREMENT_COLOR;
     ctx.fillStyle = MEASUREMENT_COLOR;
     ctx.lineWidth = 1.25;
@@ -219,6 +310,7 @@ export async function recaptureAnalysisCaseItemOffscreen({
         .filter(Boolean)
       : [];
 
+    const savedManual = extractSeriesManualCalibration(study, item.series_uid);
     const prevSpacing = Number(prevMeta?.pixel_spacing);
     const calibration = isSlice
       ? {
@@ -226,7 +318,8 @@ export async function recaptureAnalysisCaseItemOffscreen({
         mmPerPixel: Number.isFinite(headerSpacing) && headerSpacing > 0 ? headerSpacing : null,
       }
       : resolve2DCalibration({
-        calibrationFactor: Number.isFinite(prevSpacing) && prevSpacing > 0 && Math.abs(prevSpacing - 1) > 1e-6 ? prevSpacing : null,
+        calibrationFactor: savedManual?.mmPerPixel
+          || (Number.isFinite(prevSpacing) && prevSpacing > 0 && Math.abs(prevSpacing - 1) > 1e-6 ? prevSpacing : null),
         pixelSpacing: Number.isFinite(headerSpacing) ? headerSpacing : null,
         seriesUid: item.series_uid,
       });

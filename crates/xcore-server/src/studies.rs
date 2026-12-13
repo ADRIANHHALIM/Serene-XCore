@@ -1092,3 +1092,102 @@ pub async fn list_clinic_studies_rows(
 
     hydrate_study_responses(pool, rows, viewer_user_id, Some("clinic")).await
 }
+
+const CALIBRATION_MIN_MM_PER_PX: f64 = 0.005;
+const CALIBRATION_MAX_MM_PER_PX: f64 = 5.0;
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCalibrationRequest {
+    #[serde(alias = "seriesUid")]
+    pub series_uid: String,
+    #[serde(default, alias = "mmPerPixel")]
+    pub mm_per_pixel: Option<f64>,
+    #[serde(default, alias = "referenceLabel")]
+    pub reference_label: Option<String>,
+    #[serde(default, alias = "referenceLengthMm")]
+    pub reference_length_mm: Option<f64>,
+}
+
+/// Persists or clears a manual 2D series calibration (`mm_per_pixel`) in
+/// `imaging_studies.metadata -> manual_calibrations -> <series_uid>`.
+/// Enforces `StudyAction::Write` (blocks `embed_readonly` and read-only shares with 403).
+pub async fn update_series_calibration(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+    Json(payload): Json<UpdateCalibrationRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::Write).await?;
+
+    let series_uid = payload.series_uid.trim().to_string();
+    if series_uid.is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_series_uid",
+            "series_uid is required",
+        ));
+    }
+
+    if let Some(mm_per_px) = payload.mm_per_pixel {
+        if !mm_per_px.is_finite()
+            || !(CALIBRATION_MIN_MM_PER_PX..=CALIBRATION_MAX_MM_PER_PX).contains(&mm_per_px)
+        {
+            return Err(ApiError::bad_request(
+                "invalid_calibration",
+                format!(
+                    "mm_per_pixel must be between {CALIBRATION_MIN_MM_PER_PX} and {CALIBRATION_MAX_MM_PER_PX}"
+                ),
+            ));
+        }
+    }
+
+    let existing_meta: Value = sqlx::query_scalar(
+        "SELECT COALESCE(metadata, '{}'::jsonb) FROM imaging_studies WHERE id = $1",
+    )
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+
+    let mut meta_obj = match existing_meta {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+
+    let mut calibrations = match meta_obj.remove("manual_calibrations") {
+        Some(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+
+    let saved_entry = if let Some(mm_per_px) = payload.mm_per_pixel {
+        let entry = json!({
+            "mm_per_pixel": mm_per_px,
+            "reference_label": payload.reference_label.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            "reference_length_mm": payload.reference_length_mm.filter(|v| v.is_finite() && *v > 0.0),
+            "calibrated_by": user.id,
+            "calibrated_at": Utc::now().to_rfc3339(),
+        });
+        calibrations.insert(series_uid.clone(), entry.clone());
+        Some(entry)
+    } else {
+        calibrations.remove(&series_uid);
+        None
+    };
+
+    let calibrations_value = Value::Object(calibrations);
+    meta_obj.insert("manual_calibrations".to_string(), calibrations_value.clone());
+    let updated_meta = Value::Object(meta_obj);
+
+    sqlx::query("UPDATE imaging_studies SET metadata = $1, updated_at = NOW() WHERE id = $2")
+        .bind(&updated_meta)
+        .bind(study_id)
+        .execute(pool)
+        .await?;
+
+    Ok(Json(json!({
+        "study_id": study_id,
+        "series_uid": series_uid,
+        "calibration": saved_entry,
+        "manual_calibrations": calibrations_value,
+    })))
+}

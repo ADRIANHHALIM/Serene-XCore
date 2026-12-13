@@ -1995,7 +1995,9 @@ const ImageViewer2D = ({
                         )}
 
                         <button
+                            disabled={Boolean(study?.readOnly)}
                             onClick={() => {
+                                if (study?.readOnly) return;
                                 setAnnotateMode((current) => {
                                     const next = !current;
                                     if (next) {
@@ -2010,7 +2012,7 @@ const ImageViewer2D = ({
                                     return next;
                                 });
                             }}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${annotateMode
+                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${annotateMode
                                 ? 'border border-rose-500/40 bg-rose-500/20 text-rose-300'
                                 : 'bg-slate-800 text-gray-400 hover:text-white'
                                 }`}

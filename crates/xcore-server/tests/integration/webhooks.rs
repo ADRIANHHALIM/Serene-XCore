@@ -86,6 +86,7 @@ async fn webhook_outbox_dispatches_signed_report_event_and_retries_on_500() {
     let Some(pool) = setup_test_pool().await else {
         return;
     };
+    let _webhook_guard = crate::WEBHOOK_DISPATCH_LOCK.lock().await;
 
     // Start local mock webhook receiver
     let captured: Arc<Mutex<Vec<CapturedWebhook>>> = Arc::new(Mutex::new(Vec::new()));

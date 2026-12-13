@@ -7694,6 +7694,9 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
     }, [activeAnnotationColor, buildWorldOverlayAnnotation, pushAnnotationChange, textDraft3D]);
 
     const activateExclusiveTool = useCallback((targetTool, forceActive = null) => {
+        if (targetTool === 'annotate' && study?.readOnly) {
+            return;
+        }
         const next = resolveExclusiveToolState({
             clippingMode,
             measureMode3D,
@@ -7745,6 +7748,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         measureMode3D,
         mprSyncEnabled,
         polylineMeasureMode,
+        study?.readOnly,
         syncVolumeRenderState,
     ]);
 
@@ -8235,8 +8239,9 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </button>
 
                         <button
+                            disabled={Boolean(study?.readOnly)}
                             onClick={() => activateExclusiveTool('annotate')}
-                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
+                            className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ' + (
                                 annotateMode
                                     ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'

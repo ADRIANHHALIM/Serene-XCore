@@ -11,6 +11,9 @@ RUN npm run build
 
 # Stage 2: Build pure Rust xcore-server binary
 FROM rust:1-bookworm AS backend-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
@@ -34,6 +37,7 @@ RUN mkdir -p /data/uploads && chown -R xcore:xcore /app /data
 USER xcore
 ENV PORT=8080 \
     STORAGE_ROOT=/data/uploads \
+    VOLUME_CACHE_MAX_MB=256 \
     FRONTEND_DIST_DIR=/app/public \
     RUST_LOG=info,xcore_server=info
 

@@ -6,42 +6,34 @@ import {
   isEmbedSession,
   setTokens,
 } from '../utils/auth/tokenStorage';
+import {
+  EMBED_SESSION_EXPIRED_EVENT,
+  classifyAuthFailure,
+  parseEmbedUrlParams,
+} from '../utils/auth/embedSession.mjs';
 import { API_BASE_URL } from '../config/api';
 
 const AuthContext = createContext(null);
 
 function bootstrapEmbedFromUrl() {
   if (typeof window === 'undefined') {
-    return { embedMode: false, embedPatientRef: null };
+    return { embedMode: false, embedPatientRef: null, embedStudyId: null, embedCaseId: null };
   }
-  const params = new URLSearchParams(window.location.search);
-  const embedParam = params.get('embed');
-  const embedToken = params.get('embed_token');
-  const patientRef = params.get('patient_ref') || null;
-  const studyIdParam = params.get('study_id');
-
-  const isEmbed = embedParam === 'true' || embedParam === '1' || Boolean(embedToken) || isEmbedSession();
-  if (isEmbed) {
-    enableEmbedSession(embedToken || '');
+  const parsed = parseEmbedUrlParams(window.location.search, isEmbedSession());
+  if (parsed.isEmbed) {
+    enableEmbedSession(parsed.embedToken || '');
   }
-
-  let dirty = false;
-  if (embedToken) {
-    params.delete('embed_token');
-    dirty = true;
-  }
-  if (studyIdParam && !params.has('studyId')) {
-    params.set('studyId', studyIdParam);
-    params.delete('study_id');
-    dirty = true;
-  }
-  if (dirty) {
-    const nextSearch = params.toString();
-    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+  if (parsed.urlDirty) {
+    const cleanUrl = `${window.location.pathname}${parsed.cleanSearch}${window.location.hash}`;
     window.history.replaceState({}, document.title, cleanUrl);
   }
 
-  return { embedMode: isEmbed, embedPatientRef: patientRef };
+  return {
+    embedMode: parsed.isEmbed,
+    embedPatientRef: parsed.patientRef,
+    embedStudyId: parsed.studyId,
+    embedCaseId: parsed.caseId,
+  };
 }
 
 function normalizeUserPayload(data) {
@@ -62,6 +54,7 @@ export const AuthProvider = ({ children }) => {
   const [activeClinicId, setActiveClinicId] = useState(null);
   const [storageQuota, setStorageQuota] = useState(null);
   const [embedScope, setEmbedScope] = useState(null);
+  const [embedAuthError, setEmbedAuthError] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const applySessionPayload = useCallback((data) => {
@@ -72,6 +65,7 @@ export const AuthProvider = ({ children }) => {
     setActiveClinicId((prev) => prev || data?.embed_scope?.clinic_id || list[0]?.clinic_id || null);
     setStorageQuota(data?.storageQuota || data?.storage_quota || null);
     setEmbedScope(data?.embed_scope || null);
+    setEmbedAuthError(null);
     return normalized;
   }, []);
 
@@ -83,6 +77,9 @@ export const AuthProvider = ({ children }) => {
       setActiveClinicId(null);
       setStorageQuota(null);
       setEmbedScope(null);
+      if (embedState.embedMode) {
+        setEmbedAuthError(classifyAuthFailure({ isEmbedMode: true, status: 401 }).message);
+      }
       setLoading(false);
       return null;
     }
@@ -98,6 +95,9 @@ export const AuthProvider = ({ children }) => {
         setActiveClinicId(null);
         setStorageQuota(null);
         setEmbedScope(null);
+        if (embedState.embedMode) {
+          setEmbedAuthError(classifyAuthFailure({ isEmbedMode: true, status: response.status }).message);
+        }
         return null;
       }
       const data = await response.json();
@@ -107,11 +107,25 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  }, [applySessionPayload]);
+  }, [applySessionPayload, embedState.embedMode]);
 
   useEffect(() => {
     refreshProfile();
   }, [refreshProfile]);
+
+  useEffect(() => {
+    if (!embedState.embedMode || typeof window === 'undefined') return undefined;
+    const handleEmbedExpired = (event) => {
+      setUser(null);
+      setEmbedScope(null);
+      setEmbedAuthError(
+        event?.detail?.message
+        || classifyAuthFailure({ isEmbedMode: true, status: 401 }).message,
+      );
+    };
+    window.addEventListener(EMBED_SESSION_EXPIRED_EVENT, handleEmbedExpired);
+    return () => window.removeEventListener(EMBED_SESSION_EXPIRED_EVENT, handleEmbedExpired);
+  }, [embedState.embedMode]);
 
   const login = useCallback(
     async ({ email, password }) => {
@@ -171,8 +185,11 @@ export const AuthProvider = ({ children }) => {
       setActiveClinicId,
       storageQuota,
       embedScope,
+      embedAuthError,
       isEmbedMode: embedState.embedMode,
       embedPatientRef: embedState.embedPatientRef,
+      embedStudyId: embedState.embedStudyId,
+      embedCaseId: embedState.embedCaseId,
       loading,
       isAuthenticated: Boolean(user),
       refreshProfile,
@@ -186,6 +203,7 @@ export const AuthProvider = ({ children }) => {
       activeClinic,
       storageQuota,
       embedScope,
+      embedAuthError,
       embedState,
       loading,
       refreshProfile,

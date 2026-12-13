@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { API_BASE_URL } from '../config/api';
-import { clearTokens, getAccessToken } from './auth/tokenStorage';
+import { clearTokens, getAccessToken, isEmbedSession } from './auth/tokenStorage';
+import { EMBED_SESSION_EXPIRED_EVENT } from './auth/embedSession.mjs';
 
 const baseURL = API_BASE_URL || '';
 
@@ -23,8 +24,13 @@ export const aiHttp = attachBearer(
 );
 
 export function forceLogout(message = 'Your session has expired. Please log in again.') {
+  const embedMode = isEmbedSession();
   clearTokens();
   if (typeof window !== 'undefined') {
+    if (embedMode) {
+      window.dispatchEvent(new CustomEvent(EMBED_SESSION_EXPIRED_EVENT, { detail: { message } }));
+      return;
+    }
     try {
       sessionStorage.setItem('auth.logout_reason', message);
     } catch {

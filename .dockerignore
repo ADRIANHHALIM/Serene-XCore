@@ -9,3 +9,5 @@ frontend/.env.local
 .git/
 .DS_Store
 *.log
+*.tmp
+scratch/

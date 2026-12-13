@@ -7,7 +7,9 @@ import Uploader from './components/Uploader';
 import Viewer3D from './components/Viewer3D';
 import ComparisonViewer from './components/ComparisonViewer';
 import ErrorBoundary from './components/ErrorBoundary';
+import { useAuth } from '../../../contexts/AuthContext';
 import { getAccessToken } from '../../../utils/auth/tokenStorage';
+import { resolveEmbedPermissions } from '../../../utils/auth/embedSession.mjs';
 import AnalysisCaseWorkspace from '../../../features/x-core-analysis/AnalysisCaseWorkspace';
 import { saveAnalysisRender } from '../../../features/x-core-analysis/api';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
@@ -19,22 +21,24 @@ const XCore = ({
     studiesEndpoint = portal === 'clinic' ? '/api/v1/x-core/clinic/studies' : '/api/v1/x-core/studies',
     allowUpload = !readOnly,
 }) => {
+    const { isEmbedMode, embedScope } = useAuth();
+    const embedPermissions = resolveEmbedPermissions(isEmbedMode, embedScope);
+    const effectiveReadOnly = Boolean(readOnly || embedPermissions.isReadOnly);
+    const effectiveAllowUpload = Boolean(allowUpload && !effectiveReadOnly);
     const [searchParams] = useSearchParams();
-    const requestedStudyId = searchParams.get('studyId');
+    const requestedStudyId = searchParams.get('studyId') || embedPermissions.scopedStudyId;
     const [showUploader, setShowUploader] = useState(false);
     const [activeStudy, setActiveStudy] = useState(null);
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const [studiesCache, setStudiesCache] = useState(null);
     const [showAnalysisCases, setShowAnalysisCases] = useState(false);
     const [analysisContext, setAnalysisContext] = useState(null);
-    const showStorageStats = !readOnly;
+    const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
-        setActiveStudy(study);
-        // Navigate to viewer or show details (Phase 2)
-        console.log('Selected study:', study);
+        setActiveStudy(study ? { ...study, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
     };
 
     const [storageStats, setStorageStats] = useState({ usage: 0, limit: 10 * 1024 * 1024 * 1024, percent: 0 });
@@ -75,62 +79,91 @@ const XCore = ({
 
     return (
         <div className="flex h-screen bg-background theme-transition overflow-hidden">
-            {/* Sidebar */}
-            <div className="flex-shrink-0 z-50 transition-all duration-300 relative" style={{ width: 'var(--sidebar-width, 20rem)' }}>
-                <SidebarComponent />
-            </div>
+            {/* Sidebar (hidden completely in iframe embed mode) */}
+            {!isEmbedMode && (
+                <div className="flex-shrink-0 z-50 transition-all duration-300 relative" style={{ width: 'var(--sidebar-width, 20rem)' }}>
+                    <SidebarComponent />
+                </div>
+            )}
 
             {/* Main Content */}
             <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-                <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-8">
-                    {/* Header */}
-                    <div className="bg-gradient-to-r from-slate-900 to-slate-800 rounded-3xl p-8 text-white relative overflow-hidden shadow-2xl shrink-0">
-                        <div className="absolute top-0 right-0 p-12 opacity-10">
-                            <AppIcon name="Cpu" size={200} />
-                        </div>
-                        <div className="relative z-10 space-y-4">
-                            <div className="flex items-center gap-3">
-                                <div className="p-3 bg-white/10 rounded-2xl backdrop-blur-md border border-white/20">
-                                    <AppIcon name="Cpu" size={32} className="text-accent" />
-                                </div>
-                                <div>
-                                    <h1 className="text-3xl font-bold tracking-tight">X-Core Series</h1>
-                                    <p className="text-slate-300">
-                                        {deepDentalAiEnabled ? 'Advanced Imaging & AI Hub' : 'Clinical 2D & 3D CBCT Imaging Workspace'}
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div className="flex gap-6 pt-4">
-                                {!readOnly && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowAnalysisCases(true)}
-                                        className="flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
-                                    >
-                                        <AppIcon name="Files" size={16} />
-                                        Analysis Cases
-                                    </button>
+                <div className={`flex-1 overflow-y-auto ${isEmbedMode ? 'p-2 space-y-2' : 'p-6 md:p-8 space-y-8'}`}>
+                    {/* Header (compact embed bar vs standalone hero) */}
+                    {isEmbedMode ? (
+                        <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/95 px-3 py-2 text-white shrink-0">
+                            <div className="flex items-center gap-2">
+                                <AppIcon name="Cpu" size={16} className="text-cyan-400" />
+                                <span className="text-xs font-semibold tracking-wide">X-Core Clinical Viewer</span>
+                                {effectiveReadOnly && (
+                                    <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-200">
+                                        Read-Only
+                                    </span>
                                 )}
-                                {showStorageStats && (
-                                    <div className={`flex items-center gap-2 text-sm px-4 py-2 rounded-lg border transition-colors ${storageStats.percent > 90 ? 'bg-red-500/10 border-red-500/30 text-red-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
-                                        <AppIcon name="HardDrive" size={16} className={storageStats.percent > 90 ? "text-red-400" : "text-emerald-400"} />
-                                        <span>Storage: {formatBytes(storageStats.usage)} / {formatBytes(storageStats.limit)} ({storageStats.percent}%)</span>
+                            </div>
+                            {!effectiveReadOnly && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowAnalysisCases(true)}
+                                    className="flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-1 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
+                                >
+                                    <AppIcon name="Files" size={13} />
+                                    Analysis Cases
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="bg-gradient-to-r from-slate-900 to-slate-800 rounded-3xl p-8 text-white relative overflow-hidden shadow-2xl shrink-0">
+                            <div className="absolute top-0 right-0 p-12 opacity-10">
+                                <AppIcon name="Cpu" size={200} />
+                            </div>
+                            <div className="relative z-10 space-y-4">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-3 bg-white/10 rounded-2xl backdrop-blur-md border border-white/20">
+                                        <AppIcon name="Cpu" size={32} className="text-accent" />
                                     </div>
-                                )}
-                                <div className="flex items-center gap-2 text-sm text-slate-300 bg-white/5 px-4 py-2 rounded-lg border border-white/10">
-                                    <AppIcon name="Activity" size={16} className="text-accent" />
-                                    <span>{readOnly ? 'Clinic Scope: Restricted' : (deepDentalAiEnabled ? 'AI Engine: Online' : 'Imaging Engine: Online')}</span>
+                                    <div>
+                                        <h1 className="text-3xl font-bold tracking-tight">X-Core Series</h1>
+                                        <p className="text-slate-300">
+                                            {deepDentalAiEnabled ? 'Advanced Imaging & AI Hub' : 'Clinical 2D & 3D CBCT Imaging Workspace'}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="flex gap-6 pt-4">
+                                    {!effectiveReadOnly && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowAnalysisCases(true)}
+                                            className="flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
+                                        >
+                                            <AppIcon name="Files" size={16} />
+                                            Analysis Cases
+                                        </button>
+                                    )}
+                                    {showStorageStats && (
+                                        <div className={`flex items-center gap-2 text-sm px-4 py-2 rounded-lg border transition-colors ${storageStats.percent > 90 ? 'bg-red-500/10 border-red-500/30 text-red-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
+                                            <AppIcon name="HardDrive" size={16} className={storageStats.percent > 90 ? "text-red-400" : "text-emerald-400"} />
+                                            <span>Storage: {formatBytes(storageStats.usage)} / {formatBytes(storageStats.limit)} ({storageStats.percent}%)</span>
+                                        </div>
+                                    )}
+                                    <div className="flex items-center gap-2 text-sm text-slate-300 bg-white/5 px-4 py-2 rounded-lg border border-white/10">
+                                        <AppIcon name="Activity" size={16} className="text-accent" />
+                                        <span>{effectiveReadOnly ? 'Clinic Scope: Read-Only' : (deepDentalAiEnabled ? 'AI Engine: Online' : 'Imaging Engine: Online')}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    )}
 
                     {/* Views */}
                     {comparisonStudies?.length === 2 ? (
-                        <div className="h-[calc(100vh-200px)]">
+                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <ComparisonViewer studies={comparisonStudies} onExit={() => setComparisonStudies(null)} />
+                                <ComparisonViewer
+                                    studies={comparisonStudies.map((s) => ({ ...s, readOnly: Boolean(effectiveReadOnly || s?.readOnly) }))}
+                                    onExit={() => setComparisonStudies(null)}
+                                />
                             </ErrorBoundary>
                         </div>
                     ) : !activeStudy ? (
@@ -138,7 +171,7 @@ const XCore = ({
                             <Gallery
                                 onSelectStudy={handleStudySelect}
                                 onUploadClick={() => {
-                                    if (allowUpload) setShowUploader(true);
+                                    if (effectiveAllowUpload) setShowUploader(true);
                                 }}
                                 refreshTrigger={refreshTrigger}
                                 onStudyDeleted={() => {
@@ -150,10 +183,10 @@ const XCore = ({
                                 onStudiesLoaded={setStudiesCache}
                                 initialStudyId={requestedStudyId}
                                 studiesEndpoint={studiesEndpoint}
-                                readOnly={readOnly}
-                                allowUpload={allowUpload}
-                                allowDelete={!readOnly}
-                                allowShare={!readOnly}
+                                readOnly={effectiveReadOnly}
+                                allowUpload={effectiveAllowUpload}
+                                allowDelete={!effectiveReadOnly}
+                                allowShare={!effectiveReadOnly}
                                 onCompareSelected={(studies) => {
                                     setActiveStudy(null);
                                     setComparisonStudies(studies);
@@ -161,16 +194,16 @@ const XCore = ({
                             />
                         </ErrorBoundary>
                     ) : (
-                        <div className="h-[calc(100vh-200px)]">
+                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
                                 <Viewer3D
-                                    study={activeStudy}
+                                    study={{ ...activeStudy, readOnly: Boolean(effectiveReadOnly || activeStudy.readOnly) }}
                                     onBack={() => {
                                         setActiveStudy(null);
-                                        if (analysisContext) setShowAnalysisCases(true);
+                                        if (analysisContext && !effectiveReadOnly) setShowAnalysisCases(true);
                                     }}
-                                    analysisCaseContext={analysisContext}
-                                    onCaptureForCase={analysisContext ? async (renders) => {
+                                    analysisCaseContext={effectiveReadOnly ? null : analysisContext}
+                                    onCaptureForCase={!effectiveReadOnly && analysisContext ? async (renders) => {
                                         const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
                                         setAnalysisContext((current) => ({ ...current, render }));
                                         return render;
@@ -183,7 +216,7 @@ const XCore = ({
             </div>
 
             {/* Uploader Modal */}
-            {showUploader && allowUpload && (
+            {showUploader && effectiveAllowUpload && (
                 <Uploader
                     storageQuota={storageStats}
                     onClose={() => setShowUploader(false)}
@@ -194,7 +227,7 @@ const XCore = ({
                     }}
                 />
             )}
-            {showAnalysisCases && !readOnly && (
+            {showAnalysisCases && !effectiveReadOnly && (
                 <AnalysisCaseWorkspace
                     studies={studiesCache || []}
                     studiesEndpoint={studiesEndpoint}

@@ -1,3 +1,5 @@
+pub(crate) static WEBHOOK_DISPATCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[path = "integration/access_policy.rs"]
 mod access_policy;
 #[path = "integration/analysis_cases.rs"]
@@ -12,6 +14,8 @@ mod annotations;
 mod auth;
 #[path = "integration/conversion_ws.rs"]
 mod conversion_ws;
+#[path = "integration/e2e_clinical_workflow.rs"]
+mod e2e_clinical_workflow;
 #[path = "integration/embed_and_csp.rs"]
 mod embed_and_csp;
 #[path = "integration/health.rs"]

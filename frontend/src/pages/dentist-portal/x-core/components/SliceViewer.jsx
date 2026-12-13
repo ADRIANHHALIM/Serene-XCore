@@ -3378,7 +3378,9 @@ const SliceViewer = ({
                     </button>
 
                     <button
+                        disabled={Boolean(study?.readOnly)}
                         onClick={() => {
+                            if (study?.readOnly) return;
                             setAnnotateMode((current) => {
                                 const next = !current;
                                 if (next) {
@@ -3387,12 +3389,12 @@ const SliceViewer = ({
                                 return next;
                             });
                         }}
-                        className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
                             annotateMode
                                 ? 'border border-rose-500/40 bg-rose-500/20 text-rose-300'
                                 : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white'
                         }`}
-                        title="Annotation Mode"
+                        title={study?.readOnly ? 'Annotations disabled in read-only mode' : 'Annotation Mode'}
                     >
                         <AppIcon name="Edit3" size={16} />
                         <span>Annotate</span>

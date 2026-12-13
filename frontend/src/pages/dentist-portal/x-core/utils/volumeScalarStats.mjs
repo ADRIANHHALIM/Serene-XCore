@@ -38,24 +38,40 @@ const QUALITY_STILL_MULTIPLIER = {
   ultra: 0.8,
 };
 
-export function computeAdaptiveSampleDistances(imageData, qualityKey = 'standard', presetName = 'solid_cortical_bone') {
+export function computeAdaptiveSampleDistances(
+  imageData,
+  qualityKey = 'standard',
+  presetName = 'solid_cortical_bone',
+  devicePixelRatio = null
+) {
   const spacing = getSafeSpacing(imageData);
   const minSpacing = Math.min(spacing[0], spacing[1], spacing[2]);
+  const rawDpr = Number.isFinite(Number(devicePixelRatio))
+    ? Number(devicePixelRatio)
+    : (typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) ? window.devicePixelRatio : 1);
+  const dpr = clamp(rawDpr, 1, 2);
 
   const tierScale = QUALITY_STILL_MULTIPLIER[qualityKey] ?? 1.0;
-  const baseStill = Math.max(minSpacing * 0.42 * tierScale, 0.14);
+  const baseStill = Math.max(minSpacing * 0.55 * tierScale, 0.20);
   const stillSampleDistance = (presetName === 'mip' || presetName === 'xray')
-    ? Math.min(baseStill, Math.max(minSpacing * 0.50, 0.18))
+    ? Math.min(baseStill, Math.max(minSpacing * 0.55, 0.20))
     : baseStill;
+  const stillImageSampleDistance = dpr >= 1.5 ? 1.25 : 1.0;
 
-  const interactiveSampleDistance = Math.max(minSpacing * 1.5, 0.45);
-  const stillMaxSamplesPerRay = (presetName === 'mip' || presetName === 'xray') ? 2200 : 2000;
-  const interactiveMaxSamplesPerRay = 700;
+  const interactiveSampleDistance = Math.max(minSpacing * 1.8, 0.65);
+  const interactiveImageSampleDistance = dpr >= 1.5 ? 2.5 : 1.75;
+  const initialInteractionScale = dpr >= 1.5 ? 4.0 : 2.5;
+  const stillMaxSamplesPerRay = (presetName === 'mip' || presetName === 'xray') ? 1800 : 1400;
+  const interactiveMaxSamplesPerRay = 500;
 
   return {
+    dpr,
     minSpacing,
     stillSampleDistance,
+    stillImageSampleDistance,
     interactiveSampleDistance,
+    interactiveImageSampleDistance,
+    initialInteractionScale,
     stillMaxSamplesPerRay,
     interactiveMaxSamplesPerRay,
   };

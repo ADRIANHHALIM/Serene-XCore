@@ -63,7 +63,7 @@ impl QualityPreset {
     pub fn requested_spacing(self) -> Option<[f64; 3]> {
         match self {
             Self::Fast => Some([0.85, 0.85, 0.85]),
-            Self::Standard => Some([0.348, 0.348, 0.348]),
+            Self::Standard => Some([0.39, 0.39, 0.39]),
             Self::High => Some([0.29, 0.29, 0.29]),
             Self::Native => None,
         }
@@ -72,7 +72,7 @@ impl QualityPreset {
     pub fn max_vti_dimension(self) -> Option<usize> {
         match self {
             Self::Fast => Some(160),
-            Self::Standard => Some(288),
+            Self::Standard => Some(256),
             Self::High => Some(352),
             Self::Native => None,
         }

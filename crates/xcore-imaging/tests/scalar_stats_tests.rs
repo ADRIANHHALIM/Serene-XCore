@@ -219,8 +219,8 @@ fn rsgm_p0193_export_reports_pseudo_hu_stats_when_available() {
     );
     assert_eq!(raw_bytes, (401 * 401 * 401 * 2) as u64);
     assert!(
-        vti_bytes <= 35 * 1024 * 1024,
-        "Standard 288^3 .vti should stay <= 35 MB, got {vti_bytes} B"
+        vti_bytes <= 25 * 1024 * 1024,
+        "Standard 256^3 POT .vti should stay <= 25 MB, got {vti_bytes} B"
     );
     assert!(!stats.is_true_hu);
     assert_eq!(stats.spacing, [0.25; 3]);

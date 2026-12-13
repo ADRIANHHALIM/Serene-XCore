@@ -462,8 +462,8 @@ fn box_resampling_preserves_thin_cortical_walls_and_sharp_anatomical_edges() {
 
     let (down, out_dims, out_spacing) =
         resample_x_fastest_box(&vol, dims, [0.25, 0.25, 0.25], QualityPreset::Standard);
-    assert!(out_dims[0] < dims[0] && out_dims[0] >= 40);
-    assert!(out_spacing[0] > 0.30 && out_spacing[0] < 0.40);
+    assert!(out_dims[0] < dims[0] && out_dims[0] >= 36);
+    assert!(out_spacing[0] > 0.35 && out_spacing[0] < 0.45);
     let peak_after_resample = down.iter().copied().fold(0.0f32, f32::max);
     assert!(
         peak_after_resample > 0.45,

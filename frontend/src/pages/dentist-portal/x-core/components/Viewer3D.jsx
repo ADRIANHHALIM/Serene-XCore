@@ -38,6 +38,7 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
     const { allSeries } = useSeriesList(activeStudy);
     const [showSeriesSelector, setShowSeriesSelector] = useState(false);
     const [viewMode, setViewMode] = useState(() => resolveInitialViewMode(study, Boolean(analysisCaseContext)));
+    const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
     const parentWrapperRef = useRef(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -289,7 +290,14 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                     study={activeStudy}
                     onBack={onBack}
                     onSwitchToSliceMode={() => setViewMode('slice')}
-                    onSwitchToLinkedMode={() => setViewMode('linked')}
+                    onSwitchToLinkedMode={(focusWorldPoint = null) => {
+                        setLinkedInitialCrosshairWorld(
+                            Array.isArray(focusWorldPoint) && focusWorldPoint.length >= 3
+                                ? focusWorldPoint.slice(0, 3)
+                                : null,
+                        );
+                        setViewMode('linked');
+                    }}
                     onSwitchSeries={handleSwitchSeries}
                     comparisonPaneId={comparisonPaneId}
                     comparisonSyncEnabled={comparisonSyncEnabled}
@@ -306,8 +314,12 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                 <LinkedViewer
                     study={activeStudy}
                     onBack={onBack}
-                    onExit={() => setViewMode('3d')}
+                    onExit={() => {
+                        setLinkedInitialCrosshairWorld(null);
+                        setViewMode('3d');
+                    }}
                     onSwitchSeries={handleSwitchSeries}
+                    initialCrosshairWorld={linkedInitialCrosshairWorld}
                     isFullscreen={isFullscreen}
                     comparisonPaneId={comparisonPaneId}
                 />

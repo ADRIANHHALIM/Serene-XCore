@@ -68,6 +68,11 @@ import {
 } from '../utils/annotationGeometry.mjs';
 import { normalizeSliceClinicalContext } from '../utils/annotationClinicalContext.mjs';
 import AnnotationCanvas from './AnnotationCanvas';
+import ImplantSliceOverlay from './ImplantSliceOverlay';
+import {
+    evaluateImplantClinicalClearance,
+    normalizeImplant,
+} from '../utils/implantMprMath.mjs';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
 import MetadataPanel from './MetadataPanel';
@@ -321,6 +326,12 @@ const SliceViewer = ({
     const [viewerSize, setViewerSize] = useState({ width: 0, height: 0 });
     const [projectionRefreshTick, setProjectionRefreshTick] = useState(0);
     const [projectionReady, setProjectionReady] = useState(false);
+    const [syncedImplants, setSyncedImplants] = useState({
+        implants: [],
+        selectedImplantId: null,
+        clearancesById: {},
+        safetyZonesVisible: true,
+    });
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
 
     const scheduleProjectionRefresh = useCallback(() => {
@@ -366,6 +377,49 @@ const SliceViewer = ({
         || study?.seriesList?.[0]?.series_uid
         || ''
     ), [study]);
+    const implantStorageKey = useMemo(
+        () => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`,
+        [studyKey, seriesUid],
+    );
+
+    useEffect(() => {
+        if (!implantStorageKey) return;
+        try {
+            const raw = localStorage.getItem(implantStorageKey);
+            const parsed = raw ? JSON.parse(raw) : [];
+            const normalized = Array.isArray(parsed) ? parsed.map((item) => normalizeImplant(item)) : [];
+            const bounds = imageData?.getBounds?.() || null;
+            const clearancesById = {};
+            normalized.forEach((item) => {
+                clearancesById[item.id] = evaluateImplantClinicalClearance(item, normalized, [], bounds);
+            });
+            setSyncedImplants((prev) => ({
+                ...prev,
+                implants: normalized,
+                selectedImplantId: normalized[0]?.id ?? null,
+                clearancesById,
+            }));
+        } catch (_) {
+            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: true });
+        }
+    }, [imageData, implantStorageKey]);
+
+    useEffect(() => {
+        const handleImplantsUpdated = (event) => {
+            const detail = event?.detail;
+            if (!detail) return;
+            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
+            if (detail.seriesUid && seriesUid && detail.seriesUid !== seriesUid) return;
+            setSyncedImplants({
+                implants: Array.isArray(detail.implants) ? detail.implants : [],
+                selectedImplantId: detail.selectedImplantId ?? null,
+                clearancesById: detail.clearancesById || {},
+                safetyZonesVisible: detail.safetyZonesVisible !== false,
+            });
+        };
+        window.addEventListener('xcore:implants_updated', handleImplantsUpdated);
+        return () => window.removeEventListener('xcore:implants_updated', handleImplantsUpdated);
+    }, [seriesUid, studyKey]);
     const studyRef = useRef(study);
     studyRef.current = study;
     const cacheKey = useMemo(
@@ -3112,9 +3166,30 @@ const SliceViewer = ({
         const annotationProjection = projectionReady ? getAnnotationProjectionForPane(axisName, paneSlice, paneSize) : null;
         const hasAnnotationProjection = projectionReady && !!annotationProjection?.imageBounds;
 
+        const projectImplantWorldPoint = (worldPoint) => {
+            const ctx = getPaneContext(axisName);
+            const pos = getPaneDisplayPosition(ctx, worldPoint);
+            return pos ? { x: pos.x, y: pos.y } : null;
+        };
+
         return (
             <div className={`relative overflow-hidden border ${AXIS[axisName].paneBorderClass} bg-black`} style={{ cursor: windowLevelDrag || annotateMode || measurementMode ? 'crosshair' : 'crosshair' }}>
                 <div ref={ref} className="absolute inset-0" />
+                {syncedImplants.implants.length > 0 && imageData && (
+                    <ImplantSliceOverlay
+                        implants={syncedImplants.implants}
+                        selectedImplantId={syncedImplants.selectedImplantId}
+                        clearancesById={syncedImplants.clearancesById}
+                        safetyZonesVisible={syncedImplants.safetyZonesVisible}
+                        axis={axisName}
+                        sliceIndex={paneSlice}
+                        imageData={imageData}
+                        projectWorldToScreen={projectImplantWorldPoint}
+                        width={paneSize.width}
+                        height={paneSize.height}
+                        renderNonce={projectionRefreshTick}
+                    />
+                )}
                 {renderQuadCrosshair(axisName)}
                 {renderPaneLabel(axisName)}
                 {quadScaleBars[axisName]?.calibrated && (
@@ -3195,19 +3270,25 @@ const SliceViewer = ({
         getCurrentSliceAnnotationsForAxis,
         getNeighborAnnotationsForAxis,
         getAnnotationProjectionForPane,
+        getPaneContext,
+        getPaneDisplayPosition,
         getVisibleAnnotationsFromList,
         handleAxisAnnotationsChange,
         handleReviewAnnotation,
+        imageData,
         measurementMode,
         quadScaleBars,
         renderMeasurementPills,
         renderPaneLabel,
         renderQuadCrosshair,
         projectionReady,
+        projectionRefreshTick,
         reviewMode,
         sliceIndices,
         snapshotOverlay,
         spacePanning,
+        spacing,
+        syncedImplants,
         viewerSize.height,
         viewerSize.width,
         windowLevelDrag,
@@ -3670,6 +3751,25 @@ const SliceViewer = ({
 
                 {!loading && !error && !quadView && (
                     <>
+                        {syncedImplants.implants.length > 0 && imageData && viewerSize.width > 0 && viewerSize.height > 0 && (
+                            <ImplantSliceOverlay
+                                implants={syncedImplants.implants}
+                                selectedImplantId={syncedImplants.selectedImplantId}
+                                clearancesById={syncedImplants.clearancesById}
+                                safetyZonesVisible={syncedImplants.safetyZonesVisible}
+                                axis={axis}
+                                sliceIndex={sliceIndex}
+                                imageData={imageData}
+                                projectWorldToScreen={(worldPoint) => {
+                                    const ctx = getPaneContext(axis);
+                                    const pos = getPaneDisplayPosition(ctx, worldPoint);
+                                    return pos ? { x: pos.x, y: pos.y } : null;
+                                }}
+                                width={viewerSize.width}
+                                height={viewerSize.height}
+                                renderNonce={projectionRefreshTick}
+                            />
+                        )}
                         <div className="pointer-events-none absolute left-3 top-3 z-10">
                             <span className={`rounded-lg bg-black/70 px-2 py-1 text-xs font-mono font-bold ${axisDef.labelClass}`}>
                                 {axisDef.label.toUpperCase()} [{sliceIndex + 1}/{maxSlice + 1}]

@@ -1,121 +1,391 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 import AppIcon from '../../../../components/AppIcon';
+import {
+    INTER_IMPLANT_WARNING_MM,
+    MAX_IMPLANT_TILT_DEG,
+    NERVE_CLEARANCE_WARNING_MM,
+} from '../utils/implantMprMath.mjs';
 
 const IMPLANT_BRANDS = ['Straumann', 'Nobel', 'Osstem'];
 const IMPLANT_DIAMETERS = [3.3, 3.75, 4.1, 4.5, 5.0];
 const IMPLANT_LENGTHS = [8, 10, 11.5, 13, 16];
+const POSITION_STEPS_MM = [0.25, 0.5];
+
+const AXIS_CONTROLS = [
+    { key: 0, label: 'X (R-L)' },
+    { key: 1, label: 'Y (A-P)' },
+    { key: 2, label: 'Z (I-S)' },
+];
+
+const statusDotClass = (clearance) => {
+    if (clearance?.severity === 'danger') return 'bg-rose-400';
+    if (clearance?.severity === 'warning') return 'bg-amber-400';
+    return 'bg-emerald-400';
+};
 
 const ImplantPlanner = ({
     brand,
     diameter,
     length,
     placementCount,
+    placements = [],
+    selectedImplantId = null,
+    clearancesById = {},
+    hasNerveOverlay = false,
     placeMode,
+    linkedMode = false,
+    canFocusInMpr = true,
     onBrandChange,
     onDiameterChange,
     onLengthChange,
     onTogglePlaceMode,
+    onSelectImplant,
+    onUpdateSelectedImplant,
+    onDeleteImplant,
+    onFocusInMpr,
     onClear,
     hasCollisions = false,
     hasBoundaryWarnings = false,
+    hasNerveWarnings = false,
     safetyZonesVisible = true,
     onToggleSafetyZones,
-}) => (
-    <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-                <AppIcon name="CircleDotDashed" size={14} className="text-sky-300" />
-                <span className="text-xs font-semibold uppercase tracking-wider text-white">Implant Plan</span>
-            </div>
-            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">{placementCount}</span>
-        </div>
+}) => {
+    const [positionStepMm, setPositionStepMm] = useState(0.5);
 
-        <label className="mb-2 block text-[10px] uppercase tracking-wide text-slate-500">
-            Brand
-            <select
-                value={brand}
-                onChange={(event) => onBrandChange(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
-            >
-                {IMPLANT_BRANDS.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select>
-        </label>
+    const selectedIndex = placements.findIndex((item) => item.id === selectedImplantId);
+    const selectedImplant = selectedIndex >= 0 ? placements[selectedIndex] : (placements[0] || null);
+    const selectedClearance = selectedImplant ? (clearancesById?.[selectedImplant.id] || null) : null;
 
-        <div className="grid grid-cols-2 gap-2">
-            <label className="block text-[10px] uppercase tracking-wide text-slate-500">
-                Diameter
-                <select
-                    value={diameter}
-                    onChange={(event) => onDiameterChange(Number(event.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
-                >
-                    {IMPLANT_DIAMETERS.map((item) => <option key={item} value={item}>{item}mm</option>)}
-                </select>
-            </label>
-            <label className="block text-[10px] uppercase tracking-wide text-slate-500">
-                Length
-                <select
-                    value={length}
-                    onChange={(event) => onLengthChange(Number(event.target.value))}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
-                >
-                    {IMPLANT_LENGTHS.map((item) => <option key={item} value={item}>{item}mm</option>)}
-                </select>
-            </label>
-        </div>
+    const handleNudgeAxis = (axisIndex, deltaMm) => {
+        if (!selectedImplant || typeof onUpdateSelectedImplant !== 'function') return;
+        const pos = Array.isArray(selectedImplant.position) ? [...selectedImplant.position] : [0, 0, 0];
+        pos[axisIndex] = Number(((Number(pos[axisIndex]) || 0) + deltaMm).toFixed(3));
+        onUpdateSelectedImplant(selectedImplant.id, { position: pos });
+    };
 
-        <button
-            onClick={onTogglePlaceMode}
-            className={'mt-3 w-full rounded-lg px-3 py-2 text-xs font-semibold transition ' + (
-                placeMode
-                    ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/20'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            )}
-        >
-            {placeMode ? 'Click Bone Surface to Place' : 'Place Implant'}
-        </button>
+    const handleAngleChange = (field, value) => {
+        if (!selectedImplant || typeof onUpdateSelectedImplant !== 'function') return;
+        const deg = Math.max(-MAX_IMPLANT_TILT_DEG, Math.min(MAX_IMPLANT_TILT_DEG, Number(value) || 0));
+        onUpdateSelectedImplant(selectedImplant.id, { [field]: Number(deg.toFixed(1)) });
+    };
 
-        <button
-            type="button"
-            onClick={onToggleSafetyZones}
-            className={'mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide transition ' + (
-                safetyZonesVisible
-                    ? 'border border-sky-400/30 bg-sky-400/15 text-sky-200'
-                    : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-white'
-            )}
-        >
-            <AppIcon name="ShieldCheck" size={12} />
-            Safety Zones
-        </button>
-
-        {hasCollisions && (
-            <div className="mt-2 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2 py-1.5 flex items-start gap-2">
-                <AppIcon name="AlertTriangle" size={12} className="text-rose-400 mt-0.5 shrink-0" />
-                <span className="text-[10px] text-rose-200 font-medium leading-tight">
-                    Collision detected. Implants are too close.
+    return (
+        <div className="bg-black/80 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl max-h-[68vh] overflow-y-auto">
+            <div className="mb-2.5 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                    <AppIcon name="CircleDotDashed" size={14} className="text-sky-300" />
+                    <span className="text-xs font-semibold uppercase tracking-wider text-white">Implant Plan</span>
+                </div>
+                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
+                    {placementCount}
                 </span>
             </div>
-        )}
 
-        {hasBoundaryWarnings && (
-            <div className="mt-2 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2 py-1.5 flex items-start gap-2">
-                <AppIcon name="AlertTriangle" size={12} className="text-amber-300 mt-0.5 shrink-0" />
-                <span className="text-[10px] text-amber-100 font-medium leading-tight">
-                    Safety zone reaches the volume boundary.
-                </span>
+            <label className="mb-2 block text-[10px] uppercase tracking-wide text-slate-400">
+                Brand
+                <select
+                    value={brand}
+                    onChange={(event) => onBrandChange(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                >
+                    {IMPLANT_BRANDS.map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+                <label className="block text-[10px] uppercase tracking-wide text-slate-400">
+                    Diameter
+                    <select
+                        value={diameter}
+                        onChange={(event) => onDiameterChange(Number(event.target.value))}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                    >
+                        {IMPLANT_DIAMETERS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                    </select>
+                </label>
+                <label className="block text-[10px] uppercase tracking-wide text-slate-400">
+                    Length
+                    <select
+                        value={length}
+                        onChange={(event) => onLengthChange(Number(event.target.value))}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                    >
+                        {IMPLANT_LENGTHS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                    </select>
+                </label>
             </div>
-        )}
 
-        {placementCount > 0 && (
-            <button
-                onClick={onClear}
-                className="mt-2 w-full rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 transition hover:bg-slate-800 hover:text-white"
-            >
-                Clear Implants
-            </button>
-        )}
-    </div>
-);
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                <button
+                    type="button"
+                    onClick={onTogglePlaceMode}
+                    className={'rounded-lg px-2.5 py-2 text-[11px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ' + (
+                        placeMode
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    )}
+                >
+                    {placeMode ? 'Click Bone...' : 'Place Implant'}
+                </button>
+                <button
+                    type="button"
+                    onClick={onToggleSafetyZones}
+                    className={'flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[10px] font-semibold uppercase tracking-wide transition focus-visible:outline-2 focus-visible:outline-sky-400 ' + (
+                        safetyZonesVisible
+                            ? 'border border-sky-400/40 bg-sky-500/15 text-sky-200'
+                            : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-white'
+                    )}
+                >
+                    <AppIcon name="ShieldCheck" size={12} />
+                    Safety
+                </button>
+            </div>
+
+            {placements.length > 0 && (
+                <div className="mt-3 border-t border-white/10 pt-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-400">
+                        <span>Placed Implants</span>
+                        <span className="font-mono text-slate-500">Select to adjust</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                        {placements.map((item, idx) => {
+                            const active = selectedImplant?.id === item.id;
+                            const clearance = clearancesById?.[item.id];
+                            return (
+                                <div
+                                    key={item.id}
+                                    className={`inline-flex items-center rounded-md border text-[10px] font-mono ${
+                                        active
+                                            ? 'border-sky-400/70 bg-sky-500/20 text-white'
+                                            : 'border-slate-700 bg-slate-900/90 text-slate-300'
+                                    }`}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => onSelectImplant?.(item.id)}
+                                        className="flex items-center gap-1.5 px-2 py-1"
+                                    >
+                                        <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass(clearance)}`} />
+                                        <span>#{idx + 1}</span>
+                                        <span className="text-[9px] text-slate-400">{item.diameter}×{item.length}</span>
+                                    </button>
+                                    {typeof onDeleteImplant === 'function' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onDeleteImplant(item.id)}
+                                            aria-label={`Remove implant #${idx + 1}`}
+                                            className="px-1.5 py-1 text-slate-500 hover:text-rose-300"
+                                        >
+                                            ×
+                                        </button>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
+            {selectedImplant && (
+                <div className="mt-2.5 space-y-2.5 rounded-lg border border-white/10 bg-slate-950/75 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                            Implant #{(selectedIndex >= 0 ? selectedIndex : 0) + 1} • {selectedImplant.brand}
+                        </span>
+                        {canFocusInMpr && typeof onFocusInMpr === 'function' && (
+                            <button
+                                type="button"
+                                onClick={() => onFocusInMpr(selectedImplant)}
+                                className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                title={linkedMode ? 'Center MPR crosshairs on implant' : 'Open Linked 3D + MPR centered on implant'}
+                            >
+                                <AppIcon name="Crosshair" size={11} />
+                                {linkedMode ? 'Focus MPR' : 'Focus in MPR'}
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Fine Position (ΔX, ΔY, ΔZ mm) */}
+                    <div>
+                        <div className="mb-1 flex items-center justify-between">
+                            <span className="text-[10px] uppercase tracking-wide text-slate-400">Fine Position (mm)</span>
+                            <div className="inline-flex rounded border border-slate-700 bg-slate-900 p-0.5 text-[9px] font-mono">
+                                {POSITION_STEPS_MM.map((step) => (
+                                    <button
+                                        key={step}
+                                        type="button"
+                                        onClick={() => setPositionStepMm(step)}
+                                        className={`rounded px-1.5 py-0.5 ${
+                                            positionStepMm === step ? 'bg-sky-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        ±{step}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="space-y-1">
+                            {AXIS_CONTROLS.map(({ key, label }) => {
+                                const coord = Number(selectedImplant.position?.[key] || 0);
+                                return (
+                                    <div key={key} className="grid grid-cols-[54px_1fr_auto] items-center gap-1.5">
+                                        <span className="text-[10px] font-mono text-slate-400">{label}</span>
+                                        <span className="text-right font-mono text-[10px] text-slate-200 tabular-nums">
+                                            {coord.toFixed(2)}
+                                        </span>
+                                        <div className="inline-flex items-center gap-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleNudgeAxis(key, -positionStepMm)}
+                                                className="h-6 w-6 rounded border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200 hover:bg-slate-800"
+                                                aria-label={`Decrease ${label}`}
+                                            >
+                                                −
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleNudgeAxis(key, positionStepMm)}
+                                                className="h-6 w-6 rounded border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200 hover:bg-slate-800"
+                                                aria-label={`Increase ${label}`}
+                                            >
+                                                +
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* Angulation Sliders */}
+                    <div className="space-y-1.5 border-t border-white/10 pt-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[10px] uppercase tracking-wide text-slate-400">Angulation</span>
+                            <button
+                                type="button"
+                                onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, { pitchDeg: 0, rollDeg: 0 })}
+                                className="text-[9px] font-mono text-slate-400 hover:text-sky-300"
+                            >
+                                Reset 0°
+                            </button>
+                        </div>
+                        <div>
+                            <div className="flex items-center justify-between text-[10px] text-slate-300">
+                                <span>Bucco-Lingual</span>
+                                <span className="font-mono tabular-nums text-sky-300">
+                                    {Number(selectedImplant.pitchDeg || 0).toFixed(1)}°
+                                </span>
+                            </div>
+                            <input
+                                type="range"
+                                min={-MAX_IMPLANT_TILT_DEG}
+                                max={MAX_IMPLANT_TILT_DEG}
+                                step={1}
+                                value={Number(selectedImplant.pitchDeg || 0)}
+                                onChange={(e) => handleAngleChange('pitchDeg', e.target.value)}
+                                className="mt-0.5 h-1.5 w-full cursor-pointer accent-sky-400"
+                            />
+                        </div>
+                        <div>
+                            <div className="flex items-center justify-between text-[10px] text-slate-300">
+                                <span>Mesio-Distal</span>
+                                <span className="font-mono tabular-nums text-sky-300">
+                                    {Number(selectedImplant.rollDeg || 0).toFixed(1)}°
+                                </span>
+                            </div>
+                            <input
+                                type="range"
+                                min={-MAX_IMPLANT_TILT_DEG}
+                                max={MAX_IMPLANT_TILT_DEG}
+                                step={1}
+                                value={Number(selectedImplant.rollDeg || 0)}
+                                onChange={(e) => handleAngleChange('rollDeg', e.target.value)}
+                                className="mt-0.5 h-1.5 w-full cursor-pointer accent-sky-400"
+                            />
+                        </div>
+                    </div>
+
+                    {/* Clinical Clearance Readout */}
+                    <div className="space-y-1 border-t border-white/10 pt-2 text-[10px]">
+                        <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Inter-implant</span>
+                            {selectedClearance?.minInterImplantClearanceMm != null ? (
+                                <span className={`font-mono font-semibold tabular-nums ${
+                                    selectedClearance.hasInterImplantWarning ? 'text-rose-300' : 'text-emerald-300'
+                                }`}>
+                                    {selectedClearance.minInterImplantClearanceMm.toFixed(2)} mm
+                                    {selectedClearance.hasInterImplantWarning ? ` (<${INTER_IMPLANT_WARNING_MM}mm)` : ''}
+                                </span>
+                            ) : (
+                                <span className="font-mono text-slate-500">Single implant</span>
+                            )}
+                        </div>
+                        <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Nerve canal</span>
+                            {selectedClearance?.minNerveClearanceMm != null ? (
+                                <span className={`font-mono font-semibold tabular-nums ${
+                                    selectedClearance.hasNerveWarning ? 'text-rose-300' : 'text-emerald-300'
+                                }`}>
+                                    {selectedClearance.minNerveClearanceMm.toFixed(2)} mm
+                                    {selectedClearance.hasNerveWarning ? ` (<${NERVE_CLEARANCE_WARNING_MM}mm)` : ''}
+                                </span>
+                            ) : (
+                                <span className="text-slate-500">
+                                    {hasNerveOverlay ? 'No canal points' : 'Enable Nerve tool'}
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Volume FOV</span>
+                            <span className={`font-mono font-semibold ${
+                                selectedClearance?.outOfBounds ? 'text-amber-300' : 'text-emerald-300'
+                            }`}>
+                                {selectedClearance?.outOfBounds ? 'Near boundary' : 'Inside FOV'}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {hasNerveWarnings && (
+                <div className="mt-2 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2 py-1.5 flex items-start gap-2">
+                    <AppIcon name="AlertTriangle" size={12} className="text-rose-400 mt-0.5 shrink-0" />
+                    <span className="text-[10px] text-rose-200 font-medium leading-tight">
+                        Implant within {NERVE_CLEARANCE_WARNING_MM} mm of mandibular canal.
+                    </span>
+                </div>
+            )}
+
+            {hasCollisions && (
+                <div className="mt-2 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2 py-1.5 flex items-start gap-2">
+                    <AppIcon name="AlertTriangle" size={12} className="text-rose-400 mt-0.5 shrink-0" />
+                    <span className="text-[10px] text-rose-200 font-medium leading-tight">
+                        Inter-implant clearance below {INTER_IMPLANT_WARNING_MM} mm safe threshold.
+                    </span>
+                </div>
+            )}
+
+            {hasBoundaryWarnings && (
+                <div className="mt-2 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2 py-1.5 flex items-start gap-2">
+                    <AppIcon name="AlertTriangle" size={12} className="text-amber-300 mt-0.5 shrink-0" />
+                    <span className="text-[10px] text-amber-100 font-medium leading-tight">
+                        Safety zone reaches the volume boundary.
+                    </span>
+                </div>
+            )}
+
+            {placementCount > 0 && (
+                <button
+                    type="button"
+                    onClick={onClear}
+                    className="mt-2 w-full rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                >
+                    Clear Implants
+                </button>
+            )}
+        </div>
+    );
+};
 
 export default ImplantPlanner;

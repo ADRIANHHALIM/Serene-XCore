@@ -6,9 +6,23 @@ import SliceViewerMini from './SliceViewerMini';
 import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
 import { VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
-const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = false, comparisonPaneId = null }) => {
+const LinkedViewer = ({
+    study,
+    onBack,
+    onExit,
+    onSwitchSeries,
+    initialCrosshairWorld = null,
+    isFullscreen = false,
+    comparisonPaneId = null,
+}) => {
     const [sharedImageData, setSharedImageData] = useState(null);
-    const [crosshairWorld, setCrosshairWorld] = useState(null);
+    const [crosshairWorld, setCrosshairWorld] = useState(initialCrosshairWorld);
+    const [implantOverlayState, setImplantOverlayState] = useState({
+        implants: [],
+        selectedImplantId: null,
+        clearancesById: {},
+        safetyZonesVisible: true,
+    });
     const [mprWindowLevel, setMprWindowLevel] = useState({
         center: VIEWER_WL_LIMITS.defaultCenterMpr,
         width: VIEWER_WL_LIMITS.defaultWidthMpr,
@@ -18,12 +32,12 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
     const title = study?.patientName || study?.originalName || study?.folderName || 'Linked Study';
 
     useEffect(() => {
-        setCrosshairWorld(null);
+        setCrosshairWorld(initialCrosshairWorld || null);
         setMprWindowLevel({
             center: VIEWER_WL_LIMITS.defaultCenterMpr,
             width: VIEWER_WL_LIMITS.defaultWidthMpr,
         });
-    }, [studyKey]);
+    }, [studyKey, initialCrosshairWorld]);
 
     useEffect(() => {
         if (sharedImageData && !crosshairWorld) {
@@ -110,6 +124,7 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                         onSwitchSeries={onSwitchSeries}
                         onVolumeLoaded={setSharedImageData}
                         onSurfaceClick={handleCrosshairChange}
+                        onImplantStateChange={setImplantOverlayState}
                         linkedMode
                     />
                 </div>
@@ -121,6 +136,10 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        implants={implantOverlayState.implants}
+                        selectedImplantId={implantOverlayState.selectedImplantId}
+                        clearancesById={implantOverlayState.clearancesById}
+                        safetyZonesVisible={implantOverlayState.safetyZonesVisible}
                     />
                     <SliceViewerMini
                         axis="coronal"
@@ -129,6 +148,10 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        implants={implantOverlayState.implants}
+                        selectedImplantId={implantOverlayState.selectedImplantId}
+                        clearancesById={implantOverlayState.clearancesById}
+                        safetyZonesVisible={implantOverlayState.safetyZonesVisible}
                     />
                     <SliceViewerMini
                         axis="sagittal"
@@ -137,6 +160,10 @@ const LinkedViewer = ({ study, onBack, onExit, onSwitchSeries, isFullscreen = fa
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        implants={implantOverlayState.implants}
+                        selectedImplantId={implantOverlayState.selectedImplantId}
+                        clearancesById={implantOverlayState.clearancesById}
+                        safetyZonesVisible={implantOverlayState.safetyZonesVisible}
                     />
                 </div>
             </div>

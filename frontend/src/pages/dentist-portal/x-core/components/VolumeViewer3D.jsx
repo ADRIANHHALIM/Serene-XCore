@@ -55,6 +55,14 @@ import SeriesSidebar from './SeriesSidebar';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
+import {
+    DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
+    computeImplantEndpoints,
+    computeImplantMprFocusSlices,
+    evaluateImplantClinicalClearance,
+    implantDirectionFromAngles,
+    normalizeImplant,
+} from '../utils/implantMprMath.mjs';
 import SinusVolumePanel from './SinusVolumePanel';
 import AnnotationCanvas from './AnnotationCanvas';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
@@ -86,7 +94,6 @@ import {
     simplifyWorldPoints,
     stampBrushLabelToArray,
     rasterizeWorldPathAnnotation,
-    distanceBetweenSegments,
     SURFACE_TRACE_MIN_STEP_MM,
     projectWorldToOverlay,
     pointerToVtkDisplayCoords,
@@ -246,7 +253,6 @@ const NERVE_COLOR = [1.0, 0.82, 0.18];
 const PICK_SURFACE_CONTOUR = 0.42;
 const LARGE_VTI_RANGE_THRESHOLD_BYTES = 150 * 1024 * 1024;
 const VTI_RANGE_CHUNK_COUNT = 4;
-const IMPLANT_SAFETY_MARGIN_MM = 1.5;
 // Opt-in static shadow parameters (OFF by default so EnableVolumeLighting is completely
 // omitted from the WebGL2 fragment shader for maximum Apple Silicon / Metal occupancy).
 const IDLE_SHADOW_PRESETS = new Set([
@@ -1066,6 +1072,7 @@ const VolumeViewer3D = ({
     onSwitchSeries,
     onVolumeLoaded = null,
     onSurfaceClick = null,
+    onImplantStateChange = null,
     linkedMode = false,
     isFullscreen: passedIsFullscreen,
     toggleFullscreen: passedToggleFullscreen,
@@ -1279,8 +1286,11 @@ const VolumeViewer3D = ({
     const [implantLength, setImplantLength] = useState(10);
     const [implantBrand, setImplantBrand] = useState('Straumann');
     const [implantPlacements, setImplantPlacements] = useState([]);
+    const [selectedImplantId, setSelectedImplantId] = useState(null);
     const [implantCollisions, setImplantCollisions] = useState([]);
     const [implantBoundaryWarnings, setImplantBoundaryWarnings] = useState([]);
+    const [implantNerveWarnings, setImplantNerveWarnings] = useState([]);
+    const [implantClearancesById, setImplantClearancesById] = useState({});
     const [implantSafetyZonesVisible, setImplantSafetyZonesVisible] = useState(true);
     const [implantError, setImplantError] = useState(null);
     const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
@@ -2321,6 +2331,8 @@ const VolumeViewer3D = ({
             setNerveInfo(null);
             setImplantPlaceMode(false);
             setImplantBoundaryWarnings([]);
+            setImplantNerveWarnings([]);
+            setImplantClearancesById({});
             setImplantSafetyZonesVisible(true);
             setMprSyncEnabled(false);
             setAiReport('');
@@ -5846,15 +5858,15 @@ const VolumeViewer3D = ({
         }
     }, [clipStorageKey, clippingMode, enableClipWidget]);
 
-    const createImplantActor = useCallback((placement, isColliding = false) => {
-        const direction = placement.direction || [0, -1, 0];
+    const createImplantActor = useCallback((placement, clearance = null, isSelected = false) => {
+        const ep = computeImplantEndpoints(placement);
         const source = vtkCylinderSource.newInstance({
-            radius: Number(placement.diameter) / 2,
-            height: Number(placement.length),
+            radius: ep.radius,
+            height: ep.length,
             resolution: 32,
             capping: true,
-            center: placement.position,
-            direction,
+            center: ep.center,
+            direction: ep.axis,
         });
         const mapper = vtkMapper.newInstance();
         mapper.setInputConnection(source.getOutputPort());
@@ -5862,28 +5874,34 @@ const VolumeViewer3D = ({
         actor.setMapper(mapper);
         setOverlayResources(actor, { source });
         const property = actor.getProperty();
-        if (isColliding) {
-            property.setColor(0.95, 0.2, 0.2); // Red for collision
+        if (clearance?.severity === 'danger') {
+            property.setColor(0.95, 0.24, 0.24);
+        } else if (clearance?.severity === 'warning') {
+            property.setColor(0.95, 0.68, 0.18);
+        } else if (isSelected) {
+            property.setColor(0.36, 0.80, 0.96);
         } else {
             property.setColor(0.78, 0.82, 0.88);
         }
-        property.setOpacity(0.72);
-        property.setAmbient(0.22);
-        property.setDiffuse(0.68);
-        property.setSpecular(0.9);
-        property.setSpecularPower(80);
+        // Keep translucent (< 1.0) so WebGL ForwardPass never z-culls cortical bone rays.
+        property.setOpacity(isSelected ? 0.82 : 0.72);
+        property.setAmbient(0.24);
+        property.setDiffuse(0.66);
+        property.setSpecular(0.85);
+        property.setSpecularPower(72);
         return actor;
     }, []);
 
-    const createImplantSafetyActor = useCallback((placement, isUnsafe = false) => {
-        const direction = placement.direction || [0, -1, 0];
+    const createImplantSafetyActor = useCallback((placement, clearance = null, isSelected = false) => {
+        const ep = computeImplantEndpoints(placement);
+        const isUnsafe = Boolean(clearance?.hasAnyWarning);
         const source = vtkCylinderSource.newInstance({
-            radius: (Number(placement.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM,
-            height: Number(placement.length),
+            radius: ep.safetyRadius,
+            height: ep.safetyLength,
             resolution: 32,
             capping: true,
-            center: placement.position,
-            direction,
+            center: ep.safetyCenter,
+            direction: ep.axis,
         });
         const mapper = vtkMapper.newInstance();
         mapper.setInputConnection(source.getOutputPort());
@@ -5891,10 +5909,18 @@ const VolumeViewer3D = ({
         actor.setMapper(mapper);
         setOverlayResources(actor, { source });
         const property = actor.getProperty();
-        property.setColor(isUnsafe ? 0.94 : 0.22, isUnsafe ? 0.27 : 0.74, isUnsafe ? 0.27 : 0.97);
+        if (clearance?.severity === 'danger') {
+            property.setColor(0.95, 0.24, 0.24);
+        } else if (isUnsafe) {
+            property.setColor(0.96, 0.68, 0.20);
+        } else if (isSelected) {
+            property.setColor(0.22, 0.80, 0.98);
+        } else {
+            property.setColor(0.22, 0.74, 0.97);
+        }
         // Wireframe cage avoids ForwardPass zBufferPass solid-shell occlusion of surrounding cortical bone.
         property.setRepresentationToWireframe?.();
-        property.setOpacity(0.45);
+        property.setOpacity(isSelected ? 0.55 : 0.42);
         property.setAmbient(0.5);
         property.setDiffuse(0.5);
         property.setSpecular(0.15);
@@ -5988,104 +6014,69 @@ const VolumeViewer3D = ({
         ctx.renderWindow?.render?.();
     }, [implantSafetyZonesVisible]);
 
-    const implantTouchesBoundary = useCallback((placement) => {
-        const imageData = vtkContextRef.current?.imageData;
-        const bounds = imageData?.getBounds?.();
-        if (!bounds || !Array.isArray(placement?.position)) return false;
-        const radius = (Number(placement.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
-        const length = Number(placement.length) || 0;
-        const direction = placement.direction || [0, -1, 0];
-        const endpoints = [-0.5, 0.5].map((scale) => ([
-            placement.position[0] + (direction[0] * length * scale),
-            placement.position[1] + (direction[1] * length * scale),
-            placement.position[2] + (direction[2] * length * scale),
-        ]));
-        const safeBounds = [
-            bounds[0] + 1,
-            bounds[1] - 1,
-            bounds[2] + 1,
-            bounds[3] - 1,
-            bounds[4] + 1,
-            bounds[5] - 1,
-        ];
-        return endpoints.some((point) => (
-            point[0] - radius < safeBounds[0]
-            || point[0] + radius > safeBounds[1]
-            || point[1] - radius < safeBounds[2]
-            || point[1] + radius > safeBounds[3]
-            || point[2] - radius < safeBounds[4]
-            || point[2] + radius > safeBounds[5]
-        ));
-    }, []);
-
-    // ── Implant Collision Detection ──
+    // ── Implant Clinical Clearance Evaluation (Inter-implant < 3mm, Nerve < 2mm, FOV boundary) ──
     useEffect(() => {
         if (!implantPlacements || implantPlacements.length === 0) {
             setImplantCollisions([]);
             setImplantBoundaryWarnings([]);
+            setImplantNerveWarnings([]);
+            setImplantClearancesById({});
             return;
         }
+        const bounds = vtkContextRef.current?.imageData?.getBounds?.() || null;
+        const activeNervePoints = showNerveOverlay && Array.isArray(nerveInfo?.centerline)
+            ? nerveInfo.centerline
+            : [];
         const collisions = [];
-        const boundaryWarnings = implantPlacements
-            .filter((placement) => implantTouchesBoundary(placement))
-            .map((placement) => placement.id);
+        const boundaryWarnings = [];
+        const nerveWarnings = [];
+        const nextClearances = {};
 
-        for (let i = 0; i < implantPlacements.length; i++) {
-            for (let j = i + 1; j < implantPlacements.length; j++) {
-                const imp1 = implantPlacements[i];
-                const imp2 = implantPlacements[j];
+        implantPlacements.forEach((placement) => {
+            const evaluation = evaluateImplantClinicalClearance(
+                placement,
+                implantPlacements,
+                activeNervePoints,
+                bounds,
+            );
+            nextClearances[placement.id] = evaluation;
+            if (evaluation.hasInterImplantWarning) collisions.push(placement.id);
+            if (evaluation.outOfBounds) boundaryWarnings.push(placement.id);
+            if (evaluation.hasNerveWarning) nerveWarnings.push(placement.id);
+        });
 
-                const r1 = (Number(imp1.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
-                const r2 = (Number(imp2.diameter) / 2) + IMPLANT_SAFETY_MARGIN_MM;
-                const L1 = Number(imp1.length);
-                const L2 = Number(imp2.length);
-
-                const dir1 = imp1.direction || [0, -1, 0];
-                const dir2 = imp2.direction || [0, -1, 0];
-
-                const a0 = [
-                    imp1.position[0] - (dir1[0] * L1 / 2),
-                    imp1.position[1] - (dir1[1] * L1 / 2),
-                    imp1.position[2] - (dir1[2] * L1 / 2),
-                ];
-                const a1 = [
-                    imp1.position[0] + (dir1[0] * L1 / 2),
-                    imp1.position[1] + (dir1[1] * L1 / 2),
-                    imp1.position[2] + (dir1[2] * L1 / 2),
-                ];
-
-                const b0 = [
-                    imp2.position[0] - (dir2[0] * L2 / 2),
-                    imp2.position[1] - (dir2[1] * L2 / 2),
-                    imp2.position[2] - (dir2[2] * L2 / 2),
-                ];
-                const b1 = [
-                    imp2.position[0] + (dir2[0] * L2 / 2),
-                    imp2.position[1] + (dir2[1] * L2 / 2),
-                    imp2.position[2] + (dir2[2] * L2 / 2),
-                ];
-
-                const dist = distanceBetweenSegments(a0, a1, b0, b1);
-                if (dist <= (r1 + r2)) {
-                    collisions.push(imp1.id);
-                    collisions.push(imp2.id);
-                }
-            }
-        }
+        setImplantClearancesById(nextClearances);
         setImplantCollisions(Array.from(new Set(collisions)));
         setImplantBoundaryWarnings(Array.from(new Set(boundaryWarnings)));
-    }, [cacheKey, implantPlacements, implantTouchesBoundary, loading]);
+        setImplantNerveWarnings(Array.from(new Set(nerveWarnings)));
+    }, [cacheKey, implantPlacements, loading, nerveInfo, showNerveOverlay]);
 
     useEffect(() => {
         if (!implantStorageKey) return;
         implantSkipPersistRef.current = true;
         try {
             const stored = localStorage.getItem(implantStorageKey);
-            setImplantPlacements(stored ? JSON.parse(stored) : []);
+            const parsed = stored ? JSON.parse(stored) : [];
+            const normalized = Array.isArray(parsed)
+                ? parsed.map((item) => normalizeImplant(item))
+                : [];
+            setImplantPlacements(normalized);
+            setSelectedImplantId(normalized[0]?.id ?? null);
         } catch (_) {
             setImplantPlacements([]);
+            setSelectedImplantId(null);
         }
     }, [implantStorageKey]);
+
+    useEffect(() => {
+        if (implantPlacements.length === 0) {
+            if (selectedImplantId !== null) setSelectedImplantId(null);
+            return;
+        }
+        if (!implantPlacements.some((item) => item.id === selectedImplantId)) {
+            setSelectedImplantId(implantPlacements[implantPlacements.length - 1].id);
+        }
+    }, [implantPlacements, selectedImplantId]);
 
     useEffect(() => {
         if (!implantStorageKey) return;
@@ -6097,6 +6088,34 @@ const VolumeViewer3D = ({
             localStorage.setItem(implantStorageKey, JSON.stringify(implantPlacements));
         } catch (_) { }
     }, [implantPlacements, implantStorageKey]);
+
+    useEffect(() => {
+        const payload = {
+            studyKey,
+            seriesUid,
+            implants: implantPlacements,
+            selectedImplantId,
+            clearancesById: implantClearancesById,
+            safetyZonesVisible: implantSafetyZonesVisible,
+            nerveCenterline: showNerveOverlay && Array.isArray(nerveInfo?.centerline) ? nerveInfo.centerline : [],
+        };
+        if (typeof onImplantStateChange === 'function') {
+            onImplantStateChange(payload);
+        }
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('xcore:implants_updated', { detail: payload }));
+        }
+    }, [
+        implantClearancesById,
+        implantPlacements,
+        implantSafetyZonesVisible,
+        nerveInfo,
+        onImplantStateChange,
+        selectedImplantId,
+        seriesUid,
+        showNerveOverlay,
+        studyKey,
+    ]);
 
     useEffect(() => {
         const ctx = vtkContextRef.current;
@@ -6111,9 +6130,16 @@ const VolumeViewer3D = ({
             ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.implantSafetyActors.includes(actor));
         }
 
-        const actors = implantPlacements.map((placement) => createImplantActor(placement, implantCollisions.includes(placement.id)));
-        const warningSet = new Set([...implantCollisions, ...implantBoundaryWarnings]);
-        const safetyActors = implantPlacements.map((placement) => createImplantSafetyActor(placement, warningSet.has(placement.id)));
+        const actors = implantPlacements.map((placement) => createImplantActor(
+            placement,
+            implantClearancesById[placement.id] || null,
+            placement.id === selectedImplantId,
+        ));
+        const safetyActors = implantPlacements.map((placement) => createImplantSafetyActor(
+            placement,
+            implantClearancesById[placement.id] || null,
+            placement.id === selectedImplantId,
+        ));
         actors.forEach((actor) => ctx.renderer.addActor(actor));
         safetyActors.forEach((actor) => ctx.renderer.addActor(actor));
         ctx.implantActors = actors;
@@ -6121,7 +6147,16 @@ const VolumeViewer3D = ({
         ctx.overlayActors = [...(ctx.overlayActors || []), ...actors, ...safetyActors];
         applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow.render();
-    }, [cacheKey, createImplantActor, createImplantSafetyActor, error, implantPlacements, implantCollisions, implantBoundaryWarnings, loading]);
+    }, [
+        cacheKey,
+        createImplantActor,
+        createImplantSafetyActor,
+        error,
+        implantClearancesById,
+        implantPlacements,
+        loading,
+        selectedImplantId,
+    ]);
 
     useEffect(() => {
         if (!measurementStorageKey || canUseBackendSessions) return;
@@ -6637,10 +6672,48 @@ const VolumeViewer3D = ({
 
     const clearImplants = useCallback(() => {
         setImplantPlacements([]);
+        setSelectedImplantId(null);
         setImplantCollisions([]);
         setImplantBoundaryWarnings([]);
+        setImplantNerveWarnings([]);
+        setImplantClearancesById({});
         setImplantPlaceMode(false);
     }, []);
+
+    const handleUpdateSelectedImplant = useCallback((implantId, patch) => {
+        setImplantPlacements((current) => current.map((item) => {
+            if (item.id !== implantId) return item;
+            const nextPitch = patch.pitchDeg !== undefined ? patch.pitchDeg : (item.pitchDeg ?? 0);
+            const nextRoll = patch.rollDeg !== undefined ? patch.rollDeg : (item.rollDeg ?? 0);
+            return normalizeImplant({
+                ...item,
+                ...patch,
+                pitchDeg: nextPitch,
+                rollDeg: nextRoll,
+                direction: implantDirectionFromAngles(nextPitch, nextRoll),
+            });
+        }));
+    }, []);
+
+    const handleDeleteImplant = useCallback((implantId) => {
+        setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
+    }, []);
+
+    const handleFocusImplantInMpr = useCallback((implant) => {
+        const imageData = vtkContextRef.current?.imageData;
+        if (!implant || !imageData) return;
+        const focus = computeImplantMprFocusSlices(
+            implant,
+            imageData.getDimensions(),
+            imageData.getSpacing(),
+            imageData.getOrigin(),
+            'center',
+        );
+        emitMprCrosshairSync(focus.worldPoint);
+        if (!linkedMode && typeof onSwitchToLinkedMode === 'function') {
+            onSwitchToLinkedMode(focus.worldPoint);
+        }
+    }, [emitMprCrosshairSync, linkedMode, onSwitchToLinkedMode]);
 
     const buildNerveActor = useCallback((centerline, radiusMm) => {
         if (!Array.isArray(centerline) || centerline.length < 2) return null;
@@ -7031,18 +7104,24 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         }
 
         if (implantPlaceMode) {
-            const cameraDirection = ctx.renderer.getActiveCamera().getDirectionOfProjection();
-            const placement = {
+            const placement = normalizeImplant({
                 id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
                 position: point.map((value) => Number(value.toFixed(3))),
-                direction: cameraDirection.map((value) => Number(value.toFixed(6))),
+                pitchDeg: 0,
+                rollDeg: 0,
+                direction: implantDirectionFromAngles(0, 0),
                 diameter: Number(implantDiameter),
                 length: Number(implantLength),
+                safetyMargin: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
                 brand: implantBrand,
                 createdAt: new Date().toISOString(),
-            };
+            });
             setImplantPlacements((current) => [...current, placement]);
+            setSelectedImplantId(placement.id);
             setImplantError(null);
+            if (linkedMode) {
+                emitMprCrosshairSync(placement.position);
+            }
             return;
         }
 
@@ -7076,6 +7155,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         annotationTool,
         beginAnnotationInteractionQuality,
         commitPolyline,
+        emitMprCrosshairSync,
         implantBrand,
         implantDiameter,
         implantLength,
@@ -7083,6 +7163,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         applyMeasurementChange,
         getViewportPointerPoint,
         isViewportUiEvent,
+        linkedMode,
         measureMode3D,
         pickAnnotationWorldPointFromPointer,
         pickWorldAnnotationIdFromPointer,
@@ -8863,13 +8944,24 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     diameter={implantDiameter}
                                     length={implantLength}
                                     placementCount={implantPlacements.length}
+                                    placements={implantPlacements}
+                                    selectedImplantId={selectedImplantId}
+                                    clearancesById={implantClearancesById}
+                                    hasNerveOverlay={showNerveOverlay && Boolean(nerveInfo?.centerline?.length)}
                                     hasCollisions={implantCollisions.length > 0}
                                     hasBoundaryWarnings={implantBoundaryWarnings.length > 0}
+                                    hasNerveWarnings={implantNerveWarnings.length > 0}
                                     safetyZonesVisible={implantSafetyZonesVisible}
                                     placeMode={implantPlaceMode}
+                                    linkedMode={linkedMode}
+                                    canFocusInMpr={linkedMode || typeof onSwitchToLinkedMode === 'function'}
                                     onBrandChange={setImplantBrand}
                                     onDiameterChange={setImplantDiameter}
                                     onLengthChange={setImplantLength}
+                                    onSelectImplant={setSelectedImplantId}
+                                    onUpdateSelectedImplant={handleUpdateSelectedImplant}
+                                    onDeleteImplant={handleDeleteImplant}
+                                    onFocusInMpr={handleFocusImplantInMpr}
                                     onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
                                     onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                                     onClear={clearImplants}

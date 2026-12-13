@@ -8,6 +8,7 @@ import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransf
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
 import { SlicingMode } from '@kitware/vtk.js/Rendering/Core/ImageMapper/Constants';
 import { attachWebGLContextListeners, disposeVtkPipeline, safeVtkDelete } from '../utils/vtkDisposal.mjs';
+import ImplantSliceOverlay from './ImplantSliceOverlay';
 import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
 import {
     clamp,
@@ -69,6 +70,10 @@ const SliceViewerMini = ({
     onCrosshairChange,
     windowLevel = null,
     onWindowLevelChange = null,
+    implants = [],
+    selectedImplantId = null,
+    clearancesById = {},
+    safetyZonesVisible = true,
 }) => {
     const containerRef = useRef(null);
     const ctxRef = useRef(null);
@@ -274,6 +279,28 @@ const SliceViewerMini = ({
         }
     }, [axisDef.dimIndex, crosshairWorld, imageData, maxSlice, cameraModifiedTick, containerSize]);
 
+    const projectWorldToScreen = useCallback((worldPoint) => {
+        const ctx = ctxRef.current;
+        const container = containerRef.current;
+        if (!ctx || !container || !Array.isArray(worldPoint) || worldPoint.length < 3) return null;
+        try {
+            const view = ctx.grw.getRenderWindow().getViews?.()?.[0] || ctx.grw.getInteractor?.()?.getView?.();
+            if (!view?.worldToDisplay) return null;
+            const display = view.worldToDisplay(worldPoint[0], worldPoint[1], worldPoint[2], ctx.renderer);
+            const rect = container.getBoundingClientRect();
+            const viewSize = view.getSize?.() || [rect.width, rect.height];
+            if (rect.width <= 0 || rect.height <= 0 || !Number.isFinite(display?.[0]) || !Number.isFinite(display?.[1])) {
+                return null;
+            }
+            return {
+                x: (display[0] / Math.max(viewSize[0], 1)) * rect.width,
+                y: rect.height - ((display[1] / Math.max(viewSize[1], 1)) * rect.height),
+            };
+        } catch (_) {
+            return null;
+        }
+    }, []);
+
     const applyClientCrosshair = useCallback(({ clientX, clientY }) => {
         const ctx = ctxRef.current;
         const container = containerRef.current;
@@ -426,6 +453,19 @@ const SliceViewerMini = ({
             onContextMenu={(event) => event.preventDefault()}
         >
             <div ref={containerRef} className="h-full w-full" />
+            <ImplantSliceOverlay
+                implants={implants}
+                selectedImplantId={selectedImplantId}
+                clearancesById={clearancesById}
+                safetyZonesVisible={safetyZonesVisible}
+                axis={axis}
+                sliceIndex={sliceIndex}
+                imageData={imageData}
+                projectWorldToScreen={projectWorldToScreen}
+                width={containerSize.width || containerRef.current?.clientWidth || 0}
+                height={containerSize.height || containerRef.current?.clientHeight || 0}
+                renderNonce={cameraModifiedTick}
+            />
             {contextLost && (
                 <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-slate-950/90 p-3 text-center">
                     <span className="text-[11px] font-medium text-amber-300">WebGL context interrupted</span>

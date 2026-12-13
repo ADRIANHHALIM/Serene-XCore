@@ -2,7 +2,15 @@ import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import '@kitware/vtk.js/favicon';
 import '@kitware/vtk.js/Rendering/Profiles/Volume';
 
-import { VOLUME_PRESETS, WL_LUTS } from '../config/volumePresets';
+import {
+    CLINICAL_VOLUME_PRESETS,
+    DEFAULT_VOLUME_PRESET_ID,
+    VOLUME_PRESETS,
+    WL_LUTS,
+    getPresetMeta,
+    normalizePresetId,
+    resolvePresetTransferFunction,
+} from '../config/volumePresets';
 import { VOLUME_CACHE_VERSION, volumeCache } from '../utils/volumeCache';
 import { toothOverlayCache } from '../utils/toothOverlayCache';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
@@ -119,6 +127,7 @@ import {
     computeClientScalarStats,
     computeSolidOpacityUnitDistance,
     resolveVolumeScalarStats,
+    vtkToNativeScalar,
 } from '../utils/volumeScalarStats.mjs';
 
 // ─── Constants ──────────────────────────────────────────────────────────
@@ -173,22 +182,38 @@ const CAMERA_VIEWS = {
     bottom: { position: [0, -1, 0], viewUp: [0, 0, 1], label: 'I', name: 'Inferior' },
 };
 
-// Background colors per mode
+// Background colors per mode (includes legacy aliases)
 const BG_COLORS = {
-    bone: [0.08, 0.08, 0.12],
-    soft: [0.08, 0.08, 0.12],
+    solid_cortical_bone: [0.06, 0.07, 0.10],
+    bone_enamel_contrast: [0.06, 0.07, 0.10],
+    dental_surface_matte: [0.07, 0.08, 0.11],
+    translucent_bone_roots: [0.05, 0.06, 0.09],
+    implant: [0.05, 0.07, 0.10],
+    nerve_canal: [0.05, 0.06, 0.10],
+    sinus: [0.04, 0.06, 0.13],
+    soft_tissue: [0.06, 0.07, 0.10],
+    bone_density: [0.05, 0.06, 0.09],
+    bone: [0.06, 0.07, 0.10],
+    soft: [0.06, 0.07, 0.10],
     mip: [0.0, 0.0, 0.0],
     xray: [0.0, 0.0, 0.0],
-    sinus: [0.04, 0.06, 0.14],
-    density: [0.06, 0.06, 0.10],
+    density: [0.05, 0.06, 0.09],
 };
 
 const VOLUME_MODE_LUTS = {
+    solid_cortical_bone: 'dental',
+    bone_enamel_contrast: 'enamel',
+    dental_surface_matte: 'dental',
+    translucent_bone_roots: 'dental',
+    implant: 'implant',
+    nerve_canal: 'nerveCanal',
+    sinus: 'sinus',
+    soft_tissue: 'softTissue',
+    bone_density: 'densityMap',
     bone: 'dental',
     soft: 'softTissue',
     mip: 'implant',
     xray: 'mtaFilling',
-    sinus: 'sinus',
     density: 'densityMap',
 };
 
@@ -795,14 +820,19 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
 
         ctfun = vtkColorTransferFunction.newInstance();
         ofun = vtkPiecewiseFunction.newInstance();
-        addGrayscaleLutPoints(ctfun, 'dental', false);
-        VOLUME_PRESETS.bone.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
+        const previewRange = imageData.getPointData().getScalars().getRange();
+        const previewStats = computeClientScalarStats(imageData);
+        const resolvedPreview = resolvePresetTransferFunction(DEFAULT_VOLUME_PRESET_ID, previewStats, {
+            dataRange: previewRange,
+        });
+        resolvedPreview.colorPoints.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
+        resolvedPreview.opacityPoints.forEach(([v, a]) => ofun.addPoint(v, a));
 
         actor.getProperty().setRGBTransferFunction(0, ctfun);
         actor.getProperty().setScalarOpacity(0, ofun);
         actor.getProperty().setInterpolationTypeToLinear();
-        applyBoneMaterial(actor, { dataRange: imageData.getPointData().getScalars().getRange() });
-        applyOpacityUnitDistance(actor, imageData, 1);
+        applyBoneMaterial(actor, { dataRange: previewRange, ...resolvedPreview.material });
+        applyOpacityUnitDistance(actor, imageData, resolvedPreview.unitDistanceMultiplier);
         renderer.addVolume(actor);
 
         const bounds = imageData.getBounds();
@@ -1080,7 +1110,7 @@ const VolumeViewer3D = ({
     const [previewImage, setPreviewImage] = useState(null);
     const [volumeWasCached, setVolumeWasCached] = useState(false);
     const [error, setError] = useState(null);
-    const [preset, setPreset] = useState('bone');
+    const [preset, setPreset] = useState(DEFAULT_VOLUME_PRESET_ID);
     const [autoRotate, setAutoRotate] = useState(false);
     const [containerReady, setContainerReady] = useState(false);
     const [volumeInfo, setVolumeInfo] = useState(null);
@@ -1090,9 +1120,18 @@ const VolumeViewer3D = ({
     const [surfacePickLoading, setSurfacePickLoading] = useState(false);
     const [projectionTick, setProjectionTick] = useState(0);
     const qualityRef = useRef(quality);
-    const presetRef = useRef('bone');
+    const presetRef = useRef(DEFAULT_VOLUME_PRESET_ID);
     const [clientScalarStats, setClientScalarStats] = useState(null);
     const scalarStatsRef = useRef(null);
+    const [boneThresholdVtk, setBoneThresholdVtk] = useState(0.35);
+    const [thresholdBoundsVtk, setThresholdBoundsVtk] = useState([0.15, 0.85]);
+    const [surfaceOpacity, setSurfaceOpacity] = useState(0.96);
+    const [shadingSharpness, setShadingSharpness] = useState(0.68);
+    const [surfaceControlsOpen, setSurfaceControlsOpen] = useState(true);
+    const thresholdOverriddenRef = useRef(false);
+    const boneThresholdVtkRef = useRef(0.35);
+    const surfaceOpacityRef = useRef(0.96);
+    const shadingSharpnessRef = useRef(0.68);
 
     // Interactive planning tools
     const [clippingMode, setClippingMode] = useState(false);
@@ -1982,86 +2021,27 @@ const VolumeViewer3D = ({
     // ═══════════════════════════════════════════════════════════════════
     const applyPreset = useCallback((ctfun, ofun, presetName, dataRange, options) => {
         const opts = options || {};
-        const isInverted = opts.isInverted || false;
+        const resolved = resolvePresetTransferFunction(
+            presetName,
+            opts.scalarStats ?? scalarStatsRef.current,
+            {
+                dataRange,
+                thresholdValue: opts.thresholdValue,
+                surfaceOpacity: opts.surfaceOpacity,
+                shadingSharpness: opts.shadingSharpness,
+                isInverted: opts.isInverted || false,
+                wCenter: opts.wCenter,
+                wWidth: opts.wWidth,
+            }
+        );
 
         ctfun.removeAllPoints();
         ofun.removeAllPoints();
 
-        const dMin = dataRange[0];
-        const dMax = dataRange[1];
+        resolved.colorPoints.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
+        resolved.opacityPoints.forEach(([v, a]) => ofun.addPoint(v, a));
 
-        // Safe bounds
-        const lo = Math.min(dMin, -0.05);
-        const hi = Math.max(dMax, 1.05);
-
-        const lutName = VOLUME_MODE_LUTS[presetName] || 'dental';
-        if (presetName === 'sinus') {
-            const preset = VOLUME_PRESETS.sinus;
-            preset.color.forEach(([v, r, g, b]) => ctfun.addRGBPoint(v, r, g, b));
-        } else if (presetName === 'density') {
-            ctfun.addRGBPoint(-0.05, 0, 0, 0);
-            ctfun.addRGBPoint(0.30, 0, 0, 0);
-            ctfun.addRGBPoint(0.335, 0.95, 0.20, 0.10);
-            ctfun.addRGBPoint(0.462, 0.98, 0.80, 0.10);
-            ctfun.addRGBPoint(0.563, 0.15, 0.85, 0.35);
-            ctfun.addRGBPoint(0.700, 0.15, 0.45, 0.98);
-            ctfun.addRGBPoint(1.00, 0.10, 0.35, 0.90);
-        } else if (presetName === 'mip' || presetName === 'xray') {
-            addProjectionWindowPoints(ctfun, presetName, isInverted, {
-                wCenter: opts.wCenter !== undefined ? opts.wCenter : WL_DEFAULTS[presetName].center,
-                wWidth: opts.wWidth !== undefined ? opts.wWidth : WL_DEFAULTS[presetName].width,
-            });
-        } else if (presetName === 'soft') {
-            addColorPresetPoints(ctfun, VOLUME_PRESETS.soft.color, isInverted);
-        } else {
-            addGrayscaleLutPoints(ctfun, lutName, isInverted);
-        }
-
-        console.log('[VolumeViewer3D] applyPreset:', presetName,
-            '| LUT:', lutName,
-            '| range:', dMin.toFixed(3), '→', dMax.toFixed(3),
-            '| MONAI normalized [0,1]');
-
-        if (presetName === 'bone') {
-            const preset = VOLUME_PRESETS.bone;
-            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
-        } else if (presetName === 'soft') {
-            const preset = VOLUME_PRESETS.soft;
-            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
-        } else if (presetName === 'mip') {
-            // ── MIP (Maximum Intensity Projection) ──
-            // Gate low-density soft tissue/noise so dense tooth/implant anatomy dominates.
-            ofun.addPoint(lo, 0.0);
-            ofun.addPoint(0.24, 0.0);
-            ofun.addPoint(0.30, 0.08);
-            ofun.addPoint(0.36, 0.35);
-            ofun.addPoint(0.42, 0.75);
-            ofun.addPoint(0.50, 1.0);
-            ofun.addPoint(hi, 1.0);
-
-        } else if (presetName === 'xray') {
-            // ── X-RAY DRR (Digital Radiograph Reconstruction) ──
-            // Air stays black; tissue accumulates faintly through the slab.
-            ofun.addPoint(lo, 0.0);
-            ofun.addPoint(0.10, 0.0);
-            ofun.addPoint(0.20, 0.002);
-            ofun.addPoint(0.30, 0.006);
-            ofun.addPoint(0.45, 0.018);
-            ofun.addPoint(0.65, 0.040);
-            ofun.addPoint(hi, 0.055);
-        } else if (presetName === 'sinus') {
-            const preset = VOLUME_PRESETS.sinus;
-            preset.opacity.forEach(([v, a]) => ofun.addPoint(v, a));
-        } else if (presetName === 'density') {
-            ofun.addPoint(-0.05, 0.0);
-            ofun.addPoint(0.30, 0.0);
-            ofun.addPoint(0.335, 0.0);
-            ofun.addPoint(0.350, 0.20);
-            ofun.addPoint(0.462, 0.46);
-            ofun.addPoint(0.563, 0.70);
-            ofun.addPoint(0.700, 0.86);
-            ofun.addPoint(1.00, 0.92);
-        }
+        return resolved;
     }, []);
 
     // ═══════════════════════════════════════════════════════════════════
@@ -2139,7 +2119,9 @@ const VolumeViewer3D = ({
             setReportWarningMessage('');
             setToothOverlayLoaded(false);
             setToothOverlayAvailable(false);
-            setPreset('bone');
+            setPreset(DEFAULT_VOLUME_PRESET_ID);
+            presetRef.current = DEFAULT_VOLUME_PRESET_ID;
+            thresholdOverriddenRef.current = false;
             setAnnotateMode(false);
             setAnnotationTool('arrow');
             setAnnotations([]);
@@ -2457,7 +2439,7 @@ const VolumeViewer3D = ({
 
                 const mapper = vtkVolumeMapper.newInstance();
                 mapper.setInputData(imageData);
-                applyMapperQuality(mapper, qualityRef.current, 'bone', imageData);
+                applyMapperQuality(mapper, qualityRef.current, DEFAULT_VOLUME_PRESET_ID, imageData);
                 mapper.setBlendModeToComposite();
 
                 const actor = vtkVolume.newInstance();
@@ -2466,18 +2448,28 @@ const VolumeViewer3D = ({
                 const ctfun = vtkColorTransferFunction.newInstance();
                 const ofun = vtkPiecewiseFunction.newInstance();
 
-                applyPreset(ctfun, ofun, 'bone', dataRange, {
-                    wCenter: WL_DEFAULTS.bone.center,
-                    wWidth: WL_DEFAULTS.bone.width,
-                    isInverted: false
+                const initialMeta = getPresetMeta(DEFAULT_VOLUME_PRESET_ID);
+                const resolvedInitial = applyPreset(ctfun, ofun, DEFAULT_VOLUME_PRESET_ID, dataRange, {
+                    scalarStats: resolvedStats,
+                    surfaceOpacity: initialMeta.defaultSurfaceOpacity,
+                    shadingSharpness: initialMeta.defaultShadingSharpness,
+                    isInverted: false,
                 });
+
+                boneThresholdVtkRef.current = resolvedInitial.defaultThresholdVtk;
+                surfaceOpacityRef.current = resolvedInitial.defaultSurfaceOpacity;
+                shadingSharpnessRef.current = resolvedInitial.defaultShadingSharpness;
+                setBoneThresholdVtk(resolvedInitial.defaultThresholdVtk);
+                setThresholdBoundsVtk(resolvedInitial.thresholdBoundsVtk);
+                setSurfaceOpacity(resolvedInitial.defaultSurfaceOpacity);
+                setShadingSharpness(resolvedInitial.defaultShadingSharpness);
 
                 actor.getProperty().setRGBTransferFunction(0, ctfun);
                 actor.getProperty().setScalarOpacity(0, ofun);
                 actor.getProperty().setInterpolationTypeToLinear();
 
-                applyBoneMaterial(actor, { dataRange });
-                applyOpacityUnitDistance(actor, imageData, 1);
+                applyBoneMaterial(actor, { dataRange, ...resolvedInitial.material });
+                applyOpacityUnitDistance(actor, imageData, resolvedInitial.unitDistanceMultiplier);
 
                 const slabPlanes = [
                     vtkPlane.newInstance(),
@@ -3010,12 +3002,79 @@ const VolumeViewer3D = ({
         if (preset !== 'mip' && preset !== 'xray') return;
 
         applyPreset(ctx.ctfun, ctx.ofun, preset, ctx.dataRange, {
+            scalarStats: ctx.scalarStats ?? scalarStatsRef.current,
             wCenter: windowCenter,
             wWidth: windowWidth,
-            isInverted: inverted
+            isInverted: inverted,
         });
         ctx.renderWindow.render();
     }, [windowCenter, windowWidth, inverted, preset, applyPreset]);
+
+    // Real-Time Surface Controls Sync (no .vti re-fetch)
+    useEffect(() => {
+        boneThresholdVtkRef.current = boneThresholdVtk;
+        surfaceOpacityRef.current = surfaceOpacity;
+        shadingSharpnessRef.current = shadingSharpness;
+
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading) return;
+        if (preset === 'mip' || preset === 'xray') return;
+
+        const resolved = applyPreset(ctx.ctfun, ctx.ofun, preset, ctx.dataRange, {
+            scalarStats: ctx.scalarStats ?? scalarStatsRef.current,
+            thresholdValue: boneThresholdVtk,
+            surfaceOpacity,
+            shadingSharpness,
+            isInverted: inverted,
+        });
+        applyBoneMaterial(ctx.actor, { dataRange: ctx.dataRange, ...resolved.material });
+        applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
+        ctx.renderWindow?.render?.();
+    }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, preset, inverted, loading, applyPreset]);
+
+    // When backend scalar_stats arrive asynchronously, auto-recalibrate if user has not overridden threshold
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || !effectiveScalarStats) return;
+        ctx.scalarStats = effectiveScalarStats;
+        if (preset === 'mip' || preset === 'xray') return;
+
+        const resolved = resolvePresetTransferFunction(preset, effectiveScalarStats, {
+            dataRange: ctx.dataRange,
+            thresholdValue: thresholdOverriddenRef.current ? boneThresholdVtkRef.current : undefined,
+            surfaceOpacity: surfaceOpacityRef.current,
+            shadingSharpness: shadingSharpnessRef.current,
+        });
+        setThresholdBoundsVtk(resolved.thresholdBoundsVtk);
+        if (!thresholdOverriddenRef.current) {
+            boneThresholdVtkRef.current = resolved.defaultThresholdVtk;
+            setBoneThresholdVtk(resolved.defaultThresholdVtk);
+        }
+    }, [effectiveScalarStats, loading, preset]);
+
+    const handleAutoCalibrate = useCallback(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx) return;
+        const normalized = normalizePresetId(presetRef.current);
+        const meta = getPresetMeta(normalized);
+        thresholdOverriddenRef.current = false;
+        const resolved = applyPreset(ctx.ctfun, ctx.ofun, normalized, ctx.dataRange, {
+            scalarStats: ctx.scalarStats ?? scalarStatsRef.current,
+            surfaceOpacity: meta.defaultSurfaceOpacity,
+            shadingSharpness: meta.defaultShadingSharpness,
+            isInverted: false,
+        });
+        boneThresholdVtkRef.current = resolved.defaultThresholdVtk;
+        surfaceOpacityRef.current = resolved.defaultSurfaceOpacity;
+        shadingSharpnessRef.current = resolved.defaultShadingSharpness;
+        setBoneThresholdVtk(resolved.defaultThresholdVtk);
+        setThresholdBoundsVtk(resolved.thresholdBoundsVtk);
+        setSurfaceOpacity(resolved.defaultSurfaceOpacity);
+        setShadingSharpness(resolved.defaultShadingSharpness);
+        applyBoneMaterial(ctx.actor, { dataRange: ctx.dataRange, ...resolved.material });
+        applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
+        ctx.renderWindow?.render?.();
+    }, [applyPreset]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Fullscreen Management
@@ -3096,14 +3155,14 @@ const VolumeViewer3D = ({
     // ═══════════════════════════════════════════════════════════════════
     // Preset / Render-Mode Change Handler
     // ═══════════════════════════════════════════════════════════════════
-    const changePreset = useCallback((presetName) => {
+    const changePreset = useCallback((rawPresetName) => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
+        const presetName = normalizePresetId(rawPresetName);
+        const meta = getPresetMeta(presetName);
         const { ctfun, ofun, dataRange, renderWindow, actor, mapper, fullScreenRenderer } = ctx;
 
-        // Use WL_DEFAULTS for all presets (data is [0,1] normalized)
         const defaults = WL_DEFAULTS[presetName] || WL_DEFAULTS.bone;
-
         setWindowCenter(defaults.center);
         setWindowWidth(defaults.width);
         setInverted(false);
@@ -3117,76 +3176,56 @@ const VolumeViewer3D = ({
             brushActive: false,
         });
 
-        applyPreset(ctfun, ofun, presetName, dataRange, {
+        const nextSurfaceOpacity = meta.defaultSurfaceOpacity;
+        const nextShadingSharpness = meta.defaultShadingSharpness;
+        surfaceOpacityRef.current = nextSurfaceOpacity;
+        shadingSharpnessRef.current = nextShadingSharpness;
+        setSurfaceOpacity(nextSurfaceOpacity);
+        setShadingSharpness(nextShadingSharpness);
+
+        const resolved = applyPreset(ctfun, ofun, presetName, dataRange, {
+            scalarStats: ctx.scalarStats ?? scalarStatsRef.current,
+            thresholdValue: thresholdOverriddenRef.current ? boneThresholdVtkRef.current : undefined,
+            surfaceOpacity: nextSurfaceOpacity,
+            shadingSharpness: nextShadingSharpness,
             wCenter: defaults.center,
             wWidth: defaults.width,
-            isInverted: false
+            isInverted: false,
         });
 
-        // Background color per mode
-        const bg = BG_COLORS[presetName] || BG_COLORS.bone;
+        setThresholdBoundsVtk(resolved.thresholdBoundsVtk);
+        if (!thresholdOverriddenRef.current) {
+            boneThresholdVtkRef.current = resolved.defaultThresholdVtk;
+            setBoneThresholdVtk(resolved.defaultThresholdVtk);
+        }
+
+        const bg = resolved.background || BG_COLORS[presetName] || BG_COLORS.solid_cortical_bone;
         fullScreenRenderer.getRenderer().setBackground(bg[0], bg[1], bg[2]);
         presetRef.current = presetName;
         applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData);
-        if (presetName === 'density') {
+
+        if (presetName === 'bone_density') {
             setShowMischPanel(true);
         }
         setShowSinusPanel(presetName === 'sinus');
 
-        if (presetName === 'bone') {
-            mapper.setBlendModeToComposite();
-            applyBoneMaterial(actor, { dataRange });
-            applyOpacityUnitDistance(actor, ctx.imageData, 1);
-            setSlabEnabled(false);
-            slabEnabledRef.current = false;
-            ctx.slabClippingActive = false;
-            syncMapperClipping(ctx, false);
-            positionCameraForView(ctx, 'right', 1.25);
-
-        } else if (presetName === 'soft') {
-            mapper.setBlendModeToComposite();
-            applyBoneMaterial(actor, {
-                dataRange,
-                ambient: 0.32,
-                diffuse: 0.72,
-                specular: 0.14,
-                specularPower: 14,
-                gradientMinFactor: 0.006,
-                gradientMaxFactor: 0.065,
-                gradientMaxOpacity: 0.78,
-            });
-            applyOpacityUnitDistance(actor, ctx.imageData, 1.4);
-            setSlabEnabled(false);
-            slabEnabledRef.current = false;
-            ctx.slabClippingActive = false;
-            syncMapperClipping(ctx, false);
-
-        } else if (presetName === 'mip') {
+        if (presetName === 'mip') {
             const projection = PROJECTION_PRESETS.mip;
             mapper.setBlendModeToMaximumIntensity();
             applyMapperQuality(mapper, qualityRef.current, 'mip', ctx.imageData);
-            actor.getProperty().setShade(false);
-            actor.getProperty().setAmbient(1.0);
-            actor.getProperty().setDiffuse(0.0);
-            actor.getProperty().setSpecular(0.0);
-            actor.getProperty().setUseGradientOpacity(0, false);
-            applyOpacityUnitDistance(actor, ctx.imageData, 1);
+            applyBoneMaterial(actor, { dataRange, ...resolved.material });
+            applyOpacityUnitDistance(actor, ctx.imageData, resolved.unitDistanceMultiplier);
             setSlabEnabled(true);
             setSlabThickness(projection.slabMm);
             slabEnabledRef.current = true;
             slabThicknessRef.current = projection.slabMm;
             positionCameraForView(ctx, projection.view, projection.zoom);
             updateSlabClipping(projection.slabMm);
-
         } else if (presetName === 'xray') {
             const projection = PROJECTION_PRESETS.xray;
             mapper.setBlendModeToComposite();
             applyMapperQuality(mapper, qualityRef.current, 'xray', ctx.imageData);
-            actor.getProperty().setShade(false);
-            actor.getProperty().setAmbient(1.0);
-            actor.getProperty().setDiffuse(0.0);
-            actor.getProperty().setSpecular(0.0);
-            actor.getProperty().setUseGradientOpacity(0, false);
+            applyBoneMaterial(actor, { dataRange, ...resolved.material });
             actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData));
             setSlabEnabled(true);
             setSlabThickness(projection.slabMm);
@@ -3196,41 +3235,17 @@ const VolumeViewer3D = ({
                 positionCameraForView(ctx, projection.view, projection.zoom);
                 setTimeout(() => updateSlabClipping(slabThicknessRef.current), 60);
             }, 50);
-        } else if (presetName === 'sinus') {
+        } else {
             mapper.setBlendModeToComposite();
-            applyBoneMaterial(actor, {
-                dataRange,
-                ambient: 0.36,
-                diffuse: 0.68,
-                specular: 0.16,
-                specularPower: 14,
-                gradientMinFactor: 0.005,
-                gradientMaxFactor: 0.065,
-                gradientMaxOpacity: 0.82,
-            });
-            applyOpacityUnitDistance(actor, ctx.imageData, 1.8);
+            applyBoneMaterial(actor, { dataRange, ...resolved.material });
+            applyOpacityUnitDistance(actor, ctx.imageData, resolved.unitDistanceMultiplier);
             setSlabEnabled(false);
             slabEnabledRef.current = false;
             ctx.slabClippingActive = false;
             syncMapperClipping(ctx, false);
-            setTimeout(() => positionCameraForView(ctx, 'front', 1.25), 50);
-        } else if (presetName === 'density') {
-            mapper.setBlendModeToComposite();
-            applyBoneMaterial(actor, {
-                dataRange,
-                ambient: 0.26,
-                diffuse: 0.74,
-                specular: 0.24,
-                specularPower: 20,
-                gradientMinFactor: 0.008,
-                gradientMaxFactor: 0.065,
-                gradientMaxOpacity: 0.90,
-            });
-            applyOpacityUnitDistance(actor, ctx.imageData, 1.3);
-            setSlabEnabled(false);
-            slabEnabledRef.current = false;
-            ctx.slabClippingActive = false;
-            syncMapperClipping(ctx, false);
+            if (presetName === 'sinus') {
+                setTimeout(() => positionCameraForView(ctx, 'front', 1.25), 50);
+            }
         }
 
         setPreset(presetName);
@@ -6323,7 +6338,7 @@ const VolumeViewer3D = ({
     }, [densityLoading, seriesUid, study, studyKey]);
 
     useEffect(() => {
-        if (preset === 'density' && !densityHistogram && !densityLoading && !densityError) {
+        if (preset === 'bone_density' && !densityHistogram && !densityLoading && !densityError) {
             loadDensityHistogram();
         }
     }, [densityError, densityHistogram, densityLoading, loadDensityHistogram, preset]);
@@ -7170,10 +7185,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             }
             if (key === 'b') {
                 event.preventDefault();
-                changePreset('bone');
+                changePreset('solid_cortical_bone');
             } else if (key === 't') {
                 event.preventDefault();
-                changePreset('soft');
+                changePreset('soft_tissue');
             } else if (key === 'm') {
                 event.preventDefault();
                 changePreset('mip');
@@ -7185,7 +7200,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 changePreset('sinus');
             } else if (key === 'd') {
                 event.preventDefault();
-                changePreset('density');
+                changePreset('bone_density');
             } else if (key === 'r') {
                 event.preventDefault();
                 setAutoRotate((current) => !current);
@@ -7478,24 +7493,18 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
                     <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
                         <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-800/80 p-0.5">
-                            {[
-                                { id: 'bone', label: 'Bone' },
-                                { id: 'soft', label: 'Soft' },
-                                { id: 'mip', label: 'MIP' },
-                                { id: 'xray', label: 'X-Ray' },
-                                { id: 'sinus', label: 'Sinus' },
-                                { id: 'density', label: 'Density' },
-                            ].map((p) => (
+                            {CLINICAL_VOLUME_PRESETS.map((p) => (
                                 <button
                                     key={p.id}
                                     onClick={() => changePreset(p.id)}
-                                    className={'whitespace-nowrap px-3 py-1.5 rounded-md text-xs font-medium transition-all ' + (
+                                    title={p.description}
+                                    className={'whitespace-nowrap px-2.5 py-1.5 rounded-md text-xs font-medium transition-all ' + (
                                         preset === p.id
                                             ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/30'
                                             : 'text-gray-400 hover:text-white hover:bg-slate-700'
                                     )}
                                 >
-                                    {p.label}
+                                    {p.shortLabel}
                                 </button>
                             ))}
                         </div>
@@ -8334,6 +8343,105 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 />
                             )}
 
+                            {/* Real-Time Bone Surface & Calibration Controls */}
+                            {!isMipOrXray && (
+                                <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setSurfaceControlsOpen((open) => !open)}
+                                            className="flex items-center gap-1.5 text-left"
+                                        >
+                                            <AppIcon name="Sliders" size={14} className="text-cyan-400" />
+                                            <span className="text-xs font-semibold text-white uppercase tracking-wider">Surface</span>
+                                            {effectiveScalarStats && (
+                                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono uppercase text-slate-400">
+                                                    {effectiveScalarStats.is_true_hu ? 'HU' : 'CBCT'}
+                                                </span>
+                                            )}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSurfaceControlsOpen((open) => !open)}
+                                            className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                                            aria-label="Toggle surface controls"
+                                        >
+                                            <AppIcon name={surfaceControlsOpen ? 'ChevronUp' : 'ChevronDown'} size={13} />
+                                        </button>
+                                    </div>
+
+                                    {surfaceControlsOpen && (
+                                        <div className="mt-2.5 space-y-2.5">
+                                            <div>
+                                                <div className="flex items-center justify-between mb-1">
+                                                    <span className="text-[10px] text-gray-400 uppercase tracking-wide">Bone Threshold</span>
+                                                    <span className="text-xs font-mono text-cyan-400">
+                                                        {Math.round(vtkToNativeScalar(
+                                                            boneThresholdVtk,
+                                                            effectiveScalarStats,
+                                                            vtkContextRef.current?.dataRange
+                                                        ))}
+                                                        {effectiveScalarStats?.is_true_hu ? ' HU' : ''}
+                                                    </span>
+                                                </div>
+                                                <input
+                                                    type="range"
+                                                    min={thresholdBoundsVtk[0]}
+                                                    max={thresholdBoundsVtk[1]}
+                                                    step={Math.max((thresholdBoundsVtk[1] - thresholdBoundsVtk[0]) / 200, 0.001)}
+                                                    value={boneThresholdVtk}
+                                                    onChange={(event) => {
+                                                        thresholdOverriddenRef.current = true;
+                                                        setBoneThresholdVtk(Number(event.target.value));
+                                                    }}
+                                                    className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <div className="flex items-center justify-between mb-1">
+                                                    <span className="text-[10px] text-gray-400 uppercase tracking-wide">Surface Density</span>
+                                                    <span className="text-xs font-mono text-cyan-400">{Math.round(surfaceOpacity * 100)}%</span>
+                                                </div>
+                                                <input
+                                                    type="range"
+                                                    min={0.30}
+                                                    max={1.00}
+                                                    step={0.02}
+                                                    value={surfaceOpacity}
+                                                    onChange={(event) => setSurfaceOpacity(Number(event.target.value))}
+                                                    className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                                />
+                                            </div>
+
+                                            <div>
+                                                <div className="flex items-center justify-between mb-1">
+                                                    <span className="text-[10px] text-gray-400 uppercase tracking-wide">Shading / Sharpness</span>
+                                                    <span className="text-xs font-mono text-cyan-400">{Math.round(shadingSharpness * 100)}%</span>
+                                                </div>
+                                                <input
+                                                    type="range"
+                                                    min={0.0}
+                                                    max={1.0}
+                                                    step={0.02}
+                                                    value={shadingSharpness}
+                                                    onChange={(event) => setShadingSharpness(Number(event.target.value))}
+                                                    className="w-full h-1 bg-slate-700 rounded-full appearance-none cursor-pointer accent-cyan-500"
+                                                />
+                                            </div>
+
+                                            <button
+                                                type="button"
+                                                onClick={handleAutoCalibrate}
+                                                className="w-full py-1.5 text-[10px] font-semibold text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700/80 border border-slate-700/70 rounded-md transition uppercase tracking-wider"
+                                            >
+                                                Auto-Calibrate
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Window/Level Panel (MIP & X-Ray only) */}
                             {isMipOrXray && (
                                 <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
@@ -8455,7 +8563,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 visible={preset === 'sinus' && showSinusPanel && !loading && !error}
                             />
 
-                            {preset === 'density' && showMischPanel && (
+                            {preset === 'bone_density' && showMischPanel && (
                                 <div className="bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl">
                                     <div className="mb-2 flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-2">

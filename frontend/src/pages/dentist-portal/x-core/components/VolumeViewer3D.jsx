@@ -114,6 +114,12 @@ import {
     createRenderCoalescer,
     INTERACTION_STATE,
 } from '../utils/annotationPerformance.mjs';
+import {
+    computeAdaptiveSampleDistances,
+    computeClientScalarStats,
+    computeSolidOpacityUnitDistance,
+    resolveVolumeScalarStats,
+} from '../utils/volumeScalarStats.mjs';
 
 // ─── Constants ──────────────────────────────────────────────────────────
 const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
@@ -260,21 +266,7 @@ function defaultQualityForGPU() {
 }
 
 function computeOpacityUnitDistance(imageData, multiplier = 1) {
-    if (!imageData) return 1.0;
-    const dims = imageData.getDimensions?.() || [1, 1, 1];
-    const spacing = imageData.getSpacing?.() || [1, 1, 1];
-    const safeSpacing = spacing.map((value) => {
-        const parsed = Number(value);
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-    });
-    const physDiagonalMm = Math.sqrt(
-        ((dims[0] || 1) * safeSpacing[0]) ** 2
-        + ((dims[1] || 1) * safeSpacing[1]) ** 2
-        + ((dims[2] || 1) * safeSpacing[2]) ** 2
-    );
-    const targetVisualDepthMm = 90.0;
-    const unitDist = (physDiagonalMm / targetVisualDepthMm) * Math.max(...safeSpacing) * multiplier;
-    return Math.max(0.3, Math.min(unitDist, 3.0));
+    return computeSolidOpacityUnitDistance(imageData, multiplier);
 }
 
 function applyOpacityUnitDistance(actor, imageData, multiplier = 1) {
@@ -309,19 +301,37 @@ function getDensityCategoryData(histogram, key) {
     };
 }
 
-function applyBoneMaterial(actor) {
+function resolveGradientOpacityBounds(dataRange, options = {}) {
+    const minScalar = Number.isFinite(dataRange?.[0]) ? dataRange[0] : 0;
+    const maxScalar = Number.isFinite(dataRange?.[1]) ? dataRange[1] : 1;
+    const span = Math.max(Math.abs(maxScalar - minScalar), 0.05);
+    const minFactor = Number.isFinite(options.gradientMinFactor) ? options.gradientMinFactor : 0.008;
+    const maxFactor = Number.isFinite(options.gradientMaxFactor) ? options.gradientMaxFactor : 0.055;
+    const minValue = span * Math.max(minFactor, 0);
+    const maxValue = Math.max(span * Math.max(maxFactor, minFactor + 0.01), minValue + 1e-4);
+    return { minValue, maxValue };
+}
+
+function applyBoneMaterial(actor, options = {}) {
     const property = actor?.getProperty?.();
     if (!property) return;
-    property.setShade(true);
-    property.setAmbient(0.25);
-    property.setDiffuse(0.75);
-    property.setSpecular(0.35);
-    property.setSpecularPower(18);
-    property.setUseGradientOpacity(0, true);
-    property.setGradientOpacityMinimumValue(0, 0);
-    property.setGradientOpacityMinimumOpacity(0, 0.0);
-    property.setGradientOpacityMaximumValue(0, 0.08);
-    property.setGradientOpacityMaximumOpacity(0, 1.0);
+    const shade = options.shade ?? true;
+    const useGradientOpacity = options.useGradientOpacity ?? true;
+    const { minValue, maxValue } = resolveGradientOpacityBounds(options.dataRange, options);
+
+    property.setInterpolationTypeToLinear?.();
+    property.setShade(shade);
+    property.setAmbient(options.ambient ?? 0.22);
+    property.setDiffuse(options.diffuse ?? 0.78);
+    property.setSpecular(options.specular ?? 0.32);
+    property.setSpecularPower(options.specularPower ?? 28.0);
+    property.setUseGradientOpacity(0, useGradientOpacity);
+    if (useGradientOpacity) {
+        property.setGradientOpacityMinimumValue(0, minValue);
+        property.setGradientOpacityMinimumOpacity(0, options.gradientMinOpacity ?? 0.0);
+        property.setGradientOpacityMaximumValue(0, maxValue);
+        property.setGradientOpacityMaximumOpacity(0, options.gradientMaxOpacity ?? 1.0);
+    }
 }
 
 function addGrayscaleLutPoints(ctfun, lutName, isInverted = false, windowOptions = null) {
@@ -394,7 +404,10 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
     const [nx, ny, nz] = dims;
     if (!nx || !ny || !nz) return;
 
-    const boneThreshold = 0.34;
+    const configuredThreshold = Number(options?.boneThreshold);
+    const boneThreshold = Number.isFinite(configuredThreshold) && configuredThreshold > 0.02
+        ? Math.min(configuredThreshold, 0.85)
+        : 0.34;
     const marginMm = 32;
     const zWindowMm = 10;
     const sx = Math.max(Number(spacing[0]) || 1, 0.1);
@@ -508,12 +521,22 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
     console.log('[VolumeViewer3D] Suppressed scan FOV background voxels:', suppressed.toLocaleString());
 }
 
-function applyMapperQuality(mapper, qualityKey, presetName) {
+function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (!mapper) return;
-    const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
+    const resolvedImageData = imageData || mapper.getInputData?.() || null;
     if (mapper.setImageSampleDistance) {
         mapper.setImageSampleDistance(1.0);
     }
+    if (mapper.setAutoAdjustSampleDistances) {
+        mapper.setAutoAdjustSampleDistances(false);
+    }
+    if (resolvedImageData) {
+        const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName);
+        mapper.setSampleDistance(adaptive.stillSampleDistance);
+        mapper.setMaximumSamplesPerRay(adaptive.stillMaxSamplesPerRay);
+        return;
+    }
+    const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
     if (presetName === 'mip' || presetName === 'xray') {
         mapper.setSampleDistance(Math.min(q.sampleDist, 0.35));
         mapper.setMaximumSamplesPerRay(Math.max(q.maxSamples, 2200));
@@ -659,9 +682,9 @@ function setupClinicalLights(renderer, center, maxDim) {
     };
 
     return [
-        makeLight({ position: [1.5, 2.0, 1.0], intensity: 1.2, color: [1.0, 0.97, 0.92] }),
-        makeLight({ position: [-2.0, 0.5, 0.5], intensity: 0.35, color: [0.88, 0.93, 1.0] }),
-        makeLight({ position: [0, -1.0, -2.0], intensity: 0.20, color: [1.0, 1.0, 1.0] }),
+        makeLight({ position: [1.5, 2.0, 1.2], intensity: 1.15, color: [1.0, 0.97, 0.93] }),
+        makeLight({ position: [-1.8, 0.8, 0.9], intensity: 0.45, color: [0.90, 0.94, 1.0] }),
+        makeLight({ position: [0.3, -1.2, -2.0], intensity: 0.34, color: [0.96, 0.97, 1.0] }),
     ];
 }
 
@@ -778,7 +801,7 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
         actor.getProperty().setRGBTransferFunction(0, ctfun);
         actor.getProperty().setScalarOpacity(0, ofun);
         actor.getProperty().setInterpolationTypeToLinear();
-        applyBoneMaterial(actor);
+        applyBoneMaterial(actor, { dataRange: imageData.getPointData().getScalars().getRange() });
         applyOpacityUnitDistance(actor, imageData, 1);
         renderer.addVolume(actor);
 
@@ -816,6 +839,7 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
 function disposeVolumeContext(ctx) {
     if (!ctx) return;
 
+    try { ctx.interactionQualitySubs?.forEach?.((sub) => sub?.unsubscribe?.()); } catch (_) { }
     try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
     try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
     try { ctx.clipWidget?.widgetManager?.delete?.(); bumpVtkCleanupCounter('widgets'); } catch (_) { }
@@ -1067,6 +1091,8 @@ const VolumeViewer3D = ({
     const [projectionTick, setProjectionTick] = useState(0);
     const qualityRef = useRef(quality);
     const presetRef = useRef('bone');
+    const [clientScalarStats, setClientScalarStats] = useState(null);
+    const scalarStatsRef = useRef(null);
 
     // Interactive planning tools
     const [clippingMode, setClippingMode] = useState(false);
@@ -1301,6 +1327,16 @@ const VolumeViewer3D = ({
     const { metadata, loading: metadataLoading, error: metadataError } = useStudyMetadata(study, {
         enabled: !!studyKey,
     });
+    const effectiveScalarStats = useMemo(
+        () => resolveVolumeScalarStats(metadata?.scalar_stats, clientScalarStats),
+        [metadata?.scalar_stats, clientScalarStats]
+    );
+    useEffect(() => {
+        scalarStatsRef.current = effectiveScalarStats;
+        if (vtkContextRef.current) {
+            vtkContextRef.current.scalarStats = effectiveScalarStats;
+        }
+    }, [effectiveScalarStats]);
     const dentistName = useMemo(() => buildDentistName(user), [user]);
     const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
     const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
@@ -1644,24 +1680,39 @@ const VolumeViewer3D = ({
         qualityRef.current = quality;
         const ctx = vtkContextRef.current;
         if (!ctx?.mapper || loading) return;
-        applyMapperQuality(ctx.mapper, quality, presetRef.current);
+        applyMapperQuality(ctx.mapper, quality, presetRef.current, ctx.imageData);
         ctx.renderWindow.render();
     }, [cacheKey, loading, quality, preset]);
 
     useEffect(() => {
         annotationInteractionQualityRef.current = createInteractionQualityController({
             getMapper: () => vtkContextRef.current?.mapper || null,
+            getInteractiveProfile: () => {
+                const ctx = vtkContextRef.current;
+                if (!ctx?.imageData) return null;
+                const adaptive = computeAdaptiveSampleDistances(
+                    ctx.imageData,
+                    qualityRef.current,
+                    presetRef.current
+                );
+                return {
+                    sampleDistance: adaptive.interactiveSampleDistance,
+                    imageSampleDistance: 1.5,
+                    maxSamplesPerRay: adaptive.interactiveMaxSamplesPerRay,
+                };
+            },
             applyBaseQuality: () => {
                 const ctx = vtkContextRef.current;
                 if (!ctx?.mapper) return;
-                applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current);
+                applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current, ctx.imageData);
+                ctx.renderWindow?.render?.();
                 renderCoalescerRef.current?.requestRender?.('quality_restore');
             },
             render: () => renderCoalescerRef.current?.requestRender?.('interactive_quality'),
             interactiveSampleDistance: SAMPLE_DISTANCE_INTERACTIVE,
-            interactiveImageSampleDistance: 1.8,
-            interactiveMaxSamplesPerRay: Math.min(QUALITY_SETTINGS.standard.maxSamples, 320),
-            settleDelayMs: 160,
+            interactiveImageSampleDistance: 1.5,
+            interactiveMaxSamplesPerRay: Math.min(QUALITY_SETTINGS.standard.maxSamples, 480),
+            settleDelayMs: 140,
         });
         return () => {
             annotationInteractionQualityRef.current?.cancel?.();
@@ -2332,10 +2383,19 @@ const VolumeViewer3D = ({
 
                 if (cancelled) return;
 
+                const computedClientStats = computeClientScalarStats(imageData);
+                setClientScalarStats(computedClientStats);
+                const resolvedStats = resolveVolumeScalarStats(
+                    scalarStatsRef.current?.source === 'backend' ? scalarStatsRef.current : null,
+                    computedClientStats
+                );
+                scalarStatsRef.current = resolvedStats;
+
                 setLoadingStage('Suppressing field of view...');
                 setSuppressionProgress(0);
                 await suppressFovBackgroundInPlace(imageData, {
                     batchSize: 16,
+                    boneThreshold: resolvedStats?.suggested_bone_threshold_norm,
                     onProgress: (progress) => {
                         if (cancelled) return;
                         setSuppressionProgress(progress);
@@ -2397,7 +2457,7 @@ const VolumeViewer3D = ({
 
                 const mapper = vtkVolumeMapper.newInstance();
                 mapper.setInputData(imageData);
-                applyMapperQuality(mapper, qualityRef.current, 'bone');
+                applyMapperQuality(mapper, qualityRef.current, 'bone', imageData);
                 mapper.setBlendModeToComposite();
 
                 const actor = vtkVolume.newInstance();
@@ -2416,7 +2476,7 @@ const VolumeViewer3D = ({
                 actor.getProperty().setScalarOpacity(0, ofun);
                 actor.getProperty().setInterpolationTypeToLinear();
 
-                applyBoneMaterial(actor);
+                applyBoneMaterial(actor, { dataRange });
                 applyOpacityUnitDistance(actor, imageData, 1);
 
                 const slabPlanes = [
@@ -2424,12 +2484,12 @@ const VolumeViewer3D = ({
                     vtkPlane.newInstance()
                 ];
 
-                // Super-sampling: coarse while interacting, fine on idle via centralized controller
-                interactor.onStartInteraction(() => {
+                // Adaptive sampling: interactive during drag, precision lock on idle
+                const startQualitySub = interactor.onStartInteraction(() => {
                     annotationInteractionQualityRef.current?.begin?.();
                 });
-                interactor.onEndInteraction(() => {
-                    annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
+                const endQualitySub = interactor.onEndInteraction(() => {
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 140 });
                 });
 
                 setLoadingStage('Rendering...');
@@ -2468,7 +2528,9 @@ const VolumeViewer3D = ({
                     ctfun,
                     ofun,
                     dataRange,
+                    scalarStats: resolvedStats,
                     imageData,
+                    interactionQualitySubs: [startQualitySub, endQualitySub],
                     slabPlanes,
                     sharedPicker,
                     labelActors,
@@ -3065,7 +3127,7 @@ const VolumeViewer3D = ({
         const bg = BG_COLORS[presetName] || BG_COLORS.bone;
         fullScreenRenderer.getRenderer().setBackground(bg[0], bg[1], bg[2]);
         presetRef.current = presetName;
-        applyMapperQuality(mapper, qualityRef.current, presetName);
+        applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData);
         if (presetName === 'density') {
             setShowMischPanel(true);
         }
@@ -3073,7 +3135,7 @@ const VolumeViewer3D = ({
 
         if (presetName === 'bone') {
             mapper.setBlendModeToComposite();
-            applyBoneMaterial(actor);
+            applyBoneMaterial(actor, { dataRange });
             applyOpacityUnitDistance(actor, ctx.imageData, 1);
             setSlabEnabled(false);
             slabEnabledRef.current = false;
@@ -3083,17 +3145,17 @@ const VolumeViewer3D = ({
 
         } else if (presetName === 'soft') {
             mapper.setBlendModeToComposite();
-            actor.getProperty().setShade(true);
-            actor.getProperty().setAmbient(0.35);
-            actor.getProperty().setDiffuse(0.7);
-            actor.getProperty().setSpecular(0.1);
-            actor.getProperty().setSpecularPower(10);
-            actor.getProperty().setUseGradientOpacity(0, true);
-            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
-            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
-            actor.getProperty().setGradientOpacityMaximumValue(0, 0.065);
-            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.72);
-            applyOpacityUnitDistance(actor, ctx.imageData, 1.8);
+            applyBoneMaterial(actor, {
+                dataRange,
+                ambient: 0.32,
+                diffuse: 0.72,
+                specular: 0.14,
+                specularPower: 14,
+                gradientMinFactor: 0.006,
+                gradientMaxFactor: 0.065,
+                gradientMaxOpacity: 0.78,
+            });
+            applyOpacityUnitDistance(actor, ctx.imageData, 1.4);
             setSlabEnabled(false);
             slabEnabledRef.current = false;
             ctx.slabClippingActive = false;
@@ -3102,7 +3164,7 @@ const VolumeViewer3D = ({
         } else if (presetName === 'mip') {
             const projection = PROJECTION_PRESETS.mip;
             mapper.setBlendModeToMaximumIntensity();
-            applyMapperQuality(mapper, qualityRef.current, 'mip');
+            applyMapperQuality(mapper, qualityRef.current, 'mip', ctx.imageData);
             actor.getProperty().setShade(false);
             actor.getProperty().setAmbient(1.0);
             actor.getProperty().setDiffuse(0.0);
@@ -3119,7 +3181,7 @@ const VolumeViewer3D = ({
         } else if (presetName === 'xray') {
             const projection = PROJECTION_PRESETS.xray;
             mapper.setBlendModeToComposite();
-            applyMapperQuality(mapper, qualityRef.current, 'xray');
+            applyMapperQuality(mapper, qualityRef.current, 'xray', ctx.imageData);
             actor.getProperty().setShade(false);
             actor.getProperty().setAmbient(1.0);
             actor.getProperty().setDiffuse(0.0);
@@ -3136,17 +3198,17 @@ const VolumeViewer3D = ({
             }, 50);
         } else if (presetName === 'sinus') {
             mapper.setBlendModeToComposite();
-            actor.getProperty().setShade(true);
-            actor.getProperty().setAmbient(0.40);
-            actor.getProperty().setDiffuse(0.65);
-            actor.getProperty().setSpecular(0.15);
-            actor.getProperty().setSpecularPower(12);
-            actor.getProperty().setUseGradientOpacity(0, true);
-            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
-            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
-            actor.getProperty().setGradientOpacityMaximumValue(0, 0.065);
-            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.78);
-            actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData) * 3.2);
+            applyBoneMaterial(actor, {
+                dataRange,
+                ambient: 0.36,
+                diffuse: 0.68,
+                specular: 0.16,
+                specularPower: 14,
+                gradientMinFactor: 0.005,
+                gradientMaxFactor: 0.065,
+                gradientMaxOpacity: 0.82,
+            });
+            applyOpacityUnitDistance(actor, ctx.imageData, 1.8);
             setSlabEnabled(false);
             slabEnabledRef.current = false;
             ctx.slabClippingActive = false;
@@ -3154,17 +3216,17 @@ const VolumeViewer3D = ({
             setTimeout(() => positionCameraForView(ctx, 'front', 1.25), 50);
         } else if (presetName === 'density') {
             mapper.setBlendModeToComposite();
-            actor.getProperty().setShade(true);
-            actor.getProperty().setAmbient(0.3);
-            actor.getProperty().setDiffuse(0.7);
-            actor.getProperty().setSpecular(0.2);
-            actor.getProperty().setSpecularPower(10);
-            actor.getProperty().setUseGradientOpacity(0, true);
-            actor.getProperty().setGradientOpacityMinimumValue(0, 0);
-            actor.getProperty().setGradientOpacityMinimumOpacity(0, 0.0);
-            actor.getProperty().setGradientOpacityMaximumValue(0, 0.07);
-            actor.getProperty().setGradientOpacityMaximumOpacity(0, 0.80);
-            actor.getProperty().setScalarOpacityUnitDistance(0, getAverageSpacing(ctx.imageData) * 2.8);
+            applyBoneMaterial(actor, {
+                dataRange,
+                ambient: 0.26,
+                diffuse: 0.74,
+                specular: 0.24,
+                specularPower: 20,
+                gradientMinFactor: 0.008,
+                gradientMaxFactor: 0.065,
+                gradientMaxOpacity: 0.90,
+            });
+            applyOpacityUnitDistance(actor, ctx.imageData, 1.3);
             setSlabEnabled(false);
             slabEnabledRef.current = false;
             ctx.slabClippingActive = false;
@@ -5236,7 +5298,8 @@ const VolumeViewer3D = ({
     const disableClipWidget = useCallback(() => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
-        try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
+        try { ctx.interactionQualitySubs?.forEach?.((sub) => sub?.unsubscribe?.()); } catch (_) { }
+    try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
         try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
         try { ctx.clipWidget?.widgetManager?.delete?.(); } catch (_) { }
         try { ctx.clipPlane?.delete?.(); } catch (_) { }

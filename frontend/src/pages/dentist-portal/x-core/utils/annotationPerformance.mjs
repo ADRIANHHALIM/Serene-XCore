@@ -154,6 +154,7 @@ export const createRenderCoalescer = ({
 
 export const createInteractionQualityController = ({
   getMapper,
+  getInteractiveProfile,
   applyBaseQuality,
   render,
   interactiveSampleDistance = 1.4,
@@ -202,14 +203,21 @@ export const createInteractionQualityController = ({
 
       if (state !== INTERACTION_STATE.INTERACTING) {
         const mapper = typeof getMapper === 'function' ? getMapper() : null;
+        const profile = typeof getInteractiveProfile === 'function' ? getInteractiveProfile() : null;
+        const sampleDist = profile?.sampleDistance ?? interactiveSampleDistance;
+        const imageSampleDist = profile?.imageSampleDistance ?? interactiveImageSampleDistance;
+        const maxSamples = profile?.maxSamplesPerRay ?? interactiveMaxSamplesPerRay;
+        if (mapper?.setAutoAdjustSampleDistances) {
+          mapper.setAutoAdjustSampleDistances(true);
+        }
         if (mapper?.setSampleDistance) {
-          mapper.setSampleDistance(interactiveSampleDistance);
+          mapper.setSampleDistance(sampleDist);
         }
         if (mapper?.setImageSampleDistance) {
-          mapper.setImageSampleDistance(interactiveImageSampleDistance);
+          mapper.setImageSampleDistance(imageSampleDist);
         }
         if (mapper?.setMaximumSamplesPerRay) {
-          mapper.setMaximumSamplesPerRay(interactiveMaxSamplesPerRay);
+          mapper.setMaximumSamplesPerRay(maxSamples);
         }
         state = INTERACTION_STATE.INTERACTING;
         notifyState();

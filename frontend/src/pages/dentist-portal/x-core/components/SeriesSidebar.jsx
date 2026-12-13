@@ -57,18 +57,19 @@ const SeriesSidebar = ({
         : 'right-0 border-l';
 
     return (
-        <div className={`absolute ${posClass} top-0 bottom-0 w-72 bg-slate-900/98 backdrop-blur-lg border-slate-700/50 z-30 flex flex-col shadow-2xl`}>
+        <div className={`absolute ${posClass} top-0 bottom-0 w-72 bg-slate-950/98 backdrop-blur-lg border-slate-800 z-30 flex flex-col shadow-2xl`}>
             {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950">
                 <div className="flex items-center gap-2">
                     <AppIcon name="Layers" size={16} className="text-cyan-400" />
-                    <span className="text-sm font-semibold text-white uppercase tracking-wider">
+                    <span className="text-sm font-semibold text-slate-100 uppercase tracking-wider">
                         Series ({seriesList.length})
                     </span>
                 </div>
                 <button
                     onClick={onClose}
-                    className="p-1.5 hover:bg-slate-800 rounded-lg text-gray-400 hover:text-white transition"
+                    className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition"
+                    aria-label="Close series sidebar"
                 >
                     <AppIcon name="X" size={16} />
                 </button>
@@ -100,8 +101,8 @@ const SeriesSidebar = ({
                                 key={series.series_uid}
                                 onClick={() => onSelectSeries(series)}
                                 className={`w-full rounded-xl border overflow-hidden transition-all text-left cursor-pointer ${isActive
-                                        ? 'bg-cyan-500/10 border-cyan-500/40 ring-1 ring-cyan-500/30'
-                                        : 'bg-slate-800/60 border-slate-700/50 hover:bg-slate-800 hover:border-slate-600'
+                                        ? 'bg-slate-900 border-cyan-400/75 ring-1 ring-cyan-400/40'
+                                        : 'bg-slate-900/90 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
                                     }`}
                             >
                                 {/* Thumbnail */}
@@ -148,11 +149,11 @@ const SeriesSidebar = ({
                                 </div>
 
                                 {/* Info */}
-                                <div className="px-3 py-2 pointer-events-none">
-                                    <div className={`text-xs font-medium truncate ${isActive ? 'text-cyan-400' : 'text-white'}`}>
+                                <div className="px-3 py-2 pointer-events-none bg-slate-950/90">
+                                    <div className={`text-xs font-semibold truncate ${isActive ? 'text-cyan-300' : 'text-slate-100'}`}>
                                         {series.title || 'Unknown Series'}
                                     </div>
-                                    <div className="text-[10px] text-gray-500 mt-0.5">
+                                    <div className="text-[10px] text-slate-300 mt-0.5">
                                         Series #{series.series_number}
                                         {series.has_vti && ' • VTI Ready'}
                                         {series.has_image && ' • Image Ready'}
@@ -165,8 +166,8 @@ const SeriesSidebar = ({
             </div>
 
             {/* Footer hint */}
-            <div className="px-4 py-2 border-t border-slate-800 text-center">
-                <span className="text-[10px] text-gray-600">
+            <div className="px-4 py-2 border-t border-slate-800 bg-slate-950 text-center">
+                <span className="text-[10px] text-slate-400">
                     Click a series to switch view
                 </span>
             </div>

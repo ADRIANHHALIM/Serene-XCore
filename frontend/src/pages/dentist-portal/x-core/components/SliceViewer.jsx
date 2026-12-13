@@ -951,8 +951,8 @@ const SliceViewer = ({
             return null;
         }
 
-        const rawX = displayPoint[0] / dpr;
-        const rawY = (viewportSize[1] - displayPoint[1]) / dpr;
+        const rawX = (displayPoint[0] / Math.max(viewportSize[0], 1)) * containerWidth;
+        const rawY = ((viewportSize[1] - displayPoint[1]) / Math.max(viewportSize[1], 1)) * containerHeight;
 
         return {
             x: quantize ? quantizeDisplayCoordinate(rawX) : rawX,

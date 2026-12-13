@@ -47,6 +47,13 @@ import ShortcutHelpButton from './ShortcutHelpButton';
 import SeriesSidebar from './SeriesSidebar';
 import { buildCanonical2DReportRenders } from '../../../../features/x-core-analysis/canonicalReportRender.mjs';
 import {
+    CLINICAL_2D_PRESETS,
+    CLINICAL_2D_PRESET_LIST,
+    enhanceRadiographPixels,
+    isIdentityEnhancement,
+    resolveEnhancementConfig,
+} from '../utils/radiographEnhancement.mjs';
+import {
     clamp,
     computePhysicalScaleBar,
     computeWindowLevelDelta,
@@ -194,8 +201,16 @@ const ImageViewer2D = ({
     const containerRef = useRef(null);
     const wrapperRef = useRef(null);
     const imgRef = useRef(null);
+    const enhancedCanvasRef = useRef(null);
+    const enhancePopoverRef = useRef(null);
 
     const [showSeriesPanel, setShowSeriesPanel] = useState(false);
+    const [enhancePopoverOpen, setEnhancePopoverOpen] = useState(false);
+    const [enhancementPreset, setEnhancementPreset] = useState('normal');
+    const [claheStrength, setClaheStrength] = useState(0);
+    const [sharpenAmount, setSharpenAmount] = useState(0);
+    const [enhancementProcessing, setEnhancementProcessing] = useState(false);
+    const [enhancedCanvasReady, setEnhancedCanvasReady] = useState(false);
 
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -878,13 +893,89 @@ const ImageViewer2D = ({
         setZoom(1);
         setPan({ x: 0, y: 0 });
     }, []);
+    const enhancementConfig = useMemo(() => resolveEnhancementConfig({
+        presetId: enhancementPreset,
+        claheStrength,
+        sharpenAmount,
+    }), [claheStrength, enhancementPreset, sharpenAmount]);
+    const enhancementActive = useMemo(
+        () => !isIdentityEnhancement(enhancementConfig),
+        [enhancementConfig],
+    );
+
+    const selectEnhancementPreset = useCallback((presetId) => {
+        const preset = CLINICAL_2D_PRESETS[presetId] || CLINICAL_2D_PRESETS.normal;
+        setEnhancementPreset(preset.id);
+        setClaheStrength(preset.claheStrength);
+        setSharpenAmount(preset.sharpenAmount);
+    }, []);
+
+    useEffect(() => {
+        if (!enhancePopoverOpen) return undefined;
+        const onDocClick = (event) => {
+            if (enhancePopoverRef.current && !enhancePopoverRef.current.contains(event.target)) {
+                setEnhancePopoverOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', onDocClick);
+        return () => document.removeEventListener('mousedown', onDocClick);
+    }, [enhancePopoverOpen]);
+
+    // Compute CLAHE + Unsharp Mask offscreen only when image or enhancement params change (never on pan/zoom)
+    useEffect(() => {
+        if (!enhancementActive || !imageLoaded || !imageSize.width || !imageSize.height) {
+            setEnhancedCanvasReady(false);
+            setEnhancementProcessing(false);
+            return undefined;
+        }
+        const img = imgRef.current;
+        const targetCanvas = enhancedCanvasRef.current;
+        if (!img || !targetCanvas || !img.complete || img.naturalWidth <= 0) {
+            return undefined;
+        }
+
+        let cancelled = false;
+        setEnhancementProcessing(true);
+        const timer = setTimeout(() => {
+            if (cancelled) return;
+            try {
+                const w = img.naturalWidth;
+                const h = img.naturalHeight;
+                const scratch = document.createElement('canvas');
+                scratch.width = w;
+                scratch.height = h;
+                const sctx = scratch.getContext('2d', { willReadFrequently: true });
+                sctx.drawImage(img, 0, 0, w, h);
+                const imageDataObj = sctx.getImageData(0, 0, w, h);
+                const enhancedBytes = enhanceRadiographPixels(imageDataObj.data, w, h, enhancementConfig);
+                if (cancelled) return;
+                targetCanvas.width = w;
+                targetCanvas.height = h;
+                const tctx = targetCanvas.getContext('2d');
+                tctx.putImageData(new ImageData(enhancedBytes, w, h), 0, 0);
+                setEnhancedCanvasReady(true);
+            } catch (err) {
+                console.warn('[ImageViewer2D] Offscreen enhancement failed:', err);
+                setEnhancedCanvasReady(false);
+            } finally {
+                if (!cancelled) setEnhancementProcessing(false);
+            }
+        }, 45);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [displayedImageUrl, enhancementActive, enhancementConfig, imageLoaded, imageSize.height, imageSize.width]);
+
     const resetView = useCallback(() => {
         setZoom(1);
         setPan({ x: 0, y: 0 });
         setWindowCenter(VIEWER_WL_LIMITS.defaultCenter2D);
         setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
         setInverted(false);
-    }, []);
+        selectEnhancementPreset('normal');
+    }, [selectEnhancementPreset]);
 
     const showTransientWlHud = useCallback(() => {
         setWlHudVisible(true);
@@ -1937,10 +2028,106 @@ const ImageViewer2D = ({
                                 ? 'border border-amber-500/40 bg-amber-500/20 text-amber-400'
                                 : 'bg-transparent text-gray-400 hover:text-white'
                                 }`}
-                            title="Invert Colors"
+                            title="Invert Colors (I)"
                         >
                             <AppIcon name="Contrast" size={16} />
                         </button>
+
+                        <div className="relative" ref={enhancePopoverRef}>
+                            <button
+                                type="button"
+                                onClick={() => setEnhancePopoverOpen((open) => !open)}
+                                className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                                    enhancementActive || enhancePopoverOpen
+                                        ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                                        : 'bg-transparent text-gray-400 hover:text-white'
+                                }`}
+                                title="Clinical Enhancement (CLAHE / Sharpen)"
+                            >
+                                <AppIcon name={enhancementProcessing ? 'Loader2' : 'Sparkles'} size={15} className={enhancementProcessing ? 'animate-spin' : ''} />
+                                <span className="hidden xl:inline">
+                                    {enhancementActive
+                                        ? (CLINICAL_2D_PRESETS[enhancementPreset]?.label || 'Enhanced')
+                                        : 'Enhance'}
+                                </span>
+                            </button>
+
+                            {enhancePopoverOpen && (
+                                <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-slate-700 bg-slate-950/95 p-3 shadow-2xl backdrop-blur-md z-50">
+                                    <div className="mb-2.5 flex items-center justify-between">
+                                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-200">
+                                            Clinical Enhancement
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => selectEnhancementPreset('normal')}
+                                            className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:bg-slate-700 hover:text-white"
+                                        >
+                                            Reset
+                                        </button>
+                                    </div>
+
+                                    <div className="mb-3 grid grid-cols-4 gap-1">
+                                        {CLINICAL_2D_PRESET_LIST.map((preset) => {
+                                            const active = enhancementPreset === preset.id;
+                                            return (
+                                                <button
+                                                    key={preset.id}
+                                                    type="button"
+                                                    onClick={() => selectEnhancementPreset(preset.id)}
+                                                    title={preset.description}
+                                                    className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                                                        active
+                                                            ? 'bg-cyan-500 text-slate-950'
+                                                            : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-600 hover:text-white'
+                                                    }`}
+                                                >
+                                                    {preset.label}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+
+                                    <div className="space-y-2.5">
+                                        <div>
+                                            <div className="mb-1 flex items-center justify-between text-[10px]">
+                                                <span className="text-slate-400">Local Contrast (CLAHE)</span>
+                                                <span className="font-mono text-cyan-300 tabular-nums">
+                                                    {Math.round(claheStrength * 100)}%
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={0}
+                                                max={100}
+                                                step={5}
+                                                value={Math.round(claheStrength * 100)}
+                                                onChange={(e) => setClaheStrength(Number(e.target.value) / 100)}
+                                                className="h-1.5 w-full cursor-pointer accent-cyan-400"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <div className="mb-1 flex items-center justify-between text-[10px]">
+                                                <span className="text-slate-400">Edge Sharpen (Unsharp)</span>
+                                                <span className="font-mono text-cyan-300 tabular-nums">
+                                                    {Math.round(sharpenAmount * 100)}%
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={0}
+                                                max={150}
+                                                step={5}
+                                                value={Math.round(sharpenAmount * 100)}
+                                                onChange={(e) => setSharpenAmount(Number(e.target.value) / 100)}
+                                                className="h-1.5 w-full cursor-pointer accent-cyan-400"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
                     </div>
 
 
@@ -2206,6 +2393,18 @@ const ImageViewer2D = ({
                             maxWidth: 'none',
                             maxHeight: 'none',
                             filter: aiOverlayVisible ? 'none' : imageFilter,
+                            imageRendering: zoom > 2 ? 'pixelated' : 'auto',
+                            opacity: enhancementActive && enhancedCanvasReady && !aiOverlayVisible ? 0 : 1,
+                        }}
+                    />
+                    <canvas
+                        ref={enhancedCanvasRef}
+                        className="pointer-events-none absolute inset-0 block"
+                        style={{
+                            width: imageSize.width || 0,
+                            height: imageSize.height || 0,
+                            display: enhancementActive && enhancedCanvasReady && !aiOverlayVisible ? 'block' : 'none',
+                            filter: imageFilter,
                             imageRendering: zoom > 2 ? 'pixelated' : 'auto',
                         }}
                     />

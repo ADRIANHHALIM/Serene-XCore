@@ -49,10 +49,23 @@ import { buildCanonical2DReportRenders } from '../../../../features/x-core-analy
 import {
     CLINICAL_2D_PRESETS,
     CLINICAL_2D_PRESET_LIST,
+    applyUnsharpMask,
     enhanceRadiographPixels,
     isIdentityEnhancement,
     resolveEnhancementConfig,
 } from '../utils/radiographEnhancement.mjs';
+import {
+    DEFAULT_IMAGE_ORIENTATION,
+    buildCounterOrientationSvgTransform,
+    buildOrientationCssTransform,
+    computeLoupeSourceRect,
+    displayToImageNormalized,
+    isIdentityOrientation,
+    rotateOrientationCCW,
+    rotateOrientationCW,
+    toggleOrientationFlipH,
+    toggleOrientationFlipV,
+} from '../utils/imageOrientation.mjs';
 import {
     clamp,
     computePhysicalScaleBar,
@@ -203,6 +216,7 @@ const ImageViewer2D = ({
     const imgRef = useRef(null);
     const enhancedCanvasRef = useRef(null);
     const enhancePopoverRef = useRef(null);
+    const loupeCanvasRef = useRef(null);
 
     const [showSeriesPanel, setShowSeriesPanel] = useState(false);
     const [enhancePopoverOpen, setEnhancePopoverOpen] = useState(false);
@@ -211,6 +225,12 @@ const ImageViewer2D = ({
     const [sharpenAmount, setSharpenAmount] = useState(0);
     const [enhancementProcessing, setEnhancementProcessing] = useState(false);
     const [enhancedCanvasReady, setEnhancedCanvasReady] = useState(false);
+    const [orientation, setOrientation] = useState(DEFAULT_IMAGE_ORIENTATION);
+    const [loupeActive, setLoupeActive] = useState(false);
+    const [loupeMagnification, setLoupeMagnification] = useState(3);
+    const [loupeLocalInvert, setLoupeLocalInvert] = useState(false);
+    const [loupeLocalSharpen, setLoupeLocalSharpen] = useState(false);
+    const [loupePointer, setLoupePointer] = useState(null);
 
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -687,6 +707,8 @@ const ImageViewer2D = ({
         setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
         setWindowLevelDrag(null);
         setWlHudVisible(false);
+        setOrientation(DEFAULT_IMAGE_ORIENTATION);
+        setLoupePointer(null);
         setSeriesInstances([]);
         setActiveInstanceIndex(0);
         setReportModalOpen(false);
@@ -848,6 +870,9 @@ const ImageViewer2D = ({
         imageLoaded,
         imageSize.height,
         imageSize.width,
+        orientation.flipH,
+        orientation.flipV,
+        orientation.rotation,
         pan.x,
         pan.y,
         syncImageBounds,
@@ -974,6 +999,7 @@ const ImageViewer2D = ({
         setWindowCenter(VIEWER_WL_LIMITS.defaultCenter2D);
         setWindowWidth(VIEWER_WL_LIMITS.defaultWidth2D);
         setInverted(false);
+        setOrientation(DEFAULT_IMAGE_ORIENTATION);
         selectEnhancementPreset('normal');
     }, [selectEnhancementPreset]);
 
@@ -1037,12 +1063,130 @@ const ImageViewer2D = ({
             return;
         }
 
+        if (loupeActive && imageLoaded && imageBounds && containerRef.current && !isDragging) {
+            const vpRect = containerRef.current.getBoundingClientRect();
+            const vx = event.clientX - vpRect.left;
+            const vy = event.clientY - vpRect.top;
+            const du = (vx - imageBounds.x) / Math.max(1, imageBounds.width);
+            const dv = (vy - imageBounds.y) / Math.max(1, imageBounds.height);
+            if (du >= 0 && du <= 1 && dv >= 0 && dv <= 1) {
+                const orig = displayToImageNormalized({ x: du, y: dv }, orientation);
+                setLoupePointer({ viewportX: vx, viewportY: vy, normX: orig.x, normY: orig.y });
+            } else {
+                setLoupePointer(null);
+            }
+        }
+
         if (!isDragging) return;
         setPan({
             x: event.clientX - dragStart.x,
             y: event.clientY - dragStart.y,
         });
-    }, [dragStart, isDragging, updateWindowLevelFromDrag, windowLevelDrag]);
+    }, [dragStart, imageBounds, imageLoaded, isDragging, loupeActive, orientation, updateWindowLevelFromDrag, windowLevelDrag]);
+
+    useEffect(() => {
+        if (!loupeActive || !loupePointer || isDragging || windowLevelDrag || !imageLoaded || !imageSize.width || !imageSize.height) {
+            return;
+        }
+        const canvas = loupeCanvasRef.current;
+        const source = (enhancementActive && enhancedCanvasReady && !aiOverlayVisible && enhancedCanvasRef.current)
+            ? enhancedCanvasRef.current
+            : imgRef.current;
+        if (!canvas || !source) return;
+
+        const diameter = 184;
+        const rect = computeLoupeSourceRect({
+            cursorNorm: { x: loupePointer.normX, y: loupePointer.normY },
+            imageWidth: imageSize.width,
+            imageHeight: imageSize.height,
+            zoom,
+            loupeDiameterPx: diameter,
+            magnification: loupeMagnification,
+        });
+        if (!rect) return;
+
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+
+        ctx.save();
+        ctx.clearRect(0, 0, diameter, diameter);
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, diameter, diameter);
+
+        const brightness = windowCenter / 0.5;
+        const contrast = 1 / windowWidth;
+        const effectiveInvert = loupeLocalInvert ? !inverted : inverted;
+        ctx.filter = [
+            `brightness(${brightness.toFixed(2)})`,
+            `contrast(${contrast.toFixed(2)})`,
+            effectiveInvert ? 'invert(1)' : '',
+        ].filter(Boolean).join(' ');
+
+        // Apply active orientation centered in the loupe lens so magnified pixels match viewport
+        ctx.translate(diameter / 2, diameter / 2);
+        if (orientation.rotation !== 0) {
+            ctx.rotate((orientation.rotation * Math.PI) / 180);
+        }
+        if (orientation.flipH || orientation.flipV) {
+            ctx.scale(orientation.flipH ? -1 : 1, orientation.flipV ? -1 : 1);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(
+            source,
+            rect.sx,
+            rect.sy,
+            rect.sw,
+            rect.sh,
+            -diameter / 2,
+            -diameter / 2,
+            diameter,
+            diameter,
+        );
+        ctx.restore();
+
+        if (loupeLocalSharpen) {
+            try {
+                const imgData = ctx.getImageData(0, 0, diameter, diameter);
+                const data = imgData.data;
+                const luma = new Float32Array(diameter * diameter);
+                for (let i = 0, p = 0; i < luma.length; i += 1, p += 4) {
+                    luma[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+                }
+                const sharp = applyUnsharpMask(luma, diameter, diameter, { amount: 0.9, threshold: 3 });
+                for (let i = 0, p = 0; i < luma.length; i += 1, p += 4) {
+                    const delta = sharp[i] - luma[i];
+                    data[p] = Math.max(0, Math.min(255, Math.round(data[p] + delta)));
+                    data[p + 1] = Math.max(0, Math.min(255, Math.round(data[p + 1] + delta)));
+                    data[p + 2] = Math.max(0, Math.min(255, Math.round(data[p + 2] + delta)));
+                }
+                ctx.putImageData(imgData, 0, 0);
+            } catch (_) {
+                // Ignore tainted canvas errors if any
+            }
+        }
+    }, [
+        aiOverlayVisible,
+        enhancedCanvasReady,
+        enhancementActive,
+        imageLoaded,
+        imageSize.height,
+        imageSize.width,
+        inverted,
+        isDragging,
+        loupeActive,
+        loupeLocalInvert,
+        loupeLocalSharpen,
+        loupeMagnification,
+        loupePointer,
+        orientation.flipH,
+        orientation.flipV,
+        orientation.rotation,
+        windowCenter,
+        windowLevelDrag,
+        windowWidth,
+        zoom,
+    ]);
 
     const handleMouseUp = useCallback(() => {
         setIsDragging(false);
@@ -1173,6 +1317,12 @@ const ImageViewer2D = ({
             } else if (key === 'i') {
                 event.preventDefault();
                 setInverted((current) => !current);
+            } else if (key === 'm') {
+                event.preventDefault();
+                setLoupeActive((current) => {
+                    if (current) setLoupePointer(null);
+                    return !current;
+                });
             } else if ((key === 'arrowup' || key === '[') && seriesInstances.length > 1) {
                 event.preventDefault();
                 setActiveInstanceIndex((current) => clamp(current - 1, 0, seriesInstances.length - 1));
@@ -1384,11 +1534,14 @@ const ImageViewer2D = ({
 
     const getMeasurementPoint = useCallback((event) => {
         const rect = event.currentTarget.getBoundingClientRect();
+        const du = (event.clientX - rect.left) / Math.max(1, rect.width);
+        const dv = (event.clientY - rect.top) / Math.max(1, rect.height);
+        const orig = displayToImageNormalized({ x: du, y: dv }, orientation);
         return {
-            x: ((event.clientX - rect.left) / rect.width) * imageSize.width,
-            y: ((event.clientY - rect.top) / rect.height) * imageSize.height,
+            x: orig.x * imageSize.width,
+            y: orig.y * imageSize.height,
         };
-    }, [imageSize.height, imageSize.width]);
+    }, [imageSize.height, imageSize.width, orientation]);
 
     const measurementHitRadius = useMemo(
         () => MEASUREMENT_HIT_RADIUS_SCREEN_PX / Math.max(zoom, 0.1),
@@ -1662,6 +1815,9 @@ const ImageViewer2D = ({
         const boxH = laidOut ? laidOut.height : (18 * invZoom);
         const boxX = laidOut ? laidOut.x : (midX - (boxW / 2));
         const boxY = laidOut ? laidOut.y : (midY - (22 * invZoom));
+        const pillCenterX = boxX + (boxW / 2);
+        const pillCenterY = boxY + (boxH / 2);
+        const counterTransform = buildCounterOrientationSvgTransform(orientation, pillCenterX, pillCenterY);
 
         return (
             <g key={`${measurement.id}-${isPreview ? 'preview' : 'label'}`}>
@@ -1676,30 +1832,32 @@ const ImageViewer2D = ({
                         strokeDasharray={`${2.5 * invZoom} ${2.5 * invZoom}`}
                     />
                 )}
-                <rect
-                    x={boxX}
-                    y={boxY}
-                    width={boxW}
-                    height={boxH}
-                    rx={8.5 * invZoom}
-                    fill={isPreview ? 'rgba(9, 13, 22, 0.88)' : 'rgba(9, 13, 22, 0.94)'}
-                    stroke={isPreview ? 'rgba(34, 211, 238, 0.55)' : 'rgba(29, 158, 117, 0.72)'}
-                    strokeWidth={Math.max(0.75 * invZoom, 0.15)}
-                />
-                <text
-                    x={boxX + (boxW / 2)}
-                    y={boxY + (boxH / 2) + (0.5 * invZoom)}
-                    fill="#f8fafc"
-                    fontSize={10 * invZoom}
-                    fontWeight="600"
-                    textAnchor="middle"
-                    dominantBaseline="middle"
-                >
-                    {label}
-                </text>
+                <g transform={counterTransform}>
+                    <rect
+                        x={boxX}
+                        y={boxY}
+                        width={boxW}
+                        height={boxH}
+                        rx={8.5 * invZoom}
+                        fill={isPreview ? 'rgba(9, 13, 22, 0.88)' : 'rgba(9, 13, 22, 0.94)'}
+                        stroke={isPreview ? 'rgba(34, 211, 238, 0.55)' : 'rgba(29, 158, 117, 0.72)'}
+                        strokeWidth={Math.max(0.75 * invZoom, 0.15)}
+                    />
+                    <text
+                        x={pillCenterX}
+                        y={pillCenterY + (0.5 * invZoom)}
+                        fill="#f8fafc"
+                        fontSize={10 * invZoom}
+                        fontWeight="600"
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                    >
+                        {label}
+                    </text>
+                </g>
             </g>
         );
-    }, [effectivePixelSpacing, laidOutMeasurementLabels, zoom]);
+    }, [effectivePixelSpacing, laidOutMeasurementLabels, orientation, zoom]);
 
     const previewMeasurement = useMemo(() => {
         if (!pendingPoint || !previewPoint) return null;
@@ -2128,6 +2286,64 @@ const ImageViewer2D = ({
                                 </div>
                             )}
                         </div>
+
+                        <button
+                            type="button"
+                            onClick={() => setLoupeActive((current) => {
+                                if (current) setLoupePointer(null);
+                                return !current;
+                            })}
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                                loupeActive
+                                    ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                                    : 'bg-transparent text-gray-400 hover:text-white'
+                            }`}
+                            title="Diagnostic Loupe 2×–4× (M)"
+                        >
+                            <AppIcon name="Search" size={15} />
+                            <span className="hidden xl:inline">Loupe</span>
+                        </button>
+
+                        <div className="h-4 w-px bg-slate-800/90" />
+
+                        <button
+                            type="button"
+                            onClick={() => setOrientation((o) => rotateOrientationCCW(o))}
+                            className="rounded-lg p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white"
+                            title="Rotate 90° CCW"
+                        >
+                            <AppIcon name="RotateCcw" size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setOrientation((o) => rotateOrientationCW(o))}
+                            className="rounded-lg p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white"
+                            title="Rotate 90° CW"
+                        >
+                            <AppIcon name="RotateCw" size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setOrientation((o) => toggleOrientationFlipH(o))}
+                            className={`rounded-lg p-1.5 transition ${orientation.flipH
+                                ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                                : 'text-gray-400 hover:bg-slate-800 hover:text-white'
+                                }`}
+                            title="Flip Horizontal"
+                        >
+                            <AppIcon name="FlipHorizontal" size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setOrientation((o) => toggleOrientationFlipV(o))}
+                            className={`rounded-lg p-1.5 transition ${orientation.flipV
+                                ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                                : 'text-gray-400 hover:bg-slate-800 hover:text-white'
+                                }`}
+                            title="Flip Vertical"
+                        >
+                            <AppIcon name="FlipVertical" size={14} />
+                        </button>
                     </div>
 
 
@@ -2320,9 +2536,10 @@ const ImageViewer2D = ({
             <div
                 ref={containerRef}
                 className="relative flex-1 select-none overflow-hidden bg-black"
-                style={{ cursor: spacePanning || isDragging ? (isDragging ? 'grabbing' : 'grab') : (windowLevelDrag || annotateMode || measureMode || calibrationMode ? 'crosshair' : 'grab'), minHeight: '400px' }}
+                style={{ cursor: spacePanning || isDragging ? (isDragging ? 'grabbing' : 'grab') : (windowLevelDrag || annotateMode || measureMode || calibrationMode || loupeActive ? 'crosshair' : 'grab'), minHeight: '400px' }}
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}
+                onMouseLeave={() => setLoupePointer(null)}
                 onContextMenu={(event) => event.preventDefault()}
             >
                 {!imageLoaded && !imageError && (
@@ -2361,7 +2578,7 @@ const ImageViewer2D = ({
                     style={{
                         left: '50%',
                         top: '50%',
-                        transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                        transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px) scale(${zoom}) ${buildOrientationCssTransform(orientation)}`.trim(),
                         transformOrigin: 'center center',
                         transition: 'none',
                         width: imageSize.width || undefined,
@@ -2546,6 +2763,7 @@ const ImageViewer2D = ({
                                 pan={pan}
                                 viewportSize={viewportSize}
                                 imageBounds={imageBounds}
+                                orientation={orientation}
                                 active={false}
                                 tool="select"
                                 annotations={snapshotOverlay.annotations.map((annotation) => ({
@@ -2567,6 +2785,7 @@ const ImageViewer2D = ({
                             pan={pan}
                             viewportSize={viewportSize}
                             imageBounds={imageBounds}
+                            orientation={orientation}
                             active={annotateMode && !spacePanning}
                             tool={annotationTool}
                             annotations={annotations}
@@ -2584,6 +2803,91 @@ const ImageViewer2D = ({
                 {imageLoaded && (windowLevelDrag || wlHudVisible) && (
                     <div className="pointer-events-none absolute left-1/2 top-4 z-[85] -translate-x-1/2 rounded-full border border-amber-400/40 bg-slate-950/90 px-4 py-1.5 font-mono text-xs font-semibold text-white shadow-2xl backdrop-blur">
                         W: {windowWidth.toFixed(2)}&nbsp;&nbsp;L: {windowCenter.toFixed(2)}{inverted ? ' • INV' : ''}
+                    </div>
+                )}
+
+                {imageLoaded && loupeActive && (
+                    <div
+                        className="absolute left-1/2 top-3 z-[88] flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-cyan-500/40 bg-slate-950/92 px-3 py-1 text-[11px] text-slate-200 shadow-xl backdrop-blur-md"
+                        onMouseDown={(e) => e.stopPropagation()}
+                    >
+                        <span className="font-mono font-semibold text-cyan-300">LOUPE</span>
+                        {[2, 3, 4].map((mag) => (
+                            <button
+                                key={mag}
+                                type="button"
+                                onClick={() => setLoupeMagnification(mag)}
+                                className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-bold transition ${
+                                    loupeMagnification === mag
+                                        ? 'bg-cyan-500 text-slate-950'
+                                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                                }`}
+                            >
+                                {mag}×
+                            </button>
+                        ))}
+                        <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
+                        <button
+                            type="button"
+                            onClick={() => setLoupeLocalInvert((v) => !v)}
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                                loupeLocalInvert
+                                    ? 'bg-amber-500/25 text-amber-300 border border-amber-400/40'
+                                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                            }`}
+                        >
+                            Invert
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setLoupeLocalSharpen((v) => !v)}
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                                loupeLocalSharpen
+                                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                            }`}
+                        >
+                            Sharpen
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => { setLoupeActive(false); setLoupePointer(null); }}
+                            className="ml-0.5 rounded-full p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            title="Close Loupe (M)"
+                        >
+                            <AppIcon name="X" size={12} />
+                        </button>
+                    </div>
+                )}
+
+                {imageLoaded && !isIdentityOrientation(orientation) && (
+                    <div className="pointer-events-none absolute right-4 top-3 z-[80] rounded-lg border border-cyan-500/35 bg-slate-950/88 px-2.5 py-1 font-mono text-[10px] font-semibold text-cyan-300 backdrop-blur-sm">
+                        {[
+                            orientation.rotation ? `${orientation.rotation}°` : null,
+                            orientation.flipH ? 'FLIP-H' : null,
+                            orientation.flipV ? 'FLIP-V' : null,
+                        ].filter(Boolean).join(' • ')}
+                    </div>
+                )}
+
+                {imageLoaded && loupeActive && loupePointer && !isDragging && !windowLevelDrag && (
+                    <div
+                        className="pointer-events-none absolute z-[92] overflow-hidden rounded-full border-2 border-cyan-400/85 bg-slate-950 shadow-[0_12px_40px_rgba(0,0,0,0.85)]"
+                        style={{
+                            width: 184,
+                            height: 184,
+                            left: Math.max(8, Math.min((viewportSize.width || 400) - 192, loupePointer.viewportX - 92)),
+                            top: Math.max(8, Math.min((viewportSize.height || 400) - 192, loupePointer.viewportY - 92)),
+                        }}
+                    >
+                        <canvas ref={loupeCanvasRef} width={184} height={184} className="block h-full w-full" />
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <div className="h-3.5 w-px bg-cyan-400/75" />
+                            <div className="absolute h-px w-3.5 bg-cyan-400/75" />
+                        </div>
+                        <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-slate-950/85 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+                            {loupeMagnification}×{loupeLocalInvert ? ' INV' : ''}{loupeLocalSharpen ? ' SHP' : ''}
+                        </div>
                     </div>
                 )}
 

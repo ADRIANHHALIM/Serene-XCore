@@ -1,3 +1,9 @@
+import {
+  displayToImageNormalized,
+  imageToDisplayNormalized,
+  isIdentityOrientation,
+} from './imageOrientation.mjs';
+
 export const HIT_TEST_EPSILON_PX = 1;
 export const DEFAULT_SCREEN_HIT_PX = 12;
 
@@ -28,15 +34,25 @@ export const viewportToImagePoint = ({
   imageBounds,
   zoom = 1,
   pan = { x: 0, y: 0 },
+  orientation = null,
 }) => {
   const imageWidth = imageSize?.width || 0;
   const imageHeight = imageSize?.height || 0;
   if (!point || !imageWidth || !imageHeight) return null;
 
   if (imageBounds?.width > 0 && imageBounds?.height > 0) {
+    const du = (point.x - imageBounds.x) / imageBounds.width;
+    const dv = (point.y - imageBounds.y) / imageBounds.height;
+    if (orientation && !isIdentityOrientation(orientation)) {
+      const orig = displayToImageNormalized({ x: du, y: dv }, orientation);
+      return {
+        x: orig.x * imageWidth,
+        y: orig.y * imageHeight,
+      };
+    }
     return {
-      x: ((point.x - imageBounds.x) / imageBounds.width) * imageWidth,
-      y: ((point.y - imageBounds.y) / imageBounds.height) * imageHeight,
+      x: du * imageWidth,
+      y: dv * imageHeight,
     };
   }
 
@@ -60,15 +76,25 @@ export const imagePointToViewport = ({
   imageBounds,
   zoom = 1,
   pan = { x: 0, y: 0 },
+  orientation = null,
 }) => {
   const imageWidth = imageSize?.width || 0;
   const imageHeight = imageSize?.height || 0;
   if (!point || !imageWidth || !imageHeight) return null;
 
   if (imageBounds?.width > 0 && imageBounds?.height > 0) {
+    const u = point.x / imageWidth;
+    const v = point.y / imageHeight;
+    if (orientation && !isIdentityOrientation(orientation)) {
+      const disp = imageToDisplayNormalized({ x: u, y: v }, orientation);
+      return {
+        x: imageBounds.x + disp.x * imageBounds.width,
+        y: imageBounds.y + disp.y * imageBounds.height,
+      };
+    }
     return {
-      x: imageBounds.x + (point.x / imageWidth) * imageBounds.width,
-      y: imageBounds.y + (point.y / imageHeight) * imageBounds.height,
+      x: imageBounds.x + u * imageBounds.width,
+      y: imageBounds.y + v * imageBounds.height,
     };
   }
 

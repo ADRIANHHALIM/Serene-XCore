@@ -23,6 +23,11 @@ import {
   normalizeSliceClinicalContext,
   SLICE_CLINICAL_PLANES,
 } from '../utils/annotationClinicalContext.mjs';
+import {
+  DEFAULT_IMAGE_ORIENTATION,
+  getOrientedDimensions,
+  normalizeOrientation,
+} from '../utils/imageOrientation.mjs';
 
 const MIN_POINTER_DISTANCE = 0.008;
 const FREEHAND_POINT_DISTANCE_PX = 2.25;
@@ -71,6 +76,7 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
     freehandAnnotationType = 'region',
     clinicalContext = null,
     pixelSpacing = null,
+    orientation = DEFAULT_IMAGE_ORIENTATION,
   },
   forwardedRef
 ) {
@@ -99,21 +105,27 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
       height: annotationHeight * safeZoom,
     };
   }, [annotationHeight, annotationWidth, height, imageBounds, pan, width, zoom]);
+  const normalizedOrientation = useMemo(
+    () => normalizeOrientation(orientation),
+    [orientation]
+  );
   const geometryContext = useMemo(() => ({
     viewportSize: { width, height },
     imageSize: { width: annotationWidth, height: annotationHeight },
     imageBounds: effectiveImageBounds,
     zoom,
     pan,
-  }), [annotationHeight, annotationWidth, effectiveImageBounds, height, pan, width, zoom]);
+    orientation: normalizedOrientation,
+  }), [annotationHeight, annotationWidth, effectiveImageBounds, height, normalizedOrientation, pan, width, zoom]);
   const imageDisplayScale = useMemo(() => {
     if (!effectiveImageBounds || !annotationWidth || !annotationHeight) return 1;
+    const oriented = getOrientedDimensions(annotationWidth, annotationHeight, normalizedOrientation);
     return Math.max(
       0.1,
-      effectiveImageBounds.width / annotationWidth,
-      effectiveImageBounds.height / annotationHeight
+      effectiveImageBounds.width / Math.max(1, oriented.width),
+      effectiveImageBounds.height / Math.max(1, oriented.height)
     );
-  }, [annotationHeight, annotationWidth, effectiveImageBounds]);
+  }, [annotationHeight, annotationWidth, effectiveImageBounds, normalizedOrientation]);
   const displayAnnotations = useMemo(() => {
     if (!dragSelection?.previewAnnotation) return annotations;
     return annotations.map((annotation) => (
@@ -256,8 +268,20 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
         ctx.beginPath();
         ctx.rect(effectiveImageBounds.x, effectiveImageBounds.y, effectiveImageBounds.width, effectiveImageBounds.height);
         ctx.clip();
-        ctx.translate(effectiveImageBounds.x, effectiveImageBounds.y);
-        ctx.scale(effectiveImageBounds.width / annotationWidth, effectiveImageBounds.height / annotationHeight);
+        const centerX = effectiveImageBounds.x + (effectiveImageBounds.width / 2);
+        const centerY = effectiveImageBounds.y + (effectiveImageBounds.height / 2);
+        const oriented = getOrientedDimensions(annotationWidth, annotationHeight, normalizedOrientation);
+        const scaleX = effectiveImageBounds.width / Math.max(1, oriented.width);
+        const scaleY = effectiveImageBounds.height / Math.max(1, oriented.height);
+        ctx.translate(centerX, centerY);
+        if (normalizedOrientation.rotation !== 0) {
+          ctx.rotate((normalizedOrientation.rotation * Math.PI) / 180);
+        }
+        if (normalizedOrientation.flipH || normalizedOrientation.flipV) {
+          ctx.scale(normalizedOrientation.flipH ? -1 : 1, normalizedOrientation.flipV ? -1 : 1);
+        }
+        ctx.scale(scaleX, scaleY);
+        ctx.translate(-annotationWidth / 2, -annotationHeight / 2);
         drawAnnotations(ctx, items, annotationWidth, annotationHeight, {
           displayScale: imageDisplayScale,
           skipTextLabels: true,

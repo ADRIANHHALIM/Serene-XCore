@@ -308,6 +308,7 @@ export function createRafCoalescer(
 export const IMAGE_VIEWER_SHORTCUTS = [
   { key: 'Scroll', label: 'Zoom toward cursor' },
   { key: '+ / -', label: 'Zoom in / out' },
+  { key: 'M', label: 'Toggle diagnostic loupe (2×–4×)' },
   { key: 'Left-drag', label: 'Pan (or active tool)' },
   { key: 'Mid / Space+Drag', label: 'Quick pan anywhere' },
   { key: 'Right-drag', label: 'Window / Level' },

@@ -254,6 +254,7 @@ const Gallery = ({
     const [fetchingSeries, setFetchingSeries] = useState(false);
     const [error, setError] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
+    const [deletingStudyId, setDeletingStudyId] = useState(null);
     const [patientAssignTarget, setPatientAssignTarget] = useState(null);
     const [shareTarget, setShareTarget] = useState(null);
     const [shareLoading, setShareLoading] = useState(false);
@@ -273,6 +274,8 @@ const Gallery = ({
     const scrollRef = useRef(null);
     const onStudiesLoadedRef = useRef(onStudiesLoaded);
     const openedInitialStudyIdRef = useRef(null);
+    const fetchGenerationRef = useRef(0);
+    const deletedStudyIdsRef = useRef(new Set());
     const { latestEvent, connectionStatus } = useConversionSocket();
 
     useEffect(() => {
@@ -308,19 +311,29 @@ const Gallery = ({
 
     const fetchSeriesForStudies = async (studies, options = {}) => {
         const { showSpinner = true, preserveCurrentScans = false } = options;
-        if (showSpinner) setFetchingSeries(true);
-        const results = await batchFetch(studies, fetchStudySeries);
-        const studiesWithSeriesData = results.map((r, i) =>
-            r.status === 'fulfilled'
-                ? normalizeStudySeriesState(r.value)
-                : normalizeStudySeriesState({
-                    ...studies[i],
-                    series: [],
-                    totalSeries: 0,
-                    seriesLoadState: SERIES_LOAD_STATE.SERVICE_ERROR,
-                    seriesLoadError: IMAGING_SERVICE_OFFLINE_MESSAGE
-                })
+        const generation = ++fetchGenerationRef.current;
+        const activeInput = (studies || []).filter(
+            (study) => !deletedStudyIdsRef.current.has(String(study.id)),
         );
+        if (showSpinner) setFetchingSeries(true);
+        const results = await batchFetch(activeInput, fetchStudySeries);
+        if (generation !== fetchGenerationRef.current) {
+            if (showSpinner) setFetchingSeries(false);
+            return studiesRef.current;
+        }
+        const studiesWithSeriesData = results
+            .map((r, i) => (
+                r.status === 'fulfilled'
+                    ? normalizeStudySeriesState(r.value)
+                    : normalizeStudySeriesState({
+                        ...activeInput[i],
+                        series: [],
+                        totalSeries: 0,
+                        seriesLoadState: SERIES_LOAD_STATE.SERVICE_ERROR,
+                        seriesLoadError: IMAGING_SERVICE_OFFLINE_MESSAGE,
+                    })
+            ))
+            .filter((study) => !deletedStudyIdsRef.current.has(String(study.id)));
         const currentScans = new Map((studiesRef.current || [])
             .filter((study) => study.modality === '3D_SCAN')
             .map((study) => [String(study.id), study]));
@@ -384,8 +397,14 @@ const Gallery = ({
                     const scan3DAllowed = isScan3DMeshEnabled();
                     const formattedStudies = data
                         .map(formatGalleryStudy)
-                        .filter((study) => scan3DAllowed || study.modality !== '3D_SCAN');
+                        .filter((study) => scan3DAllowed || study.modality !== '3D_SCAN')
+                        .filter((study) => !deletedStudyIdsRef.current.has(String(study.id)));
                     setStudies(formattedStudies);
+                    setSelectedStudyDetails((prev) => (
+                        prev && formattedStudies.some((s) => String(s.id) === String(prev.id))
+                            ? prev
+                            : null
+                    ));
 
                     // Fetch series information for each study
                     await fetchSeriesForStudies(formattedStudies);
@@ -830,7 +849,22 @@ const Gallery = ({
         };
     })();
 
+    const removeStudyLocally = (studyId) => {
+        const idStr = String(studyId);
+        fetchGenerationRef.current += 1;
+        deletedStudyIdsRef.current.add(idStr);
+        setStudies((prev) => prev.filter((s) => String(s.id) !== idStr));
+        setStudiesWithSeries((prev) => prev.filter((s) => String(s.id) !== idStr));
+        setSelectedStudyDetails((prev) => (prev && String(prev.id) === idStr ? null : prev));
+        setSelectedCompareIds((prev) => prev.filter((id) => String(id) !== idStr));
+        setShareTarget((prev) => (prev && String(prev.id) === idStr ? null : prev));
+        setPatientAssignTarget((prev) => (prev && String(prev.id) === idStr ? null : prev));
+        if (onStudyDeleted) onStudyDeleted();
+    };
+
     const handleDelete = async (study) => {
+        if (!study || deletingStudyId === study.id) return;
+        setDeletingStudyId(study.id);
         try {
             const token = getAccessToken();
             const response = await fetch(`/api/v1/x-core/studies/${study.id}`, {
@@ -841,19 +875,23 @@ const Gallery = ({
             });
 
             if (response.ok) {
-                // Immediately remove from local state for instant UI feedback
-                setStudiesWithSeries(prev => prev.filter(s => s.id !== study.id));
-                if (onStudyDeleted) onStudyDeleted();
+                removeStudyLocally(study.id);
                 toast.success('Study deleted successfully!');
+            } else if (response.status === 404) {
+                // Study was already deleted on the server; clear stale UI state immediately.
+                removeStudyLocally(study.id);
+                toast.success('Study was already removed; gallery refreshed.');
             } else {
                 const data = await response.json().catch(() => ({}));
-                const msg = data.error || `Server returned ${response.status}`;
+                const msg = data.error || data.message || `Server returned ${response.status}`;
                 console.error("[Gallery] Delete failed:", msg);
                 toast.error(`Failed to delete study: ${msg}`);
             }
         } catch (error) {
             console.error("Delete failed", error);
             toast.error("Failed to delete study. Please check your connection.");
+        } finally {
+            setDeletingStudyId((current) => (current === study.id ? null : current));
         }
     };
 
@@ -1945,13 +1983,15 @@ const Gallery = ({
                                     Cancel
                                 </button>
                                 <button
+                                    disabled={deletingStudyId !== null}
                                     onClick={() => {
-                                        handleDelete(deleteTarget);
+                                        const target = deleteTarget;
                                         setDeleteTarget(null);
+                                        handleDelete(target);
                                     }}
-                                    className="px-5 py-2.5 rounded-xl font-semibold bg-red-600 text-white hover:bg-red-700 shadow-sm shadow-red-500/20 transition"
+                                    className="px-5 py-2.5 rounded-xl font-semibold bg-red-600 text-white hover:bg-red-700 shadow-sm shadow-red-500/20 transition disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    Delete
+                                    {deletingStudyId !== null ? 'Deleting...' : 'Delete'}
                                 </button>
                             </div>
                         </div>

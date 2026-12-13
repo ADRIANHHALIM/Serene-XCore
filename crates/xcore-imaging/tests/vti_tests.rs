@@ -10,10 +10,10 @@ use uuid::Uuid;
 use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::mmap_slice::MmapVolume;
 use xcore_imaging::vti::{
-    convert_series_to_vti, enforce_volume_cache_budget, find_cached_vti_for_quality,
-    hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib, resample_x_fastest_box,
-    safe_series_uid, write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta,
-    RAW_DTYPE_U16,
+    bilateral_denoise_3d_vti, convert_series_to_vti, enforce_volume_cache_budget,
+    find_cached_vti_for_quality, hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib,
+    remove_floating_debris_3d, resample_x_fastest_box, safe_series_uid, trim_fov_cylinder_rim,
+    write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta, RAW_DTYPE_U16,
 };
 
 struct TempDir(PathBuf);
@@ -462,8 +462,8 @@ fn box_resampling_preserves_thin_cortical_walls_and_sharp_anatomical_edges() {
 
     let (down, out_dims, out_spacing) =
         resample_x_fastest_box(&vol, dims, [0.25, 0.25, 0.25], QualityPreset::Standard);
-    assert!(out_dims[0] < dims[0] && out_dims[0] >= 36);
-    assert!(out_spacing[0] > 0.35 && out_spacing[0] < 0.45);
+    assert!(out_dims[0] < dims[0] && out_dims[0] >= 40);
+    assert!(out_spacing[0] > 0.30 && out_spacing[0] < 0.40);
     let peak_after_resample = down.iter().copied().fold(0.0f32, f32::max);
     assert!(
         peak_after_resample > 0.45,
@@ -491,4 +491,115 @@ fn box_resampling_preserves_thin_cortical_walls_and_sharp_anatomical_edges() {
     );
     assert_eq!(row[0], 0.0);
     assert_eq!(row[ox - 1], 1.0);
+}
+
+#[test]
+fn bilateral_filter_smooths_flat_sandpaper_noise_while_preserving_sharp_bone_edges() {
+    let dims = [20, 20, 20];
+    let [nx, ny, nz] = dims;
+    let mut vol = vec![0.0f32; nx * ny * nz];
+
+    // Left half (x < 10): air (0.0). Right half (x >= 10): cortical bone (0.65) with +-0.015 quantum noise.
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 10..nx {
+                let sign = if (x + y + z) % 2 == 0 { 0.015f32 } else { -0.015f32 };
+                vol[x + nx * (y + ny * z)] = 0.65 + sign;
+            }
+        }
+    }
+
+    let denoised = bilateral_denoise_3d_vti(&vol, dims, 0.04);
+    let mid_row = 10 * nx * ny + 10 * nx;
+
+    // Sharp anatomical boundary between air (x=9) and bone (x=10) must NOT bleed across the step!
+    assert_eq!(denoised[mid_row + 9], 0.0, "air next to cortical edge must stay 0.0");
+    assert!(
+        (denoised[mid_row + 10] - 0.65).abs() < 0.02,
+        "cortical edge voxel must stay crisp (~0.65), got {}",
+        denoised[mid_row + 10]
+    );
+
+    // Interior flat-bone sandpaper noise variance must drop strongly.
+    let mut var_before = 0.0f64;
+    let mut var_after = 0.0f64;
+    let mut count = 0usize;
+    for z in 4..16 {
+        for y in 4..16 {
+            for x in 12..18 {
+                let idx = x + nx * (y + ny * z);
+                var_before += ((vol[idx] - 0.65) as f64).powi(2);
+                var_after += ((denoised[idx] - 0.65) as f64).powi(2);
+                count += 1;
+            }
+        }
+    }
+    var_before /= count as f64;
+    var_after /= count as f64;
+    assert!(
+        var_after < var_before * 0.20,
+        "bilateral filter must strongly damp flat-bone sandpaper noise ({var_after} vs {var_before})"
+    );
+}
+
+#[test]
+fn fov_rim_trim_and_connected_components_preserve_maxilla_mandible_and_remove_debris() {
+    let dims = [40, 40, 24];
+    let [nx, ny, nz] = dims;
+    let mut vol = vec![0.0f32; nx * ny * nz];
+    let cx = (nx - 1) as f32 * 0.5;
+    let cy = (ny - 1) as f32 * 0.5;
+    let r_fov = 18.0f32;
+
+    // Populate circular FOV cylinder with soft tissue (0.25) and bright ring artifact at the rim (r in 16..18).
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let r = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                let idx = x + nx * (y + ny * z);
+                if r <= r_fov {
+                    vol[idx] = if r >= r_fov - 1.5 { 0.80 } else { 0.25 };
+                }
+            }
+        }
+    }
+
+    // Two large spatially separated anatomical structures: maxilla (z=14..21) and mandible (z=2..9).
+    for z in 14..21 {
+        for y in 14..26 {
+            for x in 14..26 {
+                vol[x + nx * (y + ny * z)] = 0.72;
+            }
+        }
+    }
+    for z in 2..9 {
+        for y in 14..26 {
+            for x in 14..26 {
+                vol[x + nx * (y + ny * z)] = 0.72;
+            }
+        }
+    }
+
+    // Small disconnected floating debris blob (2x2x2 = 8 voxels) near corner inside FOV.
+    for z in 10..12 {
+        for y in 8..10 {
+            for x in 18..20 {
+                vol[x + nx * (y + ny * z)] = 0.78;
+            }
+        }
+    }
+
+    let trimmed = trim_fov_cylinder_rim(&mut vol, dims, 3);
+    assert!(trimmed > 0, "circular FOV rim ring-artifact must be trimmed");
+    // Rim artifact voxel at (x=37, y=20, z=12) must now be 0.0
+    assert_eq!(vol[37 + nx * (20 + ny * 12)], 0.0);
+
+    let (removed_comps, removed_voxels) = remove_floating_debris_3d(&mut vol, dims, 0.38);
+    assert!(removed_comps >= 1 && removed_voxels >= 8, "floating debris must be removed");
+
+    // Debris voxel must be zeroed
+    assert_eq!(vol[18 + nx * (8 + ny * 10)], 0.0);
+    // BOTH maxilla and mandible must remain completely intact!
+    assert!((vol[20 + nx * (20 + ny * 17)] - 0.72).abs() < 1e-5, "maxilla must be preserved");
+    assert!((vol[20 + nx * (20 + ny * 5)] - 0.72).abs() < 1e-5, "mandible must be preserved");
 }

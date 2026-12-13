@@ -63,8 +63,8 @@ impl QualityPreset {
     pub fn requested_spacing(self) -> Option<[f64; 3]> {
         match self {
             Self::Fast => Some([0.85, 0.85, 0.85]),
-            Self::Standard => Some([0.39, 0.39, 0.39]),
-            Self::High => Some([0.30, 0.30, 0.30]),
+            Self::Standard => Some([0.348, 0.348, 0.348]),
+            Self::High => Some([0.29, 0.29, 0.29]),
             Self::Native => None,
         }
     }
@@ -72,7 +72,7 @@ impl QualityPreset {
     pub fn max_vti_dimension(self) -> Option<usize> {
         match self {
             Self::Fast => Some(160),
-            Self::Standard => Some(256),
+            Self::Standard => Some(288),
             Self::High => Some(352),
             Self::Native => None,
         }
@@ -989,6 +989,410 @@ pub fn resample_x_fastest_box(
     (pass_z, target_dims, eff_spacing)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VtiCleanupReport {
+    pub fov_rim_trimmed_voxels: usize,
+    pub debris_components_removed: usize,
+    pub debris_voxels_removed: usize,
+}
+
+/// Fast 3x3x3 edge-preserving 3D bilateral filter (parallelized with `rayon`) applied strictly
+/// to the 3D `.vti` rendering volume. Attenuates CBCT quantum sandpaper noise on flat cortical
+/// bone while keeping high-gradient enamel margins, interproximal gaps, and mental foramen sharp.
+pub fn bilateral_denoise_3d_vti(
+    voxels: &[f32],
+    dims: [usize; 3],
+    sigma_range: f32,
+) -> Vec<f32> {
+    let [nx, ny, nz] = dims;
+    if nx < 3 || ny < 3 || nz < 3 || voxels.len() != nx * ny * nz {
+        return voxels.to_vec();
+    }
+
+    const SIGMA_SPATIAL: f32 = 0.85;
+    const TWO_SIGMA_S2: f32 = 2.0 * SIGMA_SPATIAL * SIGMA_SPATIAL;
+    let w_face = (-1.0f32 / TWO_SIGMA_S2).exp();
+    let w_edge = (-2.0f32 / TWO_SIGMA_S2).exp();
+    let w_corner = (-3.0f32 / TWO_SIGMA_S2).exp();
+
+    let sigma_r = sigma_range.clamp(0.025, 0.060);
+    let max_diff = sigma_r * 3.5;
+    let inv_two_sigma_r2 = 1.0 / (2.0 * sigma_r * sigma_r);
+    const LUT_LEN: usize = 256;
+    let mut range_lut = [0.0f32; LUT_LEN];
+    for (i, slot) in range_lut.iter_mut().enumerate() {
+        let d = (i as f32 / (LUT_LEN - 1) as f32) * max_diff;
+        *slot = (-(d * d) * inv_two_sigma_r2).exp();
+    }
+    let diff_scale = (LUT_LEN - 1) as f32 / max_diff;
+
+    const QUANT_SCALE: f32 = 4096.0;
+    const QUANT_INV: f32 = 1.0 / 4096.0;
+    let plane_len = nx * ny;
+    let mut out = vec![0.0f32; voxels.len()];
+
+    out.par_chunks_mut(plane_len)
+        .enumerate()
+        .for_each(|(z, dst_plane)| {
+            let z_prev = z.saturating_sub(1) * plane_len;
+            let z_curr = z * plane_len;
+            let z_next = (z + 1).min(nz - 1) * plane_len;
+            let z_planes = [
+                (z_prev, 1usize),
+                (z_curr, 0usize),
+                (z_next, 1usize),
+            ];
+            let spatial_by_d2 = [1.0f32, w_face, w_edge, w_corner];
+
+            for y in 0..ny {
+                let y_prev = y.saturating_sub(1) * nx;
+                let y_curr = y * nx;
+                let y_next = (y + 1).min(ny - 1) * nx;
+                let y_rows = [(y_prev, 1usize), (y_curr, 0usize), (y_next, 1usize)];
+                let dst_row = &mut dst_plane[y_curr..y_curr + nx];
+
+                for x in 0..nx {
+                    let center = voxels[z_curr + y_curr + x];
+                    if center <= 0.01 {
+                        dst_row[x] = center;
+                        continue;
+                    }
+                    let x_prev = x.saturating_sub(1);
+                    let x_next = (x + 1).min(nx - 1);
+                    let x_cols = [(x_prev, 1usize), (x, 0usize), (x_next, 1usize)];
+
+                    let mut sum = 0.0f32;
+                    let mut w_sum = 0.0f32;
+
+                    for &(zp, dz2) in &z_planes {
+                        for &(yr, dy2) in &y_rows {
+                            let row_base = zp + yr;
+                            let d2_zy = dz2 + dy2;
+                            for &(xc, dx2) in &x_cols {
+                                let nv = voxels[row_base + xc];
+                                let diff = (nv - center).abs();
+                                if diff >= max_diff {
+                                    continue;
+                                }
+                                let lut_idx = (diff * diff_scale) as usize;
+                                let w = spatial_by_d2[d2_zy + dx2] * range_lut[lut_idx.min(LUT_LEN - 1)];
+                                sum += nv * w;
+                                w_sum += w;
+                            }
+                        }
+                    }
+
+                    let denoised = if w_sum > 0.0 { sum / w_sum } else { center };
+                    dst_row[x] = (denoised.clamp(0.0, 1.0) * QUANT_SCALE).round() * QUANT_INV;
+                }
+            }
+        });
+
+    out
+}
+
+/// Trims 2-3 voxels of ragged CBCT ring-artifact fringe strictly along the outer boundary
+/// where a circular scanner FOV cylinder meets exterior padding (`<= 0.01`). Never erodes
+/// interior air cavities (sinus, airway) or central anatomical structures.
+pub fn trim_fov_cylinder_rim(
+    voxels: &mut [f32],
+    dims: [usize; 3],
+    erosion_voxels: usize,
+) -> usize {
+    let [nx, ny, nz] = dims;
+    if erosion_voxels == 0 || nx < 16 || ny < 16 || nz == 0 || voxels.len() != nx * ny * nz {
+        return 0;
+    }
+
+    const PAD_THRESHOLD: f32 = 0.01;
+    let plane_len = nx * ny;
+    let cx = (nx - 1) as f32 * 0.5;
+    let cy = (ny - 1) as f32 * 0.5;
+    let inv_rx2 = 1.0 / (cx.max(1.0) * cx.max(1.0));
+    let inv_ry2 = 1.0 / (cy.max(1.0) * cy.max(1.0));
+
+    voxels
+        .par_chunks_mut(plane_len)
+        .map(|slice| {
+            // Only activate rim trim on slices with circular FOV corner padding (all 4 corners <= pad).
+            let corners_padded = slice[0] <= PAD_THRESHOLD
+                && slice[nx - 1] <= PAD_THRESHOLD
+                && slice[(ny - 1) * nx] <= PAD_THRESHOLD
+                && slice[(ny - 1) * nx + (nx - 1)] <= PAD_THRESHOLD;
+            if !corners_padded {
+                return 0usize;
+            }
+
+            // 2D perimeter flood-fill over exterior padding pixels (dist == 0).
+            let mut dist = vec![u8::MAX; plane_len];
+            let mut queue = std::collections::VecDeque::with_capacity(nx * 4);
+
+            let mut seed = |x: usize, y: usize| {
+                let idx = y * nx + x;
+                if dist[idx] == u8::MAX && slice[idx] <= PAD_THRESHOLD {
+                    dist[idx] = 0;
+                    queue.push_back(idx);
+                }
+            };
+            for x in 0..nx {
+                seed(x, 0);
+                seed(x, ny - 1);
+            }
+            for y in 1..(ny - 1) {
+                seed(0, y);
+                seed(nx - 1, y);
+            }
+
+            let mut exterior_count = 0usize;
+            while let Some(idx) = queue.pop_front() {
+                exterior_count += 1;
+                let x = idx % nx;
+                let y = idx / nx;
+                let neighbors = [
+                    (x > 0).then(|| idx - 1),
+                    (x + 1 < nx).then(|| idx + 1),
+                    (y > 0).then(|| idx - nx),
+                    (y + 1 < ny).then(|| idx + nx),
+                ];
+                for n in neighbors.into_iter().flatten() {
+                    if dist[n] == u8::MAX && slice[n] <= PAD_THRESHOLD {
+                        dist[n] = 0;
+                        queue.push_back(n);
+                    }
+                }
+            }
+
+            let ext_ratio = exterior_count as f32 / plane_len as f32;
+            if !(0.05..=0.55).contains(&ext_ratio) {
+                return 0usize;
+            }
+
+            // Multi-source BFS inward from exterior padding boundary up to `erosion_voxels` steps.
+            let max_step = erosion_voxels.min(8) as u8;
+            for idx in 0..plane_len {
+                if dist[idx] == 0 {
+                    let x = idx % nx;
+                    let y = idx / nx;
+                    let touches_interior = (x > 0 && dist[idx - 1] == u8::MAX)
+                        || (x + 1 < nx && dist[idx + 1] == u8::MAX)
+                        || (y > 0 && dist[idx - nx] == u8::MAX)
+                        || (y + 1 < ny && dist[idx + nx] == u8::MAX);
+                    if touches_interior {
+                        queue.push_back(idx);
+                    }
+                }
+            }
+
+            let mut trimmed = 0usize;
+            while let Some(idx) = queue.pop_front() {
+                let d = dist[idx];
+                if d >= max_step {
+                    continue;
+                }
+                let x = idx % nx;
+                let y = idx / nx;
+                let neighbors = [
+                    (x > 0).then(|| idx - 1),
+                    (x + 1 < nx).then(|| idx + 1),
+                    (y > 0).then(|| idx - nx),
+                    (y + 1 < ny).then(|| idx + nx),
+                ];
+                for n in neighbors.into_iter().flatten() {
+                    if dist[n] == u8::MAX {
+                        dist[n] = d + 1;
+                        let nx_pos = (n % nx) as f32 - cx;
+                        let ny_pos = (n / nx) as f32 - cy;
+                        // Only trim within the outer FOV annulus (>= 72% radius^2) so central anatomy is untouchable.
+                        if (nx_pos * nx_pos) * inv_rx2 + (ny_pos * ny_pos) * inv_ry2 >= 0.72 {
+                            if slice[n] > PAD_THRESHOLD {
+                                slice[n] = 0.0;
+                                trimmed += 1;
+                            }
+                            if d + 1 < max_step {
+                                queue.push_back(n);
+                            }
+                        }
+                    }
+                }
+            }
+            trimmed
+        })
+        .sum()
+}
+
+/// 6-connected 3D Connected Component Labeling over bone-intensity voxels (`>= debris_threshold`).
+/// Retains every major anatomical structure (`>= 0.5%` of the largest component, preserving
+/// spatially separated maxilla & mandible) and zeroes disconnected floating debris fragments
+/// without touching lower-intensity soft tissue.
+pub fn remove_floating_debris_3d(
+    voxels: &mut [f32],
+    dims: [usize; 3],
+    debris_threshold: f32,
+) -> (usize, usize) {
+    let [nx, ny, nz] = dims;
+    let total = nx * ny * nz;
+    if total == 0 || voxels.len() != total {
+        return (0, 0);
+    }
+
+    let debris_threshold = debris_threshold.clamp(0.08, 0.85);
+    let plane_len = nx * ny;
+    let mut labels = vec![0u32; total];
+    let mut comp_sizes: Vec<usize> = vec![0]; // 1-indexed component IDs
+    let mut queue: Vec<usize> = Vec::with_capacity(4096);
+
+    for start in 0..total {
+        if voxels[start] < debris_threshold || labels[start] != 0 {
+            continue;
+        }
+        let comp_id = comp_sizes.len() as u32;
+        labels[start] = comp_id;
+        queue.clear();
+        queue.push(start);
+        let mut head = 0usize;
+
+        while head < queue.len() {
+            let idx = queue[head];
+            head += 1;
+
+            let z = idx / plane_len;
+            let rem = idx - z * plane_len;
+            let y = rem / nx;
+            let x = rem - y * nx;
+
+            if x > 0 {
+                let n = idx - 1;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+            if x + 1 < nx {
+                let n = idx + 1;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+            if y > 0 {
+                let n = idx - nx;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+            if y + 1 < ny {
+                let n = idx + nx;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+            if z > 0 {
+                let n = idx - plane_len;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+            if z + 1 < nz {
+                let n = idx + plane_len;
+                if labels[n] == 0 && voxels[n] >= debris_threshold {
+                    labels[n] = comp_id;
+                    queue.push(n);
+                }
+            }
+        }
+        comp_sizes.push(queue.len());
+    }
+
+    if comp_sizes.len() <= 2 {
+        return (0, 0);
+    }
+
+    let largest = comp_sizes.iter().skip(1).copied().max().unwrap_or(0);
+    if largest < 64 {
+        return (0, 0);
+    }
+    let min_keep = ((largest as f64) * 0.005).ceil().max(32.0) as usize;
+
+    let mut keep = vec![false; comp_sizes.len()];
+    let mut removed_components = 0usize;
+    for (id, &size) in comp_sizes.iter().enumerate().skip(1) {
+        if size >= min_keep {
+            keep[id] = true;
+        } else {
+            removed_components += 1;
+        }
+    }
+    if removed_components == 0 {
+        return (0, 0);
+    }
+
+    let mut removed_voxels = 0usize;
+    for i in 0..total {
+        let lbl = labels[i] as usize;
+        if lbl != 0 && !keep[lbl] {
+            voxels[i] = 0.0;
+            removed_voxels += 1;
+        }
+    }
+
+    (removed_components, removed_voxels)
+}
+
+/// Applies clinical 3D VTI post-processing strictly to the `.vti` rendering buffer
+/// (never to `.raw` MPR): FOV cylinder rim trim -> 3D edge-preserving bilateral denoising
+/// -> 6-connected floating debris removal.
+pub fn postprocess_vti_volume(
+    voxels: &[f32],
+    dims: [usize; 3],
+    scalar_stats: Option<&VolumeScalarStats>,
+) -> (Vec<f32>, VtiCleanupReport) {
+    let [nx, ny, nz] = dims;
+    if nx < 32 || ny < 32 || nz < 32 || voxels.len() != nx * ny * nz {
+        return (voxels.to_vec(), VtiCleanupReport::default());
+    }
+
+    let bone_norm = scalar_stats
+        .map(|s| s.suggested_bone_threshold_norm as f32)
+        .filter(|v| v.is_finite() && *v > 0.05 && *v < 0.92)
+        .unwrap_or(0.36);
+    let enamel_norm = scalar_stats
+        .map(|s| s.suggested_enamel_threshold_norm as f32)
+        .filter(|v| v.is_finite() && *v > bone_norm + 0.04)
+        .unwrap_or((bone_norm + 0.25).min(0.95));
+    let adaptive_sigma_range = ((enamel_norm - bone_norm) * 0.22).clamp(0.035, 0.045);
+
+    // Place debris threshold cleanly above soft-tissue median/p75 so floating bone-density
+    // fragments disconnect from surrounding cheek tissue while preserving soft-tissue voxels.
+    let soft_floor = scalar_stats
+        .map(|s| {
+            let span = (s.norm_high - s.norm_low).max(1.0);
+            let p75_norm = ((s.p75 - s.norm_low) / span).clamp(0.0, 1.0) as f32;
+            p75_norm + (bone_norm - p75_norm).max(0.0) * 0.45
+        })
+        .unwrap_or(bone_norm * 0.82);
+    let debris_threshold = (bone_norm - (enamel_norm - bone_norm) * 0.16)
+        .max(soft_floor)
+        .clamp(0.10, (bone_norm * 0.95).max(0.12));
+
+    let mut working = voxels.to_vec();
+    let fov_rim_trimmed_voxels = trim_fov_cylinder_rim(&mut working, dims, 3);
+    let mut denoised = bilateral_denoise_3d_vti(&working, dims, adaptive_sigma_range);
+    let (debris_components_removed, debris_voxels_removed) =
+        remove_floating_debris_3d(&mut denoised, dims, debris_threshold);
+
+    (
+        denoised,
+        VtiCleanupReport {
+            fov_rim_trimmed_voxels,
+            debris_components_removed,
+            debris_voxels_removed,
+        },
+    )
+}
+
 fn read_first_window(path: &Path) -> (Option<f64>, Option<f64>) {
     let Ok(obj) = open_dicom_robust(path) else {
         return (None, None);
@@ -1091,11 +1495,13 @@ where
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
     let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let (vti_voxels, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
+    let (vti_resampled, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
         (voxels_x_fastest.clone(), dims, spacing)
     } else {
         resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality)
     };
+    let (vti_voxels, _cleanup_report) =
+        postprocess_vti_volume(&vti_resampled, vti_dims, scalar_stats.as_ref());
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 

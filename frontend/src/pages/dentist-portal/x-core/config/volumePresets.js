@@ -457,10 +457,10 @@ function applySharpnessToMaterial(baseMaterial, sharpness) {
     shade: baseMaterial.shade ?? true,
     computeNormalFromOpacity: false,
     useGradientOpacity: baseMaterial.useGradientOpacity ?? (s > 0.04),
-    ambient: clamp((baseMaterial.ambient ?? 0.18) + (0.65 - s) * 0.06, 0.12, 0.36),
-    diffuse: clamp((baseMaterial.diffuse ?? 0.72) + (s - 0.65) * 0.05, 0.54, 0.86),
-    specular: clamp((baseMaterial.specular ?? 0.22) * (0.55 + s * 0.70), 0.04, 0.38),
-    specularPower: clamp((baseMaterial.specularPower ?? 26.0) * (0.75 + s * 0.45), 10, 44),
+    ambient: clamp((baseMaterial.ambient ?? 0.16) + (0.65 - s) * 0.05, 0.10, 0.34),
+    diffuse: clamp((baseMaterial.diffuse ?? 0.66) + (s - 0.65) * 0.04, 0.50, 0.80),
+    specular: clamp((baseMaterial.specular ?? 0.14) * (0.60 + s * 0.60), 0.03, 0.28),
+    specularPower: clamp((baseMaterial.specularPower ?? 32.0) * (0.78 + s * 0.40), 12, 48),
     gradientMinFactor: gradMinFactor,
     gradientMaxFactor: gradMaxFactor,
     gradientMinOpacity: gradMinOpacity,
@@ -507,9 +507,10 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
   const enamelVtk = Math.min(a.dMax, boneVtk + boneEnamelDelta);
   const midBoneVtk = boneVtk + boneEnamelDelta * 0.38;
   const dentinVtk = boneVtk + boneEnamelDelta * 0.58;
-  // Tight precision transition zone keeps interproximal gaps open and bone/crown margins crisp.
-  const preBone = Math.max(a.lo + 1e-4, boneVtk - boneEnamelDelta * 0.05);
-  const corticalSolidVtk = Math.min(a.dMax, boneVtk + boneEnamelDelta * 0.06);
+  // Thin-bone ramp catches anterior sinus walls & buccal plates cleanly while keeping interproximal gaps open.
+  const preBone = Math.max(a.lo + 1e-4, boneVtk - boneEnamelDelta * 0.08);
+  const thinBoneEdgeVtk = Math.max(preBone + 1e-4, boneVtk - boneEnamelDelta * 0.02);
+  const corticalSolidVtk = Math.min(a.dMax, boneVtk + boneEnamelDelta * 0.05);
   const denseCorticalVtk = Math.min(a.dMax, boneVtk + boneEnamelDelta * 0.14);
   const softCeiling = a.softMidVtk + Math.max(boneVtk - a.softMidVtk, 0) * 0.45;
   const preThinBone = Math.max(
@@ -529,29 +530,29 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
     case 'solid_cortical_bone': {
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preBone, 0.62, 0.50, 0.38],
-        [boneVtk, 0.74, 0.62, 0.48], // warm sand (thin/trabecular bone)
-        [corticalSolidVtk, 0.87, 0.80, 0.69], // clean anatomical ivory (dense cortical bone)
-        [dentinVtk, 0.93, 0.90, 0.84], // light ivory (dentin / crown transition)
-        [enamelVtk, 0.98, 0.98, 0.96], // crisp clean white (enamel & restorations)
-        [a.hi, 0.99, 0.99, 0.98],
+        [preBone, 0.58, 0.46, 0.35],
+        [thinBoneEdgeVtk, 0.72, 0.60, 0.46], // warm sand (thin sinus wall & trabecular bone)
+        [corticalSolidVtk, 0.84, 0.77, 0.67], // clean anatomical ivory (dense cortical bone)
+        [dentinVtk, 0.90, 0.86, 0.80], // light ivory (dentin / crown transition)
+        [enamelVtk, 0.94, 0.93, 0.90], // pearl white enamel (non-clipping under Key 0.68)
+        [a.hi, 0.95, 0.94, 0.92],
       ];
       opacityPoints = [
         [a.lo, 0.0],
-        [preBone, 0.0], // clean air & gingiva cutoff (open interproximal gaps)
-        [boneVtk, surfaceOpacity * 0.35], // crisp thin bone & sinus wall retention
-        [corticalSolidVtk, Math.min(0.96, surfaceOpacity * 0.88)], // solid cortical onset
-        [denseCorticalVtk, Math.min(0.99, surfaceOpacity * 0.97)], // thick cortex
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)], // solid enamel crowns
-        [a.hi, 1.0],
+        [preBone, 0.0], // clean air & gingiva cutoff
+        [thinBoneEdgeVtk, surfaceOpacity * 0.28], // preserves thin anterior maxillary sinus wall & buccal plate
+        [corticalSolidVtk, Math.min(0.95, surfaceOpacity * 0.86)], // solid cortical onset
+        [denseCorticalVtk, Math.min(0.98, surfaceOpacity * 0.95)], // thick cortex
+        [enamelVtk, Math.min(0.98, surfaceOpacity + 0.02)], // solid enamel crowns
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
         computeNormalFromOpacity: false,
-        ambient: 0.18,
-        diffuse: 0.72,
-        specular: 0.22,
-        specularPower: 26.0,
+        ambient: 0.16,
+        diffuse: 0.66,
+        specular: 0.14,
+        specularPower: 32.0,
         gradientMinOpacity: 0.78,
         gradientMaxOpacity: 1.0,
         volumetricScatteringBlending: 0.0,
@@ -564,28 +565,28 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       const enamelCliffStart = Math.max(midBoneVtk, enamelVtk - boneEnamelDelta * 0.22);
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preBone, 0.54, 0.38, 0.22],
-        [boneVtk, 0.76, 0.58, 0.36], // warm ochre alveolar bone
-        [enamelCliffStart, 0.86, 0.72, 0.52], // dense warm bone
-        [enamelVtk, 0.97, 0.98, 1.0], // crisp bright enamel
-        [a.hi, 0.99, 0.99, 1.0],
+        [preBone, 0.52, 0.36, 0.21],
+        [thinBoneEdgeVtk, 0.72, 0.54, 0.34], // warm ochre alveolar bone
+        [enamelCliffStart, 0.82, 0.68, 0.49], // dense warm bone
+        [enamelVtk, 0.93, 0.94, 0.95], // crisp non-clipping enamel
+        [a.hi, 0.95, 0.96, 0.97],
       ];
       opacityPoints = [
         [a.lo, 0.0],
         [preBone, 0.0],
-        [boneVtk, surfaceOpacity * 0.36],
-        [corticalSolidVtk, Math.min(0.96, surfaceOpacity * 0.88)],
-        [enamelCliffStart, Math.min(0.99, surfaceOpacity * 0.97)],
-        [enamelVtk, 1.0],
-        [a.hi, 1.0],
+        [thinBoneEdgeVtk, surfaceOpacity * 0.28],
+        [corticalSolidVtk, Math.min(0.95, surfaceOpacity * 0.86)],
+        [enamelCliffStart, Math.min(0.98, surfaceOpacity * 0.95)],
+        [enamelVtk, 0.98],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
         computeNormalFromOpacity: false,
-        ambient: 0.17,
-        diffuse: 0.74,
-        specular: 0.24,
-        specularPower: 28.0,
+        ambient: 0.16,
+        diffuse: 0.68,
+        specular: 0.16,
+        specularPower: 32.0,
         gradientMinOpacity: 0.76,
         gradientMaxOpacity: 1.0,
         volumetricScatteringBlending: 0.0,
@@ -597,28 +598,28 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
     case 'dental_surface_matte': {
       colorPoints = [
         [a.lo, 0.0, 0.0, 0.0],
-        [preBone, 0.58, 0.54, 0.48],
-        [boneVtk, 0.78, 0.74, 0.68],
-        [corticalSolidVtk, 0.88, 0.85, 0.79],
-        [enamelVtk, 0.96, 0.96, 0.94],
-        [a.hi, 0.98, 0.98, 0.97],
+        [preBone, 0.56, 0.52, 0.46],
+        [thinBoneEdgeVtk, 0.74, 0.70, 0.64],
+        [corticalSolidVtk, 0.84, 0.81, 0.75],
+        [enamelVtk, 0.93, 0.92, 0.90],
+        [a.hi, 0.95, 0.94, 0.93],
       ];
       opacityPoints = [
         [a.lo, 0.0],
         [preBone, 0.0],
-        [boneVtk, surfaceOpacity * 0.36],
-        [corticalSolidVtk, Math.min(0.96, surfaceOpacity * 0.88)],
-        [denseCorticalVtk, Math.min(0.99, surfaceOpacity * 0.97)],
-        [enamelVtk, Math.min(1.0, surfaceOpacity + 0.04)],
-        [a.hi, 1.0],
+        [thinBoneEdgeVtk, surfaceOpacity * 0.28],
+        [corticalSolidVtk, Math.min(0.95, surfaceOpacity * 0.86)],
+        [denseCorticalVtk, Math.min(0.98, surfaceOpacity * 0.95)],
+        [enamelVtk, Math.min(0.98, surfaceOpacity + 0.02)],
+        [a.hi, 0.99],
       ];
       baseMaterial = {
         shade: true,
         computeNormalFromOpacity: false,
-        ambient: 0.22,
-        diffuse: 0.76,
-        specular: 0.07,
-        specularPower: 12.0,
+        ambient: 0.20,
+        diffuse: 0.70,
+        specular: 0.06,
+        specularPower: 14.0,
         gradientMinOpacity: 0.78,
         gradientMaxOpacity: 1.0,
         volumetricScatteringBlending: 0.0,

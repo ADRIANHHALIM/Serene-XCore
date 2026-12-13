@@ -43,7 +43,7 @@ export function computeAdaptiveSampleDistances(imageData, qualityKey = 'standard
   const minSpacing = Math.min(spacing[0], spacing[1], spacing[2]);
 
   const tierScale = QUALITY_STILL_MULTIPLIER[qualityKey] ?? 1.0;
-  const baseStill = Math.max(minSpacing * 0.45 * tierScale, 0.16);
+  const baseStill = Math.max(minSpacing * 0.42 * tierScale, 0.14);
   const stillSampleDistance = (presetName === 'mip' || presetName === 'xray')
     ? Math.min(baseStill, Math.max(minSpacing * 0.50, 0.18))
     : baseStill;

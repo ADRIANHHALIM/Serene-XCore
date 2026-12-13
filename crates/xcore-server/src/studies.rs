@@ -160,6 +160,87 @@ struct StudyJoinedRow {
     owner_email: Option<String>,
 }
 
+fn is_os_junk_relative_path(raw: &str) -> bool {
+    let normalized = raw.replace('\\', "/");
+    let segments: Vec<&str> = normalized
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return false;
+    }
+    if segments.iter().any(|seg| seg.eq_ignore_ascii_case("__MACOSX")) {
+        return true;
+    }
+    let filename = segments.last().copied().unwrap_or_default();
+    filename.eq_ignore_ascii_case(".DS_Store")
+        || filename.eq_ignore_ascii_case("Thumbs.db")
+        || filename.eq_ignore_ascii_case("desktop.ini")
+        || filename.starts_with("._")
+}
+
+/// RAII guard that removes partial study files and rolls back reserved storage
+/// quota if upload fails or the client disconnects mid-request.
+struct UploadCleanupGuard {
+    study_dir: PathBuf,
+    pool: PgPool,
+    user_id: i64,
+    reserved_bytes: i64,
+    armed: bool,
+}
+
+impl UploadCleanupGuard {
+    fn new(study_dir: PathBuf, pool: PgPool, user_id: i64) -> Self {
+        Self {
+            study_dir,
+            pool,
+            user_id,
+            reserved_bytes: 0,
+            armed: true,
+        }
+    }
+
+    fn set_reserved_bytes(&mut self, bytes: i64) {
+        self.reserved_bytes = bytes;
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    async fn rollback_now(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let _ = fs::remove_dir_all(&self.study_dir);
+        if self.reserved_bytes > 0 {
+            let _ = release_quota(&self.pool, self.user_id, self.reserved_bytes).await;
+            self.reserved_bytes = 0;
+        }
+    }
+}
+
+impl Drop for UploadCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = fs::remove_dir_all(&self.study_dir);
+        if self.reserved_bytes > 0 {
+            let pool = self.pool.clone();
+            let user_id = self.user_id;
+            let bytes = self.reserved_bytes;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = release_quota(&pool, user_id, bytes).await;
+                });
+            }
+        }
+    }
+}
+
 fn sanitize_relative_filename(raw: &str, fallback_index: usize) -> PathBuf {
     let normalized = raw.replace('\\', "/");
     let mut clean = PathBuf::new();
@@ -301,12 +382,14 @@ pub async fn upload_study(
     tokio::fs::create_dir_all(&study_dir)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to create study directory: {e}")))?;
+    let mut guard = UploadCleanupGuard::new(study_dir.clone(), pool.clone(), user.id);
 
     let mut original_folder_name: Option<String> = None;
     let mut explicit_patient_id: Option<i64> = None;
     let mut auto_link_patient = false;
     let mut total_bytes: i64 = 0;
     let mut file_count: usize = 0;
+    let mut ignored_junk_count: usize = 0;
 
     let stream_result: Result<(), ApiError> = async {
         while let Some(mut field) = multipart
@@ -345,6 +428,19 @@ pub async fn upload_study(
                 }
                 _ => {
                     if let Some(raw_filename) = field.file_name().map(ToString::to_string) {
+                        if is_os_junk_relative_path(&raw_filename) {
+                            while field
+                                .chunk()
+                                .await
+                                .map_err(|e| {
+                                    ApiError::bad_request("upload_stream_error", e.to_string())
+                                })?
+                                .is_some()
+                            {}
+                            ignored_junk_count += 1;
+                            continue;
+                        }
+
                         let rel = sanitize_relative_filename(&raw_filename, file_count);
                         let target_path = study_dir.join(&rel);
                         if let Some(parent) = target_path.parent() {
@@ -377,29 +473,28 @@ pub async fn upload_study(
     .await;
 
     if let Err(err) = stream_result {
-        let _ = fs::remove_dir_all(&study_dir);
+        guard.rollback_now().await;
         return Err(err);
     }
 
     if file_count == 0 {
-        let _ = fs::remove_dir_all(&study_dir);
-        return Err(ApiError::bad_request("no_files", "No files uploaded"));
+        guard.rollback_now().await;
+        return Err(ApiError::bad_request(
+            "no_files",
+            "No valid study files uploaded",
+        ));
     }
 
-    // Reserve quota atomically; clean up files on rejection
+    // Reserve quota atomically; guard removes files if rejected
     if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
-        let _ = fs::remove_dir_all(&study_dir);
+        guard.rollback_now().await;
         return Err(err);
     }
-
-    let cleanup_on_error = |study_dir: PathBuf, pool: PgPool, user_id: i64, bytes: i64| async move {
-        let _ = fs::remove_dir_all(&study_dir);
-        let _ = release_quota(&pool, user_id, bytes).await;
-    };
+    guard.set_reserved_bytes(total_bytes);
 
     if let Some(pid) = explicit_patient_id {
         if let Err(err) = require_patient_access(pool, &user, pid, true).await {
-            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            guard.rollback_now().await;
             return Err(err);
         }
     }
@@ -408,14 +503,22 @@ pub async fn upload_study(
     let scanned = match tokio::task::spawn_blocking(move || scan_study_directory(&scan_dir)).await {
         Ok(Ok(scanned)) => scanned,
         Ok(Err(e)) => {
-            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            guard.rollback_now().await;
             return Err(ApiError::bad_request("scan_failed", e.to_string()));
         }
         Err(e) => {
-            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            guard.rollback_now().await;
             return Err(ApiError::internal(format!("Scanner task failed: {e}")));
         }
     };
+
+    if scanned.series.is_empty() {
+        guard.rollback_now().await;
+        return Err(ApiError::bad_request(
+            "no_valid_series",
+            "No valid DICOM or radiograph series found in uploaded files",
+        ));
+    }
 
     let clinic_id = user.active_clinic_id();
 
@@ -439,7 +542,7 @@ pub async fn upload_study(
         {
             Ok(p) => Some(p.id),
             Err(err) => {
-                cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+                guard.rollback_now().await;
                 return Err(err);
             }
         }
@@ -464,6 +567,7 @@ pub async fn upload_study(
         "institutionName": scanned.metadata.institution_name,
         "manufacturer": scanned.metadata.manufacturer,
         "fileCount": file_count,
+        "ignoredJunkCount": ignored_junk_count,
         "seriesCount": scanned.series.len(),
     });
 
@@ -537,9 +641,12 @@ pub async fn upload_study(
     .await;
 
     let study_id = match tx_result {
-        Ok(id) => id,
+        Ok(id) => {
+            guard.disarm();
+            id
+        }
         Err(err) => {
-            cleanup_on_error(study_dir, pool.clone(), user.id, total_bytes).await;
+            guard.rollback_now().await;
             return Err(err);
         }
     };

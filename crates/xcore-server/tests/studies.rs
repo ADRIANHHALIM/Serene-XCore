@@ -270,3 +270,245 @@ async fn study_upload_gallery_assign_patient_and_delete_lifecycle() {
 
     let _ = fs::remove_dir_all(PathBuf::from(storage_root));
 }
+
+#[tokio::test]
+async fn upload_ignores_os_junk_files_and_succeeds_cleanly() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+
+    let storage_root = std::env::temp_dir().join(format!("xcore-studies-junk-{}", Uuid::new_v4()));
+    fs::create_dir_all(&storage_root).unwrap();
+
+    let cfg = ServerConfig {
+        port: 8080,
+        database_url: None,
+        storage_root: storage_root.clone(),
+        jwt_secret: "phase2-upload-junk-secret".to_string(),
+        allowed_origins: vec!["http://localhost:5174".to_string()],
+        embed_frame_ancestors: "'self'".to_string(),
+        frontend_dist_dir: None,
+    };
+    let app = build_router(AppState::new(cfg, Some(pool.clone())));
+
+    let email = format!("study-junk-{}@xcore.test", Uuid::new_v4());
+    let (s, reg) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": email,
+            "password": "Password123!",
+            "full_name": "Dr. Junk Filter"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = reg["accessToken"].as_str().unwrap().to_string();
+
+    let morita_bytes = build_synthetic_morita_bytes();
+    let boundary = "----XCoreTestJunkBoundary";
+    let body = build_multipart_body(
+        boundary,
+        "RSGM_Clean_Test",
+        &[
+            ("RSGM_Clean_Test/.DS_Store", b"macos-finder-junk"),
+            ("RSGM_Clean_Test/._CT_0.vol", b"appledouble-junk"),
+            ("__MACOSX/RSGM_Clean_Test/._Panoramik.png", b"macosx-junk"),
+            ("RSGM_Clean_Test/Thumbs.db", b"windows-thumb-junk"),
+            ("RSGM_Clean_Test/CT_0.vol", &morita_bytes),
+            ("RSGM_Clean_Test/Panoramik.png", b"pngbytes"),
+        ],
+    );
+
+    let upload_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/x-core/upload")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+
+    let upload_resp = app.clone().oneshot(upload_req).await.unwrap();
+    assert_eq!(upload_resp.status(), StatusCode::OK);
+    let upload_bytes = upload_resp.into_body().collect().await.unwrap().to_bytes();
+    let upload_json: Value = serde_json::from_slice(&upload_bytes).unwrap();
+    let folder_name = upload_json["folderName"].as_str().unwrap();
+
+    assert_eq!(upload_json["study"]["metadata"]["fileCount"], 2);
+    assert_eq!(upload_json["study"]["metadata"]["ignoredJunkCount"], 4);
+    assert_eq!(
+        upload_json["study"]["sizeInBytes"].as_i64().unwrap(),
+        (morita_bytes.len() + b"pngbytes".len()) as i64
+    );
+
+    let study_dir = storage_root.join(folder_name);
+    assert!(!study_dir.join("RSGM_Clean_Test/.DS_Store").exists());
+    assert!(!study_dir.join("RSGM_Clean_Test/Thumbs.db").exists());
+    assert!(!study_dir.join("__MACOSX").exists());
+
+    let _ = fs::remove_dir_all(storage_root);
+}
+
+#[tokio::test]
+async fn upload_failures_clean_up_disk_and_preserve_quota_atomically() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+
+    let storage_root =
+        std::env::temp_dir().join(format!("xcore-studies-atomic-{}", Uuid::new_v4()));
+    fs::create_dir_all(&storage_root).unwrap();
+
+    let cfg = ServerConfig {
+        port: 8080,
+        database_url: None,
+        storage_root: storage_root.clone(),
+        jwt_secret: "phase2-upload-atomic-secret".to_string(),
+        allowed_origins: vec!["http://localhost:5174".to_string()],
+        embed_frame_ancestors: "'self'".to_string(),
+        frontend_dist_dir: None,
+    };
+    let app = build_router(AppState::new(cfg, Some(pool.clone())));
+
+    let email = format!("study-atomic-{}@xcore.test", Uuid::new_v4());
+    let (s, reg) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": email,
+            "password": "Password123!",
+            "full_name": "Dr. Atomic"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = reg["accessToken"].as_str().unwrap().to_string();
+    let user_id = reg["user"]["id"].as_i64().unwrap();
+
+    // 1. Upload containing ONLY OS junk files -> 400, 0 orphan dirs, 0 quota used
+    let boundary = "----XCoreAtomicBoundary1";
+    let only_junk_body = build_multipart_body(
+        boundary,
+        "OnlyJunk",
+        &[
+            ("OnlyJunk/.DS_Store", b"junk"),
+            ("OnlyJunk/._hidden", b"junk"),
+        ],
+    );
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/x-core/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(only_junk_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+
+    let (_, quota1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(quota1["usage"], 0);
+
+    // 2. Upload containing unparseable non-imaging text -> 400 after quota reservation,
+    //    RAII rollback removes directory AND releases quota back to 0.
+    let garbage_body = build_multipart_body(
+        boundary,
+        "NotMedical",
+        &[("NotMedical/notes.txt", b"plain text not a dicom or radiograph")],
+    );
+    let resp2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/x-core/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(garbage_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+
+    let (_, quota2) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(quota2["usage"], 0);
+
+    // 3. Lower user's quota limit below payload size -> 413, 0 orphan dirs, quota unchanged
+    sqlx::query("UPDATE xcore_storage_quotas SET storage_limit = 64 WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let morita_bytes = build_synthetic_morita_bytes();
+    assert!(morita_bytes.len() > 64);
+    let over_quota_body = build_multipart_body(
+        boundary,
+        "OverQuotaCase",
+        &[("OverQuotaCase/CT_0.vol", &morita_bytes)],
+    );
+    let resp3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/x-core/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(over_quota_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+
+    let (_, quota3) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(quota3["usage"], 0);
+
+    let _ = fs::remove_dir_all(storage_root);
+}

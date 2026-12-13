@@ -1,158 +1,314 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
 import { useToast } from '../../../../contexts/ToastContext';
 import PatientSearchPicker from '../../components/PatientSearchPicker';
+import {
+    MAX_UPLOAD_BYTES,
+    UPLOAD_STAGES,
+    classifyUploadError,
+    collectDroppedFiles,
+    formatStorageSize,
+    prepareUploadSelection,
+} from '../utils/uploadValidation.mjs';
 
-const Uploader = ({ onClose, onUploadComplete }) => {
+const STAGE_STEPS = [
+    { key: UPLOAD_STAGES.VALIDATING, label: 'Validating' },
+    { key: UPLOAD_STAGES.UPLOADING, label: 'Uploading' },
+    { key: UPLOAD_STAGES.SCANNING, label: 'Scanning DICOM' },
+    { key: UPLOAD_STAGES.READY, label: 'Ready' },
+];
+
+const STAGE_RANK = {
+    [UPLOAD_STAGES.IDLE]: -1,
+    [UPLOAD_STAGES.VALIDATING]: 0,
+    [UPLOAD_STAGES.UPLOADING]: 1,
+    [UPLOAD_STAGES.SCANNING]: 2,
+    [UPLOAD_STAGES.READY]: 3,
+};
+
+const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null }) => {
     const toast = useToast();
     const [dragActive, setDragActive] = useState(false);
-    const [files, setFiles] = useState([]);
-    const [uploading, setUploading] = useState(false);
-    const [progress, setProgress] = useState(0);
+    const [rawFiles, setRawFiles] = useState([]);
+    const [detectedFolderName, setDetectedFolderName] = useState(null);
     const [selectedPatient, setSelectedPatient] = useState(null);
-    const fileInputRef = useRef(null);
+    const [quotaDetail, setQuotaDetail] = useState(initialQuota);
+    const [stage, setStage] = useState(UPLOAD_STAGES.IDLE);
+    const [progress, setProgress] = useState(0);
+    const [bytesSent, setBytesSent] = useState(0);
+    const [uploadError, setUploadError] = useState(null);
+    const [readingFolder, setReadingFolder] = useState(false);
 
-    // Handlers for Drag & Drop
+    const fileInputRef = useRef(null);
+    const xhrRef = useRef(null);
+    const closeTimerRef = useRef(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        const loadQuota = async () => {
+            try {
+                const token = getAccessToken();
+                if (!token) return;
+                const response = await fetch('/api/v1/x-core/storage', {
+                    headers: { Authorization: `Bearer ${token}` },
+                });
+                if (!response.ok || cancelled) return;
+                const data = await response.json();
+                if (!cancelled) {
+                    const usage = Number(data.usage) || 0;
+                    const limit = Number(data.limit) || 0;
+                    const remaining = Number.isFinite(Number(data.remaining))
+                        ? Number(data.remaining)
+                        : Math.max(0, limit - usage);
+                    setQuotaDetail({ usage, limit, remaining, percent: data.percent });
+                }
+            } catch (_) {
+                // Keep initialQuota fallback if quota endpoint is temporarily unreachable
+            }
+        };
+        loadQuota();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    useEffect(() => () => {
+        if (closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
+        if (xhrRef.current) {
+            try {
+                xhrRef.current.abort();
+            } catch (_) { }
+            xhrRef.current = null;
+        }
+    }, []);
+
+    const quotaRemainingBytes = useMemo(() => {
+        if (!quotaDetail) return null;
+        if (Number.isFinite(Number(quotaDetail.remaining))) {
+            return Math.max(0, Number(quotaDetail.remaining));
+        }
+        if (Number.isFinite(Number(quotaDetail.limit)) && Number.isFinite(Number(quotaDetail.usage))) {
+            return Math.max(0, Number(quotaDetail.limit) - Number(quotaDetail.usage));
+        }
+        return null;
+    }, [quotaDetail]);
+
+    const selection = useMemo(
+        () => prepareUploadSelection(rawFiles, {
+            detectedFolderName,
+            maxBytes: MAX_UPLOAD_BYTES,
+            quotaRemainingBytes,
+        }),
+        [rawFiles, detectedFolderName, quotaRemainingBytes]
+    );
+
+    const isBusy = stage === UPLOAD_STAGES.VALIDATING
+        || stage === UPLOAD_STAGES.UPLOADING
+        || stage === UPLOAD_STAGES.SCANNING;
+
     const handleDrag = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (e.type === "dragenter" || e.type === "dragover") {
+        if (isBusy) return;
+        if (e.type === 'dragenter' || e.type === 'dragover') {
             setDragActive(true);
-        } else if (e.type === "dragleave") {
+        } else if (e.type === 'dragleave') {
             setDragActive(false);
         }
     };
 
-    const [detectedFolderName, setDetectedFolderName] = useState(null);
+    const applySelectedFiles = useCallback((filesList, folderOverride = null) => {
+        setRawFiles(filesList);
+        setDetectedFolderName(folderOverride);
+        setUploadError(null);
+        setProgress(0);
+        setBytesSent(0);
+        setStage(UPLOAD_STAGES.IDLE);
+    }, []);
 
-    const handleDrop = (e) => {
+    const handleDrop = async (e) => {
         e.preventDefault();
         e.stopPropagation();
         setDragActive(false);
-        console.log("Files dropped", e.dataTransfer.files);
+        if (isBusy) return;
 
-        // Try to get folder name from items API (more robust)
-        if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-            try {
-                const item = e.dataTransfer.items[0];
-                if (item.kind === 'file' && typeof item.webkitGetAsEntry === 'function') {
-                    const entry = item.webkitGetAsEntry();
-                    if (entry && entry.isDirectory) {
-                        console.log("Detected folder via webkitGetAsEntry:", entry.name);
-                        setDetectedFolderName(entry.name);
-                    } else {
-                        setDetectedFolderName(null);
-                    }
-                }
-            } catch (err) {
-                console.warn("webkitGetAsEntry failed:", err);
-                setDetectedFolderName(null);
-            }
-        }
-
-        if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-            setFiles(Array.from(e.dataTransfer.files));
+        setReadingFolder(true);
+        try {
+            const { files, detectedFolderName: droppedFolder } = await collectDroppedFiles(e.dataTransfer);
+            applySelectedFiles(files, droppedFolder);
+        } finally {
+            setReadingFolder(false);
         }
     };
 
     const handleFileChange = (e) => {
-        if (e.target.files) {
-            setFiles(Array.from(e.target.files));
+        const picked = e.target.files ? Array.from(e.target.files) : [];
+        if (picked.length > 0) {
+            applySelectedFiles(picked, null);
         }
+        // Reset input value so re-selecting the same folder triggers onChange
+        e.target.value = '';
     };
 
-    const uploadFiles = async () => {
-        if (files.length === 0) return;
-        setUploading(true);
+    const handleCancelUpload = useCallback(() => {
+        if (xhrRef.current) {
+            const activeXhr = xhrRef.current;
+            xhrRef.current = null;
+            try {
+                activeXhr.abort();
+            } catch (_) { }
+        }
+        if (closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
         setProgress(0);
+        setBytesSent(0);
+        setUploadError(null);
+        setStage(UPLOAD_STAGES.CANCELLED);
+    }, []);
 
-        const formData = new FormData();
-        files.forEach(file => {
-            formData.append('files', file);
+    const handleRequestClose = useCallback(() => {
+        if (isBusy) return;
+        onClose();
+    }, [isBusy, onClose]);
+
+    const startUpload = useCallback(() => {
+        setUploadError(null);
+        setStage(UPLOAD_STAGES.VALIDATING);
+
+        const validated = prepareUploadSelection(rawFiles, {
+            detectedFolderName,
+            maxBytes: MAX_UPLOAD_BYTES,
+            quotaRemainingBytes,
         });
-        // Use detected folder name, or fallback to relative path check, or default
-        let folderName = detectedFolderName || 'Upload';
 
-        // Fallback check if not already set (e.g. mixed selection)
-        if (!detectedFolderName && files.length > 0 && files[0].webkitRelativePath) {
-            const parts = files[0].webkitRelativePath.split('/');
-            if (parts.length > 1) {
-                folderName = parts[0];
-            }
+        if (!validated.ok) {
+            setUploadError(validated.errorMessage);
+            setStage(UPLOAD_STAGES.ERROR);
+            return;
         }
 
-        console.log("Uploading with originalFolderName:", folderName);
-        formData.append('originalFolderName', folderName);
+        const token = getAccessToken();
+        if (!token) {
+            const msg = classifyUploadError(401);
+            setUploadError(msg);
+            setStage(UPLOAD_STAGES.ERROR);
+            toast.error(msg);
+            return;
+        }
+
+        const formData = new FormData();
+        validated.validFiles.forEach((file) => {
+            const relPath = file.webkitRelativePath || file.relativePath || file.name;
+            formData.append('files', file, relPath);
+        });
+        formData.append('originalFolderName', validated.folderName);
         if (selectedPatient?.id) {
             formData.append('patientId', selectedPatient.id);
         }
 
-        try {
-            const token = getAccessToken();
-            if (!token) {
-                toast.error('Session expired. Please refresh the page and log in again.');
-                setUploading(false);
+        const xhr = new XMLHttpRequest();
+        xhrRef.current = xhr;
+        setProgress(0);
+        setBytesSent(0);
+        setStage(UPLOAD_STAGES.UPLOADING);
+
+        xhr.open('POST', '/api/v1/x-core/upload', true);
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+        xhr.upload.onprogress = (event) => {
+            if (xhrRef.current !== xhr) return;
+            if (event.lengthComputable && event.total > 0) {
+                const loaded = Math.min(event.loaded, event.total);
+                const pct = Math.min(100, Math.round((loaded / event.total) * 100));
+                setBytesSent(Math.min(loaded, validated.totalBytes));
+                setProgress(pct);
+                if (loaded >= event.total) {
+                    setStage(UPLOAD_STAGES.SCANNING);
+                }
+            }
+        };
+
+        xhr.upload.onload = () => {
+            if (xhrRef.current !== xhr) return;
+            setBytesSent(validated.totalBytes);
+            setProgress(100);
+            setStage(UPLOAD_STAGES.SCANNING);
+        };
+
+        xhr.onload = () => {
+            if (xhrRef.current !== xhr) return;
+            xhrRef.current = null;
+
+            let payload = null;
+            try {
+                payload = JSON.parse(xhr.responseText);
+            } catch (_) {
+                payload = null;
+            }
+
+            if (xhr.status >= 200 && xhr.status < 300) {
+                setBytesSent(validated.totalBytes);
+                setProgress(100);
+                setStage(UPLOAD_STAGES.READY);
+                closeTimerRef.current = setTimeout(() => {
+                    onUploadComplete();
+                    onClose();
+                }, 900);
                 return;
             }
-            const xhr = new XMLHttpRequest();
-            xhr.open('POST', '/api/v1/x-core/upload', true);
-            xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 
-            xhr.upload.onprogress = (e) => {
-                if (e.lengthComputable) {
-                    const percentComplete = (e.loaded / e.total) * 100;
-                    setProgress(Math.round(percentComplete));
-                }
-            };
+            const message = classifyUploadError(xhr.status, payload, false);
+            setUploadError(message);
+            setStage(UPLOAD_STAGES.ERROR);
+            toast.error(message);
+        };
 
-            xhr.onload = () => {
-                let responsePayload = null;
-                try {
-                    responsePayload = JSON.parse(xhr.responseText);
-                } catch (_) {
-                    responsePayload = null;
-                }
-                if (xhr.status === 200) {
-                    // Success Transition
-                    setProgress(100);
-                    setTimeout(() => {
-                        onUploadComplete();
-                        onClose(); // Close after short delay
-                    }, 1500);
-                } else if (xhr.status === 401) {
-                    toast.error('Your session has expired. Please log in again.');
-                    setUploading(false);
-                    return;
-                } else {
-                    console.error('Upload failed with status:', xhr.status);
-                    toast.error(
-                        responsePayload?.error?.message
-                        || responsePayload?.error
-                        || `Upload failed (Status: ${xhr.status}). Please try again.`
-                    );
-                    setUploading(false);
-                }
-            };
+        xhr.onerror = () => {
+            if (xhrRef.current !== xhr) return;
+            xhrRef.current = null;
+            const message = classifyUploadError(0, null, true);
+            setUploadError(message);
+            setStage(UPLOAD_STAGES.ERROR);
+            toast.error(message);
+        };
 
-            xhr.onerror = () => {
-                console.error('Network Error during upload');
-                toast.error('Upload failed due to a network connection error. Please check your internet and try again.');
-                setUploading(false);
-            };
+        xhr.onabort = () => {
+            if (xhrRef.current === xhr) {
+                xhrRef.current = null;
+            }
+            setProgress(0);
+            setBytesSent(0);
+            setStage(UPLOAD_STAGES.CANCELLED);
+        };
 
+        try {
             xhr.send(formData);
-
-        } catch (error) {
-            console.error('Upload Logic Error:', error);
-            setUploading(false);
+        } catch (sendError) {
+            xhrRef.current = null;
+            const message = sendError?.message || 'Unable to start upload.';
+            setUploadError(message);
+            setStage(UPLOAD_STAGES.ERROR);
         }
-    };
+    }, [detectedFolderName, onClose, onUploadComplete, quotaRemainingBytes, rawFiles, selectedPatient?.id, toast]);
+
+    const currentRank = STAGE_RANK[stage] ?? -1;
+    const showActiveProgress = isBusy || stage === UPLOAD_STAGES.READY;
+    const validationBanner = rawFiles.length > 0 && !selection.ok ? selection.errorMessage : null;
+    const activeErrorBanner = uploadError || validationBanner;
 
     return (
         <ModalPortal>
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={onClose}>
+            <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+                onClick={handleRequestClose}
+            >
                 <div
                     role="dialog"
                     aria-modal="true"
@@ -166,14 +322,20 @@ const Uploader = ({ onClose, onUploadComplete }) => {
                             <AppIcon name="UploadCloud" size={24} className="text-accent" />
                             Upload Study Folder
                         </h2>
-                        <button type="button" onClick={onClose} aria-label="Close upload" className="p-2 hover:bg-primary/5 rounded-full text-muted">
+                        <button
+                            type="button"
+                            onClick={handleRequestClose}
+                            disabled={isBusy}
+                            aria-label="Close upload"
+                            className="p-2 hover:bg-primary/5 rounded-full text-muted disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
                             <AppIcon name="X" size={20} />
                         </button>
                     </div>
 
                     {/* Content */}
-                    <div className="p-6 flex-1 overflow-y-auto space-y-6">
-                        {!uploading && (
+                    <div className="p-6 flex-1 overflow-y-auto space-y-5">
+                        {!showActiveProgress && (
                             <section className="rounded-2xl border border-primary/10 bg-surface p-4">
                                 <div className="mb-3">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -183,7 +345,7 @@ const Uploader = ({ onClose, onUploadComplete }) => {
                                         </span>
                                     </div>
                                     <p className="mt-1 text-xs text-secondary">
-                                        You can upload directly to Gallery and assign a patient later. If selected now, only patients with an appointment relationship are available.
+                                        Upload directly to Gallery and assign a patient later, or search and create a patient inline now.
                                     </p>
                                 </div>
                                 <PatientSearchPicker
@@ -193,10 +355,11 @@ const Uploader = ({ onClose, onUploadComplete }) => {
                             </section>
                         )}
 
-                        {!uploading ? (
+                        {!showActiveProgress ? (
                             <div
-                                className={`relative border-2 border-dashed rounded-2xl p-12 text-center transition-all duration-200 ${dragActive ? 'border-accent bg-accent/5' : 'border-primary/20 hover:border-accent/50'
-                                    }`}
+                                className={`relative border-2 border-dashed rounded-2xl p-10 text-center transition-all duration-200 ${
+                                    dragActive ? 'border-accent bg-accent/5' : 'border-primary/20 hover:border-accent/50'
+                                }`}
                                 onDragEnter={handleDrag}
                                 onDragLeave={handleDrag}
                                 onDragOver={handleDrag}
@@ -212,102 +375,194 @@ const Uploader = ({ onClose, onUploadComplete }) => {
                                     onChange={handleFileChange}
                                 />
 
-                                <div className="flex flex-col items-center gap-4">
-                                    <div className="w-16 h-16 rounded-full bg-accent/10 flex items-center justify-center text-accent">
-                                        <AppIcon name="FolderPlus" size={32} />
+                                <div className="flex flex-col items-center gap-3.5">
+                                    <div className="w-14 h-14 rounded-2xl bg-accent/10 flex items-center justify-center text-accent">
+                                        <AppIcon name={readingFolder ? 'Loader2' : 'FolderPlus'} size={28} className={readingFolder ? 'animate-spin' : ''} />
                                     </div>
                                     <div>
-                                        <h3 className="text-lg font-semibold text-primary">Drag & Drop Study Folder Here</h3>
-                                        <p className="text-secondary text-sm mt-1">Select a folder containing DICOM/SLX files</p>
-                                    </div>
-                                    <div className="flex items-center gap-3 w-full max-w-xs">
-                                        <div className="h-px bg-primary/10 flex-1"></div>
-                                        <span className="text-xs text-muted uppercase tracking-wider">OR</span>
-                                        <div className="h-px bg-primary/10 flex-1"></div>
+                                        <h3 className="text-base font-semibold text-primary">
+                                            {readingFolder ? 'Reading folder contents…' : 'Drag & Drop Study Folder Here'}
+                                        </h3>
+                                        <p className="text-secondary text-xs mt-1">
+                                            DICOM series, Morita .vol, or 2D radiographs • Max {formatStorageSize(MAX_UPLOAD_BYTES)} per study
+                                            {quotaRemainingBytes !== null ? ` • ${formatStorageSize(quotaRemainingBytes)} quota remaining` : ''}
+                                        </p>
                                     </div>
                                     <button
+                                        type="button"
                                         onClick={() => fileInputRef.current?.click()}
-                                        className="px-6 py-2.5 bg-surface border border-primary/20 hover:bg-primary/5 rounded-xl font-medium text-primary transition"
+                                        disabled={readingFolder}
+                                        className="px-5 py-2.5 bg-surface border border-primary/20 hover:bg-primary/5 rounded-xl text-sm font-medium text-primary transition disabled:opacity-50"
                                     >
-                                        Select Folder
+                                        {rawFiles.length > 0 ? 'Choose Different Folder' : 'Select Folder'}
                                     </button>
                                 </div>
                             </div>
                         ) : (
-                            <div className="space-y-6 py-8">
-                                <div className="flex flex-col items-center gap-4">
-                                    <div className="w-20 h-20 relative">
-                                        <svg className="w-full h-full transform -rotate-90">
-                                            <circle cx="40" cy="40" r="36" stroke="currentColor" strokeWidth="6" fill="transparent" className="text-primary/10" />
-                                            <circle cx="40" cy="40" r="36" stroke="currentColor" strokeWidth="6" fill="transparent" className="text-accent transition-all duration-300" strokeDasharray="226" strokeDashoffset={226 - (226 * progress) / 100} />
-                                        </svg>
-                                        <div className="absolute inset-0 flex items-center justify-center font-bold text-lg text-accent">
-                                            {progress === 100 ? (
-                                                <AppIcon name="Check" size={32} className="text-emerald-500 animate-in zoom-in duration-300" />
-                                            ) : (
-                                                `${progress}%`
-                                            )}
-                                        </div>
-                                    </div>
-                                    <div className="text-center">
-                                        <h3 className="font-semibold text-primary">
-                                            {progress === 100 ? "Upload Complete!" : "Uploading & Parsing..."}
-                                        </h3>
-                                        <p className="text-sm text-secondary">
-                                            {progress === 100 ? "Processing finished successfully." : "Analyzing modality and metadata"}
-                                        </p>
-                                    </div>
+                            <div className="space-y-6 py-4">
+                                {/* 4-Stage Stepper */}
+                                <div className="grid grid-cols-4 gap-2">
+                                    {STAGE_STEPS.map((step, index) => {
+                                        const isDone = currentRank > index || stage === UPLOAD_STAGES.READY;
+                                        const isCurrent = currentRank === index && stage !== UPLOAD_STAGES.READY;
+                                        return (
+                                            <div
+                                                key={step.key}
+                                                className={`rounded-xl border px-3 py-2.5 text-center transition ${
+                                                    isDone
+                                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                                                        : isCurrent
+                                                            ? 'border-accent/50 bg-accent/10 text-accent'
+                                                            : 'border-primary/10 bg-surface text-muted'
+                                                }`}
+                                            >
+                                                <div className="flex items-center justify-center gap-1.5 text-xs font-semibold">
+                                                    <AppIcon
+                                                        name={isDone ? 'CheckCircle2' : isCurrent ? 'Loader2' : 'Circle'}
+                                                        size={14}
+                                                        className={isCurrent ? 'animate-spin' : ''}
+                                                    />
+                                                    <span className="truncate">{step.label}</span>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                 </div>
 
-                                {/* Analysis Steps Mockup */}
-                                <div className="space-y-3 max-w-sm mx-auto">
-                                    <div className={`flex items-center gap-3 text-sm ${progress > 20 ? 'text-emerald-500' : 'text-secondary'}`}>
-                                        <AppIcon name={progress > 20 ? 'CheckCircle' : 'Circle'} size={16} />
-                                        <span>Folder Structure Verification</span>
+                                {/* Progress Bar & Transfer Readout */}
+                                <div className="rounded-2xl border border-primary/10 bg-surface p-5 space-y-3">
+                                    <div className="flex items-center justify-between gap-3 text-sm">
+                                        <div className="min-w-0">
+                                            <p className="font-semibold text-primary truncate">{selection.folderName}</p>
+                                            <p className="text-xs text-secondary mt-0.5">
+                                                {stage === UPLOAD_STAGES.VALIDATING && 'Checking files, size limits, and storage quota…'}
+                                                {stage === UPLOAD_STAGES.UPLOADING && `Transferring ${selection.validFiles.length} files to server…`}
+                                                {stage === UPLOAD_STAGES.SCANNING && 'All bytes uploaded — scanning DICOM headers and indexing series…'}
+                                                {stage === UPLOAD_STAGES.READY && 'Study indexed and ready in Gallery.'}
+                                            </p>
+                                        </div>
+                                        <span className="shrink-0 font-mono text-sm font-bold text-accent">
+                                            {stage === UPLOAD_STAGES.SCANNING ? 'Scanning…' : `${progress}%`}
+                                        </span>
                                     </div>
-                                    <div className={`flex items-center gap-3 text-sm ${progress > 50 ? 'text-emerald-500' : 'text-secondary'}`}>
-                                        <AppIcon name={progress > 50 ? 'CheckCircle' : 'Circle'} size={16} />
-                                        <span>DICOM/SLX Metadata Extraction</span>
+
+                                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-primary/10">
+                                        <div
+                                            className={`h-full rounded-full transition-all duration-200 ${
+                                                stage === UPLOAD_STAGES.READY
+                                                    ? 'bg-emerald-500'
+                                                    : stage === UPLOAD_STAGES.SCANNING
+                                                        ? 'bg-accent animate-pulse'
+                                                        : 'bg-accent'
+                                            }`}
+                                            style={{ width: `${stage === UPLOAD_STAGES.VALIDATING ? 8 : progress}%` }}
+                                        />
                                     </div>
-                                    <div className={`flex items-center gap-3 text-sm ${progress > 80 ? 'text-emerald-500' : 'text-secondary'}`}>
-                                        <AppIcon name={progress > 80 ? 'CheckCircle' : 'Circle'} size={16} />
-                                        <span>Initiating AI Pre-processing</span>
+
+                                    <div className="flex items-center justify-between text-xs text-muted font-mono">
+                                        <span>
+                                            {formatStorageSize(bytesSent)} / {formatStorageSize(selection.totalBytes)}
+                                        </span>
+                                        <span>{selection.validFiles.length} valid files</span>
                                     </div>
                                 </div>
                             </div>
                         )}
 
-                        {/* File Preview (Compact) */}
-                        {files.length > 0 && !uploading && (
-                            <div className="bg-surface rounded-xl border border-primary/10 p-4 max-h-40 overflow-y-auto">
-                                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted mb-2">Selected ({files.length} items)</h4>
-                                <ul className="space-y-1">
-                                    {files.slice(0, 5).map((f, i) => (
-                                        <li key={i} className="text-sm text-secondary truncate flex items-center gap-2">
-                                            <AppIcon name="File" size={12} /> {f.name}
-                                        </li>
-                                    ))}
-                                    {files.length > 5 && <li className="text-xs text-muted italic">...and {files.length - 5} more</li>}
-                                </ul>
+                        {stage === UPLOAD_STAGES.CANCELLED && (
+                            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">
+                                <AppIcon name="AlertCircle" size={16} className="mt-0.5 shrink-0" />
+                                <span>Upload cancelled. Your selected files are preserved if you want to start again.</span>
+                            </div>
+                        )}
+
+                        {activeErrorBanner && !showActiveProgress && (
+                            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300">
+                                <AppIcon name="AlertTriangle" size={16} className="mt-0.5 shrink-0" />
+                                <span>{activeErrorBanner}</span>
+                            </div>
+                        )}
+
+                        {/* Selection Summary */}
+                        {rawFiles.length > 0 && !showActiveProgress && (
+                            <div className="bg-surface rounded-2xl border border-primary/10 p-4 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                                            Study Folder: <span className="text-primary normal-case">{selection.folderName}</span>
+                                        </h4>
+                                        <p className="text-xs text-secondary mt-0.5">
+                                            {selection.validFiles.length} valid file{selection.validFiles.length === 1 ? '' : 's'} • {formatStorageSize(selection.totalBytes)}
+                                            {selection.ignoredFiles.length > 0 && (
+                                                <span className="text-muted"> ({selection.ignoredFiles.length} OS system file{selection.ignoredFiles.length === 1 ? '' : 's'} ignored)</span>
+                                            )}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => applySelectedFiles([], null)}
+                                        className="text-xs font-medium text-muted hover:text-primary transition"
+                                    >
+                                        Clear
+                                    </button>
+                                </div>
+                                {selection.validFiles.length > 0 && (
+                                    <ul className="space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-primary/10">
+                                        {selection.validFiles.slice(0, 5).map((f, i) => (
+                                            <li key={`${f.name}-${i}`} className="text-xs text-secondary truncate flex items-center justify-between gap-2">
+                                                <span className="flex items-center gap-2 truncate">
+                                                    <AppIcon name="File" size={12} className="shrink-0 text-muted" />
+                                                    <span className="truncate">{f.webkitRelativePath || f.relativePath || f.name}</span>
+                                                </span>
+                                                <span className="shrink-0 font-mono text-[11px] text-muted">{formatStorageSize(f.size)}</span>
+                                            </li>
+                                        ))}
+                                        {selection.validFiles.length > 5 && (
+                                            <li className="text-xs text-muted italic">
+                                                …and {selection.validFiles.length - 5} more files
+                                            </li>
+                                        )}
+                                    </ul>
+                                )}
                             </div>
                         )}
                     </div>
 
                     {/* Footer */}
-                    {!uploading && (
-                        <div className="p-6 border-t border-primary/10 bg-surface/50 flex justify-end gap-3">
-                            <button onClick={onClose} className="px-5 py-2.5 rounded-xl hover:bg-primary/5 text-secondary font-medium transition">
-                                Cancel
-                            </button>
+                    <div className="p-6 border-t border-primary/10 bg-surface/50 flex justify-end gap-3">
+                        {isBusy ? (
                             <button
-                                onClick={uploadFiles}
-                                disabled={files.length === 0}
-                                className="px-6 py-2.5 bg-accent text-white rounded-xl hover:bg-accent-hover transition font-medium shadow-lg shadow-accent/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                                type="button"
+                                onClick={handleCancelUpload}
+                                className="px-5 py-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-sm font-medium transition"
                             >
-                                Start Upload
+                                Cancel Upload
                             </button>
-                        </div>
-                    )}
+                        ) : stage === UPLOAD_STAGES.READY ? (
+                            <span className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
+                                <AppIcon name="CheckCircle2" size={16} />
+                                Upload complete
+                            </span>
+                        ) : (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={handleRequestClose}
+                                    className="px-5 py-2.5 rounded-xl hover:bg-primary/5 text-secondary font-medium transition"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={startUpload}
+                                    disabled={!selection.ok || readingFolder}
+                                    className="px-6 py-2.5 bg-accent text-white rounded-xl hover:bg-accent-hover transition font-medium shadow-lg shadow-accent/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                                >
+                                    {stage === UPLOAD_STAGES.ERROR ? 'Retry Upload' : 'Start Upload'}
+                                </button>
+                            </>
+                        )}
+                    </div>
                 </div>
             </div>
         </ModalPortal>

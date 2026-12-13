@@ -185,6 +185,7 @@ const XCore = ({
             {/* Uploader Modal */}
             {showUploader && allowUpload && (
                 <Uploader
+                    storageQuota={storageStats}
                     onClose={() => setShowUploader(false)}
                     onUploadComplete={() => {
                         setStudiesCache(null);

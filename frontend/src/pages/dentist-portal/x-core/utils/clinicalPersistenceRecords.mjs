@@ -1,3 +1,8 @@
+import {
+  computePerioBoneLoss,
+  computeThreePointAngle,
+} from './annotationGeometry.mjs';
+
 export const CLINICAL_MEASUREMENT_TYPE = 'measurement';
 
 const DEFAULT_MEASUREMENT_COLOR = '#1D9E75';
@@ -120,19 +125,86 @@ export const denormalizeImagePoint = (point, sourceWidth, sourceHeight) => {
 export const build2DMeasurementRecord = (measurement, scope = {}) => {
   const sourceWidth = Number(scope.sourceWidth || measurement?.metadata?.source_width || 0);
   const sourceHeight = Number(scope.sourceHeight || measurement?.metadata?.source_height || 0);
-  const start = normalizeImagePoint(measurement?.start, sourceWidth, sourceHeight);
-  const end = normalizeImagePoint(measurement?.end, sourceWidth, sourceHeight);
-  if (!start || !end) return null;
-
-  const distancePx = distance2D(measurement.start, measurement.end);
+  const sourceId = String(measurement?.id || '');
   const pixelSpacing = Number(
     measurement?.metadata?.pixel_spacing_mm
     ?? scope.pixelSpacing
     ?? scope.pixel_spacing
     ?? 0
   );
+
+  // 3-point clinical tools: Angle (arm1, vertex, arm2) and Perio Bone Loss (CEJ, crest, apex)
+  if ((measurement?.kind === 'angle' || measurement?.kind === 'perio') && Array.isArray(measurement?.points) && measurement.points.length === 3) {
+    const normPoints = measurement.points
+      .map((pt) => normalizeImagePoint(pt, sourceWidth, sourceHeight))
+      .filter(Boolean);
+    if (normPoints.length !== 3) return null;
+
+    if (measurement.kind === 'angle') {
+      const calc = computeThreePointAngle(measurement.points[0], measurement.points[1], measurement.points[2]);
+      return baseMeasurementRecord({
+        id: measurementRecordId(scope.viewerType || '2d', sourceId),
+        viewerType: scope.viewerType || '2d',
+        seriesUid: scope.seriesUid || scope.series_uid,
+        label: measurement?.label || calc.label,
+        color: measurement?.color || '#38bdf8',
+        coordinates: {
+          points: normPoints,
+          coordinate_space: 'normalized_image',
+        },
+        metadata: {
+          ...(measurement?.metadata || {}),
+          measurement_kind: 'angle_2d',
+          measurement_source_id: sourceId,
+          source_width: sourceWidth,
+          source_height: sourceHeight,
+          unit: 'deg',
+          angle_deg: roundNumber(calc.degrees, 2),
+          coordinate_system: 'normalized_image',
+        },
+      });
+    }
+
+    const perio = computePerioBoneLoss(
+      measurement.points[0],
+      measurement.points[1],
+      measurement.points[2],
+      pixelSpacing > 0 ? pixelSpacing : null,
+    );
+    return baseMeasurementRecord({
+      id: measurementRecordId(scope.viewerType || '2d', sourceId),
+      viewerType: scope.viewerType || '2d',
+      seriesUid: scope.seriesUid || scope.series_uid,
+      label: measurement?.label || perio.label,
+      color: measurement?.color || perio.color,
+      coordinates: {
+        points: normPoints,
+        coordinate_space: 'normalized_image',
+      },
+      metadata: {
+        ...(measurement?.metadata || {}),
+        measurement_kind: 'perio_bone_loss_2d',
+        measurement_source_id: sourceId,
+        source_width: sourceWidth,
+        source_height: sourceHeight,
+        unit: '%',
+        bone_loss_pct: roundNumber(perio.percentage, 2),
+        perio_stage: perio.stage,
+        loss_mm: perio.lossMm === null ? null : roundNumber(perio.lossMm, 3),
+        root_length_mm: perio.rootLengthMm === null ? null : roundNumber(perio.rootLengthMm, 3),
+        pixel_spacing_mm: pixelSpacing > 0 ? pixelSpacing : null,
+        calibration_method: measurement?.metadata?.calibration_method || scope.calibrationMethod || scope.calibration_method || 'estimated',
+        coordinate_system: 'normalized_image',
+      },
+    });
+  }
+
+  const start = normalizeImagePoint(measurement?.start, sourceWidth, sourceHeight);
+  const end = normalizeImagePoint(measurement?.end, sourceWidth, sourceHeight);
+  if (!start || !end) return null;
+
+  const distancePx = distance2D(measurement.start, measurement.end);
   const distanceMm = pixelSpacing > 0 ? distancePx * pixelSpacing : null;
-  const sourceId = String(measurement?.id || '');
 
   return baseMeasurementRecord({
     id: measurementRecordId(scope.viewerType || '2d', sourceId),
@@ -173,12 +245,35 @@ export const measurement2DFromRecord = (record, scope = {}) => {
   if (!isPersistedMeasurementRecord(record)) return null;
   const sourceWidth = Number(scope.sourceWidth || record?.metadata?.source_width || 0);
   const sourceHeight = Number(scope.sourceHeight || record?.metadata?.source_height || 0);
+  const kindMeta = record?.metadata?.measurement_kind;
+
+  if ((kindMeta === 'angle_2d' || kindMeta === 'perio_bone_loss_2d') && Array.isArray(record?.coordinates?.points) && record.coordinates.points.length === 3) {
+    const points = record.coordinates.points
+      .map((pt) => denormalizeImagePoint(pt, sourceWidth, sourceHeight))
+      .filter(Boolean);
+    if (points.length !== 3) return null;
+    return {
+      id: sourceIdFromRecord(record, record?.viewer_type || record?.viewerType || '2d'),
+      kind: kindMeta === 'angle_2d' ? 'angle' : 'perio',
+      points,
+      label: record.label || '',
+      color: record.color || (kindMeta === 'angle_2d' ? '#38bdf8' : '#f59e0b'),
+      metadata: {
+        ...(record.metadata || {}),
+        persisted_annotation_id: record.id,
+        calibration_method: record?.metadata?.calibration_method || 'estimated',
+        pixel_spacing_mm: record?.metadata?.pixel_spacing_mm || null,
+      },
+    };
+  }
+
   const start = denormalizeImagePoint(record?.coordinates?.start, sourceWidth, sourceHeight);
   const end = denormalizeImagePoint(record?.coordinates?.end, sourceWidth, sourceHeight);
   if (!start || !end) return null;
 
   return {
     id: sourceIdFromRecord(record, record?.viewer_type || record?.viewerType || '2d'),
+    kind: 'distance',
     start,
     end,
     label: record.label || '',

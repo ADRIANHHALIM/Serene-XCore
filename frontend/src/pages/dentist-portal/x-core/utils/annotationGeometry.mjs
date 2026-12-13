@@ -779,3 +779,116 @@ export const createScopedHistory = (limit = 50) => {
     },
   };
 };
+
+/**
+ * Computes the interior angle (0°..180°) formed by ray (vertex -> p1) and ray (vertex -> p2),
+ * plus arc sweep metadata and a unit bisector vector for clean label placement.
+ */
+export function computeThreePointAngle(p1, vertex, p2) {
+  if (!p1 || !vertex || !p2) {
+    return { valid: false, degrees: 0, radians: 0, label: '0.0°' };
+  }
+  const v1x = Number(p1.x) - Number(vertex.x);
+  const v1y = Number(p1.y) - Number(vertex.y);
+  const v2x = Number(p2.x) - Number(vertex.x);
+  const v2y = Number(p2.y) - Number(vertex.y);
+  const len1 = Math.hypot(v1x, v1y);
+  const len2 = Math.hypot(v2x, v2y);
+  if (!Number.isFinite(len1) || !Number.isFinite(len2) || len1 < 1e-6 || len2 < 1e-6) {
+    return { valid: false, degrees: 0, radians: 0, label: '0.0°' };
+  }
+
+  const u1x = v1x / len1;
+  const u1y = v1y / len1;
+  const u2x = v2x / len2;
+  const u2y = v2y / len2;
+  const dot = Math.max(-1, Math.min(1, (u1x * u2x) + (u1y * u2y)));
+  const radians = Math.acos(dot);
+  const degrees = (radians * 180) / Math.PI;
+
+  const startAngle = Math.atan2(u1y, u1x);
+  const endAngle = Math.atan2(u2y, u2x);
+  let delta = endAngle - startAngle;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+
+  const midAngle = startAngle + (delta / 2);
+  const bisector = { x: Math.cos(midAngle), y: Math.sin(midAngle) };
+
+  return {
+    valid: true,
+    degrees,
+    radians,
+    startAngle,
+    endAngle: startAngle + delta,
+    sweepClockwise: delta >= 0,
+    bisector,
+    arm1Length: len1,
+    arm2Length: len2,
+    label: `${degrees.toFixed(1)}°`,
+  };
+}
+
+/**
+ * Computes Radiographic Periodontal Bone Loss % along the CEJ -> Root Apex axis
+ * with AAP/EFP 2017 clinical staging:
+ * - < 15%  => Stage I (Mild)
+ * - 15-33% => Stage II (Moderate)
+ * - > 33%  => Stage III/IV (Severe)
+ */
+export function computePerioBoneLoss(cej, crest, apex, pixelSpacing = null) {
+  if (!cej || !crest || !apex) {
+    return { valid: false, percentage: 0, stage: 'Stage I', severity: 'mild', color: '#10b981', label: '0.0% • Stage I' };
+  }
+  const rx = Number(apex.x) - Number(cej.x);
+  const ry = Number(apex.y) - Number(cej.y);
+  const rootLenSq = (rx * rx) + (ry * ry);
+  const rootLengthPx = Math.sqrt(rootLenSq);
+  if (!Number.isFinite(rootLengthPx) || rootLengthPx < 1e-6) {
+    return { valid: false, percentage: 0, stage: 'Stage I', severity: 'mild', color: '#10b981', label: '0.0% • Stage I' };
+  }
+
+  const cx = Number(crest.x) - Number(cej.x);
+  const cy = Number(crest.y) - Number(cej.y);
+  const rawT = ((cx * rx) + (cy * ry)) / rootLenSq;
+  const t = Math.max(0, Math.min(1, rawT));
+  const projectedCrest = {
+    x: Number(cej.x) + (rx * t),
+    y: Number(cej.y) + (ry * t),
+  };
+
+  const lossPx = t * rootLengthPx;
+  const percentage = t * 100;
+
+  let stage = 'Stage I';
+  let severity = 'mild';
+  let color = '#10b981';
+  if (percentage > 33) {
+    stage = 'Stage III/IV';
+    severity = 'severe';
+    color = '#ef4444';
+  } else if (percentage >= 15) {
+    stage = 'Stage II';
+    severity = 'moderate';
+    color = '#f59e0b';
+  }
+
+  const hasCal = Number.isFinite(Number(pixelSpacing)) && Number(pixelSpacing) > 0;
+  const lossMm = hasCal ? lossPx * Number(pixelSpacing) : null;
+  const rootLengthMm = hasCal ? rootLengthPx * Number(pixelSpacing) : null;
+  const mmSuffix = lossMm != null ? ` (${lossMm.toFixed(1)} mm)` : '';
+
+  return {
+    valid: true,
+    percentage,
+    stage,
+    severity,
+    color,
+    lossPx,
+    rootLengthPx,
+    lossMm,
+    rootLengthMm,
+    projectedCrest,
+    label: `${percentage.toFixed(1)}% • ${stage}${mmSuffix}`,
+  };
+}

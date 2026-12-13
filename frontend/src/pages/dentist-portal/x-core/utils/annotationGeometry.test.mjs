@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   applyAnnotationDrag,
   computeAnnotationMeasurementMetrics,
+  computePerioBoneLoss,
+  computeThreePointAngle,
   createScopedHistory,
   getZoomInvariantHitRadiusPx,
   hitTestAnnotationAtPoint,
@@ -282,4 +284,40 @@ test('buildProjectedImageBounds preserves unclipped zoomed-in and panned bounds 
     viewportHeight,
   });
   assert.deepEqual(outBounds, { x: 420, y: 120, width: 256, height: 256 });
+});
+
+test('computeThreePointAngle accurately measures 0, 45, 90, and 180 deg angles', () => {
+  const right = computeThreePointAngle({ x: 10, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 });
+  assert.equal(right.valid, true);
+  assert.ok(Math.abs(right.degrees - 90) < 1e-6);
+  assert.equal(right.label, '90.0°');
+
+  const acute = computeThreePointAngle({ x: 10, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 10 });
+  assert.ok(Math.abs(acute.degrees - 45) < 1e-6);
+
+  const straight = computeThreePointAngle({ x: -10, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 0 });
+  assert.ok(Math.abs(straight.degrees - 180) < 1e-6);
+
+  const degenerate = computeThreePointAngle({ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 0 });
+  assert.equal(degenerate.valid, false);
+});
+
+test('computePerioBoneLoss computes percentage along CEJ-Apex axis and AAP/EFP 2017 stages', () => {
+  // Root length = 100px vertical from (50, 100) to (50, 200)
+  const stage1 = computePerioBoneLoss({ x: 50, y: 100 }, { x: 54, y: 110 }, { x: 50, y: 200 }, 0.15);
+  assert.equal(stage1.valid, true);
+  assert.ok(Math.abs(stage1.percentage - 10) < 1e-6);
+  assert.equal(stage1.stage, 'Stage I');
+  assert.ok(Math.abs(stage1.lossMm - 1.5) < 1e-6);
+  assert.equal(stage1.label, '10.0% • Stage I (1.5 mm)');
+
+  const stage2 = computePerioBoneLoss({ x: 50, y: 100 }, { x: 50, y: 125 }, { x: 50, y: 200 }, null);
+  assert.ok(Math.abs(stage2.percentage - 25) < 1e-6);
+  assert.equal(stage2.stage, 'Stage II');
+  assert.equal(stage2.label, '25.0% • Stage II');
+
+  const stage3 = computePerioBoneLoss({ x: 50, y: 100 }, { x: 50, y: 155 }, { x: 50, y: 200 }, 0.1);
+  assert.ok(Math.abs(stage3.percentage - 55) < 1e-6);
+  assert.equal(stage3.stage, 'Stage III/IV');
+  assert.equal(stage3.severity, 'severe');
 });

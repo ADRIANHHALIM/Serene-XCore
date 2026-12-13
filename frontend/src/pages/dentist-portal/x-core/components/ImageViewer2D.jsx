@@ -78,6 +78,8 @@ import {
     VIEWER_ZOOM_LIMITS,
 } from '../utils/viewerControls.mjs';
 import {
+    computePerioBoneLoss,
+    computeThreePointAngle,
     createScopedHistory,
     resolveNonOverlappingLabelRects,
 } from '../utils/annotationGeometry.mjs';
@@ -106,6 +108,108 @@ const buildDentistName = (user) => [user?.profile?.title, user?.name].filter(Boo
 const drawMeasurementOverlay = (ctx, measurements, pixelSpacing) => {
     ctx.save();
     measurements.forEach((measurement) => {
+        if ((measurement.kind === 'angle' || measurement.kind === 'perio') && Array.isArray(measurement.points) && measurement.points.length === 3) {
+            const [p0, p1, p2] = measurement.points;
+            if (measurement.kind === 'angle') {
+                const angle = computeThreePointAngle(p0, p1, p2);
+                const strokeColor = measurement.color || '#38bdf8';
+                ctx.strokeStyle = strokeColor;
+                ctx.fillStyle = strokeColor;
+                ctx.lineWidth = 1.4;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+                ctx.stroke();
+
+                if (angle.valid) {
+                    const arcR = Math.max(14, Math.min(34, Math.min(angle.arm1Length, angle.arm2Length) * 0.32));
+                    ctx.beginPath();
+                    ctx.arc(p1.x, p1.y, arcR, angle.startAngle, angle.endAngle, !angle.sweepClockwise);
+                    ctx.stroke();
+                }
+
+                [p0, p1, p2].forEach((pt) => {
+                    ctx.beginPath();
+                    ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+
+                const label = angle.label;
+                const pillWidth = Math.max(54, label.length * 7.2 + 14);
+                const lx = p1.x + ((angle.bisector?.x || 0) * 32);
+                const ly = p1.y + ((angle.bisector?.y || -1) * 32);
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(lx - (pillWidth / 2), ly - 10, pillWidth, 20, 10);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '600 11px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(label, lx, ly + 0.5);
+                return;
+            }
+
+            const perio = computePerioBoneLoss(p0, p1, p2, pixelSpacing);
+            // Full root axis (CEJ -> Apex)
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.9)';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Bone loss segment (CEJ -> projected crest)
+            if (perio.projectedCrest) {
+                ctx.strokeStyle = perio.color;
+                ctx.lineWidth = 2.2;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(perio.projectedCrest.x, perio.projectedCrest.y);
+                ctx.stroke();
+
+                ctx.strokeStyle = perio.color;
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(perio.projectedCrest.x, perio.projectedCrest.y);
+                ctx.stroke();
+            }
+
+            [p0, p1, p2].forEach((pt, idx) => {
+                ctx.fillStyle = idx === 1 ? perio.color : '#f8fafc';
+                ctx.beginPath();
+                ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+                ctx.fill();
+            });
+
+            const label = perio.label;
+            const pillWidth = Math.max(82, label.length * 6.8 + 16);
+            const midX = (p0.x + p1.x) / 2;
+            const midY = (p0.y + p1.y) / 2;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+            ctx.strokeStyle = perio.color;
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.roundRect(midX - (pillWidth / 2), midY - 24, pillWidth, 20, 10);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '600 11px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, midX, midY - 13.5);
+            return;
+        }
+
+        if (!measurement.start || !measurement.end) return;
         ctx.strokeStyle = MEASUREMENT_COLOR;
         ctx.fillStyle = MEASUREMENT_COLOR;
         ctx.lineWidth = 1.25;
@@ -252,6 +356,8 @@ const ImageViewer2D = ({
     const [imageError, setImageError] = useState(false);
     const [retryCount, setRetryCount] = useState(0);
     const [measureMode, setMeasureMode] = useState(false);
+    const [measureTool, setMeasureTool] = useState('distance');
+    const [pendingPoints, setPendingPoints] = useState([]);
     const [annotateMode, setAnnotateMode] = useState(false);
     const [annotationTool, setAnnotationTool] = useState('arrow');
     const [annotations, setAnnotations] = useState([]);
@@ -601,6 +707,11 @@ const ImageViewer2D = ({
     }, [syncHistoryCounts]);
 
     const handleUndoMeasurement = useCallback(() => {
+        if (pendingPoints.length > 0) {
+            setPendingPoints((prev) => prev.slice(0, -1));
+            setPreviewPoint(null);
+            return;
+        }
         if (pendingPoint) {
             setPendingPoint(null);
             setPreviewPoint(null);
@@ -610,7 +721,7 @@ const ImageViewer2D = ({
 
         setSelectedMeasurementId(null);
         undoMeasurementsState();
-    }, [pendingPoint, undoMeasurementsState]);
+    }, [pendingPoint, pendingPoints.length, undoMeasurementsState]);
 
     const handleRedoMeasurement = useCallback(() => {
         setSelectedMeasurementId(null);
@@ -628,6 +739,7 @@ const ImageViewer2D = ({
     const handleClearMeasurements = useCallback(() => {
         pushMeasurementsState([]);
         setPendingPoint(null);
+        setPendingPoints([]);
         setSelectedMeasurementId(null);
         setMeasurementDragState(null);
         setPreviewPoint(null);
@@ -695,10 +807,12 @@ const ImageViewer2D = ({
         measurementsScopedHistoryRef.current.clearAll();
         replaceMeasurementsState([], { clearHistory: true });
         setPendingPoint(null);
+        setPendingPoints([]);
         setSelectedMeasurementId(null);
         setMeasurementDragState(null);
         setPreviewPoint(null);
         setMeasureMode(false);
+        setMeasureTool('distance');
         setAnnotateMode(false);
         setAnnotationTool('arrow');
         replaceAnnotationsState([], { clearHistory: true });
@@ -775,6 +889,7 @@ const ImageViewer2D = ({
     useEffect(() => {
         if (measureMode) return;
         setPendingPoint(null);
+        setPendingPoints([]);
         setPreviewPoint(null);
         setSelectedMeasurementId(null);
         setMeasurementDragState(null);
@@ -1248,6 +1363,7 @@ const ImageViewer2D = ({
 
     const cancelActiveTool = useCallback(() => {
         setPendingPoint(null);
+        setPendingPoints([]);
         setPreviewPoint(null);
         setMeasurementDragState(null);
         setSelectedMeasurementId(null);
@@ -1563,6 +1679,23 @@ const ImageViewer2D = ({
     const getMeasurementHit = useCallback((point) => {
         for (let index = measurements.length - 1; index >= 0; index -= 1) {
             const measurement = measurements[index];
+            if ((measurement.kind === 'angle' || measurement.kind === 'perio') && Array.isArray(measurement.points) && measurement.points.length === 3) {
+                for (let ptIdx = 0; ptIdx < 3; ptIdx += 1) {
+                    if (distanceBetweenPoints(point, measurement.points[ptIdx]) <= measurementHitRadius) {
+                        return { measurement, handle: `point-${ptIdx}`, pointIndex: ptIdx };
+                    }
+                }
+                const [p0, p1, p2] = measurement.points;
+                const d1 = distancePointToSegment(point, p0, p1);
+                const d2 = measurement.kind === 'angle'
+                    ? distancePointToSegment(point, p1, p2)
+                    : distancePointToSegment(point, p0, p2);
+                if (Math.min(d1, d2) <= measurementHitRadius) {
+                    return { measurement, handle: 'move' };
+                }
+                continue;
+            }
+            if (!measurement.start || !measurement.end) continue;
             if (distanceBetweenPoints(point, measurement.start) <= measurementHitRadius) {
                 return { measurement, handle: 'start' };
             }
@@ -1575,6 +1708,48 @@ const ImageViewer2D = ({
         }
         return null;
     }, [measurementHitRadius, measurements]);
+
+    const commitThreePointMeasurement = useCallback((kind, pts) => {
+        if (!Array.isArray(pts) || pts.length !== 3) return false;
+        const [p0, p1, p2] = pts;
+        if (kind === 'angle') {
+            const calc = computeThreePointAngle(p0, p1, p2);
+            if (!calc.valid) return false;
+            pushMeasurementsState((current) => [
+                ...current,
+                {
+                    id: `angle-${Date.now()}-${current.length}`,
+                    kind: 'angle',
+                    points: [p0, p1, p2],
+                    color: '#38bdf8',
+                    metadata: {
+                        measurement_kind: 'angle_2d',
+                        angle_deg: Number(calc.degrees.toFixed(2)),
+                    },
+                },
+            ]);
+            return true;
+        }
+        const perio = computePerioBoneLoss(p0, p1, p2, effectivePixelSpacing);
+        if (!perio.valid) return false;
+        pushMeasurementsState((current) => [
+            ...current,
+            {
+                id: `perio-${Date.now()}-${current.length}`,
+                kind: 'perio',
+                points: [p0, p1, p2],
+                color: perio.color,
+                metadata: {
+                    measurement_kind: 'perio_bone_loss_2d',
+                    bone_loss_pct: Number(perio.percentage.toFixed(2)),
+                    perio_stage: perio.stage,
+                    calibration_method: calibrationMethod,
+                    pixel_spacing_mm: effectivePixelSpacing,
+                },
+            },
+        ]);
+        return true;
+    }, [calibrationMethod, effectivePixelSpacing, pushMeasurementsState]);
 
     const commitMeasurement = useCallback((start, end) => {
         const dx = end.x - start.x;
@@ -1623,7 +1798,7 @@ const ImageViewer2D = ({
         }
 
         const hit = getMeasurementHit(nextPoint);
-        if (hit) {
+        if (hit && pendingPoints.length === 0) {
             setSelectedMeasurementId(hit.measurement.id);
             setPreviewPoint(null);
             setPendingPoint(null);
@@ -1631,14 +1806,33 @@ const ImageViewer2D = ({
                 type: 'edit',
                 measurementId: hit.measurement.id,
                 handle: hit.handle,
+                pointIndex: hit.pointIndex,
                 originPoint: nextPoint,
                 originalMeasurement: {
                     ...hit.measurement,
-                    start: { ...hit.measurement.start },
-                    end: { ...hit.measurement.end },
+                    start: hit.measurement.start ? { ...hit.measurement.start } : undefined,
+                    end: hit.measurement.end ? { ...hit.measurement.end } : undefined,
+                    points: Array.isArray(hit.measurement.points)
+                        ? hit.measurement.points.map((pt) => ({ ...pt }))
+                        : undefined,
                 },
                 originalMeasurements: measurementsRef.current,
             });
+            return;
+        }
+
+        if (measureTool === 'angle' || measureTool === 'perio') {
+            setSelectedMeasurementId(null);
+            setPendingPoint(null);
+            const nextPts = [...pendingPoints, nextPoint];
+            if (nextPts.length >= 3) {
+                commitThreePointMeasurement(measureTool, nextPts.slice(0, 3));
+                setPendingPoints([]);
+                setPreviewPoint(null);
+            } else {
+                setPendingPoints(nextPts);
+                setPreviewPoint(nextPoint);
+            }
             return;
         }
 
@@ -1664,24 +1858,43 @@ const ImageViewer2D = ({
     }, [
         calibrationDraft,
         calibrationMode,
+        commitThreePointMeasurement,
         getMeasurementPoint,
         getMeasurementHit,
         imageLoaded,
         imageSize.height,
         imageSize.width,
         measureMode,
+        measureTool,
         pendingPoint,
+        pendingPoints,
     ]);
 
     const handleMeasurementPointerMove = useCallback((event) => {
-        if ((!measureMode && !calibrationMode) || (!measurementDragState && !pendingPoint && !calibrationDraft)) return;
+        if ((!measureMode && !calibrationMode) || (!measurementDragState && !pendingPoint && !pendingPoints.length && !calibrationDraft)) return;
         event.preventDefault();
         event.stopPropagation();
         const nextPoint = getMeasurementPoint(event);
 
         if (measurementDragState?.type === 'edit') {
-            const { measurementId, handle, originPoint, originalMeasurement } = measurementDragState;
+            const { measurementId, handle, pointIndex, originPoint, originalMeasurement } = measurementDragState;
             if (!originalMeasurement) return;
+            if (Array.isArray(originalMeasurement.points) && originalMeasurement.points.length === 3) {
+                if (typeof pointIndex === 'number' && pointIndex >= 0 && pointIndex < 3) {
+                    updateMeasurementById(measurementId, (measurement) => {
+                        const updated = measurement.points.map((pt, idx) => (idx === pointIndex ? nextPoint : pt));
+                        return { ...measurement, points: updated };
+                    });
+                } else {
+                    const dx = nextPoint.x - originPoint.x;
+                    const dy = nextPoint.y - originPoint.y;
+                    updateMeasurementById(measurementId, (measurement) => ({
+                        ...measurement,
+                        points: originalMeasurement.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+                    }));
+                }
+                return;
+            }
             if (handle === 'start') {
                 updateMeasurementById(measurementId, (measurement) => ({
                     ...measurement,
@@ -1718,6 +1931,7 @@ const ImageViewer2D = ({
         measureMode,
         measurementDragState,
         pendingPoint,
+        pendingPoints.length,
         updateMeasurementById,
     ]);
 
@@ -1773,6 +1987,35 @@ const ImageViewer2D = ({
         if (!measurements.length) return new Map();
         const invZoom = 1 / Math.max(zoom, 0.1);
         const items = measurements.map((measurement) => {
+            if ((measurement.kind === 'angle' || measurement.kind === 'perio') && Array.isArray(measurement.points) && measurement.points.length === 3) {
+                const [p0, p1, p2] = measurement.points;
+                if (measurement.kind === 'angle') {
+                    const calc = computeThreePointAngle(p0, p1, p2);
+                    const label = calc.label;
+                    const pillWidth = Math.max(54, label.length * 6.8 + 16) * invZoom;
+                    const pillHeight = 18 * invZoom;
+                    return {
+                        id: measurement.id,
+                        label,
+                        anchorX: p1.x + ((calc.bisector?.x || 0) * 28 * invZoom),
+                        anchorY: p1.y + ((calc.bisector?.y || -1) * 28 * invZoom),
+                        width: pillWidth,
+                        height: pillHeight,
+                    };
+                }
+                const perio = computePerioBoneLoss(p0, p1, p2, effectivePixelSpacing);
+                const label = perio.label;
+                const pillWidth = Math.max(82, label.length * 6.5 + 18) * invZoom;
+                const pillHeight = 18 * invZoom;
+                return {
+                    id: measurement.id,
+                    label,
+                    anchorX: (p0.x + p1.x) / 2,
+                    anchorY: (p0.y + p1.y) / 2,
+                    width: pillWidth,
+                    height: pillHeight,
+                };
+            }
             const dx = measurement.end.x - measurement.start.x;
             const dy = measurement.end.y - measurement.start.y;
             const distancePx = Math.sqrt((dx * dx) + (dy * dy));
@@ -1804,14 +2047,36 @@ const ImageViewer2D = ({
         const isPreview = Boolean(options.preview);
         const laidOut = !isPreview ? laidOutMeasurementLabels.get(measurement.id) : null;
 
-        const dx = measurement.end.x - measurement.start.x;
-        const dy = measurement.end.y - measurement.start.y;
-        const distancePx = Math.sqrt((dx * dx) + (dy * dy));
-        const distanceMm = effectivePixelSpacing ? distancePx * effectivePixelSpacing : null;
-        const label = laidOut?.label || (distanceMm != null ? `${distanceMm.toFixed(2)} mm` : `${distancePx.toFixed(1)} px`);
-        const midX = (measurement.start.x + measurement.end.x) / 2;
-        const midY = (measurement.start.y + measurement.end.y) / 2;
-        const boxW = laidOut ? laidOut.width : (Math.max(58, label.length * 6.5 + 16) * invZoom);
+        let label = laidOut?.label || '';
+        let midX = 0;
+        let midY = 0;
+        let strokeColor = isPreview ? 'rgba(34, 211, 238, 0.55)' : 'rgba(29, 158, 117, 0.72)';
+
+        if ((measurement.kind === 'angle' || measurement.kind === 'perio') && Array.isArray(measurement.points) && measurement.points.length === 3) {
+            const [p0, p1, p2] = measurement.points;
+            if (measurement.kind === 'angle') {
+                const calc = computeThreePointAngle(p0, p1, p2);
+                label = label || calc.label;
+                midX = p1.x + ((calc.bisector?.x || 0) * 28 * invZoom);
+                midY = p1.y + ((calc.bisector?.y || -1) * 28 * invZoom);
+                strokeColor = 'rgba(56, 189, 248, 0.78)';
+            } else {
+                const perio = computePerioBoneLoss(p0, p1, p2, effectivePixelSpacing);
+                label = label || perio.label;
+                midX = (p0.x + p1.x) / 2;
+                midY = (p0.y + p1.y) / 2;
+                strokeColor = perio.color;
+            }
+        } else {
+            const dx = measurement.end.x - measurement.start.x;
+            const dy = measurement.end.y - measurement.start.y;
+            const distancePx = Math.sqrt((dx * dx) + (dy * dy));
+            const distanceMm = effectivePixelSpacing ? distancePx * effectivePixelSpacing : null;
+            label = label || (distanceMm != null ? `${distanceMm.toFixed(2)} mm` : `${distancePx.toFixed(1)} px`);
+            midX = (measurement.start.x + measurement.end.x) / 2;
+            midY = (measurement.start.y + measurement.end.y) / 2;
+        }
+        const boxW = laidOut ? laidOut.width : (Math.max(58, label.length * 6.5 + 18) * invZoom);
         const boxH = laidOut ? laidOut.height : (18 * invZoom);
         const boxX = laidOut ? laidOut.x : (midX - (boxW / 2));
         const boxY = laidOut ? laidOut.y : (midY - (22 * invZoom));
@@ -1840,7 +2105,7 @@ const ImageViewer2D = ({
                         height={boxH}
                         rx={8.5 * invZoom}
                         fill={isPreview ? 'rgba(9, 13, 22, 0.88)' : 'rgba(9, 13, 22, 0.94)'}
-                        stroke={isPreview ? 'rgba(34, 211, 238, 0.55)' : 'rgba(29, 158, 117, 0.72)'}
+                        stroke={strokeColor}
                         strokeWidth={Math.max(0.75 * invZoom, 0.15)}
                     />
                     <text
@@ -2351,7 +2616,9 @@ const ImageViewer2D = ({
                     {/* Diagnostic Mode Tools Group */}
                     <div className="flex items-center gap-1.5">
                         <button
+                            disabled={Boolean(study?.readOnly)}
                             onClick={() => {
+                                if (study?.readOnly) return;
                                 setMeasureMode((current) => {
                                     const next = !current;
                                     if (next) {
@@ -2361,15 +2628,16 @@ const ImageViewer2D = ({
                                     return next;
                                 });
                                 setPendingPoint(null);
+                                setPendingPoints([]);
                                 setCalibrationDraft(null);
                                 setMeasurementDragState(null);
                                 setPreviewPoint(null);
                             }}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${measureMode
+                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${measureMode
                                 ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-400'
                                 : 'bg-slate-800 text-gray-400 hover:text-white'
                                 }`}
-                            title="Measurement Mode"
+                            title="Measurement Mode (Length, Angle, Perio %)"
                         >
                             <AppIcon name="Ruler" size={15} />
                             <span className="hidden xl:inline">Measure</span>
@@ -2645,8 +2913,107 @@ const ImageViewer2D = ({
                                     <g key={measurement.id}>
                                         {(() => {
                                             const isSelected = measurement.id === selectedMeasurementId;
-                                            const strokeWidth = Math.max((isSelected ? 1.75 : 1.15) / Math.max(zoom, 0.1), 0.22);
-                                            const handleRadius = Math.max((isSelected ? 3.4 : 2.6) / Math.max(zoom, 0.1), 0.38);
+                                            const invZoom = 1 / Math.max(zoom, 0.1);
+                                            const strokeWidth = Math.max((isSelected ? 1.75 : 1.15) * invZoom, 0.22);
+                                            const handleRadius = Math.max((isSelected ? 3.4 : 2.6) * invZoom, 0.38);
+
+                                            if (measurement.kind === 'angle' && Array.isArray(measurement.points) && measurement.points.length === 3) {
+                                                const [p0, p1, p2] = measurement.points;
+                                                const calc = computeThreePointAngle(p0, p1, p2);
+                                                const arcR = calc.valid ? Math.max(12 * invZoom, Math.min(30 * invZoom, Math.min(calc.arm1Length, calc.arm2Length) * 0.32)) : 0;
+                                                const ax1 = p1.x + Math.cos(calc.startAngle || 0) * arcR;
+                                                const ay1 = p1.y + Math.sin(calc.startAngle || 0) * arcR;
+                                                const ax2 = p1.x + Math.cos(calc.endAngle || 0) * arcR;
+                                                const ay2 = p1.y + Math.sin(calc.endAngle || 0) * arcR;
+                                                const sweepFlag = calc.sweepClockwise ? 1 : 0;
+                                                return (
+                                                    <>
+                                                        <polyline
+                                                            points={`${p0.x},${p0.y} ${p1.x},${p1.y} ${p2.x},${p2.y}`}
+                                                            fill="none"
+                                                            stroke="#38bdf8"
+                                                            strokeWidth={strokeWidth}
+                                                            strokeLinecap="round"
+                                                            strokeLinejoin="round"
+                                                        />
+                                                        {calc.valid && arcR > 0 && (
+                                                            <path
+                                                                d={`M ${ax1} ${ay1} A ${arcR} ${arcR} 0 0 ${sweepFlag} ${ax2} ${ay2}`}
+                                                                fill="none"
+                                                                stroke="#38bdf8"
+                                                                strokeWidth={Math.max(1.0 * invZoom, 0.2)}
+                                                                opacity="0.85"
+                                                            />
+                                                        )}
+                                                        {[p0, p1, p2].map((pt, idx) => (
+                                                            <circle
+                                                                key={idx}
+                                                                cx={pt.x}
+                                                                cy={pt.y}
+                                                                r={handleRadius}
+                                                                fill={idx === 1 ? '#f8fafc' : '#38bdf8'}
+                                                                stroke={isSelected ? '#ffffff' : 'rgba(15, 23, 42, 0.8)'}
+                                                                strokeWidth={Math.max(0.75 * invZoom, 0.15)}
+                                                            />
+                                                        ))}
+                                                        {renderMeasurementLabel(measurement)}
+                                                    </>
+                                                );
+                                            }
+
+                                            if (measurement.kind === 'perio' && Array.isArray(measurement.points) && measurement.points.length === 3) {
+                                                const [p0, p1, p2] = measurement.points;
+                                                const perio = computePerioBoneLoss(p0, p1, p2, effectivePixelSpacing);
+                                                return (
+                                                    <>
+                                                        <line
+                                                            x1={p0.x}
+                                                            y1={p0.y}
+                                                            x2={p2.x}
+                                                            y2={p2.y}
+                                                            stroke="rgba(148, 163, 184, 0.9)"
+                                                            strokeWidth={strokeWidth}
+                                                            strokeDasharray={`${3.5 * invZoom} ${2.5 * invZoom}`}
+                                                        />
+                                                        {perio.projectedCrest && (
+                                                            <>
+                                                                <line
+                                                                    x1={p0.x}
+                                                                    y1={p0.y}
+                                                                    x2={perio.projectedCrest.x}
+                                                                    y2={perio.projectedCrest.y}
+                                                                    stroke={perio.color}
+                                                                    strokeWidth={strokeWidth * 1.6}
+                                                                    strokeLinecap="round"
+                                                                />
+                                                                <line
+                                                                    x1={p1.x}
+                                                                    y1={p1.y}
+                                                                    x2={perio.projectedCrest.x}
+                                                                    y2={perio.projectedCrest.y}
+                                                                    stroke={perio.color}
+                                                                    strokeWidth={strokeWidth * 0.95}
+                                                                    opacity="0.85"
+                                                                />
+                                                            </>
+                                                        )}
+                                                        {[p0, p1, p2].map((pt, idx) => (
+                                                            <circle
+                                                                key={idx}
+                                                                cx={pt.x}
+                                                                cy={pt.y}
+                                                                r={handleRadius}
+                                                                fill={idx === 1 ? perio.color : '#f8fafc'}
+                                                                stroke={isSelected ? '#ffffff' : 'rgba(15, 23, 42, 0.85)'}
+                                                                strokeWidth={Math.max(0.75 * invZoom, 0.15)}
+                                                            />
+                                                        ))}
+                                                        {renderMeasurementLabel(measurement)}
+                                                    </>
+                                                );
+                                            }
+
+                                            if (!measurement.start || !measurement.end) return null;
                                             return (
                                                 <>
                                                     <line
@@ -2665,7 +3032,7 @@ const ImageViewer2D = ({
                                                         r={handleRadius}
                                                         fill={MEASUREMENT_COLOR}
                                                         stroke={isSelected ? '#ffffff' : 'rgba(15, 23, 42, 0.75)'}
-                                                        strokeWidth={Math.max(0.75 / Math.max(zoom, 0.1), 0.15)}
+                                                        strokeWidth={Math.max(0.75 * invZoom, 0.15)}
                                                     />
                                                     <circle
                                                         cx={measurement.end.x}
@@ -2673,7 +3040,7 @@ const ImageViewer2D = ({
                                                         r={handleRadius}
                                                         fill={MEASUREMENT_COLOR}
                                                         stroke={isSelected ? '#ffffff' : 'rgba(15, 23, 42, 0.75)'}
-                                                        strokeWidth={Math.max(0.75 / Math.max(zoom, 0.1), 0.15)}
+                                                        strokeWidth={Math.max(0.75 * invZoom, 0.15)}
                                                     />
                                                     {renderMeasurementLabel(measurement)}
                                                 </>
@@ -2681,6 +3048,42 @@ const ImageViewer2D = ({
                                         })()}
                                     </g>
                                 ))}
+
+                                {pendingPoints.length > 0 && (() => {
+                                    const invZoom = 1 / Math.max(zoom, 0.1);
+                                    const color = measureTool === 'angle' ? '#38bdf8' : '#f59e0b';
+                                    const livePts = previewPoint ? [...pendingPoints, previewPoint] : pendingPoints;
+                                    return (
+                                        <g>
+                                            {livePts.length >= 2 && (
+                                                <polyline
+                                                    points={livePts.map((pt) => `${pt.x},${pt.y}`).join(' ')}
+                                                    fill="none"
+                                                    stroke={color}
+                                                    strokeWidth={Math.max(1.1 * invZoom, 0.2)}
+                                                    strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                                                    opacity="0.85"
+                                                />
+                                            )}
+                                            {pendingPoints.map((pt, idx) => (
+                                                <circle
+                                                    key={idx}
+                                                    cx={pt.x}
+                                                    cy={pt.y}
+                                                    r={Math.max(3.0 * invZoom, 0.4)}
+                                                    fill={color}
+                                                    stroke="#ffffff"
+                                                    strokeWidth={Math.max(0.9 * invZoom, 0.15)}
+                                                />
+                                            ))}
+                                            {livePts.length === 3 && renderMeasurementLabel({
+                                                id: 'three-point-preview',
+                                                kind: measureTool,
+                                                points: livePts,
+                                            }, { preview: true })}
+                                        </g>
+                                    );
+                                })()}
 
                                 {previewMeasurement && (
                                     <>
@@ -2888,6 +3291,58 @@ const ImageViewer2D = ({
                         <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-slate-950/85 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
                             {loupeMagnification}×{loupeLocalInvert ? ' INV' : ''}{loupeLocalSharpen ? ' SHP' : ''}
                         </div>
+                    </div>
+                )}
+
+                {imageLoaded && measureMode && !study?.readOnly && (
+                    <div
+                        className="absolute bottom-4 left-1/2 z-[88] flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-slate-700/90 bg-slate-950/92 px-3 py-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md"
+                        onMouseDown={(e) => e.stopPropagation()}
+                    >
+                        {[
+                            { id: 'distance', label: 'Length', hint: '2-pt distance' },
+                            { id: 'angle', label: 'Angle (3-pt)', hint: 'Arm 1 → Vertex → Arm 2' },
+                            { id: 'perio', label: 'Perio % (3-pt)', hint: 'CEJ → Bone Crest → Root Apex' },
+                        ].map((item) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                    setMeasureTool(item.id);
+                                    setPendingPoint(null);
+                                    setPendingPoints([]);
+                                    setPreviewPoint(null);
+                                }}
+                                title={item.hint}
+                                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                                    measureTool === item.id
+                                        ? 'bg-cyan-500 text-slate-950'
+                                        : 'bg-slate-800/90 text-slate-300 hover:bg-slate-700 hover:text-white'
+                                }`}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                        {(measureTool === 'angle' || measureTool === 'perio') && (
+                            <span className="ml-1 hidden font-mono text-[10px] text-cyan-300 sm:inline">
+                                {measureTool === 'angle'
+                                    ? (pendingPoints.length === 0 ? '1/3 Arm 1' : pendingPoints.length === 1 ? '2/3 Vertex' : '3/3 Arm 2')
+                                    : (pendingPoints.length === 0 ? '1/3 CEJ' : pendingPoints.length === 1 ? '2/3 Bone Crest' : '3/3 Root Apex')}
+                            </span>
+                        )}
+                        {measurements.length > 0 && (
+                            <>
+                                <div className="mx-0.5 h-4 w-px bg-slate-700" />
+                                <button
+                                    type="button"
+                                    onClick={handleClearMeasurements}
+                                    className="rounded-full px-2 py-1 text-[10px] font-medium text-rose-300 hover:bg-rose-500/15"
+                                    title="Clear all measurements"
+                                >
+                                    Clear
+                                </button>
+                            </>
+                        )}
                     </div>
                 )}
 

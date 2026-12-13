@@ -24,6 +24,7 @@ import { VOLUME_PRESETS, WL_LUT_LABELS, WL_LUTS } from '../config/volumePresets'
 import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import { buildVolumeCacheKey, volumeCache } from '../utils/volumeCache';
+import { attachWebGLContextListeners, disposeVtkPipeline, safeVtkDelete } from '../utils/vtkDisposal.mjs';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { drawAnnotations, exportAnnotationsJson, exportPdfReport } from '../utils/reportUtils';
 import {
@@ -253,6 +254,7 @@ const SliceViewer = ({
     const annotationsRedoRef = useRef([]);
     // Guard against concurrent capture calls (race condition fix)
     const captureInProgressRef = useRef(false);
+    const [paneRecoveryNonce, setPaneRecoveryNonce] = useState(0);
     const comparisonLastBroadcastRef = useRef({
         axial: { slice: null, ratio: null },
         coronal: { slice: null, ratio: null },
@@ -563,13 +565,21 @@ const SliceViewer = ({
 
     const applyWindowLevelToActor = useCallback((actor, presetName, center, width, invert) => {
         if (!actor) return;
+        const property = actor.getProperty?.();
+        if (!property) return;
+
+        const prevCtf = property.getRGBTransferFunction?.(0);
+        const prevOfun = property.getPiecewiseFunction?.(0);
 
         const ctf = buildSliceColorFunction(presetName, center, width, invert);
-        actor.getProperty().setRGBTransferFunction(0, ctf);
+        property.setRGBTransferFunction(0, ctf);
 
         const ofun = buildOpacityFunction();
-        actor.getProperty().setPiecewiseFunction(0, ofun);
-        actor.getProperty().setUseLookupTableScalarRange(true);
+        property.setPiecewiseFunction(0, ofun);
+        property.setUseLookupTableScalarRange(true);
+
+        if (prevCtf && prevCtf !== ctf) safeVtkDelete(prevCtf);
+        if (prevOfun && prevOfun !== ofun) safeVtkDelete(prevOfun);
     }, [buildOpacityFunction, buildSliceColorFunction]);
 
     const applyWindowLevel = useCallback((presetName, center, width, invert) => {
@@ -589,11 +599,12 @@ const SliceViewer = ({
         const renderer = grw.getRenderer();
         const renderWindow = grw.getRenderWindow();
         const apiSpecificRenderWindow = grw.getApiSpecificRenderWindow();
+        const interactor = renderWindow.getInteractor();
 
         renderer.setBackground(0.05, 0.05, 0.08);
 
         const interactorStyle = vtkInteractorStyleImage.newInstance();
-        renderWindow.getInteractor().setInteractorStyle(interactorStyle);
+        interactor.setInteractorStyle(interactorStyle);
 
         const mapper = vtkImageMapper.newInstance();
         mapper.setInputData(nextImageData);
@@ -609,6 +620,11 @@ const SliceViewer = ({
         widgetManager.setRenderer(renderer);
         widgetManager.enablePicking();
 
+        const glCanvas = apiSpecificRenderWindow?.getCanvas?.() || container.querySelector?.('canvas') || null;
+        const detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
+            onRestored: () => setPaneRecoveryNonce((nonce) => nonce + 1),
+        });
+
         return {
             axisName,
             zoomFactor,
@@ -616,11 +632,14 @@ const SliceViewer = ({
             grw,
             renderer,
             renderWindow,
+            interactor,
+            interactorStyle,
             apiSpecificRenderWindow,
             mapper,
             actor,
             imageData: nextImageData,
             widgetManager,
+            detachWebGLContextListeners,
         };
     }, [applyWindowLevelToActor]);
 
@@ -667,13 +686,14 @@ const SliceViewer = ({
 
     const destroyPaneContext = useCallback((ctx) => {
         if (!ctx) return;
-        try {
-            ctx.widgetManager?.removeWidgets?.();
-            ctx.widgetManager?.delete?.();
-        } catch (_) {}
-        try {
-            ctx.grw?.delete?.();
-        } catch (_) {}
+        disposeVtkPipeline(ctx, {
+            disposeExtraActors: (targetCtx, deletedSet) => {
+                const prop = targetCtx.actor?.getProperty?.();
+                safeVtkDelete(prop?.getRGBTransferFunction?.(0), deletedSet);
+                safeVtkDelete(prop?.getPiecewiseFunction?.(0), deletedSet);
+                safeVtkDelete(prop?.getScalarOpacity?.(0), deletedSet);
+            },
+        });
     }, []);
 
     const createVolumePreviewContext = useCallback((container, nextImageData) => {
@@ -718,7 +738,25 @@ const SliceViewer = ({
         renderer.getActiveCamera().zoom(1.2);
         renderWindow.render();
 
-        return { grw, renderer, renderWindow, mapper, actor, container, imageData: nextImageData };
+        const glCanvas = grw.getApiSpecificRenderWindow?.()?.getCanvas?.() || container.querySelector?.('canvas') || null;
+        const detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
+            onRestored: () => setPaneRecoveryNonce((nonce) => nonce + 1),
+        });
+
+        return {
+            grw,
+            renderer,
+            renderWindow,
+            interactor: renderWindow.getInteractor?.() || null,
+            apiSpecificRenderWindow: grw.getApiSpecificRenderWindow?.() || null,
+            mapper,
+            actor,
+            ctfun: ctf,
+            ofun,
+            container,
+            imageData: nextImageData,
+            detachWebGLContextListeners,
+        };
     }, []);
 
     const getPaneContext = useCallback((axisName) => {
@@ -2265,7 +2303,7 @@ const SliceViewer = ({
             removeMeasurementsForAxis(ctx.axisName || axis, ctx);
             destroyPaneContext(ctx);
         };
-    }, [axis, createSlicePaneContext, destroyPaneContext, imageData, quadView, removeMeasurementsForAxis]);
+    }, [axis, createSlicePaneContext, destroyPaneContext, imageData, paneRecoveryNonce, quadView, removeMeasurementsForAxis]);
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => {
@@ -2332,7 +2370,7 @@ const SliceViewer = ({
             });
             destroyPaneContext(existing.volume);
         };
-    }, [createSlicePaneContext, createVolumePreviewContext, destroyPaneContext, imageData, quadView, removeMeasurementsForAxis]);
+    }, [createSlicePaneContext, createVolumePreviewContext, destroyPaneContext, imageData, paneRecoveryNonce, quadView, removeMeasurementsForAxis]);
 
     useEffect(() => {
         if (!quadView) {

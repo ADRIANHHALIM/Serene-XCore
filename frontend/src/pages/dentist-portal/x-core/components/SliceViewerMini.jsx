@@ -7,6 +7,7 @@ import vtkImageSlice from '@kitware/vtk.js/Rendering/Core/ImageSlice';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
 import { SlicingMode } from '@kitware/vtk.js/Rendering/Core/ImageMapper/Constants';
+import { attachWebGLContextListeners, disposeVtkPipeline } from '../utils/vtkDisposal.mjs';
 
 const AXES = {
     axial: {
@@ -61,11 +62,14 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
     const [cameraModifiedTick, setCameraModifiedTick] = useState(0);
     const [crosshairScreen, setCrosshairScreen] = useState(null);
     const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+    const [contextLost, setContextLost] = useState(false);
+    const [recoveryNonce, setRecoveryNonce] = useState(0);
 
     const maxSlice = useMemo(() => Math.max((dims[axisDef.dimIndex] || 1) - 1, 0), [axisDef.dimIndex, dims]);
 
     useEffect(() => {
         if (!imageData || !containerRef.current) return undefined;
+        setContextLost(false);
 
         const nextDims = imageData.getDimensions();
         const spacing = imageData.getSpacing();
@@ -80,19 +84,24 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
 
         const renderer = grw.getRenderer();
         const renderWindow = grw.getRenderWindow();
+        const apiSpecificRenderWindow = grw.getApiSpecificRenderWindow?.() || null;
+        const interactor = renderWindow.getInteractor();
+        const interactorStyle = vtkInteractorStyleImage.newInstance();
         renderer.setBackground(0.03, 0.04, 0.07);
-        renderWindow.getInteractor().setInteractorStyle(vtkInteractorStyleImage.newInstance());
+        interactor.setInteractorStyle(interactorStyle);
 
         const mapper = vtkImageMapper.newInstance();
         mapper.setInputData(imageData);
         mapper.setSlicingMode(axisDef.slicingMode);
         mapper.setSlice(centeredSlice);
 
+        const ctfun = buildColorFunction();
+        const ofun = buildOpacityFunction();
         const actor = vtkImageSlice.newInstance();
         actor.setMapper(mapper);
         actor.getProperty().setInterpolationTypeToLinear();
-        actor.getProperty().setRGBTransferFunction(0, buildColorFunction());
-        actor.getProperty().setPiecewiseFunction(0, buildOpacityFunction());
+        actor.getProperty().setRGBTransferFunction(0, ctfun);
+        actor.getProperty().setPiecewiseFunction(0, ofun);
         actor.getProperty().setUseLookupTableScalarRange(true);
         renderer.addActor(actor);
 
@@ -132,17 +141,40 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
         });
         observer.observe(containerRef.current);
 
-        ctxRef.current = { grw, renderer, renderWindow, mapper, actor, imageData };
+        const glCanvas = apiSpecificRenderWindow?.getCanvas?.() || containerRef.current.querySelector?.('canvas') || null;
+        const detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
+            onLost: () => setContextLost(true),
+            onRestored: () => {
+                setContextLost(false);
+                setRecoveryNonce((nonce) => nonce + 1);
+            },
+        });
+
+        const ctx = {
+            grw,
+            apiSpecificRenderWindow,
+            renderer,
+            renderWindow,
+            interactor,
+            interactorStyle,
+            mapper,
+            actor,
+            ctfun,
+            ofun,
+            imageData,
+            subscriptions: [subscription],
+            resizeObserver: observer,
+            detachWebGLContextListeners,
+        };
+        ctxRef.current = ctx;
 
         return () => {
-            subscription.unsubscribe();
-            observer.disconnect();
-            ctxRef.current = null;
-            try { mapper.delete(); } catch (_) {}
-            try { actor.delete(); } catch (_) {}
-            try { grw.delete(); } catch (_) {}
+            if (ctxRef.current === ctx) {
+                ctxRef.current = null;
+            }
+            disposeVtkPipeline(ctx);
         };
-    }, [axisDef.camDir, axisDef.camUp, axisDef.dimIndex, axisDef.slicingMode, imageData]);
+    }, [axisDef.camDir, axisDef.camUp, axisDef.dimIndex, axisDef.slicingMode, imageData, recoveryNonce]);
 
     useEffect(() => {
         const ctx = ctxRef.current;
@@ -265,6 +297,21 @@ const SliceViewerMini = ({ axis, imageData, crosshairWorld, onCrosshairChange })
             onPointerUp={handlePointerUp}
         >
             <div ref={containerRef} className="h-full w-full" />
+            {contextLost && (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-slate-950/90 p-3 text-center">
+                    <span className="text-[11px] font-medium text-amber-300">WebGL context interrupted</span>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setContextLost(false);
+                            setRecoveryNonce((nonce) => nonce + 1);
+                        }}
+                        className="rounded-lg bg-cyan-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-cyan-500 transition"
+                    >
+                        Reload {axisDef.label}
+                    </button>
+                </div>
+            )}
             <div className="pointer-events-none absolute left-2 top-2 rounded-lg bg-slate-950/80 px-2 py-1 text-[11px] font-bold uppercase tracking-wider" style={{ color: axisDef.color }}>
                 {axisDef.label}
             </div>

@@ -156,6 +156,11 @@ import {
     sanitizeTransferFunctionPoints,
 } from '../utils/volumeStateIntegrity.mjs';
 import { isDeepDentalAiEnabled } from '../config/featureFlags';
+import {
+    attachWebGLContextListeners,
+    disposeVtkPipeline,
+    safeVtkDelete,
+} from '../utils/vtkDisposal.mjs';
 
 // ─── Constants ──────────────────────────────────────────────────────────
 const SAMPLE_DISTANCE_INTERACTIVE = 1.0;
@@ -956,45 +961,19 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
 
 function disposeVolumeContext(ctx) {
     if (!ctx) return;
-
-    try { ctx.interactionQualitySubs?.forEach?.((sub) => sub?.unsubscribe?.()); } catch (_) { }
-    try { ctx.clipWidget?.subscription?.unsubscribe?.(); } catch (_) { }
-    try { ctx.clipWidget?.widgetManager?.removeWidgets?.(); } catch (_) { }
-    try { ctx.clipWidget?.widgetManager?.delete?.(); bumpVtkCleanupCounter('widgets'); } catch (_) { }
-    try { ctx.clipPlane?.delete?.(); } catch (_) { }
-    try { ctx.slabPlanes?.forEach?.((plane) => plane?.delete?.()); } catch (_) { }
-    try { ctx.cropPlanes?.forEach?.((plane) => plane?.delete?.()); } catch (_) { }
-    try { ctx.sharedPicker?.delete?.(); } catch (_) { }
-    disposeGenericActors(ctx.renderer, ctx.committedMeasurementActors || []);
-    disposeGenericActors(ctx.renderer, ctx.draftMeasurementActors || []);
-    disposeGenericActors(ctx.renderer, ctx.implantActors || []);
-    disposeGenericActors(ctx.renderer, ctx.implantSafetyActors || []);
-    disposeGenericActors(ctx.renderer, ctx.surfaceAnnotationActors || []);
-    disposeGenericActors(ctx.renderer, ctx.snapshotSurfaceAnnotationActors || []);
-    disposeGenericActors(ctx.renderer, ctx.brushPreviewActors || []);
-    try { ctx.nerveActor && ctx.renderer?.removeActor?.(ctx.nerveActor); } catch (_) { }
-    disposeSurfacePickActor(ctx);
-    disposeToothActors(ctx.renderer, ctx.labelActors || []);
-    disposeOverlayActors(ctx.renderer, ctx.overlayActors || []);
-    (ctx.lights || []).forEach((light) => {
-        try { ctx.renderer?.removeLight?.(light); } catch (_) { }
-        try { light?.delete?.(); } catch (_) { }
+    disposeVtkPipeline(ctx, {
+        disposeExtraActors: (targetCtx) => {
+            disposeSurfacePickActor(targetCtx);
+            disposeToothActors(targetCtx.renderer, targetCtx.labelActors || []);
+            disposeOverlayActors(targetCtx.renderer, targetCtx.overlayActors || []);
+            if (targetCtx.clipWidget?.widgetManager) {
+                bumpVtkCleanupCounter('widgets');
+            }
+            if (targetCtx.mapper) bumpVtkCleanupCounter('mappers');
+            if (targetCtx.actor) bumpVtkCleanupCounter('volumes');
+            if (targetCtx.fullScreenRenderer) bumpVtkCleanupCounter('resources');
+        },
     });
-    try { ctx.orientMarker?.setEnabled?.(false); } catch (_) { }
-    try { ctx.orientMarker?.delete?.(); } catch (_) { }
-    try { ctx.orientationCube?.delete?.(); } catch (_) { }
-
-    try { ctx.renderer?.removeVolume?.(ctx.actor); } catch (_) { }
-    try { ctx.mapper?.delete?.(); bumpVtkCleanupCounter('mappers'); } catch (_) { }
-    try { ctx.actor?.delete?.(); bumpVtkCleanupCounter('volumes'); } catch (_) { }
-    try { ctx.ctfun?.delete?.(); } catch (_) { }
-    try { ctx.ofun?.delete?.(); } catch (_) { }
-
-    if (ctx.sharpenTimer) {
-        clearTimeout(ctx.sharpenTimer);
-    }
-
-    try { ctx.fullScreenRenderer?.delete?.(); bumpVtkCleanupCounter('resources'); } catch (_) { }
 }
 
 function positionCameraForView(ctx, viewName, zoom = 1.25) {
@@ -1203,6 +1182,9 @@ const VolumeViewer3D = ({
     const [previewImage, setPreviewImage] = useState(null);
     const [volumeWasCached, setVolumeWasCached] = useState(false);
     const [error, setError] = useState(null);
+    const [webglContextLost, setWebglContextLost] = useState(false);
+    const [recoveryNonce, setRecoveryNonce] = useState(0);
+    const mountedRef = useRef(true);
     const [preset, setPreset] = useState(DEFAULT_VOLUME_PRESET_ID);
     const [autoRotate, setAutoRotate] = useState(false);
     const [containerReady, setContainerReady] = useState(false);
@@ -1990,6 +1972,13 @@ const VolumeViewer3D = ({
         annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
     }, []);
 
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
     useEffect(() => () => {
         if (brushMoveRafRef.current) cancelAnimationFrame(brushMoveRafRef.current);
         if (surfaceMoveRafRef.current) cancelAnimationFrame(surfaceMoveRafRef.current);
@@ -2306,13 +2295,17 @@ const VolumeViewer3D = ({
 
         let cancelled = false;
         let previewAbortController = null;
+        let volumeAbortController = null;
         let resizeHandler = null;
+        let postLoadTimer = null;
+        let postLoadRaf = 0;
 
         const cachedEntry = volumeCache.getEntry(cacheKey);
         const isCached = Boolean(cachedEntry?.imageData);
         const savedViewState = volumeViewStateCache.get(viewStateKey);
         volumeCache.pin(cacheKey);
         setVolumeWasCached(isCached);
+        setWebglContextLost(false);
 
         const loadVolume = async () => {
             if (!isCached) {
@@ -2425,6 +2418,7 @@ const VolumeViewer3D = ({
                         })
                     );
                     previewAbortController = new AbortController();
+                    volumeAbortController = new AbortController();
                     const previewUrl = buildImagingUrl(
                         `/preview/${studyKey}`,
                         buildStudyAssetParams(currentStudy, {
@@ -2453,7 +2447,7 @@ const VolumeViewer3D = ({
 
                     const streamVolumeBuffer = async () => {
                         setVtiChunkProgress([]);
-                        const response = await fetch(url);
+                        const response = await fetch(url, { signal: volumeAbortController?.signal });
                         if (!response.ok) {
                             const text = await response.text();
                             throw new Error('Server error ' + response.status + ': ' + text.substring(0, 200));
@@ -2468,7 +2462,7 @@ const VolumeViewer3D = ({
                         while (true) {
                             const { done, value } = await reader.read();
                             if (done) break;
-                            if (cancelled) return null;
+                            if (cancelled || !mountedRef.current) return null;
 
                             chunks.push(value);
                             receivedBytes += value.length;
@@ -2494,6 +2488,7 @@ const VolumeViewer3D = ({
                     const fetchRangeChunk = async ({ start, end }, index, totalSize) => {
                         const rangeResponse = await fetch(url, {
                             headers: { Range: `bytes=${start}-${end}` },
+                            signal: volumeAbortController?.signal,
                         });
                         if (rangeResponse.status !== 206) {
                             return null;
@@ -2509,7 +2504,7 @@ const VolumeViewer3D = ({
                         while (true) {
                             const { done, value } = await reader.read();
                             if (done) break;
-                            if (cancelled) return null;
+                            if (cancelled || !mountedRef.current) return null;
                             output.set(value, offset);
                             offset += value.length;
                             setVtiChunkProgress((current) => {
@@ -2533,7 +2528,10 @@ const VolumeViewer3D = ({
                         let totalSize = 0;
                         let acceptsRanges = false;
                         try {
-                            const headResponse = await fetch(url, { method: 'HEAD' });
+                            const headResponse = await fetch(url, {
+                                method: 'HEAD',
+                                signal: volumeAbortController?.signal,
+                            });
                             if (headResponse.ok) {
                                 totalSize = parseInt(headResponse.headers.get('X-VTI-Size') || headResponse.headers.get('Content-Length') || '0', 10);
                                 acceptsRanges = (headResponse.headers.get('Accept-Ranges') || '').toLowerCase().includes('bytes');
@@ -2664,12 +2662,28 @@ const VolumeViewer3D = ({
                     : undefined;
 
                 const vtkHost = vtkCanvasContainerRef.current || containerRef.current;
+                if (!vtkHost || cancelled || !mountedRef.current) return;
                 const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
                     container: vtkHost,
                     background: initialMeta.background || BG_COLORS.solid_cortical_bone,
                     listenWindowResize: false
                 });
                 pendingVtkRef.current = fullScreenRenderer;
+
+                const openGLRenderWindow = fullScreenRenderer.getOpenGLRenderWindow?.()
+                    || fullScreenRenderer.getApiSpecificRenderWindow?.()
+                    || null;
+                const glCanvas = openGLRenderWindow?.getCanvas?.()
+                    || vtkHost.querySelector?.('canvas')
+                    || null;
+                const glCtx = openGLRenderWindow?.get3DContext?.();
+                if (!glCanvas || (typeof openGLRenderWindow?.get3DContext === 'function' && !glCtx)) {
+                    safeVtkDelete(fullScreenRenderer);
+                    pendingVtkRef.current = null;
+                    setWebglContextLost(true);
+                    setLoading(false);
+                    return;
+                }
 
                 const renderer = fullScreenRenderer.getRenderer();
                 const renderWindow = fullScreenRenderer.getRenderWindow();
@@ -2807,6 +2821,7 @@ const VolumeViewer3D = ({
 
                 const volumeContext = {
                     fullScreenRenderer,
+                    openGLRenderWindow,
                     renderer,
                     renderWindow,
                     interactor,
@@ -2817,6 +2832,7 @@ const VolumeViewer3D = ({
                     dataRange,
                     scalarStats: resolvedStats,
                     imageData,
+                    detachWebGLContextListeners: null,
                     interactionQualitySubs: [
                         startQualitySub,
                         endQualitySub,
@@ -2849,6 +2865,24 @@ const VolumeViewer3D = ({
                     orientMarker: orientation?.orientMarker || null,
                     orientationCube: orientation?.cubeActor || null,
                 };
+                volumeContext.detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
+                    onLost: () => {
+                        if (cancelled || !mountedRef.current) return;
+                        console.warn('[VolumeViewer3D] WebGL context lost — saving 3D view state');
+                        clearPresetTransitionTimers();
+                        annotationInteractionQualityRef.current?.cancel?.();
+                        setAutoRotate(false);
+                        persistCurrent3DViewState(volumeContext);
+                        setWebglContextLost(true);
+                    },
+                    onRestored: () => {
+                        if (cancelled || !mountedRef.current) return;
+                        console.info('[VolumeViewer3D] WebGL context restored — remounting pipeline from cache');
+                        setWebglContextLost(false);
+                        setError(null);
+                        setRecoveryNonce((nonce) => nonce + 1);
+                    },
+                });
                 vtkContextRef.current = volumeContext;
                 interactorEventsBoundRef.current = true;
                 pendingVtkRef.current = null;
@@ -2880,8 +2914,9 @@ const VolumeViewer3D = ({
                 // Helper: force VTK resize + re-render after React removes the loading overlay.
                 // Without this, the canvas may be stale-sized or fail to display.
                 const forceResizeAndRender = () => {
-                    requestAnimationFrame(() => {
-                        if (cancelled) return;
+                    postLoadRaf = requestAnimationFrame(() => {
+                        postLoadRaf = 0;
+                        if (cancelled || !mountedRef.current || volumeContext._vtkDisposed) return;
                         try {
                             if (resizeHandler) {
                                 resizeHandler();
@@ -2902,8 +2937,9 @@ const VolumeViewer3D = ({
                     setPreviewImage(null);
                     forceResizeAndRender();
                 } else {
-                    setTimeout(() => {
-                        if (cancelled) return;
+                    postLoadTimer = setTimeout(() => {
+                        postLoadTimer = null;
+                        if (cancelled || !mountedRef.current) return;
                         setLoading(false);
                         revokePreviewObjectUrl();
                         setPreviewImage(null);
@@ -2912,14 +2948,19 @@ const VolumeViewer3D = ({
                 }
 
             } catch (err) {
-                if (cancelled) return;
+                if (cancelled || !mountedRef.current || err?.name === 'AbortError') return;
                 previewAbortController?.abort?.();
                 previewAbortController = null;
                 console.error('[VolumeViewer3D] Error:', err);
                 // Provide user-friendly error messages
                 let errorMsg = err.message || 'Failed to load volume';
                 if (err.name === 'TypeError' && (errorMsg === 'Failed to fetch' || errorMsg === 'Load failed' || errorMsg.includes('NetworkError'))) {
-                    errorMsg = 'Cannot connect to imaging server (port 8000). Please ensure the Python service is running.';
+                    errorMsg = 'Cannot connect to the X-Core imaging server. Please check the server connection and retry.';
+                }
+                if (/webgl|context/i.test(errorMsg)) {
+                    setWebglContextLost(true);
+                    setLoading(false);
+                    return;
                 }
                 setError(errorMsg);
                 setLoading(false);
@@ -2933,10 +2974,13 @@ const VolumeViewer3D = ({
         return () => {
             cancelled = true;
             previewAbortController?.abort?.();
+            volumeAbortController?.abort?.();
             overlayAbortRef.current?.abort();
             overlayAbortRef.current = null;
             overlayBuildIdRef.current += 1;
             clearTimeout(timer);
+            if (postLoadTimer) clearTimeout(postLoadTimer);
+            if (postLoadRaf) cancelAnimationFrame(postLoadRaf);
             clearPresetTransitionTimers();
             if (resizeHandler && typeof window !== 'undefined') {
                 window.removeEventListener('resize', resizeHandler);
@@ -2960,13 +3004,13 @@ const VolumeViewer3D = ({
             }
             volumeCache.unpin(cacheKey);
             if (pendingVtkRef.current) {
-                try { pendingVtkRef.current.delete(); } catch (_) { }
+                safeVtkDelete(pendingVtkRef.current);
                 pendingVtkRef.current = null;
             }
             setGeometryReport(null);
             onVolumeLoadedRef.current?.(null);
         };
-    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, applyPreset, clearPresetTransitionTimers, persistCurrent3DViewState, revokePreviewObjectUrl, syncVolumeRenderState, updatePreviewImageUrl, updateSlabClipping]);
+    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, recoveryNonce, applyPreset, clearPresetTransitionTimers, persistCurrent3DViewState, revokePreviewObjectUrl, syncVolumeRenderState, updatePreviewImageUrl, updateSlabClipping]);
 
     const attachToothActors = useCallback((actors, visible) => {
         const ctx = vtkContextRef.current;
@@ -5021,6 +5065,10 @@ const VolumeViewer3D = ({
                     polyData = await buildSurfacePickPolyDataOnMainThread(activeCtx.imageData, contourValue);
                 }
                 if (!polyData) return null;
+                if (!mountedRef.current || activeCtx._vtkDisposed || vtkContextRef.current !== activeCtx) {
+                    safeVtkDelete(polyData);
+                    return null;
+                }
 
                 const mapper = vtkMapper.newInstance();
                 mapper.setInputData(polyData);
@@ -5048,7 +5096,9 @@ const VolumeViewer3D = ({
                     activeCtx._buildingPickActor = false;
                     activeCtx._surfacePickActorPromise = null;
                 }
-                setSurfacePickLoading(false);
+                if (mountedRef.current) {
+                    setSurfacePickLoading(false);
+                }
             }
         })();
 
@@ -8589,8 +8639,49 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </div>
                     )}
 
+                    {/* WebGL Context Lost / Recovery Overlay */}
+                    {webglContextLost && (
+                        <div data-xcore-ui="true" className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/92 backdrop-blur-sm p-6">
+                            <div className="flex max-w-md flex-col items-center gap-4 rounded-2xl border border-amber-500/30 bg-slate-900/95 p-7 text-center shadow-2xl">
+                                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+                                    <AppIcon name="AlertTriangle" size={24} />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <p className="text-base font-semibold text-white">3D WebGL context was interrupted</p>
+                                    <p className="text-xs leading-relaxed text-slate-400">
+                                        Graphics resources were released by the browser. Reload the 3D viewer to restore your volume, camera, and preset from memory without refreshing the page.
+                                    </p>
+                                </div>
+                                <div className="mt-1 flex flex-wrap justify-center gap-2.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setWebglContextLost(false);
+                                            setError(null);
+                                            setRecoveryNonce((nonce) => nonce + 1);
+                                        }}
+                                        className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-cyan-500"
+                                    >
+                                        <AppIcon name="RotateCw" size={14} />
+                                        Reload 3D Viewer
+                                    </button>
+                                    {typeof onSwitchToSliceMode === 'function' && (
+                                        <button
+                                            type="button"
+                                            onClick={onSwitchToSliceMode}
+                                            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+                                        >
+                                            <AppIcon name="LayoutGrid" size={14} />
+                                            Switch to MPR Slices
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Error Overlay */}
-                    {error && (
+                    {error && !webglContextLost && (
                         <div className="absolute inset-0 flex items-center justify-center bg-slate-950 z-10">
                             <div className="flex flex-col items-center gap-4 text-red-400 bg-red-950/40 p-8 rounded-2xl border border-red-500/20 max-w-lg">
                                 <AppIcon name="AlertCircle" size={48} />
@@ -8600,7 +8691,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     <button
                                         onClick={function () {
                                             volumeCache.delete(cacheKey);
-                                            window.location.reload();
+                                            setError(null);
+                                            setRecoveryNonce((nonce) => nonce + 1);
                                         }}
                                         className="px-5 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-lg font-medium transition"
                                     >

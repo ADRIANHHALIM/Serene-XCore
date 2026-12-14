@@ -3934,7 +3934,7 @@ const ImageViewer2D = ({
                         setShowSeriesPanel(false);
                         onOpenCapture(capture);
                     } : null}
-                    visible={allowSeriesSwitch && showSeriesPanel}
+                    visible={showSeriesPanel}
                     onClose={() => setShowSeriesPanel(false)}
                     position="right"
                 />

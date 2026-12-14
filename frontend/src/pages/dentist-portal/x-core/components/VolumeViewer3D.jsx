@@ -1684,22 +1684,29 @@ const VolumeViewer3D = ({
         const origMaxSamples = mapper.getMaximumSamplesPerRay?.();
 
         try {
-            const sub = computeOrthoSubFrustumCamera(origCam, rect, viewportSize, 1440);
+            const sub = computeOrthoSubFrustumCamera(origCam, rect, viewportSize, 1024);
             const spacing = imageData.getSpacing?.() || [0.39, 0.39, 0.39];
             const minSpacing = Math.min(...spacing.map((s) => Math.abs(s) || 0.39));
+
+            const origW = Math.max(1, Number(origSize?.[0]) || Math.round(viewportSize.width));
+            const origH = Math.max(1, Number(origSize?.[1]) || Math.round(viewportSize.height));
+            const selAspect = rect.width / Math.max(1, rect.height);
+            const canvasAspect = origW / origH;
+            const renderParallelScale = selAspect > canvasAspect
+                ? sub.camera.parallelScale * (selAspect / canvasAspect)
+                : sub.camera.parallelScale;
 
             camera.setPosition(...sub.camera.position);
             camera.setFocalPoint(...sub.camera.focalPoint);
             camera.setViewUp(...sub.camera.viewUp);
             camera.setParallelProjection(true);
-            camera.setParallelScale(sub.camera.parallelScale);
+            camera.setParallelScale(renderParallelScale);
             applySafeCameraClippingRange(renderer, imageData);
 
-            openGLRenderWindow.setSize(sub.outputWidth, sub.outputHeight);
             mapper.setAutoAdjustSampleDistances?.(false);
             mapper.setImageSampleDistance?.(1.0);
-            mapper.setSampleDistance?.(Math.max(minSpacing * 0.45, 0.16));
-            mapper.setMaximumSamplesPerRay?.(2000);
+            mapper.setSampleDistance?.(Math.max(minSpacing * 0.65, 0.24));
+            mapper.setMaximumSamplesPerRay?.(1000);
 
             let dataUrl = null;
             if (typeof openGLRenderWindow.captureNextImage === 'function') {
@@ -1715,10 +1722,40 @@ const VolumeViewer3D = ({
             if (!dataUrl || !dataUrl.startsWith('data:image/')) {
                 throw new Error('WebGL capture returned an empty image');
             }
-            const blob = await (await fetch(dataUrl)).blob();
-            if (!blob || blob.size === 0) {
-                throw new Error('WebGL capture produced an empty PNG blob');
-            }
+
+            // Crop exact selection aspect ratio from the live-sized WebGL frame offscreen (zero WebGL resize blink!)
+            const blob = await new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const iw = img.naturalWidth || origW;
+                        const ih = img.naturalHeight || origH;
+                        const imgAspect = iw / Math.max(1, ih);
+                        let cropW = iw;
+                        let cropH = ih;
+                        if (selAspect > imgAspect) {
+                            cropH = Math.max(1, Math.round(iw / selAspect));
+                        } else {
+                            cropW = Math.max(1, Math.round(ih * selAspect));
+                        }
+                        const cropX = Math.max(0, Math.round((iw - cropW) / 2));
+                        const cropY = Math.max(0, Math.round((ih - cropH) / 2));
+
+                        const outCanvas = document.createElement('canvas');
+                        outCanvas.width = sub.outputWidth;
+                        outCanvas.height = sub.outputHeight;
+                        const octx = outCanvas.getContext('2d');
+                        octx.imageSmoothingEnabled = true;
+                        octx.imageSmoothingQuality = 'high';
+                        octx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, sub.outputWidth, sub.outputHeight);
+                        outCanvas.toBlob((b) => (b && b.size > 0 ? resolve(b) : reject(new Error('Empty capture blob'))), 'image/png');
+                    } catch (cropErr) {
+                        reject(cropErr);
+                    }
+                };
+                img.onerror = () => reject(new Error('Failed to decode WebGL capture frame'));
+                img.src = dataUrl;
+            });
 
             const previewUrl = URL.createObjectURL(blob);
             if (captureDraftUrlRef.current) {
@@ -1765,9 +1802,6 @@ const VolumeViewer3D = ({
             }
             if (Number.isFinite(origCam.viewAngle)) {
                 camera.setViewAngle(origCam.viewAngle);
-            }
-            if (Array.isArray(origSize) && origSize[0] > 0 && origSize[1] > 0) {
-                openGLRenderWindow.setSize(origSize[0], origSize[1]);
             }
             if (typeof origAutoAdjust === 'boolean') mapper.setAutoAdjustSampleDistances?.(origAutoAdjust);
             if (Number.isFinite(origImageSampleDist)) mapper.setImageSampleDistance?.(origImageSampleDist);
@@ -9866,7 +9900,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 onSwitchSeries(series);
                             }
                         }}
-                        visible={allowSeriesSwitch && showSeriesPanel}
+                        visible={showSeriesPanel}
                         onSelectCapture={onOpenCapture ? (capture) => {
                             setShowSeriesPanel(false);
                             onOpenCapture(capture);

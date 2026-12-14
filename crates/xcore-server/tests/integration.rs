@@ -14,6 +14,8 @@ mod annotations;
 mod auth;
 #[path = "integration/conversion_ws.rs"]
 mod conversion_ws;
+#[path = "integration/derived_captures.rs"]
+mod derived_captures;
 #[path = "integration/e2e_clinical_workflow.rs"]
 mod e2e_clinical_workflow;
 #[path = "integration/embed_and_csp.rs"]

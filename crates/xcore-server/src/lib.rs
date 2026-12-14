@@ -4,6 +4,7 @@ pub mod analysis_renders;
 pub mod analysis_reports;
 pub mod annotations;
 pub mod auth;
+pub mod captures;
 pub mod config;
 pub mod conversion;
 pub mod error;
@@ -105,6 +106,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/x-core/studies/{id}/calibration",
             axum::routing::patch(studies::update_series_calibration),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/captures",
+            get(captures::list_study_captures)
+                .post(captures::create_study_capture)
+                .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/x-core/captures/{capture_id}",
+            get(captures::get_capture_detail).delete(captures::delete_capture),
+        )
+        .route(
+            "/api/v1/x-core/captures/{capture_id}/image",
+            get(captures::get_capture_image),
         )
         .route(
             "/api/v1/x-core/studies/{id}/share/eligible-dentists",

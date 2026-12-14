@@ -267,7 +267,7 @@ const RegionCaptureOverlay = ({
 
       {/* Floating physical sensor preset & action toolbar */}
       <div
-        className="absolute left-1/2 top-4 z-[98] flex flex-col items-center gap-1.5"
+        className="absolute left-1/2 top-4 z-[98] flex w-max max-w-[95vw] -translate-x-1/2 flex-col items-center gap-1.5"
         onPointerDown={stopAll}
         onMouseDown={stopAll}
         onClick={stopAll}

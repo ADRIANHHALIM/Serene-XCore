@@ -1728,7 +1728,7 @@ const VolumeViewer3D = ({
 
             const activePresetId = presetRef.current || DEFAULT_VOLUME_PRESET_ID;
             const captureMode = (activePresetId === 'xray' || activePresetId === 'mip') ? 'xray_slab' : 'ortho_3d';
-            const presetLabel = VOLUME_PRESET_MAP[activePresetId]?.label || activePresetId;
+            const presetLabel = VOLUME_PRESETS[activePresetId]?.label || activePresetId;
             const presetDimsLabel = aspectPreset?.widthMm ? `${aspectPreset.label} (${aspectPreset.subtitle})` : `${captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho'}`;
 
             setCaptureDraft({
@@ -1841,7 +1841,7 @@ const VolumeViewer3D = ({
             cam.setParallelProjection(true);
             if (Number.isFinite(prov.parallel_scale_mm)) cam.setParallelScale(prov.parallel_scale_mm);
         }
-        if (prov.preset && VOLUME_PRESET_MAP[prov.preset]) {
+        if (prov.preset && VOLUME_PRESETS[prov.preset]) {
             presetRef.current = prov.preset;
             setPreset(prov.preset);
         }

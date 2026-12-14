@@ -3609,20 +3609,6 @@ const SliceViewer = ({
                     </button>
 
                     <button
-                        type="button"
-                        onClick={() => setShowSeriesPanel((prev) => !prev)}
-                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                            showSeriesPanel
-                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                        }`}
-                        title="Open Captures & Series drawer"
-                    >
-                        <AppIcon name="Images" size={15} />
-                        <span>Captures ({studyCapturesCount})</span>
-                    </button>
-
-                    <button
                         onClick={() => {
                             setReportWarningMessage('');
                             setReportModalOpen(true);
@@ -3687,11 +3673,33 @@ const SliceViewer = ({
                             title="More tools"
                         >
                             <span>More</span>
+                            {studyCapturesCount > 0 && (
+                                <span className="rounded-full bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                                    {studyCapturesCount}
+                                </span>
+                            )}
                             <AppIcon name={showMoreTools ? 'ChevronUp' : 'ChevronDown'} size={14} />
                         </button>
 
                         {showMoreTools && (
                             <div className="absolute right-0 top-full z-[140] mt-2 w-60 rounded-xl border border-slate-700 bg-slate-900/98 p-2 shadow-2xl">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setShowMetadataPanel(false);
+                                        setShowSeriesPanel((prev) => !prev);
+                                        setShowMoreTools(false);
+                                    }}
+                                    className="mb-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-slate-800 hover:text-white"
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <AppIcon name="Images" size={14} className="text-emerald-400" />
+                                        Captures &amp; Cases
+                                    </span>
+                                    <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                                        {studyCapturesCount}
+                                    </span>
+                                </button>
                                 <button
                                     onClick={() => {
                                         setInverted((current) => !current);

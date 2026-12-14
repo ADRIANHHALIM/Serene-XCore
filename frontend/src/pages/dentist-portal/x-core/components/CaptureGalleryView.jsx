@@ -13,7 +13,7 @@ const MODE_LABELS = {
   mpr_native: { label: 'MPR', cls: 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200' },
 };
 
-const CaptureThumb = ({ imageUrl, alt }) => {
+export const CaptureThumb = ({ imageUrl, alt }) => {
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState(false);
 
@@ -81,6 +81,7 @@ const formatDate = (iso) => {
 };
 
 const CaptureGalleryView = ({
+  studyId = null,
   readOnly = false,
   refreshTrigger = 0,
   onOpenCapture,
@@ -120,6 +121,7 @@ const CaptureGalleryView = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return captures.filter((cap) => {
+      if (studyId != null && Number(cap.study_id) !== Number(studyId)) return false;
       if (modeFilter !== 'all' && cap.capture_mode !== modeFilter) return false;
       if (!q) return true;
       const hay = [
@@ -133,7 +135,7 @@ const CaptureGalleryView = ({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [captures, modeFilter, search]);
+  }, [captures, modeFilter, search, studyId]);
 
   const startEdit = (cap) => {
     setEditingId(cap.id);

@@ -10,7 +10,8 @@ import { useAuth } from '../../../../contexts/AuthContext';
 import AssignStudyPatientModal from './AssignStudyPatientModal';
 import { formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
-import CaptureGalleryView from './CaptureGalleryView';
+import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
+import { listAllCaptures } from '../utils/capturesApi';
 
 async function batchFetch(items, asyncFn, concurrency = 5) {
     const results = [];
@@ -273,10 +274,34 @@ const Gallery = ({
     const [compareMode, setCompareMode] = useState(false);
     const [selectedCompareIds, setSelectedCompareIds] = useState([]);
     const [selectedStudyDetails, setSelectedStudyDetails] = useState(null);
+    const [studyCapturesOpen, setStudyCapturesOpen] = useState(false);
+    const [allCaptures, setAllCaptures] = useState([]);
     const selectedStudy = useMemo(() => {
         if (!selectedStudyDetails) return null;
         return studiesWithSeries.find(s => s.id === selectedStudyDetails.id) || selectedStudyDetails;
     }, [selectedStudyDetails, studiesWithSeries]);
+    const selectedStudyCaptures = useMemo(() => {
+        if (!selectedStudy?.id) return [];
+        return allCaptures.filter((cap) => Number(cap.study_id) === Number(selectedStudy.id));
+    }, [allCaptures, selectedStudy?.id]);
+
+    useEffect(() => {
+        setStudyCapturesOpen(false);
+    }, [selectedStudyDetails?.id]);
+
+    useEffect(() => {
+        let cancelled = false;
+        listAllCaptures()
+            .then((rows) => {
+                if (!cancelled) setAllCaptures(Array.isArray(rows) ? rows : []);
+            })
+            .catch(() => {
+                if (!cancelled) setAllCaptures([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [refreshTrigger, selectedStudyDetails?.id]);
     const scrollRef = useRef(null);
     const onStudiesLoadedRef = useRef(onStudiesLoaded);
     const openedInitialStudyIdRef = useRef(null);
@@ -1115,11 +1140,11 @@ const Gallery = ({
 
                         </div>
 
-                        <div className="flex gap-2.5 shrink-0 self-end sm:self-center">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
                             {canManageStudy(selectedStudy) && (
                                 <button
                                     onClick={() => setPatientAssignTarget(selectedStudy)}
-                                    className="flex items-center gap-1.5 rounded-xl border border-blue-500/20 bg-blue-500/10 px-4 py-2.5 text-xs font-bold text-blue-700 shadow-sm transition hover:bg-blue-500/20"
+                                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-blue-500/25 bg-blue-500/10 px-3.5 text-xs font-semibold text-blue-700 whitespace-nowrap transition hover:bg-blue-500/20"
                                 >
                                     <AppIcon name="UserRoundPen" size={14} />
                                     <span>{hasAssignedPatient(selectedStudy) ? 'Change Patient' : 'Assign Patient'}</span>
@@ -1128,7 +1153,7 @@ const Gallery = ({
                             {allowShare && canManageStudy(selectedStudy) && (
                                 <button
                                     onClick={() => openShareModal(selectedStudy)}
-                                    className="flex items-center gap-1.5 px-4.5 py-2.5 bg-emerald-500/10 hover:bg-emerald-500/25 border border-emerald-500/20 text-emerald-600 rounded-xl text-xs font-bold transition shadow-sm"
+                                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 text-xs font-semibold text-emerald-700 whitespace-nowrap transition hover:bg-emerald-500/20"
                                 >
                                     <AppIcon name="Share2" size={14} />
                                     <span>Bagikan</span>
@@ -1137,7 +1162,7 @@ const Gallery = ({
                             {allowDelete && canManageStudy(selectedStudy) && (
                                 <button
                                     onClick={() => setDeleteTarget(selectedStudy)}
-                                    className="flex items-center gap-1.5 px-4.5 py-2.5 bg-red-500/10 hover:bg-red-500/25 border border-red-500/20 text-red-600 rounded-xl text-xs font-bold transition shadow-sm"
+                                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3.5 text-xs font-semibold text-rose-700 whitespace-nowrap transition hover:bg-rose-500/20"
                                 >
                                     <AppIcon name="Trash2" size={14} />
                                     <span>Hapus</span>
@@ -1146,12 +1171,41 @@ const Gallery = ({
                         </div>
                     </div>
 
-                    {/* Sub-Gallery Scan Grid */}
+                    {/* Sub-Gallery Scan Grid or Study Captures */}
+                    {studyCapturesOpen ? (
+                        <div className="space-y-4">
+                            <div className="flex items-center justify-between">
+                                <button
+                                    type="button"
+                                    onClick={() => setStudyCapturesOpen(false)}
+                                    className="inline-flex items-center gap-2 text-xs font-semibold text-accent hover:underline"
+                                >
+                                    <AppIcon name="ArrowLeft" size={14} />
+                                    <span>Kembali ke Study Scans</span>
+                                </button>
+                                <span className="text-xs font-bold uppercase tracking-wider text-muted">
+                                    2D Captures ({selectedStudyCaptures.length})
+                                </span>
+                            </div>
+                            <CaptureGalleryView
+                                studyId={selectedStudy.id}
+                                readOnly={readOnly}
+                                refreshTrigger={refreshTrigger}
+                                onOpenCapture={(cap) => onOpenCapture?.(cap, selectedStudy)}
+                                onOpenSourceView={(cap) => onOpenSourceView?.(cap, selectedStudy)}
+                                onOpenAnalysisCase={onOpenAnalysisCase}
+                                onDeleted={(cap) => {
+                                    setAllCaptures((prev) => prev.filter((item) => item.id !== cap.id));
+                                    onCaptureDeleted?.(cap);
+                                }}
+                            />
+                        </div>
+                    ) : (
                     <div className="space-y-6">
                         <div className="flex items-center justify-between">
                             <h3 className="text-xs font-bold uppercase tracking-wider text-muted flex items-center gap-2">
                                 <AppIcon name="FolderOpen" size={14} />
-                                <span>{selectedStudy.modality === '3D_SCAN' ? 'Status Pemindaian 3D' : (hasAssignedPatient(selectedStudy) ? 'Hasil Pemindaian Pasien' : 'Study Scans')} ({selectedStudy.series?.length || 0})</span>
+                                <span>{selectedStudy.modality === '3D_SCAN' ? 'Status Pemindaian 3D' : (hasAssignedPatient(selectedStudy) ? 'Hasil Pemindaian Pasien' : 'Study Scans')} ({(selectedStudy.series?.length || 0) + 1})</span>
                             </h3>
                         </div>
 
@@ -1306,8 +1360,59 @@ const Gallery = ({
                                     </div>
                                 );
                             })}
+
+                            {/* Single Captures Folder Card — expands all captures in this study */}
+                            <div
+                                onClick={() => setStudyCapturesOpen(true)}
+                                className="group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-accent/40 cursor-pointer"
+                            >
+                                <div className="space-y-4">
+                                    <div className="aspect-video bg-slate-950 flex items-center justify-center relative overflow-hidden">
+                                        {selectedStudyCaptures[0]?.image_url ? (
+                                            <CaptureThumb
+                                                imageUrl={selectedStudyCaptures[0].image_url}
+                                                alt={selectedStudyCaptures[0].title}
+                                            />
+                                        ) : (
+                                            <div className="flex flex-col items-center gap-2 text-slate-500">
+                                                <AppIcon name="Camera" size={28} />
+                                                <span className="text-[11px]">Belum ada capture</span>
+                                            </div>
+                                        )}
+                                        <span className="absolute top-3 left-3 px-2.5 py-1 bg-emerald-600/90 text-white text-[10px] font-bold uppercase rounded-md backdrop-blur-md flex items-center gap-1">
+                                            <AppIcon name="Camera" size={12} />
+                                            CAPTURES
+                                        </span>
+                                        <span className="absolute bottom-3 right-3 px-2 py-0.5 bg-black/70 text-emerald-300 text-[10px] font-mono font-semibold rounded-md backdrop-blur-sm">
+                                            {selectedStudyCaptures.length} {selectedStudyCaptures.length === 1 ? 'capture' : 'captures'}
+                                        </span>
+                                    </div>
+                                    <div className="px-5">
+                                        <h4 className="font-bold text-primary text-sm truncate">2D Region Captures</h4>
+                                        <p className="text-xs text-secondary mt-0.5">
+                                            {selectedStudyCaptures.length > 0
+                                                ? `${selectedStudyCaptures.length} hasil tangkapan terkalibrasi • klik untuk kelola & rename`
+                                                : 'Buka viewer 3D/MPR dan klik Capture (S) untuk menyimpan area'}
+                                        </p>
+                                    </div>
+                                </div>
+                                <div className="p-5 pt-4">
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setStudyCapturesOpen(true);
+                                        }}
+                                        className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm"
+                                    >
+                                        <AppIcon name="Images" size={14} />
+                                        <span>Buka Captures ({selectedStudyCaptures.length})</span>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
+                    )}
                 </div>
             ) : (
                 <>
@@ -1336,7 +1441,7 @@ const Gallery = ({
                                 }`}
                             >
                                 <AppIcon name="Camera" size={14} />
-                                <span>Capture Gallery</span>
+                                <span>Capture Gallery ({allCaptures.length})</span>
                             </button>
                         </div>
                     </div>

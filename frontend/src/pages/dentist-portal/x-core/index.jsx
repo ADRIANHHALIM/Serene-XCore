@@ -42,7 +42,7 @@ const XCore = ({
 
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
-        setGalleryReturnTarget(null);
+        setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
         setActiveStudy(study ? { ...study, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
     };
 
@@ -186,9 +186,9 @@ const XCore = ({
                                 }}
                                 cachedStudies={studiesCache}
                                 onStudiesLoaded={setStudiesCache}
-                                initialStudyId={requestedStudyId}
-                                initialGalleryTab={galleryReturnTarget?.tab || null}
+                                initialStudyId={requestedStudyId || galleryReturnTarget?.studyId || null}
                                 initialStudyCapturesId={galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null}
+                                onExitStudyDetails={() => setGalleryReturnTarget(null)}
                                 studiesEndpoint={studiesEndpoint}
                                 readOnly={effectiveReadOnly}
                                 allowUpload={effectiveAllowUpload}
@@ -200,13 +200,13 @@ const XCore = ({
                                 }}
                                 onOpenCapture={(capture, study, sourceContext = null) => {
                                     setComparisonStudies(null);
-                                    setGalleryReturnTarget(sourceContext || { tab: 'captures', studyId: null, openCaptures: false });
+                                    setGalleryReturnTarget(sourceContext || { studyId: capture.study_id, openCaptures: true });
                                     setActiveDerivedCapture(capture);
                                     setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
                                 }}
                                 onOpenSourceView={(capture, study) => {
                                     setComparisonStudies(null);
-                                    setGalleryReturnTarget(null);
+                                    setGalleryReturnTarget({ studyId: capture.study_id, openCaptures: true });
                                     setActiveDerivedCapture(null);
                                     setActiveStudy(study ? {
                                         ...study,

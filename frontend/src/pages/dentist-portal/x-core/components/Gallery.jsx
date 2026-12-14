@@ -242,8 +242,8 @@ const Gallery = ({
     onOpenSourceView = null,
     onOpenAnalysisCase = null,
     onCaptureDeleted = null,
+    onExitStudyDetails = null,
     initialStudyId = null,
-    initialGalleryTab = null,
     initialStudyCapturesId = null,
     studiesEndpoint = '/api/v1/x-core/studies',
     readOnly = false,
@@ -329,7 +329,7 @@ const Gallery = ({
     useEffect(() => {
         if (!initialStudyId || openedInitialStudyIdRef.current === String(initialStudyId)) return;
         const matchingStudy = studiesWithSeries.find(
-            (study) => String(getStudyKey(study)) === String(initialStudyId),
+            (study) => String(study.id) === String(initialStudyId) || String(getStudyKey(study)) === String(initialStudyId),
         );
         if (!matchingStudy) return;
         setSelectedStudyDetails(matchingStudy);
@@ -1061,7 +1061,11 @@ const Gallery = ({
                     <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-6 border-b border-primary/10">
                         <div className="space-y-3">
                             <button
-                                onClick={() => setSelectedStudyDetails(null)}
+                                onClick={() => {
+                                    setSelectedStudyDetails(null);
+                                    setStudyCapturesOpen(false);
+                                    onExitStudyDetails?.();
+                                }}
                                 className="flex items-center gap-2 text-sm text-accent hover:text-accent-hover font-semibold transition group"
                             >
                                 <AppIcon name="ArrowLeft" size={16} className="transition-transform group-hover:-translate-x-1" />

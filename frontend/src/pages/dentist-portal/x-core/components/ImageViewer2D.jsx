@@ -3932,6 +3932,7 @@ const ImageViewer2D = ({
                     study={study}
                     currentSeriesUid={seriesInfo?.series_uid}
                     activeCaptureId={derivedCapture?.id || null}
+                    defaultTab={derivedCapture ? 'captures' : 'series'}
                     onSelectSeries={(series) => {
                         setShowSeriesPanel(false);
                         if (onSwitchSeries) onSwitchSeries(series);

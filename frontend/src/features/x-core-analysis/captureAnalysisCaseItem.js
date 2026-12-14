@@ -249,26 +249,31 @@ export async function recaptureAnalysisCaseItemOffscreen({
     || item?.report_renders?.clean?.render_metadata
     || {};
 
-  let endpoint;
-  let extraParams = {};
-  if (eligibility?.mode === 'offscreen_slice') {
-    endpoint = `/stream/${studyKey}/${eligibility.axis}/${eligibility.sliceIndex}`;
-    extraParams = {
-      series_uid: item.series_uid,
-      ...(Number.isFinite(Number(prevMeta.window_center)) ? { wc: Number(prevMeta.window_center) } : {}),
-      ...(Number.isFinite(Number(prevMeta.window_width)) && Number(prevMeta.window_width) > 0
-        ? { ww: Number(prevMeta.window_width) }
-        : {}),
-    };
+  let imageUrl;
+  if (eligibility?.mode === 'offscreen_capture' && eligibility.captureId) {
+    imageUrl = `/api/v1/x-core/captures/${eligibility.captureId}/image`;
   } else {
-    endpoint = `/image/${studyKey}/${item.series_uid}`;
-    extraParams = {
-      ...(item.sop_instance_uid ? { sop_instance_uid: item.sop_instance_uid } : {}),
-      ...(item.frame_index != null ? { frame: item.frame_index } : {}),
-    };
+    let endpoint;
+    let extraParams = {};
+    if (eligibility?.mode === 'offscreen_slice') {
+      endpoint = `/stream/${studyKey}/${eligibility.axis}/${eligibility.sliceIndex}`;
+      extraParams = {
+        series_uid: item.series_uid,
+        ...(Number.isFinite(Number(prevMeta.window_center)) ? { wc: Number(prevMeta.window_center) } : {}),
+        ...(Number.isFinite(Number(prevMeta.window_width)) && Number(prevMeta.window_width) > 0
+          ? { ww: Number(prevMeta.window_width) }
+          : {}),
+      };
+    } else {
+      endpoint = `/image/${studyKey}/${item.series_uid}`;
+      extraParams = {
+        ...(item.sop_instance_uid ? { sop_instance_uid: item.sop_instance_uid } : {}),
+        ...(item.frame_index != null ? { frame: item.frame_index } : {}),
+      };
+    }
+    imageUrl = buildImagingUrl(endpoint, buildStudyAssetParams(study, extraParams));
   }
 
-  const imageUrl = buildImagingUrl(endpoint, buildStudyAssetParams(study, extraParams));
   const token = getAccessToken();
   const response = await fetch(imageUrl, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -279,7 +284,7 @@ export async function recaptureAnalysisCaseItemOffscreen({
     throw new Error(`Gagal memuat sumber radiografi (${response.status}).`);
   }
 
-  const spacingHeader = response.headers.get('X-Pixel-Spacing');
+  const spacingHeader = response.headers.get('X-Pixel-Spacing-Mm') || response.headers.get('X-Pixel-Spacing');
   const headerSpacing = spacingHeader ? Number.parseFloat(spacingHeader) : Number.NaN;
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);

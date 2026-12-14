@@ -9794,6 +9794,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             }
                         }}
                         visible={allowSeriesSwitch && showSeriesPanel}
+                        onSelectCapture={onOpenCapture ? (capture) => {
+                            setShowSeriesPanel(false);
+                            onOpenCapture(capture);
+                        } : null}
                         onClose={() => setShowSeriesPanel(false)}
                         position="right"
                     />

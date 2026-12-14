@@ -1,6 +1,41 @@
 import React, { useState, useEffect } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
+import {
+    deleteCapture,
+    fetchAuthenticatedCaptureBlobUrl,
+    listStudyCaptures,
+} from '../utils/capturesApi';
+
+const CaptureThumbnail = ({ imageUrl, alt }) => {
+    const [src, setSrc] = useState('');
+    useEffect(() => {
+        if (!imageUrl) return undefined;
+        let cancelled = false;
+        let objectUrl = '';
+        const controller = new AbortController();
+        fetchAuthenticatedCaptureBlobUrl(imageUrl, controller.signal)
+            .then((url) => {
+                if (cancelled) {
+                    URL.revokeObjectURL(url);
+                    return;
+                }
+                objectUrl = url;
+                setSrc(url);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+            controller.abort();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [imageUrl]);
+
+    if (!src) {
+        return <div className="h-full w-full bg-slate-900" />;
+    }
+    return <img src={src} alt={alt} className="h-full w-full object-cover" />;
+};
 
 /**
  * SeriesSidebar — Reusable series selection panel
@@ -18,12 +53,15 @@ import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 const SeriesSidebar = ({
     study,
     currentSeriesUid,
+    activeCaptureId = null,
     onSelectSeries,
+    onSelectCapture = null,
     visible,
     onClose,
     position = 'right', // 'left' or 'right'
 }) => {
     const [seriesList, setSeriesList] = useState([]);
+    const [captures, setCaptures] = useState([]);
     const [loading, setLoading] = useState(true);
 
     const studyKey = study?.folderName || study?.id || '';
@@ -49,6 +87,21 @@ const SeriesSidebar = ({
 
         fetchSeries();
     }, [study?.shareToken, studyKey]);
+
+    useEffect(() => {
+        if (!visible || !study?.id) return undefined;
+        let cancelled = false;
+        listStudyCaptures(study.id)
+            .then((list) => {
+                if (!cancelled) setCaptures(list);
+            })
+            .catch(() => {
+                if (!cancelled) setCaptures([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [study?.id, visible]);
 
     if (!visible) return null;
 
@@ -162,6 +215,85 @@ const SeriesSidebar = ({
                             </button>
                         );
                     })
+                )}
+
+                {captures.length > 0 && (
+                    <div className="pt-3 mt-3 border-t border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between px-1">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                                Captures / 2D Cases ({captures.length})
+                            </span>
+                        </div>
+                        {captures.map((cap) => {
+                            const isActiveCap = cap.id === activeCaptureId;
+                            const physW = Number(cap?.provenance?.physical_width_mm);
+                            const physH = Number(cap?.provenance?.physical_height_mm);
+                            return (
+                                <div
+                                    key={cap.id}
+                                    className={`w-full rounded-xl border overflow-hidden transition-all ${
+                                        isActiveCap
+                                            ? 'bg-slate-900 border-emerald-400/75 ring-1 ring-emerald-400/40'
+                                            : 'bg-slate-900/90 border-slate-800 hover:bg-slate-800 hover:border-slate-600'
+                                    }`}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => onSelectCapture?.(cap)}
+                                        className="w-full text-left"
+                                    >
+                                        <div className="relative aspect-[16/10] bg-black overflow-hidden">
+                                            <CaptureThumbnail imageUrl={cap.image_url} alt={cap.title} />
+                                            <span className="absolute top-1.5 left-1.5 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-cyan-300">
+                                                {cap.capture_mode === 'mpr_native' ? 'MPR' : cap.capture_mode === 'xray_slab' ? 'X-RAY' : '3D ORTHO'}
+                                            </span>
+                                            {Number.isFinite(physW) && Number.isFinite(physH) && (
+                                                <span className="absolute bottom-1.5 right-1.5 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                                                    {physW.toFixed(1)}×{physH.toFixed(1)} mm
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="px-3 py-2 bg-slate-950/90 flex items-center justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <div className={`text-xs font-semibold truncate ${isActiveCap ? 'text-emerald-300' : 'text-slate-100'}`}>
+                                                    {cap.title}
+                                                </div>
+                                                <div className="text-[10px] font-mono text-slate-400">
+                                                    {Number(cap.pixel_spacing_mm).toFixed(3)} mm/px
+                                                </div>
+                                            </div>
+                                            {!study?.readOnly && (
+                                                <span
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    onClick={async (e) => {
+                                                        e.stopPropagation();
+                                                        const ok = await deleteCapture(cap.id);
+                                                        if (ok) {
+                                                            setCaptures((prev) => prev.filter((item) => item.id !== cap.id));
+                                                        }
+                                                    }}
+                                                    onKeyDown={async (e) => {
+                                                        if (e.key === 'Enter' || e.key === ' ') {
+                                                            e.stopPropagation();
+                                                            const ok = await deleteCapture(cap.id);
+                                                            if (ok) {
+                                                                setCaptures((prev) => prev.filter((item) => item.id !== cap.id));
+                                                            }
+                                                        }
+                                                    }}
+                                                    className="rounded-md p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                                                    title="Delete capture"
+                                                >
+                                                    <AppIcon name="Trash2" size={13} />
+                                                </span>
+                                            )}
+                                        </div>
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </div>
                 )}
             </div>
 

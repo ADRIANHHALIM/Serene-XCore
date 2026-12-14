@@ -59,6 +59,16 @@ export function classifyRecaptureEligibility(item, annotations = []) {
     };
   }
 
+  const sourceKey = String(item?.source_instance_key || '');
+  if (sourceKey.startsWith('capture:') && sourceKey.length > 'capture:'.length) {
+    return {
+      eligible: true,
+      mode: 'offscreen_capture',
+      captureId: sourceKey.slice('capture:'.length),
+      reason: '',
+    };
+  }
+
   const viewerType = String(item?.viewer_type || '2d').toLowerCase();
   if (viewerType === '2d') {
     return {

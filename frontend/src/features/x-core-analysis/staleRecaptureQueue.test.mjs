@@ -63,6 +63,15 @@ test('classifyRecaptureEligibility distinguishes offscreen 2D/single-slice from 
   });
   assert.equal(invalid.eligible, false);
   assert.equal(invalid.mode, 'manual');
+
+  const derivedCap = classifyRecaptureEligibility({
+    viewer_type: '2d',
+    source_instance_key: 'capture:11111111-2222-3333-4444-555555555555',
+    render_status: { status: 'STALE' },
+  });
+  assert.equal(derivedCap.eligible, true);
+  assert.equal(derivedCap.mode, 'offscreen_capture');
+  assert.equal(derivedCap.captureId, '11111111-2222-3333-4444-555555555555');
 });
 
 test('runStaleRecaptureQueue executes sequentially in display_order, skips manual items, and survives errors', async () => {

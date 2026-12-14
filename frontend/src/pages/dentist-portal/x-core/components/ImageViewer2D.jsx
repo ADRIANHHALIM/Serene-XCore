@@ -71,6 +71,8 @@ import {
     computeCalibratedPixelSpacing,
     extractSeriesManualCalibration,
 } from '../utils/calibrationPresets.mjs';
+import { capturePixelToWorldXyz } from '../utils/captureFrustumMath.mjs';
+import { fetchAuthenticatedCaptureBlobUrl } from '../utils/capturesApi';
 import {
     clamp,
     computePhysicalScaleBar,
@@ -318,6 +320,9 @@ const ImageViewer2D = ({
     comparisonPaneId = null,
     analysisCaseContext = null,
     onCaptureForCase = null,
+    derivedCapture = null,
+    onReopenCaptureSource = null,
+    onOpenCapture = null,
 }) => {
     const { user } = useAuth();
     const containerRef = useRef(null);
@@ -340,6 +345,8 @@ const ImageViewer2D = ({
     const [loupeLocalInvert, setLoupeLocalInvert] = useState(false);
     const [loupeLocalSharpen, setLoupeLocalSharpen] = useState(false);
     const [loupePointer, setLoupePointer] = useState(null);
+    const [captureBlobUrl, setCaptureBlobUrl] = useState('');
+    const [cursorWorldXyz, setCursorWorldXyz] = useState(null);
 
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -488,7 +495,57 @@ const ImageViewer2D = ({
     );
     const displayedImageUrl = aiOverlayVisible && aiAnnotatedImageUrl
         ? aiAnnotatedImageUrl
-        : imageUrl;
+        : (derivedCapture ? captureBlobUrl : imageUrl);
+
+    useEffect(() => {
+        if (!derivedCapture?.image_url) {
+            setCaptureBlobUrl('');
+            return undefined;
+        }
+        let cancelled = false;
+        let activeObjectUrl = '';
+        const controller = new AbortController();
+        setImageLoaded(false);
+        setImageError(false);
+
+        fetchAuthenticatedCaptureBlobUrl(derivedCapture.image_url, controller.signal)
+            .then((blobUrl) => {
+                if (cancelled) {
+                    URL.revokeObjectURL(blobUrl);
+                    return;
+                }
+                activeObjectUrl = blobUrl;
+                setCaptureBlobUrl(blobUrl);
+            })
+            .catch((err) => {
+                if (!cancelled && err?.name !== 'AbortError') {
+                    console.warn('[ImageViewer2D] Failed to load derived capture image:', err);
+                    setImageError(true);
+                }
+            });
+
+        return () => {
+            cancelled = true;
+            controller.abort();
+            if (activeObjectUrl) {
+                URL.revokeObjectURL(activeObjectUrl);
+            }
+        };
+    }, [derivedCapture?.id, derivedCapture?.image_url, retryCount]);
+
+    // Auto-lock calibrated pixel spacing from derived capture provenance
+    useEffect(() => {
+        const capSpacing = Number(derivedCapture?.pixel_spacing_mm);
+        if (Number.isFinite(capSpacing) && capSpacing > 0) {
+            setCalibrationFactor(capSpacing);
+            const modeLabel = derivedCapture.capture_mode === 'mpr_native'
+                ? 'MPR Native'
+                : derivedCapture.capture_mode === 'xray_slab'
+                    ? 'X-Ray Slab'
+                    : '3D Ortho';
+            setCalibrationRefLabel(modeLabel);
+        }
+    }, [derivedCapture?.capture_mode, derivedCapture?.id, derivedCapture?.pixel_spacing_mm]);
 
     const reportInitialValues = useMemo(() => ({
         dentistName,
@@ -500,7 +557,9 @@ const ImageViewer2D = ({
     const annotationPersistenceScope = useMemo(() => ({
         sourceWidth: imageSize.width,
         sourceHeight: imageSize.height,
-        source_instance_key: analysisCaseContext?.sourceInstanceKey || analysisCaseContext?.source_instance_key || activeInstance?.source_instance_key || null,
+        source_instance_key: derivedCapture?.id
+            ? `capture:${derivedCapture.id}`
+            : (analysisCaseContext?.sourceInstanceKey || analysisCaseContext?.source_instance_key || activeInstance?.source_instance_key || null),
         sop_instance_uid: sopInstanceUid || null,
         instance_number: analysisCaseContext?.instanceNumber ?? analysisCaseContext?.instance_number ?? activeInstance?.instance_number ?? null,
         frame_index: analysisCaseContext?.frameIndex ?? analysisCaseContext?.frame_index ?? activeInstance?.frame_index ?? null,
@@ -1231,7 +1290,7 @@ const ImageViewer2D = ({
             return;
         }
 
-        if (loupeActive && imageLoaded && imageBounds && containerRef.current && !isDragging) {
+        if ((loupeActive || derivedCapture?.provenance) && imageLoaded && imageBounds && containerRef.current && !isDragging) {
             const vpRect = containerRef.current.getBoundingClientRect();
             const vx = event.clientX - vpRect.left;
             const vy = event.clientY - vpRect.top;
@@ -1239,9 +1298,22 @@ const ImageViewer2D = ({
             const dv = (vy - imageBounds.y) / Math.max(1, imageBounds.height);
             if (du >= 0 && du <= 1 && dv >= 0 && dv <= 1) {
                 const orig = displayToImageNormalized({ x: du, y: dv }, orientation);
-                setLoupePointer({ viewportX: vx, viewportY: vy, normX: orig.x, normY: orig.y });
+                if (loupeActive) {
+                    setLoupePointer({ viewportX: vx, viewportY: vy, normX: orig.x, normY: orig.y });
+                }
+                if (derivedCapture?.provenance && imageSize.width > 0 && imageSize.height > 0) {
+                    const xyz = capturePixelToWorldXyz(
+                        orig.x * imageSize.width,
+                        orig.y * imageSize.height,
+                        imageSize.width,
+                        imageSize.height,
+                        derivedCapture.provenance,
+                    );
+                    setCursorWorldXyz(xyz);
+                }
             } else {
-                setLoupePointer(null);
+                if (loupeActive) setLoupePointer(null);
+                if (derivedCapture?.provenance) setCursorWorldXyz(null);
             }
         }
 
@@ -1250,7 +1322,7 @@ const ImageViewer2D = ({
             x: event.clientX - dragStart.x,
             y: event.clientY - dragStart.y,
         });
-    }, [dragStart, imageBounds, imageLoaded, isDragging, loupeActive, orientation, updateWindowLevelFromDrag, windowLevelDrag]);
+    }, [derivedCapture?.provenance, dragStart, imageBounds, imageLoaded, imageSize.height, imageSize.width, isDragging, loupeActive, orientation, updateWindowLevelFromDrag, windowLevelDrag]);
 
     useEffect(() => {
         if (!loupeActive || !loupePointer || isDragging || windowLevelDrag || !imageLoaded || !imageSize.width || !imageSize.height) {
@@ -2455,9 +2527,48 @@ const ImageViewer2D = ({
                         </button>
                     )}
                     <div>
-                        <h2 className="text-base font-semibold leading-tight text-white">{seriesTitle}</h2>
-                        <p className="text-xs text-gray-500">{modality} — 2D Image</p>
+                        <div className="flex items-center gap-2">
+                            <h2 className="text-base font-semibold leading-tight text-white">
+                                {derivedCapture?.title || seriesTitle}
+                            </h2>
+                            {derivedCapture && (
+                                <span
+                                    className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                        derivedCapture.capture_mode === 'mpr_native'
+                                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                            : derivedCapture.capture_mode === 'xray_slab'
+                                                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                                                : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                                    }`}
+                                    title={derivedCapture.capture_mode === 'mpr_native'
+                                        ? 'Native MPR slice crop — exact 3D XYZ coordinates'
+                                        : 'Orthographic capture — physical mm scale is accurate on the capture plane'}
+                                >
+                                    {derivedCapture.capture_mode === 'mpr_native'
+                                        ? 'MPR Native • Exact XYZ'
+                                        : derivedCapture.capture_mode === 'xray_slab'
+                                            ? 'X-Ray Slab • Planar mm'
+                                            : '3D Ortho • Planar mm'}
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-xs text-gray-500">
+                            {derivedCapture
+                                ? `${Number(derivedCapture.pixel_spacing_mm || 0).toFixed(4)} mm/px • Lossless WebP`
+                                : `${modality} — 2D Image`}
+                        </p>
                     </div>
+                    {derivedCapture && typeof onReopenCaptureSource === 'function' && (
+                        <button
+                            type="button"
+                            onClick={() => onReopenCaptureSource(derivedCapture)}
+                            className="ml-2 flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                            title="Return to exact camera & state used for this capture"
+                        >
+                            <AppIcon name="Box" size={14} />
+                            <span>{derivedCapture.capture_mode === 'mpr_native' ? 'Reopen MPR Slice' : 'Reopen Exact 3D View'}</span>
+                        </button>
+                    )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -2874,7 +2985,10 @@ const ImageViewer2D = ({
                 style={{ cursor: spacePanning || isDragging ? (isDragging ? 'grabbing' : 'grab') : (windowLevelDrag || annotateMode || measureMode || calibrationMode || loupeActive ? 'crosshair' : 'grab'), minHeight: '400px' }}
                 onMouseDown={handleMouseDown}
                 onMouseMove={handleMouseMove}
-                onMouseLeave={() => setLoupePointer(null)}
+                onMouseLeave={() => {
+                    setLoupePointer(null);
+                    setCursorWorldXyz(null);
+                }}
                 onContextMenu={(event) => event.preventDefault()}
             >
                 {!imageLoaded && !imageError && (
@@ -3781,13 +3895,29 @@ const ImageViewer2D = ({
                     clinicName={clinicName}
                 />
 
+                {imageLoaded && derivedCapture && Array.isArray(cursorWorldXyz) && cursorWorldXyz.length === 3 && (
+                    <div className="pointer-events-none absolute bottom-4 right-4 z-[78] rounded-lg border border-cyan-500/35 bg-slate-950/90 px-3 py-1.5 font-mono text-[11px] font-semibold text-cyan-200 shadow-xl backdrop-blur-sm tabular-nums">
+                        X: {cursorWorldXyz[0] >= 0 ? '+' : ''}{cursorWorldXyz[0].toFixed(1)}&nbsp;&nbsp;
+                        Y: {cursorWorldXyz[1] >= 0 ? '+' : ''}{cursorWorldXyz[1].toFixed(1)}&nbsp;&nbsp;
+                        Z: {cursorWorldXyz[2] >= 0 ? '+' : ''}{cursorWorldXyz[2].toFixed(1)} mm
+                        <span className="ml-2 text-[9px] uppercase tracking-wider text-slate-400">
+                            {derivedCapture.capture_mode === 'mpr_native' ? 'Exact' : 'Planar'}
+                        </span>
+                    </div>
+                )}
+
                 <SeriesSidebar
                     study={study}
                     currentSeriesUid={seriesInfo?.series_uid}
+                    activeCaptureId={derivedCapture?.id || null}
                     onSelectSeries={(series) => {
                         setShowSeriesPanel(false);
                         if (onSwitchSeries) onSwitchSeries(series);
                     }}
+                    onSelectCapture={onOpenCapture ? (capture) => {
+                        setShowSeriesPanel(false);
+                        onOpenCapture(capture);
+                    } : null}
                     visible={allowSeriesSwitch && showSeriesPanel}
                     onClose={() => setShowSeriesPanel(false)}
                     position="right"

@@ -39,6 +39,8 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
     const [showSeriesSelector, setShowSeriesSelector] = useState(false);
     const [viewMode, setViewMode] = useState(() => resolveInitialViewMode(study, Boolean(analysisCaseContext)));
     const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
+    const [activeCapture, setActiveCapture] = useState(null);
+    const [restoreCameraProvenance, setRestoreCameraProvenance] = useState(null);
     const parentWrapperRef = useRef(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -81,6 +83,8 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
         setActiveStudy(study);
         if (nextKey !== prevStudyKeyRef.current) {
             prevStudyKeyRef.current = nextKey;
+            setActiveCapture(null);
+            setRestoreCameraProvenance(null);
             setViewMode(resolveInitialViewMode(study, Boolean(analysisCaseContext)));
         }
     }, [study, analysisCaseContext]);
@@ -262,7 +266,7 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
         }
 
         // Strict guard: non-3D series (2D radiographs, SR) NEVER mount VolumeViewer3D, LinkedViewer, or SliceViewer
-        if (!is3D || viewMode === '2d') {
+        if (!is3D || viewMode === '2d' || activeCapture) {
             const seriesInfo = allSeries.find(s => s.series_uid === activeStudy?.selectedSeriesUid) || {
                 series_uid: activeStudy?.selectedSeriesUid,
                 series_description: 'Panoramic Image',
@@ -272,8 +276,24 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                 <ImageViewer2D
                     study={activeStudy}
                     seriesInfo={seriesInfo}
-                    onBack={onBack}
-                    onSwitchSeries={handleSwitchSeries}
+                    derivedCapture={activeCapture}
+                    onReopenCaptureSource={activeCapture ? (cap) => {
+                        setActiveCapture(null);
+                        setRestoreCameraProvenance(cap);
+                        setViewMode(cap.capture_mode === 'mpr_native' ? 'slice' : '3d');
+                    } : null}
+                    onOpenCapture={(cap) => {
+                        setActiveCapture(cap);
+                        setViewMode('2d');
+                    }}
+                    onBack={activeCapture ? () => {
+                        setActiveCapture(null);
+                        if (is3D) setViewMode('3d');
+                    } : onBack}
+                    onSwitchSeries={(series) => {
+                        setActiveCapture(null);
+                        handleSwitchSeries(series);
+                    }}
                     comparisonPaneId={comparisonPaneId}
                     comparisonSyncEnabled={comparisonSyncEnabled}
                     isFullscreen={isFullscreen}
@@ -298,6 +318,11 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                         );
                         setViewMode('linked');
                     }}
+                    onOpenCapture={(cap) => {
+                        setActiveCapture(cap);
+                        setViewMode('2d');
+                    }}
+                    restoreCameraProvenance={restoreCameraProvenance}
                     onSwitchSeries={handleSwitchSeries}
                     comparisonPaneId={comparisonPaneId}
                     comparisonSyncEnabled={comparisonSyncEnabled}
@@ -331,6 +356,11 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                 study={activeStudy}
                 onBack={onBack}
                 onSwitchTo3D={() => setViewMode('3d')}
+                onOpenCapture={(cap) => {
+                    setActiveCapture(cap);
+                    setViewMode('2d');
+                }}
+                initialSliceRestore={restoreCameraProvenance}
                 onSwitchSeries={handleSwitchSeries}
                 comparisonPaneId={comparisonPaneId}
                 comparisonSyncEnabled={comparisonSyncEnabled}

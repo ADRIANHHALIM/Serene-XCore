@@ -1,18 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
+const SIDEBAR_COLLAPSED_KEY = 'xcore.sidebar.collapsed';
 
 const SideBar = () => {
   const navigate = useNavigate();
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
 
-  const [isCollapsed, setIsCollapsed] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
-  );
+  const [isCollapsed, setIsCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY);
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      // Ignore storage errors
+    }
+    return window.matchMedia('(max-width: 767px)').matches;
+  });
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isDark, setIsDark] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -42,15 +51,18 @@ const SideBar = () => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isEmbedMode) {
       document.documentElement.style.setProperty('--sidebar-width', '0px');
       return undefined;
     }
-    const frame = requestAnimationFrame(() => {
-      document.documentElement.style.setProperty('--sidebar-width', isCollapsed ? '7rem' : '20rem');
-    });
-    return () => cancelAnimationFrame(frame);
+    document.documentElement.style.setProperty('--sidebar-width', isCollapsed ? '7rem' : '20rem');
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, isCollapsed ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+    return undefined;
   }, [isCollapsed, isEmbedMode]);
 
   useEffect(() => {

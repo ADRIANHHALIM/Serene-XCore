@@ -243,6 +243,8 @@ const Gallery = ({
     onOpenAnalysisCase = null,
     onCaptureDeleted = null,
     initialStudyId = null,
+    initialGalleryTab = null,
+    initialStudyCapturesId = null,
     studiesEndpoint = '/api/v1/x-core/studies',
     readOnly = false,
     allowUpload = true,
@@ -252,7 +254,7 @@ const Gallery = ({
     const toast = useToast();
     const { user } = useAuth();
     const isIndependentDentist = !user?.clinicStaff?.clinicProfileId;
-    const [galleryTab, setGalleryTab] = useState('studies'); // 'studies' | 'captures'
+    const [galleryTab, setGalleryTab] = useState(initialGalleryTab === 'captures' ? 'captures' : 'studies'); // 'studies' | 'captures'
     const [viewMode, setViewMode] = useState('grid');
     const [searchQuery, setSearchQuery] = useState('');
     const [studies, setStudies] = useState([]);
@@ -286,8 +288,26 @@ const Gallery = ({
     }, [allCaptures, selectedStudy?.id]);
 
     useEffect(() => {
+        if (initialGalleryTab === 'captures') {
+            setGalleryTab('captures');
+        }
+    }, [initialGalleryTab]);
+
+    useEffect(() => {
+        if (!initialStudyCapturesId || studiesWithSeries.length === 0) return;
+        const matched = studiesWithSeries.find((s) => Number(s.id) === Number(initialStudyCapturesId));
+        if (matched) {
+            setSelectedStudyDetails(matched);
+            setStudyCapturesOpen(true);
+        }
+    }, [initialStudyCapturesId, studiesWithSeries]);
+
+    useEffect(() => {
+        if (initialStudyCapturesId && Number(selectedStudyDetails?.id) === Number(initialStudyCapturesId)) {
+            return;
+        }
         setStudyCapturesOpen(false);
-    }, [selectedStudyDetails?.id]);
+    }, [initialStudyCapturesId, selectedStudyDetails?.id]);
 
     useEffect(() => {
         let cancelled = false;
@@ -1191,7 +1211,7 @@ const Gallery = ({
                                 studyId={selectedStudy.id}
                                 readOnly={readOnly}
                                 refreshTrigger={refreshTrigger}
-                                onOpenCapture={(cap) => onOpenCapture?.(cap, selectedStudy)}
+                                onOpenCapture={(cap) => onOpenCapture?.(cap, selectedStudy, { tab: 'studies', studyId: selectedStudy.id, openCaptures: true })}
                                 onOpenSourceView={(cap) => onOpenSourceView?.(cap, selectedStudy)}
                                 onOpenAnalysisCase={onOpenAnalysisCase}
                                 onDeleted={(cap) => {
@@ -1457,7 +1477,7 @@ const Gallery = ({
                                     folderName: cap.study_folder_name,
                                     originalName: cap.study_name,
                                     selectedSeriesUid: cap.series_uid,
-                                });
+                                }, { tab: 'captures', studyId: null, openCaptures: false });
                             }}
                             onOpenSourceView={(cap) => {
                                 const matched = studiesWithSeries.find((s) => Number(s.id) === Number(cap.study_id));

@@ -35,12 +35,14 @@ const XCore = ({
     const [showAnalysisCases, setShowAnalysisCases] = useState(false);
     const [initialCaseId, setInitialCaseId] = useState(null);
     const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
+    const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
     const [analysisContext, setAnalysisContext] = useState(null);
     const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
+        setGalleryReturnTarget(null);
         setActiveStudy(study ? { ...study, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
     };
 
@@ -185,6 +187,8 @@ const XCore = ({
                                 cachedStudies={studiesCache}
                                 onStudiesLoaded={setStudiesCache}
                                 initialStudyId={requestedStudyId}
+                                initialGalleryTab={galleryReturnTarget?.tab || null}
+                                initialStudyCapturesId={galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null}
                                 studiesEndpoint={studiesEndpoint}
                                 readOnly={effectiveReadOnly}
                                 allowUpload={effectiveAllowUpload}
@@ -194,13 +198,15 @@ const XCore = ({
                                     setActiveStudy(null);
                                     setComparisonStudies(studies);
                                 }}
-                                onOpenCapture={(capture, study) => {
+                                onOpenCapture={(capture, study, sourceContext = null) => {
                                     setComparisonStudies(null);
+                                    setGalleryReturnTarget(sourceContext || { tab: 'captures', studyId: null, openCaptures: false });
                                     setActiveDerivedCapture(capture);
                                     setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
                                 }}
                                 onOpenSourceView={(capture, study) => {
                                     setComparisonStudies(null);
+                                    setGalleryReturnTarget(null);
                                     setActiveDerivedCapture(null);
                                     setActiveStudy(study ? {
                                         ...study,
@@ -224,6 +230,7 @@ const XCore = ({
                                 <Viewer3D
                                     study={{ ...activeStudy, readOnly: Boolean(effectiveReadOnly || activeStudy.readOnly) }}
                                     initialDerivedCapture={activeDerivedCapture}
+                                    openedFromGallery={Boolean(galleryReturnTarget)}
                                     onBack={() => {
                                         setActiveStudy(null);
                                         setActiveDerivedCapture(null);

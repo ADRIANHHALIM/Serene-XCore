@@ -410,7 +410,7 @@ const AnnotationCanvas = forwardRef(function AnnotationCanvas(
 
   useEffect(() => {
     drawCanvas();
-  }, [annotationHeight, annotationWidth, devicePixelRatio, displayAnnotations, draftAnnotation, effectiveImageBounds, geometryContext, height, hoverHit, hoveredAnnotation, imageDisplayScale, selectedAnnotation, width]);
+  }, [active, annotationHeight, annotationWidth, devicePixelRatio, displayAnnotations, draftAnnotation, effectiveImageBounds, geometryContext, hasVisibleCanvas, height, hoverHit, hoveredAnnotation, imageDisplayScale, selectedAnnotation, width]);
 
   useEffect(() => {
     if (!active) {

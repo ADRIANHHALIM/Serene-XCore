@@ -42,6 +42,7 @@ const Viewer3D = ({
     onCaptureForCase = null,
     onOpenAnalysisCase = null,
     initialDerivedCapture = null,
+    openedFromGallery = false,
 }) => {
     const [activeStudy, setActiveStudy] = useState(study);
     const { allSeries } = useSeriesList(activeStudy);
@@ -299,7 +300,7 @@ const Viewer3D = ({
                         setViewMode('2d');
                     }}
                     onOpenAnalysisCase={onOpenAnalysisCase}
-                    onBack={activeCapture ? () => {
+                    onBack={(activeCapture && !openedFromGallery) ? () => {
                         setActiveCapture(null);
                         if (is3D) setViewMode('3d');
                     } : onBack}

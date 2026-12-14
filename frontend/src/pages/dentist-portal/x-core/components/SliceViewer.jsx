@@ -436,7 +436,7 @@ const SliceViewer = ({
         } finally {
             setRegionCapturing(false);
         }
-    }, [axis, sliceIndex, viewMode, volumeInfo]);
+    }, [axis, sliceIndex, volumeInfo]);
 
     const handleConfirmSaveCapture = useCallback(async ({ title, createCase, caseId = null, openAfterSave = true }) => {
         if (!captureDraft?.blob || !study?.id || study?.readOnly) return;
@@ -785,6 +785,12 @@ const SliceViewer = ({
     const measurementCount = useMemo(() => (
         AXIS_ORDER.reduce((total, axisName) => total + (measurementLabels[axisName] || []).length, 0)
     ), [measurementLabels]);
+
+    useEffect(() => {
+        if (annotateMode && !loading && !error && imageData) {
+            bumpProjectionImmediate();
+        }
+    }, [annotateMode, bumpProjectionImmediate, error, imageData, loading]);
 
     useEffect(() => {
         if (!annotationPersistence.loading && !loading && !error && imageData) {

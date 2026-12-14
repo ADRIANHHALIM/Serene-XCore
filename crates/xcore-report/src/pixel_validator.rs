@@ -58,10 +58,11 @@ fn parse_data_url(data_url: &str) -> Result<(ImageFormat, &'static str, &'static
     let (expected_format, mime_type, ext) = match subtype.to_ascii_lowercase().as_str() {
         "png" => (ImageFormat::Png, "image/png", "png"),
         "jpeg" | "jpg" => (ImageFormat::Jpeg, "image/jpeg", "jpg"),
+        "webp" => (ImageFormat::WebP, "image/webp", "webp"),
         _ => {
             return Err(ReportError::bad_request(
                 "invalid_render_format",
-                "Only PNG and JPEG canonical renders are supported",
+                "Only PNG, JPEG, and WebP canonical renders are supported",
             ))
         }
     };

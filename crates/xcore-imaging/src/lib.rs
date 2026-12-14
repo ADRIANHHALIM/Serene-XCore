@@ -1,3 +1,4 @@
+pub mod capture_store;
 pub mod dicom;
 pub mod error;
 pub mod mmap_slice;

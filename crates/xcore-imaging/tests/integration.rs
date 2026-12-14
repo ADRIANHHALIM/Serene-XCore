@@ -1,3 +1,5 @@
+#[path = "integration/capture_store_tests.rs"]
+mod capture_store_tests;
 #[path = "integration/dicom_2d_rendering.rs"]
 mod dicom_2d_rendering;
 #[path = "integration/parser_tests.rs"]

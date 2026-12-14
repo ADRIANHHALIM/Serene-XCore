@@ -242,3 +242,64 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
     );
     assert!(A4_HEIGHT > A4_WIDTH);
 }
+
+#[test]
+fn pdf_generator_and_pixel_validator_support_lossless_webp_directly() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use image::codecs::webp::WebPEncoder;
+    use image::ExtendedColorType;
+    use xcore_report::pixel_validator::decode_and_validate_data_url;
+
+    // Synthesize a 320x256 radiograph-like image and encode as pure-Rust lossless WebP
+    let mut rgb = Vec::with_capacity(320 * 256 * 3);
+    for y in 0..256u32 {
+        for x in 0..320u32 {
+            let v = (((x * 160 / 320) + (y * 80 / 256)) ^ ((x / 8 + y / 8) & 15)) as u8;
+            rgb.push(v);
+            rgb.push(v);
+            rgb.push(v);
+        }
+    }
+    let mut webp_bytes = Vec::new();
+    WebPEncoder::new_lossless(&mut webp_bytes)
+        .encode(&rgb, 320, 256, ExtendedColorType::Rgb8)
+        .expect("lossless webp encode");
+
+    let data_url = format!("data:image/webp;base64,{}", STANDARD.encode(&webp_bytes));
+    let validated = decode_and_validate_data_url(&data_url).expect("webp render must pass validation");
+    assert_eq!(validated.mime_type, "image/webp");
+    assert_eq!(validated.width, 320);
+    assert_eq!(validated.height, 256);
+
+    let input = PdfReportInput {
+        title: "Lossless WebP Capture Report".to_string(),
+        report_version: 1,
+        report_status: "FINAL".to_string(),
+        generated_at: "2026-12-14T21:30:00Z".to_string(),
+        snapshot_checksum: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .to_string(),
+        patient_name: "Budi Santoso".to_string(),
+        creator_name: "Dr. Adria".to_string(),
+        facility_name: Some("Serene X-Core Clinic".to_string()),
+        clinical_data: json!({}),
+        conclusion: Some("WebP lossless embedded without PNG duplicate.".to_string()),
+        items: vec![PdfReportItem {
+            display_order: 0,
+            radiograph_type: "BITEWING".to_string(),
+            tooth_numbers: vec!["36".to_string(), "37".to_string()],
+            title: Some("3D Ortho Virtual Bitewing".to_string()),
+            findings: Some("No periapical radiolucency.".to_string()),
+            structured_findings: vec![],
+            measurements: vec![],
+            annotated_image_bytes: webp_bytes.clone(),
+            clean_image_bytes: Some(webp_bytes),
+            finding_severities: BTreeMap::new(),
+        }],
+    };
+
+    let pdf = build_analysis_report_pdf(&input).expect("PDF with WebP must succeed");
+    assert!(pdf.starts_with(b"%PDF-"));
+    let tail = String::from_utf8_lossy(&pdf[pdf.len().saturating_sub(64)..]);
+    assert!(tail.contains("%%EOF"));
+}

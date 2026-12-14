@@ -254,7 +254,6 @@ const Gallery = ({
     const toast = useToast();
     const { user } = useAuth();
     const isIndependentDentist = !user?.clinicStaff?.clinicProfileId;
-    const [galleryTab, setGalleryTab] = useState(initialGalleryTab === 'captures' ? 'captures' : 'studies'); // 'studies' | 'captures'
     const [viewMode, setViewMode] = useState('grid');
     const [searchQuery, setSearchQuery] = useState('');
     const [studies, setStudies] = useState([]);
@@ -286,12 +285,6 @@ const Gallery = ({
         if (!selectedStudy?.id) return [];
         return allCaptures.filter((cap) => Number(cap.study_id) === Number(selectedStudy.id));
     }, [allCaptures, selectedStudy?.id]);
-
-    useEffect(() => {
-        if (initialGalleryTab === 'captures') {
-            setGalleryTab('captures');
-        }
-    }, [initialGalleryTab]);
 
     useEffect(() => {
         if (!initialStudyCapturesId || studiesWithSeries.length === 0) return;
@@ -1436,63 +1429,6 @@ const Gallery = ({
                 </div>
             ) : (
                 <>
-                    {/* Gallery Section Tabs (Studies vs Capture Gallery) */}
-                    <div className="flex items-center justify-between border-b border-primary/10 pb-3">
-                        <div className="inline-flex items-center gap-1 rounded-xl border border-primary/15 bg-surface p-1">
-                            <button
-                                type="button"
-                                onClick={() => setGalleryTab('studies')}
-                                className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                                    galleryTab === 'studies'
-                                        ? 'bg-accent text-white shadow-sm'
-                                        : 'text-muted hover:text-primary'
-                                }`}
-                            >
-                                <AppIcon name="Layers" size={14} />
-                                <span>Studies</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setGalleryTab('captures')}
-                                className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                                    galleryTab === 'captures'
-                                        ? 'bg-accent text-white shadow-sm'
-                                        : 'text-muted hover:text-primary'
-                                }`}
-                            >
-                                <AppIcon name="Camera" size={14} />
-                                <span>Capture Gallery ({allCaptures.length})</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    {galleryTab === 'captures' ? (
-                        <CaptureGalleryView
-                            readOnly={readOnly}
-                            refreshTrigger={refreshTrigger}
-                            onOpenCapture={(cap) => {
-                                const matched = studiesWithSeries.find((s) => Number(s.id) === Number(cap.study_id));
-                                onOpenCapture?.(cap, matched || {
-                                    id: cap.study_id,
-                                    folderName: cap.study_folder_name,
-                                    originalName: cap.study_name,
-                                    selectedSeriesUid: cap.series_uid,
-                                }, { tab: 'captures', studyId: null, openCaptures: false });
-                            }}
-                            onOpenSourceView={(cap) => {
-                                const matched = studiesWithSeries.find((s) => Number(s.id) === Number(cap.study_id));
-                                onOpenSourceView?.(cap, matched || {
-                                    id: cap.study_id,
-                                    folderName: cap.study_folder_name,
-                                    originalName: cap.study_name,
-                                    selectedSeriesUid: cap.series_uid,
-                                });
-                            }}
-                            onOpenAnalysisCase={onOpenAnalysisCase}
-                            onDeleted={onCaptureDeleted}
-                        />
-                    ) : (
-                    <>
                     {/* Header Actions */}
                     <div className="flex flex-col sm:flex-row justify-between gap-4">
                         <div className="relative flex-1 max-w-md">
@@ -2151,8 +2087,6 @@ const Gallery = ({
                         </div>
                     )}
 
-                    </>
-                    )}
                 </>
             )}
 

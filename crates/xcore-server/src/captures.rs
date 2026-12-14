@@ -475,7 +475,9 @@ pub async fn list_all_captures(
             OR ($2::bigint IS NOT NULL AND s.clinic_id = $2)
             OR EXISTS (
                 SELECT 1 FROM study_dentist_shares sh
-                WHERE sh.study_id = s.id AND sh.shared_with_dentist_id = $1
+                WHERE sh.study_id = s.id
+                  AND sh.recipient_dentist_id = $1
+                  AND sh.revoked_at IS NULL
             )
         )
         ORDER BY dc.created_at DESC

@@ -300,6 +300,7 @@ const SliceViewer = ({
     const [localIsFullscreen, setLocalIsFullscreen] = useState(false);
     const isFullscreen = passedIsFullscreen !== undefined ? passedIsFullscreen : localIsFullscreen;
     const [showSeriesPanel, setShowSeriesPanel] = useState(false);
+    const [seriesPanelTab, setSeriesPanelTab] = useState('series');
     const [showMetadataPanel, setShowMetadataPanel] = useState(false);
     const [showMoreTools, setShowMoreTools] = useState(false);
     const [volumeInfo, setVolumeInfo] = useState(null);
@@ -3687,7 +3688,8 @@ const SliceViewer = ({
                                     type="button"
                                     onClick={() => {
                                         setShowMetadataPanel(false);
-                                        setShowSeriesPanel((prev) => !prev);
+                                        setSeriesPanelTab('captures');
+                                        setShowSeriesPanel((prev) => (seriesPanelTab === 'captures' ? !prev : true));
                                         setShowMoreTools(false);
                                     }}
                                     className="mb-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs text-slate-200 transition hover:bg-slate-800 hover:text-white"
@@ -3730,7 +3732,8 @@ const SliceViewer = ({
                                     <button
                                         onClick={() => {
                                             setShowMetadataPanel(false);
-                                            setShowSeriesPanel((current) => !current);
+                                            setSeriesPanelTab('series');
+                                            setShowSeriesPanel((current) => (seriesPanelTab === 'series' ? !current : true));
                                             setShowMoreTools(false);
                                         }}
                                         className="mb-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
@@ -4144,6 +4147,7 @@ const SliceViewer = ({
                 <SeriesSidebar
                     study={study}
                     currentSeriesUid={study?.selectedSeriesUid}
+                    defaultTab={seriesPanelTab}
                     onSelectSeries={(series) => {
                         clearAllMeasurements();
                         setShowSeriesPanel(false);

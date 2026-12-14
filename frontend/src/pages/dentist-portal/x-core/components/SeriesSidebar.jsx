@@ -54,6 +54,7 @@ const SeriesSidebar = ({
     study,
     currentSeriesUid,
     activeCaptureId = null,
+    defaultTab = 'series',
     onSelectSeries,
     onSelectCapture = null,
     visible,
@@ -63,6 +64,14 @@ const SeriesSidebar = ({
     const [seriesList, setSeriesList] = useState([]);
     const [captures, setCaptures] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [capturesLoading, setCapturesLoading] = useState(false);
+    const [activeTab, setActiveTab] = useState(defaultTab === 'captures' ? 'captures' : 'series');
+
+    useEffect(() => {
+        if (visible) {
+            setActiveTab(defaultTab === 'captures' ? 'captures' : 'series');
+        }
+    }, [defaultTab, visible]);
 
     const studyKey = study?.folderName || study?.id || '';
 
@@ -91,12 +100,16 @@ const SeriesSidebar = ({
     useEffect(() => {
         if (!visible || !study?.id) return undefined;
         let cancelled = false;
+        setCapturesLoading(true);
         listStudyCaptures(study.id)
             .then((list) => {
                 if (!cancelled) setCaptures(list);
             })
             .catch(() => {
                 if (!cancelled) setCaptures([]);
+            })
+            .finally(() => {
+                if (!cancelled) setCapturesLoading(false);
             });
         return () => {
             cancelled = true;
@@ -111,37 +124,60 @@ const SeriesSidebar = ({
 
     return (
         <div className={`absolute ${posClass} top-0 bottom-0 w-72 bg-slate-950/98 backdrop-blur-lg border-slate-800 z-30 flex flex-col shadow-2xl`}>
-            {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950">
-                <div className="flex items-center gap-2">
-                    <AppIcon name="Layers" size={16} className="text-cyan-400" />
-                    <span className="text-sm font-semibold text-slate-100 uppercase tracking-wider">
-                        Series ({seriesList.length})
-                    </span>
+            {/* Header + Tab Switcher */}
+            <div className="border-b border-slate-800 bg-slate-950 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('series')}
+                            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                                activeTab === 'series'
+                                    ? 'bg-cyan-500/20 text-cyan-300'
+                                    : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                        >
+                            <AppIcon name="Layers" size={12} />
+                            Series ({seriesList.length})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('captures')}
+                            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                                activeTab === 'captures'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                        >
+                            <AppIcon name="Images" size={12} />
+                            Captures ({captures.length})
+                        </button>
+                    </div>
+                    <button
+                        onClick={onClose}
+                        className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition"
+                        aria-label="Close series sidebar"
+                    >
+                        <AppIcon name="X" size={16} />
+                    </button>
                 </div>
-                <button
-                    onClick={onClose}
-                    className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition"
-                    aria-label="Close series sidebar"
-                >
-                    <AppIcon name="X" size={16} />
-                </button>
             </div>
 
-            {/* Series List */}
+            {/* Tab Content */}
             <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
-                {loading ? (
-                    <div className="flex flex-col items-center justify-center py-8 gap-3">
-                        <AppIcon name="Loader2" size={24} className="animate-spin text-cyan-400" />
-                        <span className="text-xs text-gray-500">Loading series...</span>
-                    </div>
-                ) : seriesList.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-8 gap-3 text-gray-500">
-                        <AppIcon name="FolderOpen" size={32} />
-                        <span className="text-xs">No series found</span>
-                    </div>
-                ) : (
-                    seriesList.map((series) => {
+                {activeTab === 'series' ? (
+                    loading ? (
+                        <div className="flex flex-col items-center justify-center py-8 gap-3">
+                            <AppIcon name="Loader2" size={24} className="animate-spin text-cyan-400" />
+                            <span className="text-xs text-gray-500">Loading series...</span>
+                        </div>
+                    ) : seriesList.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center py-8 gap-3 text-gray-500">
+                            <AppIcon name="FolderOpen" size={32} />
+                            <span className="text-xs">No series found</span>
+                        </div>
+                    ) : (
+                        seriesList.map((series) => {
                         const isActive = series.series_uid === currentSeriesUid;
                         const is3D = series.type === '3D Volume';
                         const thumbUrl = buildImagingUrl(
@@ -215,15 +251,22 @@ const SeriesSidebar = ({
                             </button>
                         );
                     })
-                )}
-
-                {captures.length > 0 && (
-                    <div className="pt-3 mt-3 border-t border-slate-800 space-y-2">
-                        <div className="flex items-center justify-between px-1">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                                Captures / 2D Cases ({captures.length})
-                            </span>
+                )
+                ) : capturesLoading ? (
+                    <div className="flex flex-col items-center justify-center py-8 gap-3">
+                        <AppIcon name="Loader2" size={24} className="animate-spin text-emerald-400" />
+                        <span className="text-xs text-gray-500">Loading captures...</span>
+                    </div>
+                ) : captures.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-10 px-4 text-center gap-2.5 text-slate-400">
+                        <AppIcon name="Camera" size={28} className="text-slate-600" />
+                        <div className="text-xs font-medium text-slate-300">No captures yet</div>
+                        <div className="text-[11px] leading-relaxed text-slate-500">
+                            Click <span className="font-semibold text-cyan-300">Capture (S)</span> in the toolbar, frame a region, then save to create a calibrated 2D case.
                         </div>
+                    </div>
+                ) : (
+                    <div className="space-y-2">
                         {captures.map((cap) => {
                             const isActiveCap = cap.id === activeCaptureId;
                             const physW = Number(cap?.provenance?.physical_width_mm);
@@ -300,7 +343,7 @@ const SeriesSidebar = ({
             {/* Footer hint */}
             <div className="px-4 py-2 border-t border-slate-800 bg-slate-950 text-center">
                 <span className="text-[10px] text-slate-400">
-                    Click a series to switch view
+                    {activeTab === 'captures' ? 'Click a capture to open 2D case' : 'Click a series to switch view'}
                 </span>
             </div>
         </div>

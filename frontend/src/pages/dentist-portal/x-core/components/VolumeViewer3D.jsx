@@ -9894,6 +9894,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     <SeriesSidebar
                         study={study}
                         currentSeriesUid={seriesUid}
+                        defaultTab="captures"
                         onSelectSeries={(series) => {
                             setShowSeriesPanel(false);
                             if (onSwitchSeries) {

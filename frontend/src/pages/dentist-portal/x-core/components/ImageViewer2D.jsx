@@ -474,11 +474,14 @@ const ImageViewer2D = ({
     const dentistName = useMemo(() => buildDentistName(user), [user]);
     const patientName = metadata?.PatientName || study?.patientName || study?.originalName || 'Patient';
     const clinicName = user?.profile?.clinic_name || metadata?.InstitutionName || 'Dental Clinic';
+    const derivedCaptureSpacing = Number(derivedCapture?.pixel_spacing_mm);
+    const effectiveCalibrationFactor = calibrationFactor
+        || (Number.isFinite(derivedCaptureSpacing) && derivedCaptureSpacing > 0 ? derivedCaptureSpacing : null);
     const calibrationInfo = useMemo(() => resolve2DCalibration({
-        calibrationFactor,
+        calibrationFactor: effectiveCalibrationFactor,
         pixelSpacing,
         seriesUid,
-    }), [calibrationFactor, pixelSpacing, seriesUid]);
+    }), [effectiveCalibrationFactor, pixelSpacing, seriesUid]);
     const effectivePixelSpacing = calibrationInfo.mmPerPixel;
     const calibrationMethod = calibrationInfo.method;
     const calibrationNeedsReview = !calibrationInfo.isCalibrated;
@@ -2520,21 +2523,24 @@ const ImageViewer2D = ({
 
     return (
         <div ref={wrapperRef} tabIndex={0} className={containerClasses}>
-            <div className="relative z-30 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-4 py-2.5 backdrop-blur-sm shrink-0">
-                <div className="flex items-center gap-3">
+            <div className="relative z-30 flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 backdrop-blur-sm shrink-0">
+                <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
                     {showBack && (
-                        <button onClick={handleBack} className="rounded-lg bg-slate-800 p-2 text-white transition hover:bg-slate-700">
+                        <button onClick={handleBack} className="shrink-0 rounded-lg bg-slate-800 p-2 text-white transition hover:bg-slate-700">
                             <AppIcon name="ArrowLeft" size={18} />
                         </button>
                     )}
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <h2 className="text-base font-semibold leading-tight text-white">
-                                {derivedCapture ? `Case: ${derivedCapture.title}` : seriesTitle}
+                    <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                            <h2
+                                className="truncate max-w-[180px] sm:max-w-[240px] text-sm font-semibold leading-tight text-white"
+                                title={derivedCapture ? derivedCapture.title : seriesTitle}
+                            >
+                                {derivedCapture ? derivedCapture.title : seriesTitle}
                             </h2>
                             {derivedCapture && (
                                 <span
-                                    className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                    className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                                         derivedCapture.capture_mode === 'mpr_native'
                                             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                                             : derivedCapture.capture_mode === 'xray_slab'
@@ -2546,20 +2552,20 @@ const ImageViewer2D = ({
                                         : 'Orthographic capture — physical mm scale is accurate on the capture plane'}
                                 >
                                     {derivedCapture.capture_mode === 'mpr_native'
-                                        ? 'MPR Native • Exact XYZ'
+                                        ? 'MPR'
                                         : derivedCapture.capture_mode === 'xray_slab'
-                                            ? 'X-Ray Slab • Planar mm'
-                                            : '3D Ortho • Planar mm'}
+                                            ? 'X-Ray'
+                                            : '3D'}
                                     {Number.isFinite(Number(derivedCapture?.provenance?.physical_width_mm))
                                         && Number.isFinite(Number(derivedCapture?.provenance?.physical_height_mm))
-                                        ? ` • ${Number(derivedCapture.provenance.physical_width_mm).toFixed(1)}×${Number(derivedCapture.provenance.physical_height_mm).toFixed(1)} mm`
+                                        ? ` • ${Number(derivedCapture.provenance.physical_width_mm).toFixed(0)}×${Number(derivedCapture.provenance.physical_height_mm).toFixed(0)}mm`
                                         : ''}
                                 </span>
                             )}
                         </div>
-                        <p className="text-xs text-gray-500">
+                        <p className="truncate text-[11px] text-gray-500">
                             {derivedCapture
-                                ? `${Number(derivedCapture.pixel_spacing_mm || 0).toFixed(4)} mm/px • Lossless WebP`
+                                ? `${Number(derivedCapture.pixel_spacing_mm || 0).toFixed(4)} mm/px • WebP`
                                 : `${modality} — 2D Image`}
                         </p>
                     </div>
@@ -2567,27 +2573,27 @@ const ImageViewer2D = ({
                         <button
                             type="button"
                             onClick={() => onReopenCaptureSource(derivedCapture)}
-                            className="ml-2 flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                            className="shrink-0 flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
                             title="Return to exact camera & state used for this capture"
                         >
-                            <AppIcon name="Box" size={14} />
-                            <span>{derivedCapture.capture_mode === 'mpr_native' ? 'Reopen MPR Slice' : 'Reopen Exact 3D View'}</span>
+                            <AppIcon name="Box" size={13} />
+                            <span className="hidden xl:inline">{derivedCapture.capture_mode === 'mpr_native' ? 'MPR Slice' : '3D View'}</span>
                         </button>
                     )}
                     {derivedCapture?.case_id && typeof onOpenAnalysisCase === 'function' && (
                         <button
                             type="button"
                             onClick={() => onOpenAnalysisCase(derivedCapture.case_id)}
-                            className="ml-1 flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                            className="shrink-0 flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
                             title="Open linked Clinical Analysis Case & generate A4 PDF Report"
                         >
-                            <AppIcon name="FileText" size={14} />
-                            <span>Open Case &amp; PDF</span>
+                            <AppIcon name="FileText" size={13} />
+                            <span className="hidden xl:inline">Case</span>
                         </button>
                     )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                     <button onClick={zoomOut} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom Out">
                         <AppIcon name="ZoomOut" size={18} />
                     </button>

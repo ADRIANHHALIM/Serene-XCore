@@ -1765,8 +1765,9 @@ const VolumeViewer3D = ({
 
             const activePresetId = presetRef.current || DEFAULT_VOLUME_PRESET_ID;
             const captureMode = (activePresetId === 'xray' || activePresetId === 'mip') ? 'xray_slab' : 'ortho_3d';
-            const presetLabel = VOLUME_PRESETS[activePresetId]?.label || activePresetId;
-            const presetDimsLabel = aspectPreset?.widthMm ? `${aspectPreset.label} (${aspectPreset.subtitle})` : `${captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho'}`;
+            const shortTitle = aspectPreset?.widthMm
+                ? aspectPreset.label
+                : (captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho');
 
             setCaptureDraft({
                 blob,
@@ -1778,7 +1779,7 @@ const VolumeViewer3D = ({
                 outputWidth: sub.outputWidth,
                 outputHeight: sub.outputHeight,
                 radiographType: aspectPreset?.radiographType || 'OTHER',
-                defaultTitle: `${presetDimsLabel} — ${presetLabel}`,
+                defaultTitle: shortTitle,
                 provenance: {
                     ...sub.provenance,
                     preset: activePresetId,

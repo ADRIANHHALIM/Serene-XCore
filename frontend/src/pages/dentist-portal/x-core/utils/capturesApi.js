@@ -7,6 +7,35 @@ const authHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
+export async function listAllCaptures() {
+  const res = await fetch(`${API_BASE}/captures`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data?.captures) ? data.captures : [];
+}
+
+export async function updateCapture(captureId, { title, notes } = {}) {
+  if (!captureId) throw new Error('captureId is required');
+  const payload = {};
+  if (typeof title === 'string') payload.title = title;
+  if (typeof notes === 'string') payload.notes = notes;
+  const res = await fetch(`${API_BASE}/captures/${captureId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(),
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || `Failed to update capture (HTTP ${res.status})`);
+  }
+  return data?.capture || null;
+}
+
 export async function listStudyCaptures(studyId) {
   if (!studyId || !/^\d+$/.test(String(studyId))) return [];
   const res = await fetch(`${API_BASE}/studies/${studyId}/captures`, {

@@ -114,8 +114,14 @@ pub fn build_router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
         .route(
+            "/api/v1/x-core/captures",
+            get(captures::list_all_captures),
+        )
+        .route(
             "/api/v1/x-core/captures/{capture_id}",
-            get(captures::get_capture_detail).delete(captures::delete_capture),
+            get(captures::get_capture_detail)
+                .patch(captures::update_capture)
+                .delete(captures::delete_capture),
         )
         .route(
             "/api/v1/x-core/captures/{capture_id}/image",

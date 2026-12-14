@@ -194,6 +194,28 @@ const XCore = ({
                                     setActiveStudy(null);
                                     setComparisonStudies(studies);
                                 }}
+                                onOpenCapture={(capture, study) => {
+                                    setComparisonStudies(null);
+                                    setActiveDerivedCapture(capture);
+                                    setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
+                                }}
+                                onOpenSourceView={(capture, study) => {
+                                    setComparisonStudies(null);
+                                    setActiveDerivedCapture(null);
+                                    setActiveStudy(study ? {
+                                        ...study,
+                                        selectedSeriesUid: capture.series_uid,
+                                        preferredViewerType: capture.capture_mode === 'mpr_native' ? 'slice' : '3d',
+                                        readOnly: Boolean(effectiveReadOnly || study.readOnly),
+                                    } : null);
+                                }}
+                                onOpenAnalysisCase={(caseId) => {
+                                    setInitialCaseId(caseId);
+                                    setShowAnalysisCases(true);
+                                }}
+                                onCaptureDeleted={() => {
+                                    fetchStorage();
+                                }}
                             />
                         </ErrorBoundary>
                     ) : (

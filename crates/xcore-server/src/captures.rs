@@ -53,6 +53,40 @@ pub struct DerivedCaptureRow {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct DerivedCaptureWithStudyRow {
+    pub id: Uuid,
+    pub study_id: i64,
+    pub dentist_id: i64,
+    pub clinic_id: Option<i64>,
+    pub case_id: Option<Uuid>,
+    pub series_uid: String,
+    pub title: String,
+    pub capture_mode: String,
+    pub image_url: String,
+    pub storage_key: String,
+    pub sha256: String,
+    pub mime_type: String,
+    pub byte_size: i64,
+    pub width_px: i32,
+    pub height_px: i32,
+    pub pixel_spacing_mm: f64,
+    #[serde(rename = "provenance")]
+    pub provenance_json: Value,
+    pub created_at: DateTime<Utc>,
+    pub study_folder_name: String,
+    pub study_name: String,
+    pub patient_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCapturePayload {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct CreateCapturePayload {
     #[serde(alias = "seriesUid")]
@@ -416,6 +450,108 @@ pub async fn create_study_capture(
             Err(err)
         }
     }
+}
+
+pub async fn list_all_captures(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let clinic_id = user.active_clinic_id();
+
+    let rows = sqlx::query_as::<_, DerivedCaptureWithStudyRow>(
+        r#"
+        SELECT dc.id, dc.study_id, dc.dentist_id, dc.clinic_id, dc.case_id, dc.series_uid, dc.title,
+               dc.capture_mode, dc.image_url, dc.storage_key, dc.sha256, dc.mime_type,
+               dc.byte_size, dc.width_px, dc.height_px, dc.pixel_spacing_mm, dc.provenance_json, dc.created_at,
+               s.folder_name AS study_folder_name,
+               COALESCE(NULLIF(s.original_name, ''), NULLIF(s.description, ''), s.folder_name) AS study_name,
+               p.full_name AS patient_name
+        FROM derived_captures dc
+        JOIN imaging_studies s ON s.id = dc.study_id
+        LEFT JOIN xcore_patients p ON p.id = s.patient_id
+        WHERE (
+            s.dentist_id = $1
+            OR ($2::bigint IS NOT NULL AND s.clinic_id = $2)
+            OR EXISTS (
+                SELECT 1 FROM study_dentist_shares sh
+                WHERE sh.study_id = s.id AND sh.shared_with_dentist_id = $1
+            )
+        )
+        ORDER BY dc.created_at DESC
+        "#,
+    )
+    .bind(user.id)
+    .bind(clinic_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({
+        "captures": rows,
+    })))
+}
+
+pub async fn update_capture(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(capture_id): AxumPath<Uuid>,
+    Json(payload): Json<UpdateCapturePayload>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let row = sqlx::query_as::<_, DerivedCaptureRow>(
+        r#"
+        SELECT id, study_id, dentist_id, clinic_id, case_id, series_uid, title,
+               capture_mode, image_url, storage_key, sha256, mime_type,
+               byte_size, width_px, height_px, pixel_spacing_mm, provenance_json, created_at
+        FROM derived_captures
+        WHERE id = $1
+        "#,
+    )
+    .bind(capture_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("capture_not_found", "Derived capture not found"))?;
+
+    require_study_access(pool, &user, row.study_id, StudyAction::Write).await?;
+
+    let next_title = match payload.title.as_deref().map(str::trim) {
+        Some(t) if !t.is_empty() => t.chars().take(140).collect::<String>(),
+        Some(_) => {
+            return Err(ApiError::bad_request("invalid_title", "Capture title cannot be empty"));
+        }
+        None => row.title.clone(),
+    };
+
+    let mut next_prov = row.provenance_json.clone();
+    if let Some(notes) = payload.notes.as_deref() {
+        if let Some(obj) = next_prov.as_object_mut() {
+            let trimmed = notes.trim();
+            if trimmed.is_empty() {
+                obj.remove("notes");
+            } else {
+                obj.insert("notes".to_string(), Value::String(trimmed.to_string()));
+            }
+        }
+    }
+
+    let updated = sqlx::query_as::<_, DerivedCaptureRow>(
+        r#"
+        UPDATE derived_captures
+        SET title = $2,
+            provenance_json = $3
+        WHERE id = $1
+        RETURNING id, study_id, dentist_id, clinic_id, case_id, series_uid, title,
+                  capture_mode, image_url, storage_key, sha256, mime_type,
+                  byte_size, width_px, height_px, pixel_spacing_mm, provenance_json, created_at
+        "#,
+    )
+    .bind(capture_id)
+    .bind(&next_title)
+    .bind(&next_prov)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Json(json!({ "capture": updated })))
 }
 
 pub async fn list_study_captures(

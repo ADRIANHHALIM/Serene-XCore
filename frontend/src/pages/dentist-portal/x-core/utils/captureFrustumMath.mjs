@@ -1,9 +1,12 @@
-export const CAPTURE_ASPECT_PRESETS = [
-  { id: 'free', label: 'Free', ratio: null, radiographType: 'OTHER' },
-  { id: 'bitewing', label: 'Bitewing 4:3', ratio: 4 / 3, radiographType: 'BITEWING' },
-  { id: 'periapical', label: 'Periapical 3:4', ratio: 3 / 4, radiographType: 'OTHER' },
-  { id: 'square', label: 'Square 1:1', ratio: 1, radiographType: 'OTHER' },
+export const CAPTURE_PHYSICAL_PRESETS = [
+  { id: 'bitewing', label: 'Bitewing', subtitle: '41×31 mm', widthMm: 41, heightMm: 31, ratio: 41 / 31, radiographType: 'BITEWING' },
+  { id: 'periapical', label: 'Periapical', subtitle: '31×41 mm', widthMm: 31, heightMm: 41, ratio: 31 / 41, radiographType: 'OTHER' },
+  { id: 'anterior_pa', label: 'Anterior PA', subtitle: '24×40 mm', widthMm: 24, heightMm: 40, ratio: 24 / 40, radiographType: 'OTHER' },
+  { id: 'single_tooth', label: 'Single Tooth', subtitle: '25×25 mm', widthMm: 25, heightMm: 25, ratio: 1, radiographType: 'OTHER' },
+  { id: 'free', label: 'Free', subtitle: 'Drag', widthMm: null, heightMm: null, ratio: null, radiographType: 'OTHER' },
 ];
+
+export const CAPTURE_ASPECT_PRESETS = CAPTURE_PHYSICAL_PRESETS;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -75,6 +78,85 @@ export function applyAspectRatioToRect(anchor, current, ratio, viewportW, viewpo
   const x0 = signX >= 0 ? anchor.x : anchor.x - w;
   const y0 = signY >= 0 ? anchor.y : anchor.y - h;
   return clampSelectionRect({ x: x0, y: y0, width: w, height: h }, viewportW, viewportH, 4);
+}
+
+/**
+ * Computes an instant screen-space selection rectangle matching a physical dental
+ * sensor preset (e.g., Bitewing 41x31 mm) at the active camera scale, centered at
+ * `anchorCenter` (defaulting to viewport center) and safely clamped to 88% of viewport.
+ */
+export function computePresetSelectionRect(
+  presetId,
+  viewportSize,
+  mmPerViewportPx,
+  anchorCenter = null,
+) {
+  const vw = Math.max(64, Number(viewportSize?.width) || 800);
+  const vh = Math.max(64, Number(viewportSize?.height) || 600);
+  const preset = CAPTURE_PHYSICAL_PRESETS.find((p) => p.id === presetId);
+  if (!preset || !preset.widthMm || !preset.heightMm) return null;
+
+  const safeMmPerPx = Number.isFinite(Number(mmPerViewportPx)) && Number(mmPerViewportPx) > 0
+    ? Number(mmPerViewportPx)
+    : 0.15;
+
+  let width = preset.widthMm / safeMmPerPx;
+  let height = preset.heightMm / safeMmPerPx;
+
+  const maxW = vw * 0.88;
+  const maxH = vh * 0.88;
+  if (width > maxW || height > maxH) {
+    const shrink = Math.min(maxW / width, maxH / height);
+    width *= shrink;
+    height *= shrink;
+  }
+
+  const minEdge = 36;
+  if (width < minEdge || height < minEdge) {
+    const grow = Math.max(minEdge / width, minEdge / height);
+    width *= grow;
+    height *= grow;
+  }
+
+  const cx = Number.isFinite(Number(anchorCenter?.x)) ? Number(anchorCenter.x) : vw / 2;
+  const cy = Number.isFinite(Number(anchorCenter?.y)) ? Number(anchorCenter.y) : vh / 2;
+  const x = clamp(cx - (width / 2), 0, Math.max(0, vw - width));
+  const y = clamp(cy - (height / 2), 0, Math.max(0, vh - height));
+
+  return { x, y, width, height };
+}
+
+export function moveSelectionRect(rect, dx, dy, viewportW, viewportH) {
+  const vw = Math.max(1, Number(viewportW) || 1);
+  const vh = Math.max(1, Number(viewportH) || 1);
+  const width = clamp(Number(rect?.width) || 36, 24, vw);
+  const height = clamp(Number(rect?.height) || 36, 24, vh);
+  return {
+    x: clamp((Number(rect?.x) || 0) + (Number(dx) || 0), 0, Math.max(0, vw - width)),
+    y: clamp((Number(rect?.y) || 0) + (Number(dy) || 0), 0, Math.max(0, vh - height)),
+    width,
+    height,
+  };
+}
+
+export function resizeSelectionRectByCorner(
+  rect,
+  corner,
+  pointer,
+  ratio,
+  viewportW,
+  viewportH,
+  minSizePx = 36,
+) {
+  const anchors = {
+    nw: { x: rect.x + rect.width, y: rect.y + rect.height },
+    ne: { x: rect.x, y: rect.y + rect.height },
+    sw: { x: rect.x + rect.width, y: rect.y },
+    se: { x: rect.x, y: rect.y },
+  };
+  const anchor = anchors[corner] || anchors.se;
+  const resized = applyAspectRatioToRect(anchor, pointer, ratio, viewportW, viewportH);
+  return clampSelectionRect(resized, viewportW, viewportH, minSizePx);
 }
 
 /**

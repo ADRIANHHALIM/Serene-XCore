@@ -33,13 +33,22 @@ const resolveInitialViewMode = (activeStudy, analysisCaseContext, scan3DEnabled 
     return '2d';
 };
 
-const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnabled = false, analysisCaseContext = null, onCaptureForCase = null }) => {
+const Viewer3D = ({
+    study,
+    onBack,
+    comparisonPaneId = null,
+    comparisonSyncEnabled = false,
+    analysisCaseContext = null,
+    onCaptureForCase = null,
+    onOpenAnalysisCase = null,
+    initialDerivedCapture = null,
+}) => {
     const [activeStudy, setActiveStudy] = useState(study);
     const { allSeries } = useSeriesList(activeStudy);
     const [showSeriesSelector, setShowSeriesSelector] = useState(false);
-    const [viewMode, setViewMode] = useState(() => resolveInitialViewMode(study, Boolean(analysisCaseContext)));
+    const [viewMode, setViewMode] = useState(() => (initialDerivedCapture ? '2d' : resolveInitialViewMode(study, Boolean(analysisCaseContext))));
     const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
-    const [activeCapture, setActiveCapture] = useState(null);
+    const [activeCapture, setActiveCapture] = useState(initialDerivedCapture);
     const [restoreCameraProvenance, setRestoreCameraProvenance] = useState(null);
     const parentWrapperRef = useRef(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
@@ -83,11 +92,14 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
         setActiveStudy(study);
         if (nextKey !== prevStudyKeyRef.current) {
             prevStudyKeyRef.current = nextKey;
-            setActiveCapture(null);
+            setActiveCapture(initialDerivedCapture || null);
             setRestoreCameraProvenance(null);
-            setViewMode(resolveInitialViewMode(study, Boolean(analysisCaseContext)));
+            setViewMode(initialDerivedCapture ? '2d' : resolveInitialViewMode(study, Boolean(analysisCaseContext)));
+        } else if (initialDerivedCapture && initialDerivedCapture.id !== activeCapture?.id) {
+            setActiveCapture(initialDerivedCapture);
+            setViewMode('2d');
         }
-    }, [study, analysisCaseContext]);
+    }, [study, analysisCaseContext, initialDerivedCapture, activeCapture?.id]);
 
     useEffect(() => {
         let cancelled = false;
@@ -286,6 +298,7 @@ const Viewer3D = ({ study, onBack, comparisonPaneId = null, comparisonSyncEnable
                         setActiveCapture(cap);
                         setViewMode('2d');
                     }}
+                    onOpenAnalysisCase={onOpenAnalysisCase}
                     onBack={activeCapture ? () => {
                         setActiveCapture(null);
                         if (is3D) setViewMode('3d');

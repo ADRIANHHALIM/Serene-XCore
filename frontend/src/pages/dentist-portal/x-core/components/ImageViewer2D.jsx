@@ -323,6 +323,7 @@ const ImageViewer2D = ({
     derivedCapture = null,
     onReopenCaptureSource = null,
     onOpenCapture = null,
+    onOpenAnalysisCase = null,
 }) => {
     const { user } = useAuth();
     const containerRef = useRef(null);
@@ -2529,7 +2530,7 @@ const ImageViewer2D = ({
                     <div>
                         <div className="flex items-center gap-2">
                             <h2 className="text-base font-semibold leading-tight text-white">
-                                {derivedCapture?.title || seriesTitle}
+                                {derivedCapture ? `Case: ${derivedCapture.title}` : seriesTitle}
                             </h2>
                             {derivedCapture && (
                                 <span
@@ -2549,6 +2550,10 @@ const ImageViewer2D = ({
                                         : derivedCapture.capture_mode === 'xray_slab'
                                             ? 'X-Ray Slab • Planar mm'
                                             : '3D Ortho • Planar mm'}
+                                    {Number.isFinite(Number(derivedCapture?.provenance?.physical_width_mm))
+                                        && Number.isFinite(Number(derivedCapture?.provenance?.physical_height_mm))
+                                        ? ` • ${Number(derivedCapture.provenance.physical_width_mm).toFixed(1)}×${Number(derivedCapture.provenance.physical_height_mm).toFixed(1)} mm`
+                                        : ''}
                                 </span>
                             )}
                         </div>
@@ -2567,6 +2572,17 @@ const ImageViewer2D = ({
                         >
                             <AppIcon name="Box" size={14} />
                             <span>{derivedCapture.capture_mode === 'mpr_native' ? 'Reopen MPR Slice' : 'Reopen Exact 3D View'}</span>
+                        </button>
+                    )}
+                    {derivedCapture?.case_id && typeof onOpenAnalysisCase === 'function' && (
+                        <button
+                            type="button"
+                            onClick={() => onOpenAnalysisCase(derivedCapture.case_id)}
+                            className="ml-1 flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                            title="Open linked Clinical Analysis Case & generate A4 PDF Report"
+                        >
+                            <AppIcon name="FileText" size={14} />
+                            <span>Open Case &amp; PDF</span>
                         </button>
                     )}
                 </div>

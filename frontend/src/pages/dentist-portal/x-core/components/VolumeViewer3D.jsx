@@ -55,7 +55,7 @@ import ReportExportModal from './ReportExportModal';
 import RegionCaptureOverlay from './RegionCaptureOverlay';
 import CaptureCaseModal from './CaptureCaseModal';
 import { computeOrthoSubFrustumCamera } from '../utils/captureFrustumMath.mjs';
-import { createStudyCapture } from '../utils/capturesApi';
+import { createStudyCapture, listStudyCaptures } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
@@ -1333,8 +1333,24 @@ const VolumeViewer3D = ({
     const [captureDraft, setCaptureDraft] = useState(null);
     const [captureSaving, setCaptureSaving] = useState(false);
     const [captureSaveError, setCaptureSaveError] = useState('');
+    const [studyCapturesCount, setStudyCapturesCount] = useState(0);
+    const [captureToast, setCaptureToast] = useState(null);
     const captureDraftUrlRef = useRef(null);
     const restoredProvenanceIdRef = useRef(null);
+
+    const refreshStudyCapturesCount = useCallback(async () => {
+        if (!study?.id) return;
+        try {
+            const list = await listStudyCaptures(study.id);
+            setStudyCapturesCount(list.length);
+        } catch (_) {
+            // Non-critical count badge
+        }
+    }, [study?.id]);
+
+    useEffect(() => {
+        refreshStudyCapturesCount();
+    }, [refreshStudyCapturesCount]);
     const [viewerSize, setViewerSize] = useState({ width: 0, height: 0 });
     const [annotateMode, setAnnotateMode] = useState(false);
     const [annotationTool, setAnnotationTool] = useState('arrow');
@@ -1613,6 +1629,21 @@ const VolumeViewer3D = ({
         }
     }, []);
 
+    const getMmPerViewportPx = useCallback((viewportSize) => {
+        const camera = vtkContextRef.current?.renderer?.getActiveCamera?.();
+        const vh = Math.max(1, Number(viewportSize?.height) || 600);
+        if (!camera) return 0.15;
+        let parallelScaleView = camera.getParallelScale?.();
+        if (!camera.getParallelProjection?.() || !Number.isFinite(parallelScaleView) || parallelScaleView <= 0) {
+            const pos = camera.getPosition();
+            const fp = camera.getFocalPoint();
+            const dist = Math.hypot(fp[0] - pos[0], fp[1] - pos[1], fp[2] - pos[2]);
+            const viewAngle = Number(camera.getViewAngle?.()) || 30;
+            parallelScaleView = Math.max(1, dist * Math.tan(((viewAngle * Math.PI) / 180) / 2));
+        }
+        return (2 * parallelScaleView) / vh;
+    }, []);
+
     const computeCapturePhysicalPreview = useCallback((rect, viewportSize) => {
         const camera = vtkContextRef.current?.renderer?.getActiveCamera?.();
         if (!camera || !rect || !viewportSize?.width || !viewportSize?.height) return null;
@@ -1630,9 +1661,11 @@ const VolumeViewer3D = ({
     const executeOrthoRegionCapture = useCallback(async ({ rect, viewportSize, preset: aspectPreset }) => {
         const ctx = vtkContextRef.current;
         if (!ctx?.renderer || !ctx?.renderWindow || !ctx?.openGLRenderWindow || !ctx?.mapper || !ctx?.imageData) {
+            setCaptureSaveError('3D viewport is still initializing. Please wait a moment and try again.');
             return;
         }
         setRegionCapturing(true);
+        setCaptureSaveError('');
         const { renderer, renderWindow, openGLRenderWindow, mapper, imageData } = ctx;
         const camera = renderer.getActiveCamera();
 
@@ -1668,16 +1701,24 @@ const VolumeViewer3D = ({
             mapper.setSampleDistance?.(Math.max(minSpacing * 0.45, 0.16));
             mapper.setMaximumSamplesPerRay?.(2000);
 
-            renderWindow.render();
+            let dataUrl = null;
+            if (typeof openGLRenderWindow.captureNextImage === 'function') {
+                const capturePromise = openGLRenderWindow.captureNextImage('image/png');
+                renderWindow.render();
+                dataUrl = await capturePromise;
+            } else {
+                renderWindow.render();
+                const canvas = openGLRenderWindow.getCanvas?.() || vtkCanvasContainerRef.current?.querySelector('canvas');
+                dataUrl = canvas?.toDataURL?.('image/png') || null;
+            }
 
-            const canvas = openGLRenderWindow.getCanvas?.() || vtkCanvasContainerRef.current?.querySelector('canvas');
-            const blob = await new Promise((resolve, reject) => {
-                if (!canvas?.toBlob) {
-                    reject(new Error('WebGL canvas capture unavailable'));
-                    return;
-                }
-                canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Empty capture blob'))), 'image/png');
-            });
+            if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+                throw new Error('WebGL capture returned an empty image');
+            }
+            const blob = await (await fetch(dataUrl)).blob();
+            if (!blob || blob.size === 0) {
+                throw new Error('WebGL capture produced an empty PNG blob');
+            }
 
             const previewUrl = URL.createObjectURL(blob);
             if (captureDraftUrlRef.current) {
@@ -1688,6 +1729,7 @@ const VolumeViewer3D = ({
             const activePresetId = presetRef.current || DEFAULT_VOLUME_PRESET_ID;
             const captureMode = (activePresetId === 'xray' || activePresetId === 'mip') ? 'xray_slab' : 'ortho_3d';
             const presetLabel = VOLUME_PRESET_MAP[activePresetId]?.label || activePresetId;
+            const presetDimsLabel = aspectPreset?.widthMm ? `${aspectPreset.label} (${aspectPreset.subtitle})` : `${captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho'}`;
 
             setCaptureDraft({
                 blob,
@@ -1699,7 +1741,7 @@ const VolumeViewer3D = ({
                 outputWidth: sub.outputWidth,
                 outputHeight: sub.outputHeight,
                 radiographType: aspectPreset?.radiographType || 'OTHER',
-                defaultTitle: `${captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho'} — ${presetLabel}`,
+                defaultTitle: `${presetDimsLabel} — ${presetLabel}`,
                 provenance: {
                     ...sub.provenance,
                     preset: activePresetId,
@@ -1738,7 +1780,7 @@ const VolumeViewer3D = ({
         }
     }, [syncVolumeRenderState]);
 
-    const handleConfirmSaveCapture = useCallback(async ({ title, createCase }) => {
+    const handleConfirmSaveCapture = useCallback(async ({ title, createCase, caseId = null, openAfterSave = true }) => {
         if (!captureDraft?.blob || !study?.id || study?.readOnly) return;
         setCaptureSaving(true);
         setCaptureSaveError('');
@@ -1752,18 +1794,26 @@ const VolumeViewer3D = ({
                 pixelSpacingMm: captureDraft.pixelSpacingMm,
                 provenance: captureDraft.provenance,
                 createCase,
+                caseId,
                 radiographType: captureDraft.radiographType || 'OTHER',
             });
             clearCaptureDraft();
-            if (result?.capture && typeof onOpenCapture === 'function') {
+            refreshStudyCapturesCount();
+            if (openAfterSave && result?.capture && typeof onOpenCapture === 'function') {
                 onOpenCapture(result.capture, result.case || null);
+            } else if (result?.capture) {
+                setCaptureToast({
+                    title: result.capture.title,
+                    capture: result.capture,
+                    caseInfo: result.case || null,
+                });
             }
         } catch (err) {
             setCaptureSaveError(err?.message || 'Failed to save capture');
         } finally {
             setCaptureSaving(false);
         }
-    }, [captureDraft, clearCaptureDraft, onOpenCapture, seriesUid, study?.id, study?.readOnly]);
+    }, [captureDraft, clearCaptureDraft, onOpenCapture, refreshStudyCapturesCount, seriesUid, study?.id, study?.readOnly]);
 
     // Restore exact 3D view state when reopened from a derived 2D capture
     useEffect(() => {
@@ -8526,6 +8576,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             onClick={() => {
                                 if (study?.readOnly) return;
                                 activateExclusiveTool('none');
+                                setCaptureSaveError('');
                                 setRegionCaptureMode((current) => !current);
                             }}
                             className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -8537,6 +8588,20 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         >
                             <AppIcon name="Crop" size={16} />
                             <span>Capture</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowSeriesPanel((prev) => !prev)}
+                            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition ${
+                                showSeriesPanel
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                    : 'bg-slate-800 text-gray-300 hover:text-white hover:bg-slate-700'
+                            }`}
+                            title="Open Captures & Series drawer"
+                        >
+                            <AppIcon name="Images" size={15} />
+                            <span>Captures ({studyCapturesCount})</span>
                         </button>
 
                         <button
@@ -9828,10 +9893,45 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     <RegionCaptureOverlay
                         active={regionCaptureMode && !loading && !error}
                         capturing={regionCapturing}
+                        error={captureSaveError}
+                        getMmPerViewportPx={getMmPerViewportPx}
                         computePhysicalSize={computeCapturePhysicalPreview}
                         onCapture={executeOrthoRegionCapture}
-                        onCancel={() => setRegionCaptureMode(false)}
+                        onCancel={() => {
+                            setCaptureSaveError('');
+                            setRegionCaptureMode(false);
+                        }}
                     />
+
+                    {captureToast && (
+                        <div className="absolute bottom-5 right-5 z-[110] flex items-center gap-3 rounded-xl border border-emerald-500/45 bg-slate-950/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur">
+                            <AppIcon name="CheckCircle2" size={16} className="text-emerald-400 shrink-0" />
+                            <span>
+                                Saved to Case <strong className="text-white">&ldquo;{captureToast.title}&rdquo;</strong>
+                            </span>
+                            {typeof onOpenCapture === 'function' && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const c = captureToast.capture;
+                                        const caseInfo = captureToast.caseInfo;
+                                        setCaptureToast(null);
+                                        onOpenCapture(c, caseInfo);
+                                    }}
+                                    className="rounded-lg bg-cyan-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-cyan-400"
+                                >
+                                    Open 2D
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setCaptureToast(null)}
+                                className="rounded p-0.5 text-slate-400 hover:text-white"
+                            >
+                                <AppIcon name="X" size={14} />
+                            </button>
+                        </div>
+                    )}
 
                     <CaptureCaseModal
                         open={Boolean(captureDraft)}

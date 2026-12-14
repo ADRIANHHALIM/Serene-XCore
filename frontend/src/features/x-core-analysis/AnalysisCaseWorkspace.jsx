@@ -21,6 +21,7 @@ import {
   isItemNeedsRecapture,
   runStaleRecaptureQueue,
 } from './staleRecaptureQueue.mjs';
+import { fetchAuthenticatedCaptureBlobUrl } from '../../pages/dentist-portal/x-core/utils/capturesApi';
 
 const newId = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
   const random = Math.floor(Math.random() * 16);
@@ -71,7 +72,38 @@ function sourceOptions(studies) {
   });
 }
 
-export default function AnalysisCaseWorkspace({ studies: initialStudies = [], studiesEndpoint, onClose, onOpenItem }) {
+function DerivedCaptureThumb({ sourceInstanceKey, alt }) {
+  const [src, setSrc] = useState('');
+  const captureId = String(sourceInstanceKey || '').startsWith('capture:')
+    ? String(sourceInstanceKey).slice('capture:'.length)
+    : '';
+  useEffect(() => {
+    if (!captureId) return undefined;
+    let cancelled = false;
+    let objUrl = '';
+    const controller = new AbortController();
+    fetchAuthenticatedCaptureBlobUrl(`/api/v1/x-core/captures/${captureId}/image`, controller.signal)
+      .then((url) => {
+        if (cancelled) { URL.revokeObjectURL(url); return; }
+        objUrl = url;
+        setSrc(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [captureId]);
+  if (!captureId || !src) return null;
+  return (
+    <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-black">
+      <img src={src} alt={alt} className="h-full w-full object-cover" />
+    </div>
+  );
+}
+
+export default function AnalysisCaseWorkspace({ studies: initialStudies = [], studiesEndpoint, initialCaseId = null, onClose, onOpenItem }) {
   const [studies, setStudies] = useState(initialStudies);
   const [cases, setCases] = useState([]);
   const [activeCase, setActiveCase] = useState(null);
@@ -110,6 +142,11 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     }).catch((error) => setMessage(error.message)).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [initialStudies, studiesEndpoint]);
+
+  useEffect(() => {
+    if (!initialCaseId) return;
+    loadCase(initialCaseId);
+  }, [initialCaseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadCase = async (id) => {
     recaptureAbortRef.current?.abort();
@@ -639,23 +676,26 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               {activeCase.items.map((item, index) => (
                 <article key={item.id} className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-cyan-700 text-xs font-bold text-white">{index + 1}</span>
-                        <h4 className="text-base font-semibold text-slate-100">{caseItemLabel(item, activeCase.items)}</h4>
-                        <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">{item.viewer_type === 'slice' ? 'Irisan CBCT' : '2D Radiografi'}</span>
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-400">
-                        <span className="truncate max-w-[200px]" title={item.study_name}>{item.study_name}</span>
-                        {item.study_date && (
-                          <span className="flex items-center gap-1">
-                            <AppIcon name="Calendar" size={11} />
-                            {new Date(item.study_date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                    <div className="flex items-start gap-3 min-w-0">
+                      <DerivedCaptureThumb sourceInstanceKey={item.source_instance_key} alt={caseItemLabel(item, activeCase.items)} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-cyan-700 text-xs font-bold text-white">{index + 1}</span>
+                          <h4 className="text-base font-semibold text-slate-100">{caseItemLabel(item, activeCase.items)}</h4>
+                          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">{item.viewer_type === 'slice' ? 'Irisan CBCT' : '2D Radiografi'}</span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                          <span className="truncate max-w-[200px]" title={item.study_name}>{item.study_name}</span>
+                          {item.study_date && (
+                            <span className="flex items-center gap-1">
+                              <AppIcon name="Calendar" size={11} />
+                              {new Date(item.study_date).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}
+                            </span>
+                          )}
+                          <span className="text-slate-500 font-mono text-[10px] truncate max-w-[160px]" title={computeSourceInstanceKey(item)}>
+                            {computeSourceInstanceKey(item)}
                           </span>
-                        )}
-                        <span className="text-slate-500 font-mono text-[10px] truncate max-w-[160px]" title={computeSourceInstanceKey(item)}>
-                          {computeSourceInstanceKey(item)}
-                        </span>
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -682,7 +722,9 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                           }`}
                       >
                         <AppIcon name={item.render_status?.ready ? 'Eye' : 'Camera'} size={13} />
-                        {item.render_status?.ready ? 'Buka viewer' : 'Buka di Viewer'}
+                        {String(item.source_instance_key || '').startsWith('capture:')
+                          ? 'Inspect & Annotate in 2D'
+                          : (item.render_status?.ready ? 'Buka viewer' : 'Buka di Viewer')}
                       </button>
                       {activeCase.items.length > 1 && (
                         <button

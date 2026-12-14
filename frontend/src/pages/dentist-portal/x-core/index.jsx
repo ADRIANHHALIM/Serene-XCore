@@ -12,6 +12,7 @@ import { getAccessToken } from '../../../utils/auth/tokenStorage';
 import { resolveEmbedPermissions } from '../../../utils/auth/embedSession.mjs';
 import AnalysisCaseWorkspace from '../../../features/x-core-analysis/AnalysisCaseWorkspace';
 import { saveAnalysisRender } from '../../../features/x-core-analysis/api';
+import { getCaptureDetail } from './utils/capturesApi';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
 
 const XCore = ({
@@ -32,6 +33,8 @@ const XCore = ({
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const [studiesCache, setStudiesCache] = useState(null);
     const [showAnalysisCases, setShowAnalysisCases] = useState(false);
+    const [initialCaseId, setInitialCaseId] = useState(null);
+    const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [analysisContext, setAnalysisContext] = useState(null);
     const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
@@ -198,10 +201,16 @@ const XCore = ({
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
                                 <Viewer3D
                                     study={{ ...activeStudy, readOnly: Boolean(effectiveReadOnly || activeStudy.readOnly) }}
+                                    initialDerivedCapture={activeDerivedCapture}
                                     onBack={() => {
                                         setActiveStudy(null);
+                                        setActiveDerivedCapture(null);
                                         if (analysisContext && !effectiveReadOnly) setShowAnalysisCases(true);
                                     }}
+                                    onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
+                                        setInitialCaseId(caseId);
+                                        setShowAnalysisCases(true);
+                                    } : null}
                                     analysisCaseContext={effectiveReadOnly ? null : analysisContext}
                                     onCaptureForCase={!effectiveReadOnly && analysisContext ? async (renders) => {
                                         const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
@@ -231,9 +240,20 @@ const XCore = ({
                 <AnalysisCaseWorkspace
                     studies={studiesCache || []}
                     studiesEndpoint={studiesEndpoint}
-                    onClose={() => setShowAnalysisCases(false)}
-                    onOpenItem={(analysisCase, item, study) => {
+                    initialCaseId={initialCaseId}
+                    onClose={() => {
+                        setShowAnalysisCases(false);
+                        setInitialCaseId(null);
+                    }}
+                    onOpenItem={async (analysisCase, item, study) => {
                         if (!study) return;
+                        let captureDetail = null;
+                        const srcKey = String(item?.source_instance_key || '');
+                        if (srcKey.startsWith('capture:') && srcKey.length > 'capture:'.length) {
+                            const capId = srcKey.slice('capture:'.length);
+                            captureDetail = await getCaptureDetail(capId).catch(() => null);
+                        }
+                        setActiveDerivedCapture(captureDetail);
                         setAnalysisContext({
                             caseId: analysisCase.id,
                             itemId: item.id,
@@ -248,6 +268,7 @@ const XCore = ({
                             sourceInstanceKey: item.source_instance_key,
                         });
                         setShowAnalysisCases(false);
+                        setInitialCaseId(null);
                         setActiveStudy({
                             ...study,
                             selectedSeriesUid: item.series_uid,

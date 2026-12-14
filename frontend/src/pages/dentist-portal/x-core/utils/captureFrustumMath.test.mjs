@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  CAPTURE_ASPECT_PRESETS,
+  CAPTURE_PHYSICAL_PRESETS,
   applyAspectRatioToRect,
   capturePixelToWorldXyz,
   clampSelectionRect,
   computeMprCaptureProvenance,
   computeOrthoSubFrustumCamera,
+  computePresetSelectionRect,
+  moveSelectionRect,
+  resizeSelectionRectByCorner,
   worldXyzToCapturePixel,
 } from './captureFrustumMath.mjs';
 import { displayToImageNormalized, imageToDisplayNormalized } from './imageOrientation.mjs';
@@ -111,8 +114,44 @@ test('computeMprCaptureProvenance computes exact physical spacing and XYZ on axi
   }
 });
 
-test('aspect presets and selection clamping stay valid inside viewport bounds', () => {
-  assert.deepEqual(CAPTURE_ASPECT_PRESETS.map((p) => p.id), ['free', 'bitewing', 'periapical', 'square']);
+test('physical sensor presets compute exact mm dimensions, move-by-drag, and corner resize bounds', () => {
+  assert.deepEqual(
+    CAPTURE_PHYSICAL_PRESETS.map((p) => p.id),
+    ['bitewing', 'periapical', 'anterior_pa', 'single_tooth', 'free'],
+  );
+
+  const viewport = { width: 1200, height: 800 };
+  const mmPerPx = 0.1;
+  for (const preset of CAPTURE_PHYSICAL_PRESETS.filter((p) => p.widthMm)) {
+    const rect = computePresetSelectionRect(preset.id, viewport, mmPerPx);
+    assert.ok(rect);
+    const actualWidthMm = rect.width * mmPerPx;
+    const actualHeightMm = rect.height * mmPerPx;
+    assert.ok(Math.abs(actualWidthMm - preset.widthMm) < 0.1);
+    assert.ok(Math.abs(actualHeightMm - preset.heightMm) < 0.1);
+    assert.ok(Math.abs((rect.width / rect.height) - preset.ratio) < 1e-6);
+
+    // Extreme zoom where preset exceeds viewport -> shrinks safely while preserving ratio
+    const zoomedRect = computePresetSelectionRect(preset.id, viewport, 0.01);
+    assert.ok(zoomedRect.width <= viewport.width * 0.88 + 1e-6);
+    assert.ok(zoomedRect.height <= viewport.height * 0.88 + 1e-6);
+    assert.ok(Math.abs((zoomedRect.width / zoomedRect.height) - preset.ratio) < 1e-6);
+  }
+
+  const moved = moveSelectionRect({ x: 100, y: 100, width: 200, height: 150 }, 5000, -5000, 1200, 800);
+  assert.equal(moved.x, 1000);
+  assert.equal(moved.y, 0);
+
+  const resized = resizeSelectionRectByCorner(
+    { x: 100, y: 100, width: 200, height: 150 },
+    'se',
+    { x: 500, y: 380 },
+    41 / 31,
+    1200,
+    800,
+  );
+  assert.ok(Math.abs((resized.width / resized.height) - (41 / 31)) < 1e-6);
+
   const clamped = clampSelectionRect({ x: -20, y: 790, width: 10, height: 50 }, 800, 800, 24);
   assert.ok(clamped.x >= 0 && clamped.y >= 0);
   assert.ok(clamped.width >= 24 && clamped.height >= 24);

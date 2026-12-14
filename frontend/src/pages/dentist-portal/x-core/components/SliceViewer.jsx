@@ -80,7 +80,7 @@ import ReportExportModal from './ReportExportModal';
 import RegionCaptureOverlay from './RegionCaptureOverlay';
 import CaptureCaseModal from './CaptureCaseModal';
 import { computeMprCaptureProvenance } from '../utils/captureFrustumMath.mjs';
-import { createStudyCapture } from '../utils/capturesApi';
+import { createStudyCapture, listStudyCaptures } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import {
@@ -331,7 +331,23 @@ const SliceViewer = ({
     const [captureDraft, setCaptureDraft] = useState(null);
     const [captureSaving, setCaptureSaving] = useState(false);
     const [captureSaveError, setCaptureSaveError] = useState('');
+    const [studyCapturesCount, setStudyCapturesCount] = useState(0);
+    const [captureToast, setCaptureToast] = useState(null);
     const captureDraftUrlRef = useRef(null);
+
+    const refreshStudyCapturesCount = useCallback(async () => {
+        if (!study?.id) return;
+        try {
+            const list = await listStudyCaptures(study.id);
+            setStudyCapturesCount(list.length);
+        } catch (_) {
+            // Non-critical count badge
+        }
+    }, [study?.id]);
+
+    useEffect(() => {
+        refreshStudyCapturesCount();
+    }, [refreshStudyCapturesCount]);
 
     const clearCaptureDraft = useCallback(() => {
         if (captureDraftUrlRef.current) {
@@ -421,7 +437,7 @@ const SliceViewer = ({
         }
     }, [axis, sliceIndex, viewMode, volumeInfo]);
 
-    const handleConfirmSaveCapture = useCallback(async ({ title, createCase }) => {
+    const handleConfirmSaveCapture = useCallback(async ({ title, createCase, caseId = null, openAfterSave = true }) => {
         if (!captureDraft?.blob || !study?.id || study?.readOnly) return;
         setCaptureSaving(true);
         setCaptureSaveError('');
@@ -435,18 +451,26 @@ const SliceViewer = ({
                 pixelSpacingMm: captureDraft.pixelSpacingMm,
                 provenance: captureDraft.provenance,
                 createCase,
+                caseId,
                 radiographType: captureDraft.radiographType || 'OTHER',
             });
             clearCaptureDraft();
-            if (result?.capture && typeof onOpenCapture === 'function') {
+            refreshStudyCapturesCount();
+            if (openAfterSave && result?.capture && typeof onOpenCapture === 'function') {
                 onOpenCapture(result.capture, result.case || null);
+            } else if (result?.capture) {
+                setCaptureToast({
+                    title: result.capture.title,
+                    capture: result.capture,
+                    caseInfo: result.case || null,
+                });
             }
         } catch (err) {
             setCaptureSaveError(err?.message || 'Failed to save capture');
         } finally {
             setCaptureSaving(false);
         }
-    }, [captureDraft, clearCaptureDraft, onOpenCapture, study?.id, study?.readOnly, study?.selectedSeriesUid, study?.series_uid]);
+    }, [captureDraft, clearCaptureDraft, onOpenCapture, refreshStudyCapturesCount, study?.id, study?.readOnly, study?.selectedSeriesUid, study?.series_uid]);
     const [caseCaptureState, setCaseCaptureState] = useState('idle');
     const [caseCaptureError, setCaseCaptureError] = useState('');
     const [reportWarningMessage, setReportWarningMessage] = useState('');
@@ -3570,6 +3594,7 @@ const SliceViewer = ({
                         disabled={Boolean(study?.readOnly)}
                         onClick={() => {
                             if (study?.readOnly) return;
+                            setCaptureSaveError('');
                             setRegionCaptureMode((current) => !current);
                         }}
                         className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
@@ -3581,6 +3606,20 @@ const SliceViewer = ({
                     >
                         <AppIcon name="Crop" size={15} />
                         <span>Capture</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setShowSeriesPanel((prev) => !prev)}
+                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                            showSeriesPanel
+                                ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                        }`}
+                        title="Open Captures & Series drawer"
+                    >
+                        <AppIcon name="Images" size={15} />
+                        <span>Captures ({studyCapturesCount})</span>
                     </button>
 
                     <button
@@ -4102,6 +4141,10 @@ const SliceViewer = ({
                         setShowSeriesPanel(false);
                         if (onSwitchSeries) onSwitchSeries(series);
                     }}
+                    onSelectCapture={onOpenCapture ? (capture) => {
+                        setShowSeriesPanel(false);
+                        onOpenCapture(capture);
+                    } : null}
                     visible={allowSeriesSwitch && showSeriesPanel}
                     onClose={() => setShowSeriesPanel(false)}
                     position="right"
@@ -4188,9 +4231,44 @@ const SliceViewer = ({
                 <RegionCaptureOverlay
                     active={regionCaptureMode}
                     capturing={regionCapturing}
+                    error={captureSaveError}
+                    getMmPerViewportPx={() => Number(volumeInfo?.spacing?.[0]) || 0.25}
                     onCapture={executeMprRegionCapture}
-                    onCancel={() => setRegionCaptureMode(false)}
+                    onCancel={() => {
+                        setCaptureSaveError('');
+                        setRegionCaptureMode(false);
+                    }}
                 />
+
+                {captureToast && (
+                    <div className="absolute bottom-5 right-5 z-[110] flex items-center gap-3 rounded-xl border border-emerald-500/45 bg-slate-950/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl backdrop-blur">
+                        <AppIcon name="CheckCircle2" size={16} className="text-emerald-400 shrink-0" />
+                        <span>
+                            Saved to Case <strong className="text-white">&ldquo;{captureToast.title}&rdquo;</strong>
+                        </span>
+                        {typeof onOpenCapture === 'function' && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const c = captureToast.capture;
+                                    const caseInfo = captureToast.caseInfo;
+                                    setCaptureToast(null);
+                                    onOpenCapture(c, caseInfo);
+                                }}
+                                className="rounded-lg bg-cyan-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-cyan-400"
+                            >
+                                Open 2D
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setCaptureToast(null)}
+                            className="rounded p-0.5 text-slate-400 hover:text-white"
+                        >
+                            <AppIcon name="X" size={14} />
+                        </button>
+                    </div>
+                )}
 
                 <CaptureCaseModal
                     open={Boolean(captureDraft)}

@@ -1477,9 +1477,12 @@ const ImageViewer2D = ({
             } else if (key === '-') {
                 event.preventDefault();
                 zoomOut();
-            } else if (key === '0' || key === 'f') {
+            } else if (key === '0') {
                 event.preventDefault();
                 fitToScreen();
+            } else if (key === 'f') {
+                event.preventDefault();
+                toggleFullscreen();
             } else if (key === 'r') {
                 event.preventDefault();
                 resetView();
@@ -1550,6 +1553,7 @@ const ImageViewer2D = ({
         pendingPoint,
         resetView,
         seriesInstances.length,
+        toggleFullscreen,
         zoomIn,
         zoomOut,
     ]);
@@ -2834,7 +2838,7 @@ const ImageViewer2D = ({
 
                     {/* System Controls Group (Fullscreen, Help) */}
                     <div className="flex items-center gap-1.5 bg-slate-900/60 p-0.5 rounded-lg border border-slate-800/80">
-                        <button onClick={toggleFullscreen} className="rounded-lg bg-transparent p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white" title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}>
+                        <button onClick={toggleFullscreen} className="rounded-lg bg-transparent p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white" title={isFullscreen ? 'Exit Fullscreen (F)' : 'Enter Fullscreen (F)'}>
                             <AppIcon name={isFullscreen ? 'Minimize2' : 'Maximize2'} size={15} />
                         </button>
                         <ShortcutHelpButton shortcuts={IMAGE_VIEWER_SHORTCUTS} />

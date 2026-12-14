@@ -52,6 +52,10 @@ import AppIcon from '../../../../components/AppIcon';
 import { useAuth } from '../../../../contexts/AuthContext';
 import MetadataPanel from './MetadataPanel';
 import ReportExportModal from './ReportExportModal';
+import RegionCaptureOverlay from './RegionCaptureOverlay';
+import CaptureCaseModal from './CaptureCaseModal';
+import { computeOrthoSubFrustumCamera } from '../utils/captureFrustumMath.mjs';
+import { createStudyCapture } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
@@ -1081,6 +1085,8 @@ const VolumeViewer3D = ({
     onVolumeLoaded = null,
     onSurfaceClick = null,
     onImplantStateChange = null,
+    onOpenCapture = null,
+    restoreCameraProvenance = null,
     linkedMode = false,
     isFullscreen: passedIsFullscreen,
     toggleFullscreen: passedToggleFullscreen,
@@ -1322,6 +1328,224 @@ const VolumeViewer3D = ({
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [exportingReport, setExportingReport] = useState(false);
     const [reportWarningMessage, setReportWarningMessage] = useState('');
+    const [regionCaptureMode, setRegionCaptureMode] = useState(false);
+    const [regionCapturing, setRegionCapturing] = useState(false);
+    const [captureDraft, setCaptureDraft] = useState(null);
+    const [captureSaving, setCaptureSaving] = useState(false);
+    const [captureSaveError, setCaptureSaveError] = useState('');
+    const captureDraftUrlRef = useRef(null);
+
+    const clearCaptureDraft = useCallback(() => {
+        if (captureDraftUrlRef.current) {
+            URL.revokeObjectURL(captureDraftUrlRef.current);
+            captureDraftUrlRef.current = null;
+        }
+        setCaptureDraft(null);
+        setCaptureSaveError('');
+    }, []);
+
+    useEffect(() => () => {
+        if (captureDraftUrlRef.current) {
+            URL.revokeObjectURL(captureDraftUrlRef.current);
+            captureDraftUrlRef.current = null;
+        }
+    }, []);
+
+    const computeCapturePhysicalPreview = useCallback((rect, viewportSize) => {
+        const camera = vtkContextRef.current?.renderer?.getActiveCamera?.();
+        if (!camera || !rect || !viewportSize?.width || !viewportSize?.height) return null;
+        const res = computeOrthoSubFrustumCamera({
+            position: camera.getPosition(),
+            focalPoint: camera.getFocalPoint(),
+            viewUp: camera.getViewUp(),
+            parallelProjection: camera.getParallelProjection(),
+            parallelScale: camera.getParallelScale(),
+            viewAngle: camera.getViewAngle(),
+        }, rect, viewportSize, 1440);
+        return { widthMm: res.physicalWidthMm, heightMm: res.physicalHeightMm };
+    }, []);
+
+    const executeOrthoRegionCapture = useCallback(async ({ rect, viewportSize, preset: aspectPreset }) => {
+        const ctx = vtkContextRef.current;
+        if (!ctx?.renderer || !ctx?.renderWindow || !ctx?.openGLRenderWindow || !ctx?.mapper || !ctx?.imageData) {
+            return;
+        }
+        setRegionCapturing(true);
+        const { renderer, renderWindow, openGLRenderWindow, mapper, imageData } = ctx;
+        const camera = renderer.getActiveCamera();
+
+        const origCam = {
+            position: [...camera.getPosition()],
+            focalPoint: [...camera.getFocalPoint()],
+            viewUp: [...camera.getViewUp()],
+            parallelProjection: Boolean(camera.getParallelProjection()),
+            parallelScale: camera.getParallelScale(),
+            viewAngle: camera.getViewAngle(),
+        };
+        const origSize = openGLRenderWindow.getSize?.() || [viewportSize.width, viewportSize.height];
+        const origSampleDist = mapper.getSampleDistance?.();
+        const origImageSampleDist = mapper.getImageSampleDistance?.();
+        const origAutoAdjust = mapper.getAutoAdjustSampleDistances?.();
+        const origMaxSamples = mapper.getMaximumSamplesPerRay?.();
+
+        try {
+            const sub = computeOrthoSubFrustumCamera(origCam, rect, viewportSize, 1440);
+            const spacing = imageData.getSpacing?.() || [0.39, 0.39, 0.39];
+            const minSpacing = Math.min(...spacing.map((s) => Math.abs(s) || 0.39));
+
+            camera.setPosition(...sub.camera.position);
+            camera.setFocalPoint(...sub.camera.focalPoint);
+            camera.setViewUp(...sub.camera.viewUp);
+            camera.setParallelProjection(true);
+            camera.setParallelScale(sub.camera.parallelScale);
+            applySafeCameraClippingRange(renderer, imageData);
+
+            openGLRenderWindow.setSize(sub.outputWidth, sub.outputHeight);
+            mapper.setAutoAdjustSampleDistances?.(false);
+            mapper.setImageSampleDistance?.(1.0);
+            mapper.setSampleDistance?.(Math.max(minSpacing * 0.45, 0.16));
+            mapper.setMaximumSamplesPerRay?.(2000);
+
+            renderWindow.render();
+
+            const canvas = openGLRenderWindow.getCanvas?.() || vtkCanvasContainerRef.current?.querySelector('canvas');
+            const blob = await new Promise((resolve, reject) => {
+                if (!canvas?.toBlob) {
+                    reject(new Error('WebGL canvas capture unavailable'));
+                    return;
+                }
+                canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Empty capture blob'))), 'image/png');
+            });
+
+            const previewUrl = URL.createObjectURL(blob);
+            if (captureDraftUrlRef.current) {
+                URL.revokeObjectURL(captureDraftUrlRef.current);
+            }
+            captureDraftUrlRef.current = previewUrl;
+
+            const activePresetId = presetRef.current || DEFAULT_VOLUME_PRESET_ID;
+            const captureMode = (activePresetId === 'xray' || activePresetId === 'mip') ? 'xray_slab' : 'ortho_3d';
+            const presetLabel = VOLUME_PRESET_MAP[activePresetId]?.label || activePresetId;
+
+            setCaptureDraft({
+                blob,
+                previewUrl,
+                captureMode,
+                pixelSpacingMm: sub.pixelSpacingMm,
+                physicalWidthMm: sub.physicalWidthMm,
+                physicalHeightMm: sub.physicalHeightMm,
+                outputWidth: sub.outputWidth,
+                outputHeight: sub.outputHeight,
+                radiographType: aspectPreset?.radiographType || 'OTHER',
+                defaultTitle: `${captureMode === 'xray_slab' ? 'X-Ray Slab' : '3D Ortho'} — ${presetLabel}`,
+                provenance: {
+                    ...sub.provenance,
+                    preset: activePresetId,
+                    bone_threshold_vtk: boneThresholdVtkRef.current,
+                    surface_opacity: surfaceOpacityRef.current,
+                    crop_bounds: cropBoundsRef.current,
+                    source_camera: origCam,
+                },
+            });
+            setRegionCaptureMode(false);
+        } catch (err) {
+            console.error('[VolumeViewer3D] Orthographic region capture failed:', err);
+            setCaptureSaveError(err?.message || 'Failed to render orthographic region');
+        } finally {
+            camera.setPosition(...origCam.position);
+            camera.setFocalPoint(...origCam.focalPoint);
+            camera.setViewUp(...origCam.viewUp);
+            camera.setParallelProjection(origCam.parallelProjection);
+            if (Number.isFinite(origCam.parallelScale)) {
+                camera.setParallelScale(origCam.parallelScale);
+            }
+            if (Number.isFinite(origCam.viewAngle)) {
+                camera.setViewAngle(origCam.viewAngle);
+            }
+            if (Array.isArray(origSize) && origSize[0] > 0 && origSize[1] > 0) {
+                openGLRenderWindow.setSize(origSize[0], origSize[1]);
+            }
+            if (typeof origAutoAdjust === 'boolean') mapper.setAutoAdjustSampleDistances?.(origAutoAdjust);
+            if (Number.isFinite(origImageSampleDist)) mapper.setImageSampleDistance?.(origImageSampleDist);
+            if (Number.isFinite(origSampleDist)) mapper.setSampleDistance?.(origSampleDist);
+            if (Number.isFinite(origMaxSamples)) mapper.setMaximumSamplesPerRay?.(origMaxSamples);
+            syncVolumeRenderState(ctx);
+            applySafeCameraClippingRange(renderer, imageData);
+            renderWindow.render();
+            setRegionCapturing(false);
+        }
+    }, [syncVolumeRenderState]);
+
+    const handleConfirmSaveCapture = useCallback(async ({ title, createCase }) => {
+        if (!captureDraft?.blob || !study?.id || study?.readOnly) return;
+        setCaptureSaving(true);
+        setCaptureSaveError('');
+        try {
+            const result = await createStudyCapture({
+                studyId: study.id,
+                imageBlob: captureDraft.blob,
+                seriesUid,
+                title,
+                captureMode: captureDraft.captureMode,
+                pixelSpacingMm: captureDraft.pixelSpacingMm,
+                provenance: captureDraft.provenance,
+                createCase,
+                radiographType: captureDraft.radiographType || 'OTHER',
+            });
+            clearCaptureDraft();
+            if (result?.capture && typeof onOpenCapture === 'function') {
+                onOpenCapture(result.capture, result.case || null);
+            }
+        } catch (err) {
+            setCaptureSaveError(err?.message || 'Failed to save capture');
+        } finally {
+            setCaptureSaving(false);
+        }
+    }, [captureDraft, clearCaptureDraft, onOpenCapture, seriesUid, study?.id, study?.readOnly]);
+
+    // Restore exact 3D view state when reopened from a derived 2D capture
+    const restoredProvenanceIdRef = useRef(null);
+    useEffect(() => {
+        if (!restoreCameraProvenance || loading || error) return;
+        const restoreKey = restoreCameraProvenance.id || JSON.stringify(restoreCameraProvenance.focal_point_mm || '');
+        if (restoredProvenanceIdRef.current === restoreKey) return;
+        const ctx = vtkContextRef.current;
+        if (!ctx?.renderer || !ctx?.renderWindow || !ctx?.imageData) return;
+
+        restoredProvenanceIdRef.current = restoreKey;
+        const prov = restoreCameraProvenance.provenance || restoreCameraProvenance;
+        const cam = ctx.renderer.getActiveCamera();
+        const srcCam = prov.source_camera || null;
+        if (srcCam?.position && srcCam?.focalPoint && srcCam?.viewUp) {
+            cam.setPosition(...srcCam.position);
+            cam.setFocalPoint(...srcCam.focalPoint);
+            cam.setViewUp(...srcCam.viewUp);
+            cam.setParallelProjection(Boolean(srcCam.parallelProjection));
+            if (Number.isFinite(srcCam.parallelScale)) cam.setParallelScale(srcCam.parallelScale);
+            if (Number.isFinite(srcCam.viewAngle)) cam.setViewAngle(srcCam.viewAngle);
+        } else if (Array.isArray(prov.camera_position_mm) && Array.isArray(prov.focal_point_mm) && Array.isArray(prov.view_up)) {
+            cam.setPosition(...prov.camera_position_mm);
+            cam.setFocalPoint(...prov.focal_point_mm);
+            cam.setViewUp(...prov.view_up);
+            cam.setParallelProjection(true);
+            if (Number.isFinite(prov.parallel_scale_mm)) cam.setParallelScale(prov.parallel_scale_mm);
+        }
+        if (prov.preset && VOLUME_PRESET_MAP[prov.preset]) {
+            presetRef.current = prov.preset;
+            setPreset(prov.preset);
+        }
+        if (Number.isFinite(prov.bone_threshold_vtk)) {
+            boneThresholdVtkRef.current = prov.bone_threshold_vtk;
+            setBoneThresholdVtk(prov.bone_threshold_vtk);
+        }
+        if (prov.crop_bounds) {
+            cropBoundsRef.current = prov.crop_bounds;
+            setCropBounds(prov.crop_bounds);
+        }
+        syncVolumeRenderState(ctx, { preset: prov.preset || presetRef.current });
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
+        ctx.renderWindow.render();
+    }, [error, loading, restoreCameraProvenance, syncVolumeRenderState]);
     const [viewerSize, setViewerSize] = useState({ width: 0, height: 0 });
     const [annotateMode, setAnnotateMode] = useState(false);
     const [annotationTool, setAnnotationTool] = useState('arrow');
@@ -7871,6 +8095,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             } else if (key === 'f') {
                 event.preventDefault();
                 toggleFullscreen();
+            } else if (key === 's' && !study?.readOnly && !loading && !error) {
+                event.preventDefault();
+                activateExclusiveTool('none');
+                setRegionCaptureMode((current) => !current);
             } else if (event.code === 'Space') {
                 event.preventDefault();
                 resetCamera();
@@ -8290,6 +8518,25 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         >
                             <AppIcon name="CircleDotDashed" size={16} />
                             <span>Implant</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            disabled={Boolean(study?.readOnly) || loading || Boolean(error)}
+                            onClick={() => {
+                                if (study?.readOnly) return;
+                                activateExclusiveTool('none');
+                                setRegionCaptureMode((current) => !current);
+                            }}
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                                regionCaptureMode
+                                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                    : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
+                            }`}
+                            title="Select from Screen — Capture calibrated 2D case (S)"
+                        >
+                            <AppIcon name="Crop" size={16} />
+                            <span>Capture</span>
                         </button>
 
                         <button
@@ -9572,6 +9819,23 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         exporting={exportingReport}
                         clinicName={clinicName}
                         warningMessage={reportWarningMessage}
+                    />
+
+                    <RegionCaptureOverlay
+                        active={regionCaptureMode && !loading && !error}
+                        capturing={regionCapturing}
+                        computePhysicalSize={computeCapturePhysicalPreview}
+                        onCapture={executeOrthoRegionCapture}
+                        onCancel={() => setRegionCaptureMode(false)}
+                    />
+
+                    <CaptureCaseModal
+                        open={Boolean(captureDraft)}
+                        captureDraft={captureDraft}
+                        saving={captureSaving}
+                        error={captureSaveError}
+                        onConfirm={handleConfirmSaveCapture}
+                        onClose={clearCaptureDraft}
                     />
 
                     {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && snapshotOverlayAnnotations.length > 0 && (

@@ -77,6 +77,10 @@ import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
 import MetadataPanel from './MetadataPanel';
 import ReportExportModal from './ReportExportModal';
+import RegionCaptureOverlay from './RegionCaptureOverlay';
+import CaptureCaseModal from './CaptureCaseModal';
+import { computeMprCaptureProvenance } from '../utils/captureFrustumMath.mjs';
+import { createStudyCapture } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import {
@@ -237,6 +241,8 @@ const SliceViewer = ({
     toggleFullscreen: passedToggleFullscreen,
     analysisCaseContext = null,
     onCaptureForCase = null,
+    onOpenCapture = null,
+    initialSliceRestore = null,
 }) => {
     const { user } = useAuth();
     const wrapperRef = useRef(null);
@@ -320,6 +326,127 @@ const SliceViewer = ({
     const [reviewError, setReviewError] = useState('');
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [exportingReport, setExportingReport] = useState(false);
+    const [regionCaptureMode, setRegionCaptureMode] = useState(false);
+    const [regionCapturing, setRegionCapturing] = useState(false);
+    const [captureDraft, setCaptureDraft] = useState(null);
+    const [captureSaving, setCaptureSaving] = useState(false);
+    const [captureSaveError, setCaptureSaveError] = useState('');
+    const captureDraftUrlRef = useRef(null);
+
+    const clearCaptureDraft = useCallback(() => {
+        if (captureDraftUrlRef.current) {
+            URL.revokeObjectURL(captureDraftUrlRef.current);
+            captureDraftUrlRef.current = null;
+        }
+        setCaptureDraft(null);
+        setCaptureSaveError('');
+    }, []);
+
+    useEffect(() => () => {
+        if (captureDraftUrlRef.current) {
+            URL.revokeObjectURL(captureDraftUrlRef.current);
+            captureDraftUrlRef.current = null;
+        }
+    }, []);
+
+    const executeMprRegionCapture = useCallback(async ({ rect, viewportSize, preset: aspectPreset }) => {
+        const containerEl = viewMode === 'quad'
+            ? (axis === 'coronal' ? quadCoronalRef.current : axis === 'sagittal' ? quadSagittalRef.current : quadAxialRef.current)
+            : vtkContainerRef.current;
+        const glCanvas = containerEl?.querySelector?.('canvas');
+        const areaEl = viewerAreaRef.current;
+        if (!glCanvas || !areaEl) return;
+
+        setRegionCapturing(true);
+        try {
+            const areaRect = areaEl.getBoundingClientRect();
+            const canvasRect = glCanvas.getBoundingClientRect();
+            const scaleX = glCanvas.width / Math.max(1, canvasRect.width);
+            const scaleY = glCanvas.height / Math.max(1, canvasRect.height);
+
+            const sx = Math.max(0, Math.round(((rect.x + areaRect.left) - canvasRect.left) * scaleX));
+            const sy = Math.max(0, Math.round(((rect.y + areaRect.top) - canvasRect.top) * scaleY));
+            const sw = Math.max(64, Math.min(glCanvas.width - sx, Math.round(rect.width * scaleX)));
+            const sh = Math.max(64, Math.min(glCanvas.height - sy, Math.round(rect.height * scaleY)));
+
+            const out = document.createElement('canvas');
+            out.width = sw;
+            out.height = sh;
+            const octx = out.getContext('2d');
+            octx.drawImage(glCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+            const blob = await new Promise((resolve, reject) => {
+                out.toBlob((b) => (b ? resolve(b) : reject(new Error('Empty MPR capture blob'))), 'image/png');
+            });
+
+            const previewUrl = URL.createObjectURL(blob);
+            if (captureDraftUrlRef.current) URL.revokeObjectURL(captureDraftUrlRef.current);
+            captureDraftUrlRef.current = previewUrl;
+
+            const activeIdx = axis === 'coronal' ? sliceIndex : axis === 'sagittal' ? sliceIndex : sliceIndex;
+            const dims = volumeInfo?.dimensions || [256, 256, 256];
+            const spacing = volumeInfo?.spacing || [0.39, 0.39, 0.39];
+            const origin = volumeInfo?.origin || [0, 0, 0];
+
+            const prov = computeMprCaptureProvenance({
+                axis,
+                sliceIndex: activeIdx,
+                cropRectImg: { x: sx, y: sy, width: sw, height: sh },
+                dims,
+                spacing,
+                origin,
+                cropWidthPx: sw,
+                cropHeightPx: sh,
+            });
+
+            setCaptureDraft({
+                blob,
+                previewUrl,
+                captureMode: 'mpr_native',
+                pixelSpacingMm: prov.pixel_spacing_mm,
+                physicalWidthMm: prov.physical_width_mm,
+                physicalHeightMm: prov.physical_height_mm,
+                outputWidth: sw,
+                outputHeight: sh,
+                radiographType: aspectPreset?.radiographType || 'OTHER',
+                defaultTitle: `MPR ${axis.toUpperCase()} #${activeIdx + 1}`,
+                provenance: prov,
+            });
+            setRegionCaptureMode(false);
+        } catch (err) {
+            console.error('[SliceViewer] MPR region capture failed:', err);
+            setCaptureSaveError(err?.message || 'Failed to capture MPR region');
+        } finally {
+            setRegionCapturing(false);
+        }
+    }, [axis, sliceIndex, viewMode, volumeInfo]);
+
+    const handleConfirmSaveCapture = useCallback(async ({ title, createCase }) => {
+        if (!captureDraft?.blob || !study?.id || study?.readOnly) return;
+        setCaptureSaving(true);
+        setCaptureSaveError('');
+        try {
+            const result = await createStudyCapture({
+                studyId: study.id,
+                imageBlob: captureDraft.blob,
+                seriesUid: study?.selectedSeriesUid || study?.series_uid || '',
+                title,
+                captureMode: 'mpr_native',
+                pixelSpacingMm: captureDraft.pixelSpacingMm,
+                provenance: captureDraft.provenance,
+                createCase,
+                radiographType: captureDraft.radiographType || 'OTHER',
+            });
+            clearCaptureDraft();
+            if (result?.capture && typeof onOpenCapture === 'function') {
+                onOpenCapture(result.capture, result.case || null);
+            }
+        } catch (err) {
+            setCaptureSaveError(err?.message || 'Failed to save capture');
+        } finally {
+            setCaptureSaving(false);
+        }
+    }, [captureDraft, clearCaptureDraft, onOpenCapture, study?.id, study?.readOnly, study?.selectedSeriesUid, study?.series_uid]);
     const [caseCaptureState, setCaseCaptureState] = useState('idle');
     const [caseCaptureError, setCaseCaptureError] = useState('');
     const [reportWarningMessage, setReportWarningMessage] = useState('');
@@ -3439,6 +3566,24 @@ const SliceViewer = ({
                     </button>
 
                     <button
+                        type="button"
+                        disabled={Boolean(study?.readOnly)}
+                        onClick={() => {
+                            if (study?.readOnly) return;
+                            setRegionCaptureMode((current) => !current);
+                        }}
+                        className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                            regionCaptureMode
+                                ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                        }`}
+                        title="Select from Screen — Capture calibrated MPR region (S)"
+                    >
+                        <AppIcon name="Crop" size={15} />
+                        <span>Capture</span>
+                    </button>
+
+                    <button
                         onClick={() => {
                             setReportWarningMessage('');
                             setReportModalOpen(true);
@@ -4038,6 +4183,22 @@ const SliceViewer = ({
                     exporting={exportingReport}
                     clinicName={clinicName}
                     warningMessage={reportWarningMessage}
+                />
+
+                <RegionCaptureOverlay
+                    active={regionCaptureMode}
+                    capturing={regionCapturing}
+                    onCapture={executeMprRegionCapture}
+                    onCancel={() => setRegionCaptureMode(false)}
+                />
+
+                <CaptureCaseModal
+                    open={Boolean(captureDraft)}
+                    captureDraft={captureDraft}
+                    saving={captureSaving}
+                    error={captureSaveError}
+                    onConfirm={handleConfirmSaveCapture}
+                    onClose={clearCaptureDraft}
                 />
             </div>
         </div>

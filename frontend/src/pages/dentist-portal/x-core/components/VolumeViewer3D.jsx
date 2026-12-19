@@ -9219,7 +9219,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 <div className="space-y-1.5">
                                     <p className="text-base font-semibold text-white">3D WebGL context was interrupted</p>
                                     <p className="text-xs leading-relaxed text-slate-400">
-                                        Graphics resources were released by the browser. Reload the 3D viewer to restore your volume, camera, and preset from memory without refreshing the page.
+                                        Graphics resources were released or blocked by the browser GPU process. Try reloading in Safe Mode (Standard 256³), or close and reopen the browser if WebGL stays unavailable.
                                     </p>
                                 </div>
                                 <div className="mt-1 flex flex-wrap justify-center gap-2.5">
@@ -9234,6 +9234,25 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     >
                                         <AppIcon name="RotateCw" size={14} />
                                         Reload 3D Viewer
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            hqIdleShadowsRef.current = false;
+                                            setHqIdleShadows(false);
+                                            qualityRef.current = 'standard';
+                                            setQuality('standard');
+                                            try {
+                                                localStorage.setItem(QUALITY_STORAGE_KEY, 'standard');
+                                            } catch (_) { }
+                                            setWebglContextLost(false);
+                                            setError(null);
+                                            setRecoveryNonce((nonce) => nonce + 1);
+                                        }}
+                                        className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                                    >
+                                        <AppIcon name="ShieldCheck" size={14} />
+                                        Safe Mode (Standard)
                                     </button>
                                     {typeof onSwitchToSliceMode === 'function' && (
                                         <button

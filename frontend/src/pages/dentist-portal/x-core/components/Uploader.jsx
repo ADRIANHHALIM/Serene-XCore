@@ -4,6 +4,7 @@ import ModalPortal from '../../../../components/ui/ModalPortal';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
 import { useToast } from '../../../../contexts/ToastContext';
 import PatientSearchPicker from '../../components/PatientSearchPicker';
+import ToothRenderLoader from './ToothRenderLoader';
 import {
     MAX_UPLOAD_BYTES,
     UPLOAD_STAGES,
@@ -14,11 +15,30 @@ import {
 } from '../utils/uploadValidation.mjs';
 
 const STAGE_STEPS = [
-    { key: UPLOAD_STAGES.VALIDATING, label: 'Validating' },
-    { key: UPLOAD_STAGES.UPLOADING, label: 'Uploading' },
-    { key: UPLOAD_STAGES.SCANNING, label: 'Scanning DICOM' },
-    { key: UPLOAD_STAGES.READY, label: 'Ready' },
+    { key: UPLOAD_STAGES.VALIDATING, label: 'Check' },
+    { key: UPLOAD_STAGES.UPLOADING, label: 'Upload' },
+    { key: UPLOAD_STAGES.SCANNING, label: 'Index' },
+    { key: UPLOAD_STAGES.READY, label: 'Done' },
 ];
+
+const STAGE_COPY = {
+    [UPLOAD_STAGES.VALIDATING]: {
+        title: 'Checking your folder',
+        subtitle: 'Filtering system files & confirming storage quota',
+    },
+    [UPLOAD_STAGES.UPLOADING]: {
+        title: 'Sending slices over',
+        subtitle: 'Streaming DICOM files to your workspace',
+    },
+    [UPLOAD_STAGES.SCANNING]: {
+        title: 'Putting the slices together',
+        subtitle: 'Reading headers & indexing your study series',
+    },
+    [UPLOAD_STAGES.READY]: {
+        title: 'All set',
+        subtitle: 'Your study is ready in Gallery',
+    },
+};
 
 const STAGE_RANK = {
     [UPLOAD_STAGES.IDLE]: -1,
@@ -399,73 +419,109 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                                 </div>
                             </div>
                         ) : (
-                            <div className="space-y-6 py-4">
-                                {/* 4-Stage Stepper */}
-                                <div className="grid grid-cols-4 gap-2">
+                            <div className="space-y-5 py-2">
+                                <div className="flex flex-col sm:flex-row items-center sm:items-stretch gap-5 rounded-2xl border border-primary/10 bg-surface p-5">
+                                    <ToothRenderLoader
+                                        progress={progress}
+                                        mode={stage}
+                                    />
+
+                                    <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 w-full">
+                                        <div className="flex items-start justify-between gap-3">
+                                            <div className="min-w-0">
+                                                <h3 className="text-base font-semibold tracking-tight text-primary">
+                                                    {STAGE_COPY[stage]?.title || 'Processing study'}
+                                                </h3>
+                                                <p className="mt-0.5 text-xs text-secondary">
+                                                    {STAGE_COPY[stage]?.subtitle || ''}
+                                                </p>
+                                            </div>
+                                            <span
+                                                className={`shrink-0 font-mono text-lg font-semibold tabular-nums ${
+                                                    stage === UPLOAD_STAGES.READY
+                                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                                        : 'text-teal-700 dark:text-teal-300'
+                                                }`}
+                                            >
+                                                {stage === UPLOAD_STAGES.SCANNING ? '•••' : `${progress}%`}
+                                            </span>
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                                <div
+                                                    className={`h-full rounded-full transition-all duration-300 ease-out ${
+                                                        stage === UPLOAD_STAGES.READY
+                                                            ? 'bg-emerald-500'
+                                                            : 'bg-teal-600 dark:bg-teal-400'
+                                                    }`}
+                                                    style={{
+                                                        width: `${
+                                                            stage === UPLOAD_STAGES.VALIDATING
+                                                                ? 10
+                                                                : stage === UPLOAD_STAGES.SCANNING
+                                                                    ? 100
+                                                                    : progress
+                                                        }%`,
+                                                    }}
+                                                />
+                                            </div>
+
+                                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                                                <span className="truncate font-medium text-secondary">
+                                                    {selection.folderName}
+                                                </span>
+                                                <span className="shrink-0 font-mono tabular-nums">
+                                                    {formatStorageSize(bytesSent)} / {formatStorageSize(selection.totalBytes)} · {selection.validFiles.length} files
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Minimal 4-step progress track */}
+                                <ol className="flex items-center px-1" aria-label="Upload progress steps">
                                     {STAGE_STEPS.map((step, index) => {
                                         const isDone = currentRank > index || stage === UPLOAD_STAGES.READY;
                                         const isCurrent = currentRank === index && stage !== UPLOAD_STAGES.READY;
                                         return (
-                                            <div
-                                                key={step.key}
-                                                className={`rounded-xl border px-3 py-2.5 text-center transition ${
-                                                    isDone
-                                                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                                                        : isCurrent
-                                                            ? 'border-accent/50 bg-accent/10 text-accent'
-                                                            : 'border-primary/10 bg-surface text-muted'
-                                                }`}
-                                            >
-                                                <div className="flex items-center justify-center gap-1.5 text-xs font-semibold">
-                                                    <AppIcon
-                                                        name={isDone ? 'CheckCircle2' : isCurrent ? 'Loader2' : 'Circle'}
-                                                        size={14}
-                                                        className={isCurrent ? 'animate-spin' : ''}
+                                            <React.Fragment key={step.key}>
+                                                <li className="flex items-center gap-1.5 shrink-0">
+                                                    <span
+                                                        className={`h-2 w-2 rounded-full transition-colors duration-300 ${
+                                                            isDone
+                                                                ? 'bg-emerald-500'
+                                                                : isCurrent
+                                                                    ? 'bg-teal-600 dark:bg-teal-400 ring-4 ring-teal-500/15'
+                                                                    : 'bg-slate-300 dark:bg-slate-700'
+                                                        }`}
                                                     />
-                                                    <span className="truncate">{step.label}</span>
-                                                </div>
-                                            </div>
+                                                    <span
+                                                        className={`text-[11px] font-medium transition-colors ${
+                                                            isDone
+                                                                ? 'text-emerald-700 dark:text-emerald-400'
+                                                                : isCurrent
+                                                                    ? 'text-primary'
+                                                                    : 'text-muted'
+                                                        }`}
+                                                    >
+                                                        {step.label}
+                                                    </span>
+                                                </li>
+                                                {index < STAGE_STEPS.length - 1 && (
+                                                    <li
+                                                        aria-hidden="true"
+                                                        className={`mx-2.5 h-px flex-1 transition-colors duration-300 ${
+                                                            currentRank > index || stage === UPLOAD_STAGES.READY
+                                                                ? 'bg-emerald-500/50'
+                                                                : 'bg-primary/15'
+                                                        }`}
+                                                    />
+                                                )}
+                                            </React.Fragment>
                                         );
                                     })}
-                                </div>
-
-                                {/* Progress Bar & Transfer Readout */}
-                                <div className="rounded-2xl border border-primary/10 bg-surface p-5 space-y-3">
-                                    <div className="flex items-center justify-between gap-3 text-sm">
-                                        <div className="min-w-0">
-                                            <p className="font-semibold text-primary truncate">{selection.folderName}</p>
-                                            <p className="text-xs text-secondary mt-0.5">
-                                                {stage === UPLOAD_STAGES.VALIDATING && 'Checking files, size limits, and storage quota…'}
-                                                {stage === UPLOAD_STAGES.UPLOADING && `Transferring ${selection.validFiles.length} files to server…`}
-                                                {stage === UPLOAD_STAGES.SCANNING && 'All bytes uploaded — scanning DICOM headers and indexing series…'}
-                                                {stage === UPLOAD_STAGES.READY && 'Study indexed and ready in Gallery.'}
-                                            </p>
-                                        </div>
-                                        <span className="shrink-0 font-mono text-sm font-bold text-accent">
-                                            {stage === UPLOAD_STAGES.SCANNING ? 'Scanning…' : `${progress}%`}
-                                        </span>
-                                    </div>
-
-                                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-primary/10">
-                                        <div
-                                            className={`h-full rounded-full transition-all duration-200 ${
-                                                stage === UPLOAD_STAGES.READY
-                                                    ? 'bg-emerald-500'
-                                                    : stage === UPLOAD_STAGES.SCANNING
-                                                        ? 'bg-accent animate-pulse'
-                                                        : 'bg-accent'
-                                            }`}
-                                            style={{ width: `${stage === UPLOAD_STAGES.VALIDATING ? 8 : progress}%` }}
-                                        />
-                                    </div>
-
-                                    <div className="flex items-center justify-between text-xs text-muted font-mono">
-                                        <span>
-                                            {formatStorageSize(bytesSent)} / {formatStorageSize(selection.totalBytes)}
-                                        </span>
-                                        <span>{selection.validFiles.length} valid files</span>
-                                    </div>
-                                </div>
+                                </ol>
                             </div>
                         )}
 

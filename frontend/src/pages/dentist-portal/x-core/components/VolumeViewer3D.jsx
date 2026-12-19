@@ -24,6 +24,7 @@ import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 
 import vtkFullScreenRenderWindow from '@kitware/vtk.js/Rendering/Misc/FullScreenRenderWindow';
+import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow';
 import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
@@ -268,11 +269,18 @@ const VTI_RANGE_CHUNK_COUNT = 4;
 const OTHER_IDLE_SHADOW_PRESETS = new Set(['bone_enamel_contrast', 'dental_surface_matte']);
 const SOLID_BONE_SHADOWS = {
     volumetricScatteringBlending: 0.32,
-    globalIlluminationReach: 0.15,
+    globalIlluminationReach: 0.08,
     anisotropy: -0.07,
-    shadowDistanceFactor: 2.3,
+    shadowDistanceFactor: 3.0,
     localAmbientOcclusion: true,
+    laoKernelSize: 4,
+    laoKernelRadius: 6,
 };
+// Limit the initial Float32 texture separately from the number of rays per frame.
+const MAX_AUTO_NATIVE_BYTES = 256 * 1024 * 1024;
+const MAX_WEBGL_FRAMEBUFFER_PIXELS = 1_048_576;
+const SAFE_FRAMEBUFFER_PIXELS = 524_288;
+const INITIAL_HQ_PROMOTE_DELAY_MS = 200;
 const overlayResourceMap = new WeakMap();
 const overlayAnnotationMap = new WeakMap();
 const fovSuppressedImageData = new WeakSet();
@@ -399,13 +407,13 @@ function applyVolumeShadows(actor, options = {}) {
     property.setGlobalIlluminationReach(scattering ? options.globalIlluminationReach ?? 0 : 0);
     property.setAnisotropy(scattering ? options.anisotropy ?? 0 : 0);
     if (scattering) {
-        actor.getMapper().setVolumeShadowSamplingDistFactor(options.shadowDistanceFactor ?? 5);
+        actor.getMapper()?.setVolumeShadowSamplingDistFactor?.(options.shadowDistanceFactor ?? 5);
     }
     const lao = Boolean(options.localAmbientOcclusion && options.shade !== false);
     property.setLocalAmbientOcclusion(lao);
     if (lao) {
-        property.setLAOKernelSize(6);
-        property.setLAOKernelRadius(10);
+        property.setLAOKernelSize(options.laoKernelSize ?? 6);
+        property.setLAOKernelRadius(options.laoKernelRadius ?? 8);
     }
 }
 
@@ -630,7 +638,48 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
     console.log('[VolumeViewer3D] Suppressed scan FOV background voxels:', suppressed.toLocaleString());
 }
 
-function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
+function initialVolumeTier(dimensions) {
+    if (!Array.isArray(dimensions) || dimensions.length !== 3
+        || !dimensions.every((n) => Number.isInteger(n) && n > 0)) return 'high';
+    const [width, height, depth] = dimensions;
+    const bytes = width * height * depth * Float32Array.BYTES_PER_ELEMENT;
+    return bytes <= MAX_AUTO_NATIVE_BYTES ? 'native' : 'high';
+}
+
+function computeSafeFramebufferSize(cssWidth, cssHeight, rawDpr, safeMode) {
+    const width = Math.max(1, Number(cssWidth) || 0);
+    const height = Math.max(1, Number(cssHeight) || 0);
+    const effectiveDpr = Math.min(Math.max(Number(rawDpr) || 1, 1), safeMode ? 1 : 1.5);
+    const pixelBudget = safeMode ? SAFE_FRAMEBUFFER_PIXELS : MAX_WEBGL_FRAMEBUFFER_PIXELS;
+    let pixelWidth = Math.max(1, Math.floor(width * effectiveDpr));
+    let pixelHeight = Math.max(1, Math.floor(height * effectiveDpr));
+    const totalPixels = pixelWidth * pixelHeight;
+    if (totalPixels > pixelBudget) {
+        const scale = Math.sqrt(pixelBudget / totalPixels);
+        pixelWidth = Math.max(1, Math.floor(pixelWidth * scale));
+        pixelHeight = Math.max(1, Math.floor(pixelHeight * scale));
+    }
+    return [pixelWidth, pixelHeight];
+}
+
+function applyInitialPreviewQuality(mapper, imageData = null) {
+    if (!mapper) return;
+    const resolvedImageData = imageData || mapper.getInputData?.() || null;
+    if (mapper.setAutoAdjustSampleDistances) {
+        mapper.setAutoAdjustSampleDistances(false);
+    }
+    const adaptive = resolvedImageData
+        ? computeAdaptiveSampleDistances(resolvedImageData, 'standard', DEFAULT_VOLUME_PRESET_ID)
+        : null;
+    const previewStep = adaptive
+        ? Math.max(adaptive.minSpacing * 1.4, 0.45)
+        : SAMPLE_DISTANCE_STILL;
+    mapper.setImageSampleDistance?.(adaptive?.dpr >= 1.5 ? 1.75 : 1.25);
+    mapper.setSampleDistance(previewStep);
+    mapper.setMaximumSamplesPerRay(650);
+}
+
+function applyMapperQuality(mapper, qualityKey, presetName, imageData = null, safeMode = false) {
     if (!mapper) return;
     const resolvedImageData = imageData || mapper.getInputData?.() || null;
     // vtk.js 34 applies per-fragment jitter in the OpenGL volume shader.
@@ -638,11 +687,10 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
         mapper.setAutoAdjustSampleDistances(false);
     }
     if (resolvedImageData) {
-        const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName);
+        const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName, window.devicePixelRatio);
         mapper.setInitialInteractionScale?.(adaptive.initialInteractionScale);
-        // Use the same physical ray spacing on first draw and after interaction.
-        // Preserve the current projection paths and the reduced-cost fast tier.
-        const refine = qualityKey !== 'fast' && qualityKey !== 'eco'
+        // Recovery uses the coarser spacing supplied by the Standard/Fast tier.
+        const refine = !safeMode && qualityKey !== 'fast' && qualityKey !== 'eco'
             && presetName !== 'mip' && presetName !== 'xray';
         const bounds = resolvedImageData.getBounds?.();
         const diagonal = bounds?.length === 6
@@ -650,12 +698,12 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
             : 0;
         const nativeBone = qualityKey === 'native' && presetName === DEFAULT_VOLUME_PRESET_ID;
         const maxSamples = nativeBone ? QUALITY_SETTINGS.native.maxSamples : adaptive.stillMaxSamplesPerRay;
-        const target = Math.max(nativeBone ? 0.10 : 0.14, adaptive.minSpacing * 0.40);
+        const target = Math.max(0.14, adaptive.minSpacing * 0.40);
         // Leave headroom for endpoint samples without shortening the ray.
         const step = refine && Number.isFinite(diagonal) && diagonal > 0
             ? Math.max(Math.min(adaptive.stillSampleDistance, target), diagonal / (maxSamples - 4))
             : adaptive.stillSampleDistance;
-        mapper.setImageSampleDistance?.(refine ? 1.0 : adaptive.stillImageSampleDistance);
+        mapper.setImageSampleDistance?.(refine ? (adaptive.dpr >= 1.5 ? 1.25 : 1.0) : adaptive.stillImageSampleDistance);
         mapper.setSampleDistance(step);
         mapper.setMaximumSamplesPerRay(maxSamples);
         return;
@@ -1252,6 +1300,7 @@ const VolumeViewer3D = ({
     const [error, setError] = useState(null);
     const [webglContextLost, setWebglContextLost] = useState(false);
     const [recoveryNonce, setRecoveryNonce] = useState(0);
+    const [safeModeKey, setSafeModeKey] = useState(null);
     const mountedRef = useRef(true);
     const [preset, setPreset] = useState(DEFAULT_VOLUME_PRESET_ID);
     const [autoRotate, setAutoRotate] = useState(false);
@@ -1261,7 +1310,9 @@ const VolumeViewer3D = ({
         const initStudyKey = study?.folderName || study?.id || '';
         const initSeriesUid = study?.selectedSeriesUid || '';
         const saved = volumeViewStateCache.get(buildViewStateKey(initStudyKey, initSeriesUid));
-        return normalizeVolumeTier(saved?.volumeTier || 'native');
+        // Check the size before requesting a default or previously automatic Native tier.
+        const savedTier = saved?.volumeTier && normalizeVolumeTier(saved.volumeTier);
+        return savedTier && savedTier !== 'native' ? savedTier : null;
     });
     const [stlExporting, setStlExporting] = useState(false);
     const [stlError, setStlError] = useState(null);
@@ -1274,6 +1325,19 @@ const VolumeViewer3D = ({
     const clearPresetTransitionTimers = useCallback(() => {
         presetTransitionTimersRef.current.forEach((timerId) => clearTimeout(timerId));
         presetTransitionTimersRef.current = [];
+    }, []);
+    const initialHqStageRef = useRef({ pending: false, rafId: 0, timerId: null });
+    const cancelInitialHqPromotion = useCallback(() => {
+        const stage = initialHqStageRef.current;
+        if (stage.rafId) {
+            cancelAnimationFrame(stage.rafId);
+            stage.rafId = 0;
+        }
+        if (stage.timerId) {
+            clearTimeout(stage.timerId);
+            stage.timerId = null;
+        }
+        stage.pending = false;
     }, []);
     const [clientScalarStats, setClientScalarStats] = useState(null);
     const scalarStatsRef = useRef(null);
@@ -1541,7 +1605,7 @@ const VolumeViewer3D = ({
     studyRef.current = study;
     const studyKey = useMemo(() => study?.folderName || study?.id || '', [study?.folderName, study?.id]);
     const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study?.selectedSeriesUid]);
-    const volumeTier = useMemo(() => normalizeVolumeTier(quality), [quality]);
+    const volumeTier = normalizeVolumeTier(quality || 'high');
     const cacheKey = useMemo(
         () => buildVolumeCacheKey(studyKey, seriesUid, volumeTier),
         [studyKey, seriesUid, volumeTier]
@@ -1577,6 +1641,34 @@ const VolumeViewer3D = ({
     const { metadata, loading: metadataLoading, error: metadataError } = useStudyMetadata(study, {
         enabled: !!studyKey,
     });
+    useEffect(() => {
+        if (quality || !studyKey) return undefined;
+        if (metadata || metadataError) {
+            setQuality(initialVolumeTier(metadata?.dimensions));
+            return undefined;
+        }
+        // A slow or unavailable metadata request must not block the viewer.
+        const timer = setTimeout(() => setQuality('high'), 2500);
+        return () => clearTimeout(timer);
+    }, [metadata, metadataError, quality, studyKey]);
+
+    const safeMode = safeModeKey === viewStateKey;
+    useEffect(() => {
+        setWebglContextLost(false);
+    }, [viewStateKey]);
+
+    const retryInSafeMode = useCallback(() => {
+        const tier = qualityRef.current === 'fast' ? 'fast' : 'standard';
+        hqIdleShadowsRef.current = false;
+        setHqIdleShadows(false);
+        qualityRef.current = tier;
+        setQuality(tier);
+        setSafeModeKey(viewStateKey);
+        setError(null);
+        setWebglContextLost(false);
+        setLoading(true);
+        setRecoveryNonce((nonce) => nonce + 1);
+    }, [viewStateKey]);
     const effectiveScalarStats = useMemo(
         () => resolveVolumeScalarStats(metadata?.scalar_stats, clientScalarStats),
         [metadata?.scalar_stats, clientScalarStats]
@@ -2273,9 +2365,9 @@ const VolumeViewer3D = ({
     useEffect(() => {
         qualityRef.current = quality;
         const ctx = vtkContextRef.current;
-        if (!ctx?.mapper || loading) return;
+        if (!ctx?.mapper || loading || initialHqStageRef.current.pending) return;
         const before = ctx.mapper.getMTime();
-        applyMapperQuality(ctx.mapper, quality, presetRef.current, ctx.imageData);
+        applyMapperQuality(ctx.mapper, quality, presetRef.current, ctx.imageData, ctx.safeMode);
         if (ctx.mapper.getMTime() !== before) ctx.renderWindow.render();
     }, [cacheKey, loading, quality, preset]);
 
@@ -2288,7 +2380,8 @@ const VolumeViewer3D = ({
                 const adaptive = computeAdaptiveSampleDistances(
                     ctx.imageData,
                     qualityRef.current,
-                    presetRef.current
+                    presetRef.current,
+                    window.devicePixelRatio
                 );
                 return {
                     sampleDistance: adaptive.interactiveSampleDistance,
@@ -2300,7 +2393,7 @@ const VolumeViewer3D = ({
                 const ctx = vtkContextRef.current;
                 if (!ctx?.mapper) return;
                 applyVolumeShadows(ctx.actor, resolveStaticShadowOverrides(presetRef.current));
-                applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current, ctx.imageData);
+                applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current, ctx.imageData, ctx.safeMode);
                 ctx.renderWindow?.render?.();
             },
             render: () => renderCoalescerRef.current?.requestRender?.('interactive_quality'),
@@ -2346,6 +2439,7 @@ const VolumeViewer3D = ({
         if (autoRotateIntervalRef.current) clearInterval(autoRotateIntervalRef.current);
         if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
         clearPresetTransitionTimers();
+        cancelInitialHqPromotion();
         overlayAbortRef.current?.abort?.();
         overlayAbortRef.current = null;
         revokePreviewObjectUrl();
@@ -2646,9 +2740,10 @@ const VolumeViewer3D = ({
     // ═══════════════════════════════════════════════════════════════════
     useEffect(() => {
         const currentStudy = studyRef.current;
-        if (!currentStudy || !studyKey || !containerReady) return undefined;
+        if (!currentStudy || !studyKey || !containerReady || !quality || webglContextLost) return undefined;
 
         let cancelled = false;
+        let contextFailed = false;
         let previewAbortController = null;
         let volumeAbortController = null;
         let resizeHandler = null;
@@ -2660,7 +2755,26 @@ const VolumeViewer3D = ({
         const savedViewState = volumeViewStateCache.get(viewStateKey);
         volumeCache.pin(cacheKey);
         setVolumeWasCached(isCached);
-        setWebglContextLost(false);
+
+        // A lost context may never emit a restored event. Tear it down and try
+        // one fresh, lighter pipeline. A second failure requires a manual retry.
+        const handleContextFailure = (phase, reason) => {
+            if (contextFailed || cancelled || !mountedRef.current) return;
+            contextFailed = true;
+            console.warn('[VolumeViewer3D] WebGL failure', { phase, volumeTier, safeMode, reason });
+            clearPresetTransitionTimers();
+            cancelInitialHqPromotion();
+            annotationInteractionQualityRef.current?.cancel?.();
+            renderCoalescerRef.current?.cancel?.();
+            vtkContextRef.current?.interactor?.disable?.();
+            setAutoRotate(false);
+            if (!safeMode) {
+                retryInSafeMode();
+            } else {
+                setLoading(false);
+                setWebglContextLost(true);
+            }
+        };
 
         const loadVolume = async () => {
             if (!isCached) {
@@ -3024,52 +3138,73 @@ const VolumeViewer3D = ({
                 let openGLRenderWindow = null;
                 let glCanvas = null;
                 let glCtx = null;
+                let lastFramebufferSize = [0, 0];
                 try {
-                    fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
-                        container: vtkHost,
+                    // FullScreenRenderWindow.resize() allocates the entire Retina
+                    // canvas inside its constructor, even with listenWindowResize off.
+                    fullScreenRenderer = vtkGenericRenderWindow.newInstance({
                         background: volumeBackground(restoredPreset, initialMeta.background),
                         listenWindowResize: false
                     });
                     pendingVtkRef.current = fullScreenRenderer;
-
-                    openGLRenderWindow = fullScreenRenderer.getOpenGLRenderWindow?.()
-                        || fullScreenRenderer.getApiSpecificRenderWindow?.()
-                        || null;
-                    glCanvas = openGLRenderWindow?.getCanvas?.()
-                        || vtkHost.querySelector?.('canvas')
-                        || null;
-                    glCtx = openGLRenderWindow?.getContext?.() || openGLRenderWindow?.get3DContext?.() || null;
+                    openGLRenderWindow = fullScreenRenderer.getApiSpecificRenderWindow();
+                    const initRect = (containerRef.current || vtkHost).getBoundingClientRect();
+                    if (initRect.width > 0 && initRect.height > 0) {
+                        const [initW, initH] = computeSafeFramebufferSize(
+                            initRect.width,
+                            initRect.height,
+                            typeof window !== 'undefined' ? window.devicePixelRatio : 1,
+                            safeMode
+                        );
+                        openGLRenderWindow.setSize(initW, initH);
+                        lastFramebufferSize = [initW, initH];
+                    }
+                    // GenericRenderWindow does not initialize the GL context until first draw;
+                    // initialize explicitly after capping canvas size so getContext()/getWebgl2() are populated.
+                    openGLRenderWindow.initialize();
+                    glCanvas = openGLRenderWindow.getCanvas();
+                    glCtx = openGLRenderWindow.getContext();
                 } catch (webglErr) {
-                    console.warn('[VolumeViewer3D] WebGL context acquisition failed:', webglErr);
-                    glCtx = null;
-                }
-                if (!fullScreenRenderer || !glCanvas || !glCtx) {
-                    safeVtkDelete(fullScreenRenderer);
-                    pendingVtkRef.current = null;
-                    setWebglContextLost(true);
-                    setLoading(false);
+                    handleContextFailure('acquire', webglErr.message);
                     return;
                 }
+                if (!glCanvas || !glCtx || glCtx.isContextLost() || !openGLRenderWindow.getWebgl2()) {
+                    handleContextFailure('acquire', 'WebGL2 unavailable');
+                    return;
+                }
+                const maxTextureSize = glCtx.getParameter(glCtx.MAX_3D_TEXTURE_SIZE);
+                if (dims.some((dimension) => dimension > maxTextureSize)) {
+                    handleContextFailure('texture', `Volume ${dims.join('x')} exceeds 3D texture limit ${maxTextureSize}`);
+                    return;
+                }
+                glCanvas.style.height = '100%';
+                fullScreenRenderer.setContainer(vtkHost);
 
                 const renderer = fullScreenRenderer.getRenderer();
                 const renderWindow = fullScreenRenderer.getRenderWindow();
                 const interactor = fullScreenRenderer.getInteractor();
 
-                // Optimize render resolution on high-DPI/Retina screens for silky-smooth volume raycasting
+                // vtk.js only scales the image sample distance during animation.
+                // Bound the still-frame ray count using the actual canvas size.
+                const applyCanvasSize = () => {
+                    if (!containerRef.current || contextFailed || cancelled) return false;
+                    const dims = containerRef.current.getBoundingClientRect();
+                    if (!(dims.width > 0 && dims.height > 0)) return false;
+                    const [pixelWidth, pixelHeight] = computeSafeFramebufferSize(
+                        dims.width,
+                        dims.height,
+                        window.devicePixelRatio,
+                        safeMode
+                    );
+                    const changed = pixelWidth !== lastFramebufferSize[0] || pixelHeight !== lastFramebufferSize[1];
+                    if (changed) {
+                        openGLRenderWindow.setSize(pixelWidth, pixelHeight);
+                        lastFramebufferSize = [pixelWidth, pixelHeight];
+                    }
+                    return changed;
+                };
                 if (typeof window !== 'undefined') {
-                    resizeHandler = () => {
-                        if (!containerRef.current) return;
-                        const dims = containerRef.current.getBoundingClientRect();
-                        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-                        const effectiveDpr = volumeTier !== 'native' && dpr >= 1.5 ? dpr / 1.25 : dpr;
-                        const glRw = fullScreenRenderer.getOpenGLRenderWindow?.() || fullScreenRenderer.getApiSpecificRenderWindow?.();
-                        if (glRw) {
-                            glRw.setSize(Math.floor(dims.width * effectiveDpr), Math.floor(dims.height * effectiveDpr));
-                        }
-                        renderWindow?.render?.();
-                    };
-                    window.addEventListener('resize', resizeHandler);
-                    resizeHandler();
+                    applyCanvasSize();
                 }
 
                 if (interactor?.setDesiredUpdateRate) {
@@ -3081,20 +3216,54 @@ const VolumeViewer3D = ({
 
                 const mapper = vtkVolumeMapper.newInstance();
                 mapper.setInputData(imageData);
-                // vtk.js 34.18 uploads kernelSample with uniform2fv, but its GLSL
-                // declaration lacks "uniform". Without it all LAO rays coincide.
+                // Patch VTK.js 34 fragment shader:
+                // 1) Fix missing "uniform" qualifier on LAO kernelSample so all LAO rays diverge properly.
+                // 2) Skip 6-tap gradient normals inside shadow rays (7x less 3D texture bandwidth on Metal)
+                //    while preserving full gradient opacity on primary surfaces and LAO.
+                // 3) Cast volumetric shadows from primary Key Light (0) only; Fill Light stays shadow-free fill (2x faster).
                 mapper.setViewSpecificProperties({
                     OpenGL: {
-                        ShaderReplacements: [{
-                            shaderType: 'Fragment',
-                            originalValue: '\n  vec2 kernelSample[vtkMaxLaoKernelSize];',
-                            replacementValue: '\n  uniform vec2 kernelSample[vtkMaxLaoKernelSize];',
-                            replaceFirst: true,
-                            replaceAll: false,
-                        }],
+                        ShaderReplacements: [
+                            {
+                                shaderType: 'Fragment',
+                                originalValue: '\n  vec2 kernelSample[vtkMaxLaoKernelSize];',
+                                replacementValue: '\n  uniform vec2 kernelSample[vtkMaxLaoKernelSize];',
+                                replaceFirst: true,
+                                replaceAll: false,
+                            },
+                            {
+                                shaderType: 'Fragment',
+                                originalValue:
+                                    '      #if defined(EnabledGradientOpacity) && !defined(EnabledIndependentComponents)\n'
+                                    + '        vec3 scalarInterp[2];\n'
+                                    + '        vec4 normal = computeNormalForDensity(posIS, scalarInterp, 3);\n'
+                                    + '        float opacityFactor = computeGradientOpacityFactor(normal.w, 0);\n'
+                                    + '        opacity *= opacityFactor;\n'
+                                    + '      #endif',
+                                replacementValue: '      // Scalar-only occlusion in shadow rays for Metal GPU stability.',
+                                replaceFirst: true,
+                                replaceAll: false,
+                            },
+                            {
+                                shaderType: 'Fragment',
+                                originalValue: '      float shadowCoeff = computeVolumeShadow(posVC, lightDirVC, lightIdx);',
+                                replacementValue: '      float shadowCoeff = lightIdx == 0 ? computeVolumeShadow(posVC, lightDirVC, lightIdx) : 1.0;',
+                                replaceFirst: true,
+                                replaceAll: false,
+                            },
+                        ],
                     },
                 });
-                applyMapperQuality(mapper, qualityRef.current, restoredPreset, imageData);
+                const initialShadowOverrides = resolveStaticShadowOverrides(restoredPreset);
+                const stageInitialHq = !safeMode && (Object.keys(initialShadowOverrides).length > 0
+                    || (volumeTier !== 'fast' && restoredPreset !== 'mip' && restoredPreset !== 'xray'));
+                cancelInitialHqPromotion();
+                if (stageInitialHq) {
+                    initialHqStageRef.current.pending = true;
+                    applyInitialPreviewQuality(mapper, imageData);
+                } else {
+                    applyMapperQuality(mapper, qualityRef.current, restoredPreset, imageData, safeMode);
+                }
                 if (restoredPreset === 'mip') {
                     mapper.setBlendModeToMaximumIntensity();
                 } else {
@@ -3127,10 +3296,11 @@ const VolumeViewer3D = ({
                 actor.getProperty().setScalarOpacity(0, ofun);
                 actor.getProperty().setInterpolationTypeToLinear();
 
+                // Stage 1 mounts without volumetric shadows/LAO so texture upload + first frame finish well under Metal's watchdog.
                 applyBoneMaterial(actor, {
                     dataRange,
                     ...resolvedInitial.material,
-                    ...resolveStaticShadowOverrides(restoredPreset),
+                    ...(stageInitialHq ? {} : initialShadowOverrides),
                 });
                 applyOpacityUnitDistance(actor, imageData, resolvedInitial.unitDistanceMultiplier);
 
@@ -3145,9 +3315,23 @@ const VolumeViewer3D = ({
 
                 // Adaptive sampling for drag, mouse wheel, and trackpad pinch-zoom
                 const enterInteractive = () => {
+                    cancelInitialHqPromotion();
                     applyVolumeShadows(actor);
                     annotationInteractionQualityRef.current?.begin?.();
                 };
+                if (typeof window !== 'undefined') {
+                    resizeHandler = () => {
+                        const changed = applyCanvasSize();
+                        if (!changed) return;
+                        if (initialHqStageRef.current.pending) {
+                            renderWindow?.render?.();
+                            return;
+                        }
+                        enterInteractive();
+                        annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
+                    };
+                    window.addEventListener('resize', resizeHandler);
+                }
                 // TrackballCamera emits these events on the style during a drag.
                 const cameraStyle = interactor.getInteractorStyle();
                 const startQualitySub = cameraStyle.onStartInteractionEvent(enterInteractive);
@@ -3197,6 +3381,7 @@ const VolumeViewer3D = ({
                 const labelActors = [];
 
                 const volumeContext = {
+                    safeMode,
                     fullScreenRenderer,
                     openGLRenderWindow,
                     renderer,
@@ -3244,23 +3429,9 @@ const VolumeViewer3D = ({
                     orientMarker: orientation?.orientMarker || null,
                     orientationCube: orientation?.cubeActor || null,
                 };
+                let renderPhase = 'stage1_mount';
                 volumeContext.detachWebGLContextListeners = attachWebGLContextListeners(glCanvas, {
-                    onLost: () => {
-                        if (cancelled || !mountedRef.current) return;
-                        console.warn('[VolumeViewer3D] WebGL context lost — saving 3D view state');
-                        clearPresetTransitionTimers();
-                        annotationInteractionQualityRef.current?.cancel?.();
-                        setAutoRotate(false);
-                        persistCurrent3DViewState(volumeContext);
-                        setWebglContextLost(true);
-                    },
-                    onRestored: () => {
-                        if (cancelled || !mountedRef.current) return;
-                        console.info('[VolumeViewer3D] WebGL context restored — remounting pipeline from cache');
-                        setWebglContextLost(false);
-                        setError(null);
-                        setRecoveryNonce((nonce) => nonce + 1);
-                    },
+                    onLost: (event) => handleContextFailure(renderPhase, event.statusMessage || 'context lost'),
                 });
                 vtkContextRef.current = volumeContext;
                 interactorEventsBoundRef.current = true;
@@ -3281,51 +3452,119 @@ const VolumeViewer3D = ({
                     // syncVolumeRenderState draws once the camera and clipping agree.
                     positionCameraForView(volumeContext, 'front', 1.25, false);
                 }
-                if (restoredPreset === 'mip' || restoredPreset === 'xray') {
-                    updateSlabClipping(slabThicknessRef.current);
+                // Texture upload and shader compilation can fail synchronously
+                // before the browser dispatches webglcontextlost.
+                try {
+                    if (restoredPreset === 'mip' || restoredPreset === 'xray') {
+                        updateSlabClipping(slabThicknessRef.current);
+                    }
+                    syncVolumeRenderState(volumeContext, { preset: restoredPreset });
+                } catch (drawError) {
+                    handleContextFailure(renderPhase, drawError.message);
+                    return;
                 }
-                syncVolumeRenderState(volumeContext, { preset: restoredPreset });
+                if (glCtx.isContextLost() || glCtx.getError() === glCtx.OUT_OF_MEMORY) {
+                    handleContextFailure(renderPhase, 'first frame lost context or exhausted GPU memory');
+                    return;
+                }
                 const geoValidation = validateVolumeGeometry(imageData, currentStudy?.metadata);
                 setGeometryReport(geoValidation);
                 onVolumeLoadedRef.current?.(imageData);
 
                 setLoadingProgress(100);
 
-                // Helper: force VTK resize + re-render after React removes the loading overlay.
-                // Without this, the canvas may be stale-sized or fail to display.
-                const forceResizeAndRender = () => {
+                // The effects triggered by setLoading(false) each request a full
+                // volume draw. Let them update the scene and draw it once below.
+                interactor.setEnableRender(false);
+
+                // Helper: resize canvas after React removes the loading overlay, then promote Stage 1 -> full HQ once Frame 1 has painted.
+                const scheduleInitialHqPromotion = () => {
+                    if (!initialHqStageRef.current.pending) return;
+                    initialHqStageRef.current.rafId = requestAnimationFrame(() => {
+                        initialHqStageRef.current.rafId = 0;
+                        if (cancelled || !mountedRef.current || volumeContext._vtkDisposed || !initialHqStageRef.current.pending) return;
+                        initialHqStageRef.current.timerId = setTimeout(() => {
+                            initialHqStageRef.current.timerId = null;
+                            if (
+                                cancelled
+                                || !mountedRef.current
+                                || volumeContext._vtkDisposed
+                                || vtkContextRef.current !== volumeContext
+                                || !initialHqStageRef.current.pending
+                            ) {
+                                return;
+                            }
+                            initialHqStageRef.current.pending = false;
+                            if (annotationInteractionQualityRef.current?.isActive?.()) {
+                                return;
+                            }
+                            try {
+                                renderPhase = 'stage2_hq_promote';
+                                const hqStart = performance.now();
+                                const activePreset = normalizePresetId(presetRef.current);
+                                if (activePreset !== 'mip' && activePreset !== 'xray') {
+                                    const resolvedHq = applyPreset(ctfun, ofun, activePreset, dataRange, {
+                                        scalarStats: volumeContext.scalarStats ?? scalarStatsRef.current,
+                                        thresholdValue: thresholdOverriddenRef.current ? boneThresholdVtkRef.current : undefined,
+                                        surfaceOpacity: surfaceOpacityRef.current,
+                                        shadingSharpness: shadingSharpnessRef.current,
+                                        isInverted: false,
+                                    });
+                                    applyBoneMaterial(actor, {
+                                        dataRange,
+                                        ...resolvedHq.material,
+                                        ...resolveStaticShadowOverrides(activePreset),
+                                    });
+                                    applyOpacityUnitDistance(actor, imageData, resolvedHq.unitDistanceMultiplier);
+                                }
+                                applyMapperQuality(mapper, qualityRef.current, activePreset, imageData, safeMode);
+                                applySafeCameraClippingRange(renderer, imageData);
+                                renderWindow.render();
+                                if (glCtx.isContextLost()) {
+                                    handleContextFailure(renderPhase, 'context lost during HQ render');
+                                    return;
+                                }
+                                renderPhase = 'runtime';
+                                console.log(`[VolumeViewer3D] Stage 2 HQ promoted in ${(performance.now() - hqStart).toFixed(0)}ms`);
+                            } catch (promoteErr) {
+                                handleContextFailure(renderPhase, promoteErr.message);
+                            }
+                        }, INITIAL_HQ_PROMOTE_DELAY_MS);
+                    });
+                };
+
+                volumeContext.finishInitialRender = () => {
                     postLoadRaf = requestAnimationFrame(() => {
                         postLoadRaf = 0;
-                        if (cancelled || !mountedRef.current || volumeContext._vtkDisposed) return;
+                        if (cancelled || contextFailed || !mountedRef.current || volumeContext._vtkDisposed) return;
+                        interactor.setEnableRender(true);
                         try {
-                            if (resizeHandler) {
-                                resizeHandler();
-                            } else {
-                                fullScreenRenderer.resize();
+                            const sizeChanged = applyCanvasSize();
+                            if (!initialHqStageRef.current.pending) {
                                 renderWindow.render();
+                                renderPhase = 'runtime';
+                            } else {
+                                if (sizeChanged) {
+                                    renderWindow.render();
+                                }
+                                scheduleInitialHqPromotion();
                             }
                             console.log('[VolumeViewer3D] Post-overlay resize+render complete');
                         } catch (e) {
-                            console.warn('[VolumeViewer3D] Post-overlay render error:', e);
+                            handleContextFailure('resize', e.message);
                         }
                     });
                 };
 
-                if (isCached) {
-                    setLoading(false); // Instant for cached volumes
+                const finishLoading = () => {
+                    postLoadTimer = null;
+                    if (cancelled || contextFailed || !mountedRef.current) return;
+                    setLoading(false);
                     revokePreviewObjectUrl();
                     setPreviewImage(null);
-                    forceResizeAndRender();
-                } else {
-                    postLoadTimer = setTimeout(() => {
-                        postLoadTimer = null;
-                        if (cancelled || !mountedRef.current) return;
-                        setLoading(false);
-                        revokePreviewObjectUrl();
-                        setPreviewImage(null);
-                        forceResizeAndRender();
-                    }, 150);
-                }
+                };
+                if (isCached) finishLoading();
+                else postLoadTimer = setTimeout(finishLoading, 150);
 
             } catch (err) {
                 if (cancelled || !mountedRef.current || err?.name === 'AbortError') return;
@@ -3337,9 +3576,8 @@ const VolumeViewer3D = ({
                 if (err.name === 'TypeError' && (errorMsg === 'Failed to fetch' || errorMsg === 'Load failed' || errorMsg.includes('NetworkError'))) {
                     errorMsg = 'Cannot connect to the X-Core imaging server. Please check the server connection and retry.';
                 }
-                if (/webgl|context/i.test(errorMsg)) {
-                    setWebglContextLost(true);
-                    setLoading(false);
+                if (/webgl|context lost|out of gpu memory/i.test(errorMsg)) {
+                    handleContextFailure('load', errorMsg);
                     return;
                 }
                 setError(errorMsg);
@@ -3347,9 +3585,10 @@ const VolumeViewer3D = ({
             }
         };
 
-        // Skip initial delay for cached volumes
-        const timer = isCached ? null : setTimeout(loadVolume, 50);
-        if (isCached) loadVolume();
+        // Allow the old GPU resources to be released before a recovery mount.
+        const loadDelay = safeMode ? 750 : (isCached ? 0 : 50);
+        const timer = loadDelay ? setTimeout(loadVolume, loadDelay) : null;
+        if (!loadDelay) loadVolume();
 
         return () => {
             cancelled = true;
@@ -3362,6 +3601,7 @@ const VolumeViewer3D = ({
             if (postLoadTimer) clearTimeout(postLoadTimer);
             if (postLoadRaf) cancelAnimationFrame(postLoadRaf);
             clearPresetTransitionTimers();
+            cancelInitialHqPromotion();
             if (resizeHandler && typeof window !== 'undefined') {
                 window.removeEventListener('resize', resizeHandler);
             }
@@ -3384,13 +3624,22 @@ const VolumeViewer3D = ({
             }
             volumeCache.unpin(cacheKey);
             if (pendingVtkRef.current) {
-                safeVtkDelete(pendingVtkRef.current);
+                disposeVolumeContext({ fullScreenRenderer: pendingVtkRef.current });
                 pendingVtkRef.current = null;
             }
             setGeometryReport(null);
             onVolumeLoadedRef.current?.(null);
         };
-    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, volumeTier, recoveryNonce, applyPreset, clearPresetTransitionTimers, persistCurrent3DViewState, revokePreviewObjectUrl, syncVolumeRenderState, updatePreviewImageUrl, updateSlabClipping]);
+    }, [containerReady, cacheKey, studyKey, seriesUid, viewStateKey, quality, volumeTier, recoveryNonce, safeMode, webglContextLost, retryInSafeMode, applyPreset, cancelInitialHqPromotion, clearPresetTransitionTimers, persistCurrent3DViewState, resolveStaticShadowOverrides, revokePreviewObjectUrl, syncVolumeRenderState, updatePreviewImageUrl, updateSlabClipping]);
+
+    // Schedule the draw from the committed React update. A frame requested
+    // immediately after setLoading(false) can run before the overlay effects.
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (loading || !ctx?.finishInitialRender) return;
+        ctx.finishInitialRender();
+        ctx.finishInitialRender = null;
+    }, [loading, volumeInfo]);
 
     const attachToothActors = useCallback((actors, visible) => {
         const ctx = vtkContextRef.current;
@@ -3771,7 +4020,7 @@ const VolumeViewer3D = ({
         hqIdleShadowsRef.current = hqIdleShadows;
 
         const ctx = vtkContextRef.current;
-        if (!ctx || loading) return;
+        if (!ctx || loading || initialHqStageRef.current.pending) return;
         if (preset === 'mip' || preset === 'xray') return;
         if (!Number.isFinite(boneThresholdVtk) || !Number.isFinite(surfaceOpacity) || !Number.isFinite(shadingSharpness)) return;
 
@@ -3816,6 +4065,7 @@ const VolumeViewer3D = ({
     const handleAutoCalibrate = useCallback(() => {
         const ctx = vtkContextRef.current;
         if (!ctx) return;
+        cancelInitialHqPromotion();
         const normalized = normalizePresetId(presetRef.current);
         const meta = getPresetMeta(normalized);
         thresholdOverriddenRef.current = false;
@@ -3839,7 +4089,7 @@ const VolumeViewer3D = ({
         });
         applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
         ctx.renderWindow?.render?.();
-    }, [applyPreset, resolveStaticShadowOverrides]);
+    }, [applyPreset, cancelInitialHqPromotion, resolveStaticShadowOverrides]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Fullscreen Management
@@ -3851,8 +4101,12 @@ const VolumeViewer3D = ({
                 const ctx = vtkContextRef.current;
                 if (!ctx?.fullScreenRenderer) return;
                 try {
-                    ctx.fullScreenRenderer.resize();
-                    ctx.renderWindow.render();
+                    if (ctx.resizeHandler) {
+                        ctx.resizeHandler();
+                    } else {
+                        ctx.fullScreenRenderer.resize();
+                        ctx.renderWindow.render();
+                    }
                     setMeasurementRevision((value) => value + 1);
                 } catch (_) { }
             });
@@ -3924,6 +4178,7 @@ const VolumeViewer3D = ({
         const ctx = vtkContextRef.current;
         if (!ctx) return;
         clearPresetTransitionTimers();
+        cancelInitialHqPromotion();
         const transitionGen = ++presetGenerationRef.current;
         const presetName = normalizePresetId(rawPresetName);
         const meta = getPresetMeta(presetName);
@@ -3971,7 +4226,7 @@ const VolumeViewer3D = ({
         presetRef.current = presetName;
         ctx.activePreset = presetName;
         ctx.syncLights(presetName);
-        applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData);
+        applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData, ctx.safeMode);
 
         if (presetName === 'bone_density') {
             setShowMischPanel(true);
@@ -4032,7 +4287,7 @@ const VolumeViewer3D = ({
 
         setPreset(presetName);
         syncVolumeRenderState(ctx, { preset: presetName });
-    }, [applyPreset, clearPresetTransitionTimers, resolveStaticShadowOverrides, syncVolumeRenderState, updateSlabClipping]);
+    }, [applyPreset, cancelInitialHqPromotion, clearPresetTransitionTimers, resolveStaticShadowOverrides, syncVolumeRenderState, updateSlabClipping]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Camera View Presets (Acteon-style anatomical views)
@@ -6497,6 +6752,7 @@ const VolumeViewer3D = ({
     useEffect(() => {
         const ctx = vtkContextRef.current;
         if (!ctx || loading || error) return;
+        if (!implantPlacements.length && !ctx.implantActors?.length && !ctx.implantSafetyActors?.length) return;
 
         if (ctx.implantActors?.length) {
             disposeOverlayActors(ctx.renderer, ctx.implantActors);
@@ -8551,6 +8807,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     const nextTier = normalizeVolumeTier(event.target.value);
                                     if (nextTier === volumeTier) return;
                                     persistCurrent3DViewState();
+                                    setSafeModeKey(null);
                                     qualityRef.current = nextTier;
                                     setQuality(nextTier);
                                 }}
@@ -9237,18 +9494,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            hqIdleShadowsRef.current = false;
-                                            setHqIdleShadows(false);
-                                            qualityRef.current = 'standard';
-                                            setQuality('standard');
-                                            try {
-                                                localStorage.setItem(QUALITY_STORAGE_KEY, 'standard');
-                                            } catch (_) { }
-                                            setWebglContextLost(false);
-                                            setError(null);
-                                            setRecoveryNonce((nonce) => nonce + 1);
-                                        }}
+                                        onClick={retryInSafeMode}
                                         className="inline-flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
                                     >
                                         <AppIcon name="ShieldCheck" size={14} />

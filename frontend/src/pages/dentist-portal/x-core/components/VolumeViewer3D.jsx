@@ -688,7 +688,13 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null, sa
     }
     if (resolvedImageData) {
         const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName, window.devicePixelRatio);
-        mapper.setInitialInteractionScale?.(adaptive.initialInteractionScale);
+        // Keep interactive drag scale tight so bone stays smooth without coarse jitter grain
+        // (shadows & LAO are already disabled during interaction).
+        const isLightTier = safeMode || qualityKey === 'fast' || qualityKey === 'eco';
+        const interactionScale = isLightTier
+            ? (adaptive.dpr >= 1.5 ? 2.25 : 1.6)
+            : (adaptive.dpr >= 1.5 ? 1.56 : 1.0);
+        mapper.setInitialInteractionScale?.(interactionScale);
         // Recovery uses the coarser spacing supplied by the Standard/Fast tier.
         const refine = !safeMode && qualityKey !== 'fast' && qualityKey !== 'eco'
             && presetName !== 'mip' && presetName !== 'xray';
@@ -709,7 +715,7 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null, sa
         return;
     }
     const dpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2);
-    mapper.setInitialInteractionScale?.(dpr >= 1.5 ? 4.0 : 2.5);
+    mapper.setInitialInteractionScale?.(dpr >= 1.5 ? 1.56 : 1.0);
     mapper.setImageSampleDistance?.(dpr >= 1.5 ? 1.25 : 1.0);
     const q = QUALITY_SETTINGS[qualityKey] || QUALITY_SETTINGS.standard;
     if (presetName === 'mip' || presetName === 'xray') {
@@ -2377,16 +2383,26 @@ const VolumeViewer3D = ({
             getInteractiveProfile: () => {
                 const ctx = vtkContextRef.current;
                 if (!ctx?.imageData) return null;
+                const tier = qualityRef.current;
                 const adaptive = computeAdaptiveSampleDistances(
                     ctx.imageData,
-                    qualityRef.current,
+                    tier,
                     presetRef.current,
                     window.devicePixelRatio
                 );
+                const isLightTier = ctx.safeMode || tier === 'fast' || tier === 'eco';
+                // Shadows & LAO are off while dragging, so keep ray spacing tight (~1.25x-1.5x voxel)
+                // and imageSampleDistance <= 1.25 to suppress heavy jitter grain during orbit/pan/zoom.
+                const sampleDistance = isLightTier
+                    ? Math.max(adaptive.minSpacing * 1.5, 0.60)
+                    : Math.max(Math.min(adaptive.minSpacing * 1.5, 0.50), 0.35);
+                const imageSampleDistance = isLightTier
+                    ? (adaptive.dpr >= 1.5 ? 1.6 : 1.35)
+                    : (adaptive.dpr >= 1.5 ? 1.25 : 1.0);
                 return {
-                    sampleDistance: adaptive.interactiveSampleDistance,
-                    imageSampleDistance: adaptive.interactiveImageSampleDistance,
-                    maxSamplesPerRay: adaptive.interactiveMaxSamplesPerRay,
+                    sampleDistance,
+                    imageSampleDistance,
+                    maxSamplesPerRay: isLightTier ? 550 : 750,
                 };
             },
             applyBaseQuality: () => {
@@ -2397,9 +2413,9 @@ const VolumeViewer3D = ({
                 ctx.renderWindow?.render?.();
             },
             render: () => renderCoalescerRef.current?.requestRender?.('interactive_quality'),
-            interactiveSampleDistance: SAMPLE_DISTANCE_INTERACTIVE,
-            interactiveImageSampleDistance: (typeof window !== 'undefined' && (window.devicePixelRatio || 1) >= 1.5) ? 2.5 : 1.75,
-            interactiveMaxSamplesPerRay: 500,
+            interactiveSampleDistance: 0.45,
+            interactiveImageSampleDistance: (typeof window !== 'undefined' && (window.devicePixelRatio || 1) >= 1.5) ? 1.25 : 1.0,
+            interactiveMaxSamplesPerRay: 750,
             settleDelayMs: 120,
         });
         return () => {
@@ -2410,6 +2426,7 @@ const VolumeViewer3D = ({
 
     const beginAnnotationInteractionQuality = useCallback(() => {
         annotationInteractionQualityRef.current?.begin?.();
+        vtkContextRef.current?.mapper?.setAutoAdjustSampleDistances?.(false);
     }, []);
 
     const endAnnotationInteractionQuality = useCallback(() => {
@@ -3318,6 +3335,9 @@ const VolumeViewer3D = ({
                     cancelInitialHqPromotion();
                     applyVolumeShadows(actor);
                     annotationInteractionQualityRef.current?.begin?.();
+                    // Keep autoAdjustSampleDistances off during drag so VTK does not spike
+                    // downsampling scale exponentially after a slower HQ still frame.
+                    mapper.setAutoAdjustSampleDistances?.(false);
                 };
                 if (typeof window !== 'undefined') {
                     resizeHandler = () => {

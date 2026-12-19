@@ -3020,21 +3020,30 @@ const VolumeViewer3D = ({
 
                 const vtkHost = vtkCanvasContainerRef.current || containerRef.current;
                 if (!vtkHost || cancelled || !mountedRef.current) return;
-                const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
-                    container: vtkHost,
-                    background: volumeBackground(restoredPreset, initialMeta.background),
-                    listenWindowResize: false
-                });
-                pendingVtkRef.current = fullScreenRenderer;
+                let fullScreenRenderer = null;
+                let openGLRenderWindow = null;
+                let glCanvas = null;
+                let glCtx = null;
+                try {
+                    fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
+                        container: vtkHost,
+                        background: volumeBackground(restoredPreset, initialMeta.background),
+                        listenWindowResize: false
+                    });
+                    pendingVtkRef.current = fullScreenRenderer;
 
-                const openGLRenderWindow = fullScreenRenderer.getOpenGLRenderWindow?.()
-                    || fullScreenRenderer.getApiSpecificRenderWindow?.()
-                    || null;
-                const glCanvas = openGLRenderWindow?.getCanvas?.()
-                    || vtkHost.querySelector?.('canvas')
-                    || null;
-                const glCtx = openGLRenderWindow?.get3DContext?.();
-                if (!glCanvas || (typeof openGLRenderWindow?.get3DContext === 'function' && !glCtx)) {
+                    openGLRenderWindow = fullScreenRenderer.getOpenGLRenderWindow?.()
+                        || fullScreenRenderer.getApiSpecificRenderWindow?.()
+                        || null;
+                    glCanvas = openGLRenderWindow?.getCanvas?.()
+                        || vtkHost.querySelector?.('canvas')
+                        || null;
+                    glCtx = openGLRenderWindow?.getContext?.() || openGLRenderWindow?.get3DContext?.() || null;
+                } catch (webglErr) {
+                    console.warn('[VolumeViewer3D] WebGL context acquisition failed:', webglErr);
+                    glCtx = null;
+                }
+                if (!fullScreenRenderer || !glCanvas || !glCtx) {
                     safeVtkDelete(fullScreenRenderer);
                     pendingVtkRef.current = null;
                     setWebglContextLost(true);

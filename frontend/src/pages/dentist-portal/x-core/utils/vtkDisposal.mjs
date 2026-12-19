@@ -265,6 +265,13 @@ export function disposeVtkPipeline(ctx, options = {}) {
     || ctx.renderWindow?.getViews?.()?.[0]
     || null;
 
+  // Explicitly release the browser WebGL context & VRAM so repeated viewer mounts
+  // (3D/MPR/Linked switches or HMR) never exhaust the browser's WebGL context limit.
+  try {
+    const gl = openGLRenderWindow?.getContext?.();
+    gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+  } catch (_) { }
+
   try { ctx.grw?.setContainer?.(null); } catch (_) { }
   try { openGLRenderWindow?.setContainer?.(null); } catch (_) { }
 

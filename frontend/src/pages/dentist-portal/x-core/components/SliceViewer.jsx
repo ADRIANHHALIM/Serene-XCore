@@ -482,7 +482,7 @@ const SliceViewer = ({
         implants: [],
         selectedImplantId: null,
         clearancesById: {},
-        safetyZonesVisible: true,
+        safetyZonesVisible: false,
     });
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
     const cameraProjectionRafRef = useRef(null);
@@ -566,7 +566,7 @@ const SliceViewer = ({
                 clearancesById,
             }));
         } catch (_) {
-            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: true });
+            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false });
         }
     }, [imageData, implantStorageKey]);
 
@@ -580,7 +580,7 @@ const SliceViewer = ({
                 implants: Array.isArray(detail.implants) ? detail.implants : [],
                 selectedImplantId: detail.selectedImplantId ?? null,
                 clearancesById: detail.clearancesById || {},
-                safetyZonesVisible: detail.safetyZonesVisible !== false,
+                safetyZonesVisible: Boolean(detail.safetyZonesVisible),
             });
         };
         window.addEventListener('xcore:implants_updated', handleImplantsUpdated);

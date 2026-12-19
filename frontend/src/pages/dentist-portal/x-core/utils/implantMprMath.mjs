@@ -1,8 +1,14 @@
+import {
+  DEFAULT_IMPLANT_SAFETY_MARGIN_MM as GEOM_DEFAULT_SAFETY_MARGIN_MM,
+  evaluateImplantProfileRadiusMm,
+  resolveImplantSpec,
+} from './implantGeometry.mjs';
+
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const EPSILON = 1e-6;
 
-export const DEFAULT_IMPLANT_SAFETY_MARGIN_MM = 1.5;
+export const DEFAULT_IMPLANT_SAFETY_MARGIN_MM = GEOM_DEFAULT_SAFETY_MARGIN_MM;
 export const INTER_IMPLANT_WARNING_MM = 3.0;
 export const NERVE_CLEARANCE_WARNING_MM = 2.0;
 export const MAX_IMPLANT_TILT_DEG = 45;
@@ -89,13 +95,7 @@ export const normalizeImplant = (implant) => {
     direction = [0, 0, -1];
   }
 
-  const diameter = clampValue(Number(implant?.diameter) || 4.1, 1.5, 10.0);
-  const length = clampValue(Number(implant?.length) || 10.0, 4.0, 24.0);
-  const safetyMargin = clampValue(
-    Number.isFinite(Number(implant?.safetyMargin)) ? Number(implant.safetyMargin) : DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
-    0,
-    5.0,
-  );
+  const spec = resolveImplantSpec(implant, { fallbackGeometryType: 'cylindrical' });
 
   return {
     ...implant,
@@ -103,26 +103,32 @@ export const normalizeImplant = (implant) => {
     pitchDeg: Number(pitchDeg.toFixed(1)),
     rollDeg: Number(rollDeg.toFixed(1)),
     direction,
-    diameter,
-    length,
-    safetyMargin,
+    geometryType: spec.geometryType,
+    diameter: spec.diameter,
+    length: spec.length,
+    threadPitch: spec.threadPitch,
+    collarHeight: spec.collarHeight,
+    safetyMargin: spec.safetyMarginMm,
+    safetyMarginMm: spec.safetyMarginMm,
   };
 };
 
 export const computeImplantEndpoints = (implant) => {
   const normalized = normalizeImplant(implant);
-  const halfLen = normalized.length / 2;
-  const radius = normalized.diameter / 2;
-  const safetyRadius = radius + normalized.safetyMargin;
+  const spec = resolveImplantSpec(normalized, { fallbackGeometryType: 'cylindrical' });
+  const halfLen = spec.length / 2;
+  const radius = spec.bodyRadius;
+  const maxOuterRadius = spec.maxOuterRadius;
+  const safetyRadius = maxOuterRadius + spec.safetyMarginMm;
   const axis = normalized.direction;
   const center = normalized.position;
 
   const collar = vecAdd(center, vecScale(axis, -halfLen));
   const apex = vecAdd(center, vecScale(axis, halfLen));
   const safetyCollar = collar;
-  const safetyApex = vecAdd(center, vecScale(axis, halfLen + normalized.safetyMargin));
-  const safetyCenter = vecAdd(center, vecScale(axis, normalized.safetyMargin / 2));
-  const safetyLength = normalized.length + normalized.safetyMargin;
+  const safetyApex = vecAdd(center, vecScale(axis, halfLen + spec.safetyMarginMm));
+  const safetyCenter = vecAdd(center, vecScale(axis, spec.safetyMarginMm / 2));
+  const safetyLength = spec.length + spec.safetyMarginMm;
 
   return {
     center,
@@ -130,13 +136,20 @@ export const computeImplantEndpoints = (implant) => {
     apex,
     axis,
     radius,
-    length: normalized.length,
-    safetyMargin: normalized.safetyMargin,
+    platformRadius: spec.platformRadius,
+    maxOuterRadius,
+    length: spec.length,
+    geometryType: spec.geometryType,
+    threadPitch: spec.threadPitch,
+    collarHeight: spec.collarHeight,
+    safetyMargin: spec.safetyMarginMm,
+    safetyMarginMm: spec.safetyMarginMm,
     safetyRadius,
     safetyCollar,
     safetyApex,
     safetyCenter,
     safetyLength,
+    spec,
   };
 };
 
@@ -222,7 +235,7 @@ const projectWorldPointToSliceCoords = (point, spec, dims, spacing, origin) => {
   };
 };
 
-const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, spec, planeCoord }) => {
+const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, radiusAtT = null, spec, planeCoord }) => {
   const fixedIdx = spec.fixedIdx;
   const cN = center[fixedIdx];
   const dN = axis[fixedIdx];
@@ -244,6 +257,7 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, spec, pl
   if (absDN > Math.SQRT1_2) {
     const tRaw = (planeCoord - cN) / dN;
     const tClamped = clampValue(tRaw, tMin, tMax);
+    const localRadius = typeof radiusAtT === 'function' ? Math.max(0.1, radiusAtT(tClamped)) : radius;
     const centerOnPlane = vecAdd(center, vecScale(axis, tClamped));
     centerOnPlane[fixedIdx] = planeCoord;
 
@@ -263,8 +277,8 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, spec, pl
       eMinor[spec.vIdx] = 1;
     }
 
-    const rMajorMm = radius / Math.max(absDN, 0.35);
-    const rMinorMm = radius;
+    const rMajorMm = localRadius / Math.max(absDN, 0.35);
+    const rMinorMm = localRadius;
     const segments = 24;
     const polygonWorld = [];
     for (let k = 0; k < segments; k += 1) {
@@ -305,15 +319,16 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, spec, pl
   const eAlong = normalizeVector3(inPlaneDir, [spec.uIdx === 0 ? 1 : 0, spec.uIdx === 1 ? 1 : 0, spec.uIdx === 2 ? 1 : 0]);
   const ePerp = normalizeVector3(vecCross(spec.normal, eAlong));
 
-  const sampleCount = 12;
+  const sampleCount = typeof radiusAtT === 'function' ? 24 : 12;
   const leftSide = [];
   const rightSide = [];
   for (let i = 0; i <= sampleCount; i += 1) {
     const frac = i / sampleCount;
     const t = t0 + (t1 - t0) * frac;
+    const localRadius = typeof radiusAtT === 'function' ? Math.max(0.05, radiusAtT(t)) : radius;
     const s = (cN + t * dN) - planeCoord;
-    const effectiveRatio = sinTheta > EPSILON ? clampValue(Math.abs(s) / (radius * sinTheta), 0, 1) : 0;
-    const halfWidth = radius * Math.sqrt(Math.max(0, 1 - effectiveRatio * effectiveRatio));
+    const effectiveRatio = sinTheta > EPSILON ? clampValue(Math.abs(s) / (localRadius * sinTheta), 0, 1) : 0;
+    const halfWidth = localRadius * Math.sqrt(Math.max(0, 1 - effectiveRatio * effectiveRatio));
 
     const spinePt = vecAdd(center, vecScale(axis, t));
     spinePt[fixedIdx] = planeCoord;
@@ -375,7 +390,8 @@ export const projectImplantToSlice = (
     axis: ep.axis,
     tMin: -halfLen,
     tMax: halfLen,
-    radius: ep.radius,
+    radius: ep.maxOuterRadius,
+    radiusAtT: (t) => evaluateImplantProfileRadiusMm(t + halfLen, ep.spec),
     spec,
     planeCoord,
   });

@@ -21,7 +21,7 @@ const LinkedViewer = ({
         implants: [],
         selectedImplantId: null,
         clearancesById: {},
-        safetyZonesVisible: true,
+        safetyZonesVisible: false,
     });
     const [mprWindowLevel, setMprWindowLevel] = useState({
         center: VIEWER_WL_LIMITS.defaultCenterMpr,

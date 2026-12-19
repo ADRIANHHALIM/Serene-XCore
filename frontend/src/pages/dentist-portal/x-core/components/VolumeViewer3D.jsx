@@ -61,6 +61,7 @@ import SeriesSidebar from './SeriesSidebar';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
+import ImplantGizmoOverlay from './ImplantGizmoOverlay';
 import {
     DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
     computeImplantEndpoints,
@@ -69,6 +70,12 @@ import {
     implantDirectionFromAngles,
     normalizeImplant,
 } from '../utils/implantMprMath.mjs';
+import {
+    DEFAULT_IMPLANT_GEOMETRY_TYPE,
+    buildImplantVtkPolyData,
+    exportImplantToStlBinary,
+    resolveImplantSpec,
+} from '../utils/implantGeometry.mjs';
 import SinusVolumePanel, { RoiAxisSliders } from './SinusVolumePanel';
 import {
     ROI_PRESETS,
@@ -1403,13 +1410,16 @@ const VolumeViewer3D = ({
     const [implantDiameter, setImplantDiameter] = useState(4.1);
     const [implantLength, setImplantLength] = useState(10);
     const [implantBrand, setImplantBrand] = useState('Straumann');
+    const [implantGeometryType, setImplantGeometryType] = useState(DEFAULT_IMPLANT_GEOMETRY_TYPE);
     const [implantPlacements, setImplantPlacements] = useState([]);
     const [selectedImplantId, setSelectedImplantId] = useState(null);
     const [implantCollisions, setImplantCollisions] = useState([]);
     const [implantBoundaryWarnings, setImplantBoundaryWarnings] = useState([]);
     const [implantNerveWarnings, setImplantNerveWarnings] = useState([]);
     const [implantClearancesById, setImplantClearancesById] = useState({});
-    const [implantSafetyZonesVisible, setImplantSafetyZonesVisible] = useState(true);
+    const [implantSafetyZonesVisible, setImplantSafetyZonesVisible] = useState(false);
+    const [implantGizmoMode, setImplantGizmoMode] = useState('translate');
+    const [implantGizmoDragging, setImplantGizmoDragging] = useState(false);
     const [implantError, setImplantError] = useState(null);
     const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
     useEffect(() => {
@@ -2074,7 +2084,7 @@ const VolumeViewer3D = ({
         return cameraStateApproximatelyMatches(expectedCameraState, currentCameraState);
     }), [currentCameraState, screen3DAnnotations]);
     const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
-    const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || (annotateMode && annotationTool !== 'select');
+    const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || implantGizmoDragging || (annotateMode && annotationTool !== 'select');
 
     useEffect(() => {
         const ctx = vtkContextRef.current;
@@ -2823,7 +2833,8 @@ const VolumeViewer3D = ({
             setImplantBoundaryWarnings([]);
             setImplantNerveWarnings([]);
             setImplantClearancesById({});
-            setImplantSafetyZonesVisible(true);
+            setImplantSafetyZonesVisible(false);
+            setImplantGizmoDragging(false);
             setMprSyncEnabled(false);
             setAiReport('');
             setAiReportError(null);
@@ -6512,19 +6523,17 @@ const VolumeViewer3D = ({
 
     const createImplantActor = useCallback((placement, clearance = null, isSelected = false) => {
         const ep = computeImplantEndpoints(placement);
-        const source = vtkCylinderSource.newInstance({
-            radius: ep.radius,
-            height: ep.length,
-            resolution: 32,
-            capping: true,
+        const polyData = buildImplantVtkPolyData(placement, {
             center: ep.center,
-            direction: ep.axis,
+            axis: ep.axis,
+            yawDeg: placement.yawDeg || 0,
+            radialSegments: 32,
         });
         const mapper = vtkMapper.newInstance();
-        mapper.setInputConnection(source.getOutputPort());
+        mapper.setInputData(polyData);
         const actor = vtkActor.newInstance();
         actor.setMapper(mapper);
-        setOverlayResources(actor, { source });
+        setOverlayResources(actor, { polyData });
         const property = actor.getProperty();
         if (clearance?.severity === 'danger') {
             property.setColor(0.95, 0.24, 0.24);
@@ -6542,6 +6551,22 @@ const VolumeViewer3D = ({
         property.setSpecular(0.85);
         property.setSpecularPower(72);
         return actor;
+    }, []);
+
+    const handleExportImplantStl = useCallback((placement) => {
+        if (!placement || typeof window === 'undefined') return;
+        const spec = resolveImplantSpec(placement, { fallbackGeometryType: DEFAULT_IMPLANT_GEOMETRY_TYPE });
+        const stlBytes = exportImplantToStlBinary(placement, { radialSegments: 48 });
+        const blob = new Blob([stlBytes], { type: 'model/stl' });
+        const url = URL.createObjectURL(blob);
+        const safeBrand = String(placement.brand || 'implant').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${safeBrand}_${spec.geometryType}_D${spec.diameter}xL${spec.length}mm.stl`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, []);
 
     const createImplantSafetyActor = useCallback((placement, clearance = null, isSelected = false) => {
@@ -7338,15 +7363,42 @@ const VolumeViewer3D = ({
             if (item.id !== implantId) return item;
             const nextPitch = patch.pitchDeg !== undefined ? patch.pitchDeg : (item.pitchDeg ?? 0);
             const nextRoll = patch.rollDeg !== undefined ? patch.rollDeg : (item.rollDeg ?? 0);
+            const nextYaw = patch.yawDeg !== undefined ? patch.yawDeg : (item.yawDeg ?? 0);
             return normalizeImplant({
                 ...item,
                 ...patch,
                 pitchDeg: nextPitch,
                 rollDeg: nextRoll,
-                direction: implantDirectionFromAngles(nextPitch, nextRoll),
+                yawDeg: Number(Number(nextYaw).toFixed(1)),
+                direction: patch.direction || implantDirectionFromAngles(nextPitch, nextRoll),
             });
         }));
     }, []);
+
+    const selectedImplantForGizmo = useMemo(() => {
+        if (!selectedImplantId || !implantPlacements.length) return null;
+        return implantPlacements.find((item) => item.id === selectedImplantId) || null;
+    }, [implantPlacements, selectedImplantId]);
+
+    const getActiveCameraPosition = useCallback(
+        () => vtkContextRef.current?.renderer?.getActiveCamera?.()?.getPosition?.() || null,
+        [],
+    );
+
+    const handleImplantGizmoDragStart = useCallback(() => {
+        cancelInitialHqPromotion();
+        const ctx = vtkContextRef.current;
+        if (ctx?.actor) {
+            applyVolumeShadows(ctx.actor);
+        }
+        setImplantGizmoDragging(true);
+        beginAnnotationInteractionQuality();
+    }, [beginAnnotationInteractionQuality, cancelInitialHqPromotion]);
+
+    const handleImplantGizmoDragEnd = useCallback(() => {
+        setImplantGizmoDragging(false);
+        endAnnotationInteractionQuality();
+    }, [endAnnotationInteractionQuality]);
 
     const handleDeleteImplant = useCallback((implantId) => {
         setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
@@ -7834,15 +7886,25 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         }
 
         if (implantPlaceMode) {
+            const spec = resolveImplantSpec({
+                geometryType: implantGeometryType,
+                diameter: Number(implantDiameter),
+                length: Number(implantLength),
+                safetyMarginMm: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
+            }, { fallbackGeometryType: implantGeometryType });
             const placement = normalizeImplant({
                 id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
                 position: point.map((value) => Number(value.toFixed(3))),
                 pitchDeg: 0,
                 rollDeg: 0,
                 direction: implantDirectionFromAngles(0, 0),
-                diameter: Number(implantDiameter),
-                length: Number(implantLength),
-                safetyMargin: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
+                geometryType: spec.geometryType,
+                diameter: spec.diameter,
+                length: spec.length,
+                threadPitch: spec.threadPitch,
+                collarHeight: spec.collarHeight,
+                safetyMargin: spec.safetyMarginMm,
+                safetyMarginMm: spec.safetyMarginMm,
                 brand: implantBrand,
                 createdAt: new Date().toISOString(),
             });
@@ -7888,6 +7950,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         emitMprCrosshairSync,
         implantBrand,
         implantDiameter,
+        implantGeometryType,
         implantLength,
         implantPlaceMode,
         applyMeasurementChange,
@@ -9427,6 +9490,26 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onClick={handleViewportClick}
                     />
 
+                    {!loading && !error && !webglContextLost && selectedImplantForGizmo
+                        && !implantPlaceMode && !annotateMode && !measureMode3D
+                        && !polylineMeasureMode && !regionCaptureMode
+                        && viewerSize.width > 0 && viewerSize.height > 0 && (
+                        <ImplantGizmoOverlay
+                            implant={selectedImplantForGizmo}
+                            mode={implantGizmoMode}
+                            onModeChange={setImplantGizmoMode}
+                            width={viewerSize.width}
+                            height={viewerSize.height}
+                            projectWorldToViewport={projectWorldToViewport}
+                            getCameraPosition={getActiveCameraPosition}
+                            mmPerViewportPx={getMmPerViewportPx(viewerSize)}
+                            projectionTick={projectionTick}
+                            onUpdateImplant={handleUpdateSelectedImplant}
+                            onDragStart={handleImplantGizmoDragStart}
+                            onDragEnd={handleImplantGizmoDragEnd}
+                        />
+                    )}
+
                     {!loading && !error && viewerSize.width > 0 && viewerSize.height > 0 && annotateMode && (
                         <Volume3DAnnotationCanvas
                             ref={annotationCanvasRef}
@@ -9731,6 +9814,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             {implantPlannerOpen && (
                                 <ImplantPlanner
                                     brand={implantBrand}
+                                    geometryType={implantGeometryType}
                                     diameter={implantDiameter}
                                     length={implantLength}
                                     placementCount={implantPlacements.length}
@@ -9746,12 +9830,14 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                     linkedMode={linkedMode}
                                     canFocusInMpr={linkedMode || typeof onSwitchToLinkedMode === 'function'}
                                     onBrandChange={setImplantBrand}
+                                    onGeometryTypeChange={setImplantGeometryType}
                                     onDiameterChange={setImplantDiameter}
                                     onLengthChange={setImplantLength}
                                     onSelectImplant={setSelectedImplantId}
                                     onUpdateSelectedImplant={handleUpdateSelectedImplant}
                                     onDeleteImplant={handleDeleteImplant}
                                     onFocusInMpr={handleFocusImplantInMpr}
+                                    onExportStl={handleExportImplantStl}
                                     onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
                                     onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                                     onClear={clearImplants}

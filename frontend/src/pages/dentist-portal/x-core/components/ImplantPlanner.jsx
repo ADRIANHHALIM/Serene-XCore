@@ -6,10 +6,16 @@ import {
     MAX_IMPLANT_TILT_DEG,
     NERVE_CLEARANCE_WARNING_MM,
 } from '../utils/implantMprMath.mjs';
+import {
+    DEFAULT_IMPLANT_GEOMETRY_TYPE,
+    IMPLANT_BRANDS,
+    IMPLANT_CATALOG_DIAMETERS,
+    IMPLANT_CATALOG_LENGTHS,
+    IMPLANT_GEOMETRY_TYPES,
+    getImplantGeometryMeta,
+    resolveImplantSpec,
+} from '../utils/implantGeometry.mjs';
 
-const IMPLANT_BRANDS = ['Straumann', 'Nobel', 'Osstem'];
-const IMPLANT_DIAMETERS = [3.3, 3.75, 4.1, 4.5, 5.0];
-const IMPLANT_LENGTHS = [8, 10, 11.5, 13, 16];
 const POSITION_STEPS_MM = [0.25, 0.5];
 
 const AXIS_CONTROLS = [
@@ -26,6 +32,7 @@ const statusDotClass = (clearance) => {
 
 const ImplantPlanner = ({
     brand,
+    geometryType = DEFAULT_IMPLANT_GEOMETRY_TYPE,
     diameter,
     length,
     placementCount,
@@ -37,6 +44,7 @@ const ImplantPlanner = ({
     linkedMode = false,
     canFocusInMpr = true,
     onBrandChange,
+    onGeometryTypeChange,
     onDiameterChange,
     onLengthChange,
     onTogglePlaceMode,
@@ -44,11 +52,12 @@ const ImplantPlanner = ({
     onUpdateSelectedImplant,
     onDeleteImplant,
     onFocusInMpr,
+    onExportStl,
     onClear,
     hasCollisions = false,
     hasBoundaryWarnings = false,
     hasNerveWarnings = false,
-    safetyZonesVisible = true,
+    safetyZonesVisible = false,
     onToggleSafetyZones,
 }) => {
     const [positionStepMm, setPositionStepMm] = useState(0.5);
@@ -56,6 +65,8 @@ const ImplantPlanner = ({
     const selectedIndex = placements.findIndex((item) => item.id === selectedImplantId);
     const selectedImplant = selectedIndex >= 0 ? placements[selectedIndex] : (placements[0] || null);
     const selectedClearance = selectedImplant ? (clearancesById?.[selectedImplant.id] || null) : null;
+    const selectedSpec = selectedImplant ? resolveImplantSpec(selectedImplant) : null;
+    const selectedGeometryMeta = selectedSpec ? getImplantGeometryMeta(selectedSpec.geometryType) : null;
 
     const handleNudgeAxis = (axisIndex, deltaMm) => {
         if (!selectedImplant || typeof onUpdateSelectedImplant !== 'function') return;
@@ -93,6 +104,45 @@ const ImplantPlanner = ({
                 </select>
             </label>
 
+            <div className="mb-2">
+                <span className="block text-[10px] uppercase tracking-wide text-slate-400">Fixture Geometry</span>
+                <div className="mt-1 grid grid-cols-3 gap-1">
+                    {IMPLANT_GEOMETRY_TYPES.map((item) => {
+                        const active = geometryType === item.id;
+                        return (
+                            <button
+                                key={item.id}
+                                type="button"
+                                title={item.description}
+                                onClick={() => {
+                                    onGeometryTypeChange?.(item.id);
+                                    if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
+                                        const nextSpec = resolveImplantSpec({
+                                            diameter: selectedImplant.diameter,
+                                            length: selectedImplant.length,
+                                            geometryType: item.id,
+                                            safetyMarginMm: selectedImplant.safetyMarginMm ?? selectedImplant.safetyMargin,
+                                        }, { fallbackGeometryType: item.id });
+                                        onUpdateSelectedImplant(selectedImplant.id, {
+                                            geometryType: nextSpec.geometryType,
+                                            threadPitch: nextSpec.threadPitch,
+                                            collarHeight: nextSpec.collarHeight,
+                                        });
+                                    }
+                                }}
+                                className={`rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                                    active
+                                        ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                                }`}
+                            >
+                                {item.shortLabel}
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
                 <label className="block text-[10px] uppercase tracking-wide text-slate-400">
                     Diameter
@@ -101,7 +151,7 @@ const ImplantPlanner = ({
                         onChange={(event) => onDiameterChange(Number(event.target.value))}
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
                     >
-                        {IMPLANT_DIAMETERS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                        {IMPLANT_CATALOG_DIAMETERS.map((item) => <option key={item} value={item}>{item} mm</option>)}
                     </select>
                 </label>
                 <label className="block text-[10px] uppercase tracking-wide text-slate-400">
@@ -111,7 +161,7 @@ const ImplantPlanner = ({
                         onChange={(event) => onLengthChange(Number(event.target.value))}
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
                     >
-                        {IMPLANT_LENGTHS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                        {IMPLANT_CATALOG_LENGTHS.map((item) => <option key={item} value={item}>{item} mm</option>)}
                     </select>
                 </label>
             </div>
@@ -189,21 +239,41 @@ const ImplantPlanner = ({
 
             {selectedImplant && (
                 <div className="mt-2.5 space-y-2.5 rounded-lg border border-white/10 bg-slate-950/75 p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-300">
-                            Implant #{(selectedIndex >= 0 ? selectedIndex : 0) + 1} • {selectedImplant.brand}
-                        </span>
-                        {canFocusInMpr && typeof onFocusInMpr === 'function' && (
-                            <button
-                                type="button"
-                                onClick={() => onFocusInMpr(selectedImplant)}
-                                className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
-                                title={linkedMode ? 'Center MPR crosshairs on implant' : 'Open Linked 3D + MPR centered on implant'}
-                            >
-                                <AppIcon name="Crosshair" size={11} />
-                                {linkedMode ? 'Focus MPR' : 'Focus in MPR'}
-                            </button>
-                        )}
+                    <div className="flex items-center justify-between gap-1.5">
+                        <div className="min-w-0">
+                            <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                                #{(selectedIndex >= 0 ? selectedIndex : 0) + 1} • {selectedImplant.brand}
+                            </span>
+                            {selectedSpec && (
+                                <span className="block font-mono text-[9px] text-slate-400 tabular-nums">
+                                    {selectedGeometryMeta?.shortLabel} • Ø{selectedSpec.diameter.toFixed(1)}×{selectedSpec.length.toFixed(1)}mm • P{selectedSpec.threadPitch}
+                                </span>
+                            )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                            {typeof onExportStl === 'function' && (
+                                <button
+                                    type="button"
+                                    onClick={() => onExportStl(selectedImplant)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10px] font-semibold text-slate-200 transition hover:border-sky-400/50 hover:text-white"
+                                    title="Export parametric fixture mesh (.stl)"
+                                >
+                                    <AppIcon name="Download" size={11} />
+                                    STL
+                                </button>
+                            )}
+                            {canFocusInMpr && typeof onFocusInMpr === 'function' && (
+                                <button
+                                    type="button"
+                                    onClick={() => onFocusInMpr(selectedImplant)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                                    title={linkedMode ? 'Center MPR crosshairs on implant' : 'Open Linked 3D + MPR centered on implant'}
+                                >
+                                    <AppIcon name="Crosshair" size={11} />
+                                    {linkedMode ? 'Focus MPR' : 'Focus in MPR'}
+                                </button>
+                            )}
+                        </div>
                     </div>
 
                     {/* Fine Position (ΔX, ΔY, ΔZ mm) */}

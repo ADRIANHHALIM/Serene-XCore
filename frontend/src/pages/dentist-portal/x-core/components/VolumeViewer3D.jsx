@@ -152,6 +152,7 @@ import {
     computeAdaptiveSampleDistances,
     computeClientScalarStats,
     computeSolidOpacityUnitDistance,
+    nativeToVtkScalar,
     resolveVolumeScalarStats,
     vtkToNativeScalar,
 } from '../utils/volumeScalarStats.mjs';
@@ -164,7 +165,6 @@ import {
     updateAxisCropBounds,
 } from '../utils/volumeClipping.mjs';
 import {
-    DEFAULT_VOLUME_TIER,
     VOLUME_TIERS,
     VOLUME_TIER_KEYS,
     applySafeCameraClippingRange,
@@ -216,7 +216,7 @@ const CAMERA_VIEWS = {
 
 // Background colors per mode (includes legacy aliases)
 const BG_COLORS = {
-    solid_cortical_bone: [0.06, 0.07, 0.10],
+    solid_cortical_bone: [0.155, 0.155, 0.155],
     bone_enamel_contrast: [0.06, 0.07, 0.10],
     dental_surface_matte: [0.07, 0.08, 0.11],
     translucent_bone_roots: [0.05, 0.06, 0.09],
@@ -265,17 +265,14 @@ const NERVE_COLOR = [1.0, 0.82, 0.18];
 const PICK_SURFACE_CONTOUR = 0.42;
 const LARGE_VTI_RANGE_THRESHOLD_BYTES = 150 * 1024 * 1024;
 const VTI_RANGE_CHUNK_COUNT = 4;
-// Opt-in static shadow parameters (OFF by default so EnableVolumeLighting is completely
-// omitted from the WebGL2 fragment shader for maximum Apple Silicon / Metal occupancy).
-const IDLE_SHADOW_PRESETS = new Set([
-    'solid_cortical_bone',
-    'bone_enamel_contrast',
-    'dental_surface_matte',
-]);
-const IDLE_SHADOW_BLENDING = 0.22;
-const IDLE_SHADOW_GI_REACH = 0.32;
-const IDLE_SHADOW_ANISOTROPY = 0.18;
-const IDLE_SHADOW_DIST_FACTOR = 5.0;
+const OTHER_IDLE_SHADOW_PRESETS = new Set(['bone_enamel_contrast', 'dental_surface_matte']);
+const SOLID_BONE_SHADOWS = {
+    volumetricScatteringBlending: 0.32,
+    globalIlluminationReach: 0.15,
+    anisotropy: -0.07,
+    shadowDistanceFactor: 2.3,
+    localAmbientOcclusion: true,
+};
 const overlayResourceMap = new WeakMap();
 const overlayAnnotationMap = new WeakMap();
 const fovSuppressedImageData = new WeakSet();
@@ -299,34 +296,9 @@ function normalizeScreenOffsetPx(offset) {
     };
 }
 
-function detectGPUTier() {
-    try {
-        if (typeof document === 'undefined') return 'medium';
-        const canvas = document.createElement('canvas');
-        const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-        if (!gl) return 'low';
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        if (!ext) return 'medium';
-        const renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
-        if (
-            renderer.includes('apple m')
-            || renderer.includes('nvidia')
-            || renderer.includes('radeon rx')
-            || renderer.includes('geforce')
-        ) {
-            return 'high';
-        }
-        if (renderer.includes('intel') || renderer.includes('integrated') || renderer.includes('hd graphics')) {
-            return 'low';
-        }
-        return 'medium';
-    } catch (_) {
-        return 'medium';
-    }
-}
-
-function defaultQualityForGPU() {
-    return DEFAULT_VOLUME_TIER;
+function volumeBackground(presetId, background) {
+    if (presetId === DEFAULT_VOLUME_PRESET_ID) return BG_COLORS.solid_cortical_bone;
+    return background || BG_COLORS[presetId] || BG_COLORS.solid_cortical_bone;
 }
 
 function computeOpacityUnitDistance(imageData, multiplier = 1) {
@@ -376,6 +348,67 @@ function resolveGradientOpacityBounds(dataRange, options = {}) {
     return { minValue, maxValue };
 }
 
+function refineSolidBone(resolved, stats, dataRange, surfaceOpacity) {
+    const { resolvedBoneVtk: bone, resolvedEnamelVtk: enamel, material } = resolved;
+    const gap = enamel - bone;
+    if (!(gap > 0)) return resolved;
+
+    // Relative CBCT intensities vary by scan. Keep the ramp tied to the calibrated
+    // anchors and let the upper tail reach white beyond the enamel threshold.
+    const onset = Math.max(dataRange[0], bone - 0.14 * gap);
+    const peak = Number.isFinite(stats?.p995)
+        ? nativeToVtkScalar(stats.p995, stats, dataRange)
+        : enamel + 0.35 * gap;
+    const white = Math.min(dataRange[1], Math.max(enamel, Math.min(peak, enamel + 0.5 * gap)));
+    const density = Math.max(0.30, Math.min(1, surfaceOpacity ?? resolved.defaultSurfaceOpacity));
+    return {
+        ...resolved,
+        colorPoints: [
+            [onset, 0.33, 0.15, 0.06],
+            [bone, 0.62, 0.36, 0.18],
+            [bone + 0.20 * gap, 0.89, 0.68, 0.45],
+            [bone + 0.43 * gap, 0.98, 0.87, 0.73],
+            [bone + 0.75 * gap, 0.99, 0.98, 0.95],
+            [white, 1, 1, 1],
+        ],
+        opacityPoints: [
+            [onset, 0],
+            [bone, density * 0.08],
+            [bone + 0.19 * gap, density * 0.29],
+            [bone + 0.42 * gap, density * 0.60],
+            [enamel, Math.min(0.98, density + 0.02)],
+        ],
+        material: {
+            ...material,
+            ambient: material.ambient - 0.035,
+            diffuse: material.diffuse + 0.25,
+            specular: material.specular * 0.70,
+            specularPower: material.specularPower * 0.90,
+            gradientMinFactor: material.gradientMinFactor + 0.011,
+            gradientMaxFactor: material.gradientMaxFactor + 0.074,
+            gradientMinOpacity: material.gradientMinOpacity - 0.24,
+        },
+    };
+}
+
+function applyVolumeShadows(actor, options = {}) {
+    const property = actor?.getProperty?.();
+    if (!property) return;
+    const scattering = options.shade === false ? 0 : (options.volumetricScatteringBlending ?? 0);
+    property.setVolumetricScatteringBlending(scattering);
+    property.setGlobalIlluminationReach(scattering ? options.globalIlluminationReach ?? 0 : 0);
+    property.setAnisotropy(scattering ? options.anisotropy ?? 0 : 0);
+    if (scattering) {
+        actor.getMapper().setVolumeShadowSamplingDistFactor(options.shadowDistanceFactor ?? 5);
+    }
+    const lao = Boolean(options.localAmbientOcclusion && options.shade !== false);
+    property.setLocalAmbientOcclusion(lao);
+    if (lao) {
+        property.setLAOKernelSize(6);
+        property.setLAOKernelRadius(10);
+    }
+}
+
 function applyBoneMaterial(actor, options = {}) {
     const property = actor?.getProperty?.();
     if (!property) return;
@@ -387,23 +420,15 @@ function applyBoneMaterial(actor, options = {}) {
     property.setShade(shade);
     property.setAmbient(options.ambient ?? 0.16);
     property.setDiffuse(options.diffuse ?? 0.66);
-    property.setSpecular(options.specular ?? 0.14);
-    property.setSpecularPower(options.specularPower ?? 32.0);
+    // Limit narrow glints from noisy gradients under the stronger camera light.
+    const gloss = options.specular ?? 0.14;
+    const power = options.specularPower ?? 32.0;
+    property.setSpecular(shade ? gloss * 0.68 : gloss);
+    property.setSpecularPower(shade ? power * 0.82 : power);
     // Use raw scalar gradients (false) for crisp anatomical micro-relief and 6 fewer TF lookups per step.
     property.setComputeNormalFromOpacity?.(Boolean(options.computeNormalFromOpacity ?? false));
 
-    // Hard 0.0 by default so VTK.js strips EnableVolumeLighting from the fragment shader completely.
-    const scattering = shade && Number.isFinite(options.volumetricScatteringBlending) && options.volumetricScatteringBlending > 0
-        ? Math.min(1, options.volumetricScatteringBlending)
-        : 0.0;
-    property.setVolumetricScatteringBlending?.(scattering);
-    property.setGlobalIlluminationReach?.(
-        scattering > 0 ? Math.max(0, Math.min(1, options.globalIlluminationReach ?? 0.0)) : 0.0
-    );
-    property.setAnisotropy?.(
-        scattering > 0 ? Math.max(-0.99, Math.min(0.99, options.anisotropy ?? 0.0)) : 0.0
-    );
-    property.setLocalAmbientOcclusion?.(false);
+    applyVolumeShadows(actor, options);
 
     property.setUseGradientOpacity(0, useGradientOpacity);
     if (useGradientOpacity) {
@@ -608,16 +633,31 @@ async function suppressFovBackgroundInPlace(imageData, options = {}) {
 function applyMapperQuality(mapper, qualityKey, presetName, imageData = null) {
     if (!mapper) return;
     const resolvedImageData = imageData || mapper.getInputData?.() || null;
-    mapper.setUseJittering?.(true);
+    // vtk.js 34 applies per-fragment jitter in the OpenGL volume shader.
     if (mapper.setAutoAdjustSampleDistances) {
         mapper.setAutoAdjustSampleDistances(false);
     }
     if (resolvedImageData) {
         const adaptive = computeAdaptiveSampleDistances(resolvedImageData, qualityKey, presetName);
         mapper.setInitialInteractionScale?.(adaptive.initialInteractionScale);
-        mapper.setImageSampleDistance?.(adaptive.stillImageSampleDistance);
-        mapper.setSampleDistance(adaptive.stillSampleDistance);
-        mapper.setMaximumSamplesPerRay(adaptive.stillMaxSamplesPerRay);
+        // Use the same physical ray spacing on first draw and after interaction.
+        // Preserve the current projection paths and the reduced-cost fast tier.
+        const refine = qualityKey !== 'fast' && qualityKey !== 'eco'
+            && presetName !== 'mip' && presetName !== 'xray';
+        const bounds = resolvedImageData.getBounds?.();
+        const diagonal = bounds?.length === 6
+            ? Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
+            : 0;
+        const nativeBone = qualityKey === 'native' && presetName === DEFAULT_VOLUME_PRESET_ID;
+        const maxSamples = nativeBone ? QUALITY_SETTINGS.native.maxSamples : adaptive.stillMaxSamplesPerRay;
+        const target = Math.max(nativeBone ? 0.10 : 0.14, adaptive.minSpacing * 0.40);
+        // Leave headroom for endpoint samples without shortening the ray.
+        const step = refine && Number.isFinite(diagonal) && diagonal > 0
+            ? Math.max(Math.min(adaptive.stillSampleDistance, target), diagonal / (maxSamples - 4))
+            : adaptive.stillSampleDistance;
+        mapper.setImageSampleDistance?.(refine ? 1.0 : adaptive.stillImageSampleDistance);
+        mapper.setSampleDistance(step);
+        mapper.setMaximumSamplesPerRay(maxSamples);
         return;
     }
     const dpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 2);
@@ -732,7 +772,7 @@ function disposeHeatmapVolumeActor(ctx, actor) {
     try { actor.delete?.(); bumpVtkCleanupCounter('volumes'); } catch (_) { }
 }
 
-function syncMapperClipping(ctx, includeSlab = false) {
+function syncMapperClipping(ctx, includeSlab = false, render = true) {
     if (!ctx?.mapper) return;
     ctx.mapper.removeAllClippingPlanes();
 
@@ -773,41 +813,62 @@ function syncMapperClipping(ctx, includeSlab = false) {
     activePlanes.slice(0, MAX_VTK_CLIPPING_PLANES).forEach((plane) => {
         ctx.mapper.addClippingPlane(plane);
     });
-    ctx.renderWindow?.render?.();
+    if (render) ctx.renderWindow?.render?.();
 }
 
 function buildDentistName(user) {
     return [user?.profile?.title, user?.name].filter(Boolean).join(' ').trim();
 }
 
-function setupClinicalLights(renderer) {
-    if (!renderer) return [];
-    try { renderer.removeAllLights?.(); } catch (_) { }
-
-    // 2-light non-clipping native CameraLight rig (33% less per-ray-step shader ALU than 3 lights).
-    // Note: VTK.js 34 OpenGL/VolumeMapper reads light.getDirection() without cameraLightTransform
-    // when positional=false, so positional=true (coneAngle=180, attenuation=[1,0,0], 4x distance)
-    // is used to keep camera-following directions exact on all 4 views with zero JS listeners.
-    const specs = [
-        { elevation: 26, azimuth: 28, intensity: 0.72, color: [1.0, 0.99, 0.97] },   // Key (right-above)
-        { elevation: -18, azimuth: -50, intensity: 0.24, color: [0.92, 0.95, 1.0] }, // Fill (left-below)
-    ];
-
-    return specs.map(({ elevation, azimuth, intensity, color }) => {
+function setupClinicalLights(renderer, initialPreset) {
+    renderer.removeAllLights();
+    const camera = renderer.getActiveCamera();
+    const twoSided = renderer.getTwoSidedLighting();
+    const lights = [1.06, 0.23].map((intensity) => {
         const light = vtkLight.newInstance();
-        light.setLightTypeToCameraLight();
-        light.setDirectionAngle(elevation, azimuth);
-        const unitPos = light.getPosition();
-        light.setPosition(unitPos[0] * 4.0, unitPos[1] * 4.0, unitPos[2] * 4.0);
-        light.setFocalPoint(0, 0, 0);
-        light.setPositional(true);
         light.setConeAngle(180);
         light.setAttenuationValues(1, 0, 0);
         light.setIntensity(intensity);
-        light.setColor(...color);
         renderer.addLight(light);
         return light;
     });
+
+    // The OpenGL volume mapper reads positional lights in world coordinates.
+    // CameraLight alone leaves these offsets near the scan origin in vtk.js 34.
+    let offsets = null;
+    const followCamera = () => {
+        if (!offsets) return;
+        const distance = camera.getDistance();
+        lights.forEach((light, index) => {
+            const [x, y, z] = offsets[index];
+            light.setPosition(...renderer.viewToWorld(x * distance, y * distance, (z - 1) * distance));
+            light.setFocalPoint(...camera.getFocalPoint());
+        });
+    };
+    const syncLights = (presetId) => {
+        const solid = presetId === DEFAULT_VOLUME_PRESET_ID;
+        const specs = solid ? [
+            { elevation: 26, azimuth: 19, color: [1, 0.992, 0.98] },
+            { elevation: -12, azimuth: -54, color: [1, 0.84, 0.73] },
+        ] : [
+            { elevation: 32, azimuth: 24, color: [1, 0.955, 0.875] },
+            { elevation: -12, azimuth: -54, color: [1, 0.71, 0.48] },
+        ];
+        renderer.setTwoSidedLighting(solid ? false : twoSided);
+        lights.forEach((light, index) => {
+            const { elevation, azimuth, color } = specs[index];
+            if (solid) light.setLightTypeToSceneLight();
+            else light.setLightTypeToCameraLight();
+            light.setDirectionAngle(elevation, azimuth);
+            light.setPosition(...light.getPosition().map((v) => v * 4));
+            light.setPositional(true);
+            light.setColor(...color);
+        });
+        offsets = solid ? lights.map((light) => [...light.getPosition()]) : null;
+        followCamera();
+    };
+    syncLights(initialPreset);
+    return { lights, syncLights, cameraSub: initialPreset ? camera.onModified(followCamera) : null };
 }
 
 function setupOrientationMarker(renderWindow, renderer) {
@@ -939,7 +1000,7 @@ async function buildPreviewSnapshot(imageData, sampleDist = 2.5) {
             (bounds[4] + bounds[5]) / 2,
         ];
         const maxDim = Math.max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]);
-        lights = setupClinicalLights(renderer);
+        ({ lights } = setupClinicalLights(renderer));
         renderer.resetCamera();
         renderWindow.render();
 
@@ -980,7 +1041,7 @@ function disposeVolumeContext(ctx) {
     });
 }
 
-function positionCameraForView(ctx, viewName, zoom = 1.25) {
+function positionCameraForView(ctx, viewName, zoom = 1.25, render = true) {
     const view = CAMERA_VIEWS[viewName];
     if (!ctx || !view) return false;
 
@@ -1009,7 +1070,7 @@ function positionCameraForView(ctx, viewName, zoom = 1.25) {
     renderer.resetCamera(bounds);
     camera.zoom(zoom);
     applySafeCameraClippingRange(renderer, imageData);
-    renderWindow.render();
+    if (render) renderWindow.render();
     return true;
 }
 
@@ -1200,7 +1261,7 @@ const VolumeViewer3D = ({
         const initStudyKey = study?.folderName || study?.id || '';
         const initSeriesUid = study?.selectedSeriesUid || '';
         const saved = volumeViewStateCache.get(buildViewStateKey(initStudyKey, initSeriesUid));
-        return normalizeVolumeTier(saved?.volumeTier || defaultQualityForGPU());
+        return normalizeVolumeTier(saved?.volumeTier || 'native');
     });
     const [stlExporting, setStlExporting] = useState(false);
     const [stlError, setStlError] = useState(null);
@@ -1220,8 +1281,7 @@ const VolumeViewer3D = ({
     const [thresholdBoundsVtk, setThresholdBoundsVtk] = useState([0.15, 0.85]);
     const [surfaceOpacity, setSurfaceOpacity] = useState(0.96);
     const [shadingSharpness, setShadingSharpness] = useState(0.68);
-    // Opt-in only (default OFF) so WebGL uses the leanest single-pass Phong shader by default.
-    const [hqIdleShadows, setHqIdleShadows] = useState(false);
+    const [hqIdleShadows, setHqIdleShadows] = useState(true);
     const [surfaceControlsOpen, setSurfaceControlsOpen] = useState(true);
     const [cropBounds, setCropBounds] = useState(createDefaultCropBounds);
     const [cropPanelOpen, setCropPanelOpen] = useState(false);
@@ -1231,44 +1291,18 @@ const VolumeViewer3D = ({
     const boneThresholdVtkRef = useRef(0.35);
     const surfaceOpacityRef = useRef(0.96);
     const shadingSharpnessRef = useRef(0.68);
-    const hqIdleShadowsRef = useRef(false);
+    const hqIdleShadowsRef = useRef(hqIdleShadows);
 
     const resolveStaticShadowOverrides = useCallback((presetId) => {
+        if (!hqIdleShadowsRef.current || annotationInteractionQualityRef.current?.isActive()) return {};
         const normalized = normalizePresetId(presetId);
-        if (hqIdleShadowsRef.current && IDLE_SHADOW_PRESETS.has(normalized)) {
-            return {
-                volumetricScatteringBlending: IDLE_SHADOW_BLENDING,
-                globalIlluminationReach: IDLE_SHADOW_GI_REACH,
-                anisotropy: IDLE_SHADOW_ANISOTROPY,
-            };
-        }
+        if (normalized === DEFAULT_VOLUME_PRESET_ID) return SOLID_BONE_SHADOWS;
+        if (!OTHER_IDLE_SHADOW_PRESETS.has(normalized)) return {};
         return {
-            volumetricScatteringBlending: 0.0,
-            globalIlluminationReach: 0.0,
-            anisotropy: 0.0,
+            volumetricScatteringBlending: 0.22,
+            globalIlluminationReach: 0.32,
+            anisotropy: 0.18,
         };
-    }, []);
-
-    const disableOptInShadowsDuringDrag = useCallback((ctx = null) => {
-        if (!hqIdleShadowsRef.current) return;
-        const prop = (ctx || vtkContextRef.current)?.actor?.getProperty?.();
-        if (!prop) return;
-        prop.setVolumetricScatteringBlending?.(0.0);
-        prop.setGlobalIlluminationReach?.(0.0);
-        prop.setAnisotropy?.(0.0);
-    }, []);
-
-    const restoreOptInShadowsOnStill = useCallback((ctx = null, targetPreset = null) => {
-        if (!hqIdleShadowsRef.current) return;
-        const activeCtx = ctx || vtkContextRef.current;
-        const presetId = normalizePresetId(targetPreset ?? presetRef.current);
-        if (!activeCtx || !IDLE_SHADOW_PRESETS.has(presetId)) return;
-        const prop = activeCtx.actor?.getProperty?.();
-        if (!prop) return;
-        activeCtx.mapper?.setVolumeShadowSamplingDistFactor?.(IDLE_SHADOW_DIST_FACTOR);
-        prop.setVolumetricScatteringBlending?.(IDLE_SHADOW_BLENDING);
-        prop.setGlobalIlluminationReach?.(IDLE_SHADOW_GI_REACH);
-        prop.setAnisotropy?.(IDLE_SHADOW_ANISOTROPY);
     }, []);
 
     // Interactive planning tools
@@ -1605,7 +1639,7 @@ const VolumeViewer3D = ({
         }
 
         ctx.cropBounds = sanitizeCropBounds(ctx.cropBounds ?? cropBoundsRef.current);
-        syncMapperClipping(ctx, Boolean(isProjection && slabEnabledRef.current && ctx.slabClippingActive));
+        syncMapperClipping(ctx, Boolean(isProjection && slabEnabledRef.current && ctx.slabClippingActive), false);
         applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
 
         if (options.render !== false) {
@@ -2240,8 +2274,9 @@ const VolumeViewer3D = ({
         qualityRef.current = quality;
         const ctx = vtkContextRef.current;
         if (!ctx?.mapper || loading) return;
+        const before = ctx.mapper.getMTime();
         applyMapperQuality(ctx.mapper, quality, presetRef.current, ctx.imageData);
-        ctx.renderWindow.render();
+        if (ctx.mapper.getMTime() !== before) ctx.renderWindow.render();
     }, [cacheKey, loading, quality, preset]);
 
     useEffect(() => {
@@ -2264,7 +2299,7 @@ const VolumeViewer3D = ({
             applyBaseQuality: () => {
                 const ctx = vtkContextRef.current;
                 if (!ctx?.mapper) return;
-                restoreOptInShadowsOnStill(ctx);
+                applyVolumeShadows(ctx.actor, resolveStaticShadowOverrides(presetRef.current));
                 applyMapperQuality(ctx.mapper, qualityRef.current, presetRef.current, ctx.imageData);
                 ctx.renderWindow?.render?.();
             },
@@ -2278,7 +2313,7 @@ const VolumeViewer3D = ({
             annotationInteractionQualityRef.current?.cancel?.();
             annotationInteractionQualityRef.current = null;
         };
-    }, [cacheKey, restoreOptInShadowsOnStill]);
+    }, [cacheKey, resolveStaticShadowOverrides]);
 
     const beginAnnotationInteractionQuality = useCallback(() => {
         annotationInteractionQualityRef.current?.begin?.();
@@ -2550,9 +2585,10 @@ const VolumeViewer3D = ({
     // ═══════════════════════════════════════════════════════════════════
     const applyPreset = useCallback((ctfun, ofun, presetName, dataRange, options) => {
         const opts = options || {};
-        const resolved = resolvePresetTransferFunction(
+        const stats = opts.scalarStats ?? scalarStatsRef.current;
+        const base = resolvePresetTransferFunction(
             presetName,
-            opts.scalarStats ?? scalarStatsRef.current,
+            stats,
             {
                 dataRange,
                 thresholdValue: opts.thresholdValue,
@@ -2563,6 +2599,9 @@ const VolumeViewer3D = ({
                 wWidth: opts.wWidth,
             }
         );
+        const resolved = base.presetId === DEFAULT_VOLUME_PRESET_ID && !base.isTrueHu
+            ? refineSolidBone(base, stats, dataRange, opts.surfaceOpacity)
+            : base;
 
         const safeColorPoints = sanitizeTransferFunctionPoints(resolved.colorPoints, 4);
         const safeOpacityPoints = sanitizeTransferFunctionPoints(resolved.opacityPoints, 2);
@@ -2983,7 +3022,7 @@ const VolumeViewer3D = ({
                 if (!vtkHost || cancelled || !mountedRef.current) return;
                 const fullScreenRenderer = vtkFullScreenRenderWindow.newInstance({
                     container: vtkHost,
-                    background: initialMeta.background || BG_COLORS.solid_cortical_bone,
+                    background: volumeBackground(restoredPreset, initialMeta.background),
                     listenWindowResize: false
                 });
                 pendingVtkRef.current = fullScreenRenderer;
@@ -3013,8 +3052,7 @@ const VolumeViewer3D = ({
                         if (!containerRef.current) return;
                         const dims = containerRef.current.getBoundingClientRect();
                         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-                        // On 2x Retina displays, 1.25x image sample scaling trims ~36% excess fragments while staying crisp.
-                        const effectiveDpr = dpr >= 1.5 ? Math.min(dpr / 1.25, 1.6) : dpr;
+                        const effectiveDpr = volumeTier !== 'native' && dpr >= 1.5 ? dpr / 1.25 : dpr;
                         const glRw = fullScreenRenderer.getOpenGLRenderWindow?.() || fullScreenRenderer.getApiSpecificRenderWindow?.();
                         if (glRw) {
                             glRw.setSize(Math.floor(dims.width * effectiveDpr), Math.floor(dims.height * effectiveDpr));
@@ -3034,6 +3072,19 @@ const VolumeViewer3D = ({
 
                 const mapper = vtkVolumeMapper.newInstance();
                 mapper.setInputData(imageData);
+                // vtk.js 34.18 uploads kernelSample with uniform2fv, but its GLSL
+                // declaration lacks "uniform". Without it all LAO rays coincide.
+                mapper.setViewSpecificProperties({
+                    OpenGL: {
+                        ShaderReplacements: [{
+                            shaderType: 'Fragment',
+                            originalValue: '\n  vec2 kernelSample[vtkMaxLaoKernelSize];',
+                            replacementValue: '\n  uniform vec2 kernelSample[vtkMaxLaoKernelSize];',
+                            replaceFirst: true,
+                            replaceAll: false,
+                        }],
+                    },
+                });
                 applyMapperQuality(mapper, qualityRef.current, restoredPreset, imageData);
                 if (restoredPreset === 'mip') {
                     mapper.setBlendModeToMaximumIntensity();
@@ -3072,9 +3123,6 @@ const VolumeViewer3D = ({
                     ...resolvedInitial.material,
                     ...resolveStaticShadowOverrides(restoredPreset),
                 });
-                if (hqIdleShadowsRef.current && IDLE_SHADOW_PRESETS.has(normalizePresetId(restoredPreset))) {
-                    mapper.setVolumeShadowSamplingDistFactor?.(IDLE_SHADOW_DIST_FACTOR);
-                }
                 applyOpacityUnitDistance(actor, imageData, resolvedInitial.unitDistanceMultiplier);
 
                 const slabPlanes = [
@@ -3088,11 +3136,13 @@ const VolumeViewer3D = ({
 
                 // Adaptive sampling for drag, mouse wheel, and trackpad pinch-zoom
                 const enterInteractive = () => {
-                    disableOptInShadowsDuringDrag(vtkContextRef.current);
+                    applyVolumeShadows(actor);
                     annotationInteractionQualityRef.current?.begin?.();
                 };
-                const startQualitySub = interactor.onStartInteraction(enterInteractive);
-                const endQualitySub = interactor.onEndInteraction(() => {
+                // TrackballCamera emits these events on the style during a drag.
+                const cameraStyle = interactor.getInteractorStyle();
+                const startQualitySub = cameraStyle.onStartInteractionEvent(enterInteractive);
+                const endQualitySub = cameraStyle.onEndInteractionEvent(() => {
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 80 });
                     persistCurrent3DViewState();
                 });
@@ -3130,7 +3180,7 @@ const VolumeViewer3D = ({
                     bounds[5] - bounds[4]
                 );
                 console.log('[VolumeViewer3D] Volume bounds:', bounds, '| center:', volCenter);
-                const lights = setupClinicalLights(renderer);
+                const { lights, syncLights, cameraSub } = setupClinicalLights(renderer, restoredPreset);
                 const orientation = setupOrientationMarker(renderWindow, renderer);
                 const sharedPicker = vtkCellPicker.newInstance();
                 sharedPicker.setTolerance?.(0.035);
@@ -3152,6 +3202,7 @@ const VolumeViewer3D = ({
                     imageData,
                     detachWebGLContextListeners: null,
                     interactionQualitySubs: [
+                        cameraSub,
                         startQualitySub,
                         endQualitySub,
                         startWheelSub,
@@ -3180,6 +3231,7 @@ const VolumeViewer3D = ({
                     snapshotSurfaceAnnotationActors: [],
                     brushPreviewActors: [],
                     lights,
+                    syncLights,
                     orientMarker: orientation?.orientMarker || null,
                     orientationCube: orientation?.cubeActor || null,
                 };
@@ -3217,7 +3269,8 @@ const VolumeViewer3D = ({
                     cam.orthogonalizeViewUp?.();
                     applySafeCameraClippingRange(renderer, imageData);
                 } else {
-                    positionCameraForView(volumeContext, 'front', 1.25);
+                    // syncVolumeRenderState draws once the camera and clipping agree.
+                    positionCameraForView(volumeContext, 'front', 1.25, false);
                 }
                 if (restoredPreset === 'mip' || restoredPreset === 'xray') {
                     updateSlabClipping(slabThicknessRef.current);
@@ -3240,8 +3293,8 @@ const VolumeViewer3D = ({
                                 resizeHandler();
                             } else {
                                 fullScreenRenderer.resize();
+                                renderWindow.render();
                             }
-                            renderWindow.render();
                             console.log('[VolumeViewer3D] Post-overlay resize+render complete');
                         } catch (e) {
                             console.warn('[VolumeViewer3D] Post-overlay render error:', e);
@@ -3701,7 +3754,7 @@ const VolumeViewer3D = ({
         ctx.renderWindow.render();
     }, [windowCenter, windowWidth, inverted, preset, applyPreset]);
 
-    // Real-Time Surface Controls & Opt-in Static Shadows Sync (single effect, no double render)
+    // Keep the first frame, recalibration and the still frame on the same material.
     useEffect(() => {
         boneThresholdVtkRef.current = boneThresholdVtk;
         surfaceOpacityRef.current = surfaceOpacity;
@@ -3721,9 +3774,6 @@ const VolumeViewer3D = ({
             isInverted: inverted,
         });
         ctx.actor?.setVisibility?.(true);
-        if (hqIdleShadows && IDLE_SHADOW_PRESETS.has(normalizePresetId(preset))) {
-            ctx.mapper?.setVolumeShadowSamplingDistFactor?.(IDLE_SHADOW_DIST_FACTOR);
-        }
         applyBoneMaterial(ctx.actor, {
             dataRange: ctx.dataRange,
             ...resolved.material,
@@ -3732,7 +3782,7 @@ const VolumeViewer3D = ({
         applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
         applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow?.render?.();
-    }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, hqIdleShadows, preset, inverted, loading, applyPreset, resolveStaticShadowOverrides]);
+    }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, hqIdleShadows, preset, inverted, loading, effectiveScalarStats, applyPreset, resolveStaticShadowOverrides]);
 
     // When backend scalar_stats arrive asynchronously, auto-recalibrate if user has not overridden threshold
     useEffect(() => {
@@ -3907,10 +3957,11 @@ const VolumeViewer3D = ({
             setBoneThresholdVtk(resolved.defaultThresholdVtk);
         }
 
-        const bg = resolved.background || BG_COLORS[presetName] || BG_COLORS.solid_cortical_bone;
+        const bg = volumeBackground(presetName, resolved.background);
         fullScreenRenderer.getRenderer().setBackground(bg[0], bg[1], bg[2]);
         presetRef.current = presetName;
         ctx.activePreset = presetName;
+        ctx.syncLights(presetName);
         applyMapperQuality(mapper, qualityRef.current, presetName, ctx.imageData);
 
         if (presetName === 'bone_density') {
@@ -3952,9 +4003,6 @@ const VolumeViewer3D = ({
             presetTransitionTimersRef.current.push(t1);
         } else {
             mapper.setBlendModeToComposite();
-            if (hqIdleShadowsRef.current && IDLE_SHADOW_PRESETS.has(normalizePresetId(presetName))) {
-                mapper.setVolumeShadowSamplingDistFactor?.(IDLE_SHADOW_DIST_FACTOR);
-            }
             applyBoneMaterial(actor, {
                 dataRange,
                 ...resolved.material,

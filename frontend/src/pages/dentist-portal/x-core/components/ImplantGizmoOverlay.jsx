@@ -9,6 +9,9 @@ import {
   buildGizmoArrow3D,
   buildGizmoRingPoints3D,
   computeAxisTranslationDeltaMm,
+  computeGizmoArrowLengthMm,
+  computeGizmoRingRadiusMm,
+  computeImplantGizmoCenterMm,
   computeLiftDeltaMm,
   computeProportionalScaleDimensions,
   computeRingRotationDeltaDeg,
@@ -86,42 +89,48 @@ const ImplantGizmoOverlay = ({
     [implant],
   );
 
-  // Project 3D world geometry (center, coronal anchor, rings, arrows) to viewport CSS pixels.
+  // Project 3D world geometry (exact midpoint, collar, apex, rings, arrows) to viewport CSS pixels.
   const projected = useMemo(() => {
     if (!implant || !endpoints || typeof projectWorldToViewport !== 'function' || width <= 0 || height <= 0) {
       return null;
     }
-    const centerScreen = projectWorldToViewport(endpoints.center);
+    const centerMm = computeImplantGizmoCenterMm(implant);
+    const centerScreen = projectWorldToViewport(centerMm);
     const collarScreen = projectWorldToViewport(endpoints.collar);
+    const apexScreen = projectWorldToViewport(endpoints.apex);
     if (!centerScreen || !Number.isFinite(centerScreen.x) || !Number.isFinite(centerScreen.y)) {
       return null;
     }
 
     const camPos = typeof getCameraPosition === 'function' ? getCameraPosition() : null;
     const camVec = camPos
-      ? [camPos[0] - endpoints.center[0], camPos[1] - endpoints.center[1], camPos[2] - endpoints.center[2]]
+      ? [camPos[0] - centerMm[0], camPos[1] - centerMm[1], camPos[2] - centerMm[2]]
       : [0, -1, 0];
 
-    const ringRadiusMm = Math.max(endpoints.length * 0.56, endpoints.maxOuterRadius + 3.2);
-    const arrowLengthMm = Math.max(endpoints.length * 0.62, 7.2);
+    const ringRadiusMm = computeGizmoRingRadiusMm(implant);
+    const arrowLengthMm = computeGizmoArrowLengthMm(implant);
 
     const rings = [];
     if (mode === 'rotate') {
       for (const axisKey of GIZMO_AXIS_ORDER) {
         const axisDef = GIZMO_AXES[axisKey];
-        const worldPts = buildGizmoRingPoints3D(endpoints.center, axisKey, ringRadiusMm, 48);
+        const worldPts = buildGizmoRingPoints3D(centerMm, axisKey, ringRadiusMm, 48);
         const screenPts = worldPts.map((pt) => {
           const sp = projectWorldToViewport(pt);
           if (!sp) return null;
-          const depth = (pt[0] - endpoints.center[0]) * camVec[0]
-            + (pt[1] - endpoints.center[1]) * camVec[1]
-            + (pt[2] - endpoints.center[2]) * camVec[2];
+          const depth = (pt[0] - centerMm[0]) * camVec[0]
+            + (pt[1] - centerMm[1]) * camVec[1]
+            + (pt[2] - centerMm[2]) * camVec[2];
           return { x: sp.x, y: sp.y, front: depth >= 0 };
         }).filter(Boolean);
 
         if (screenPts.length >= 12) {
           const frontSegments = [];
           const backSegments = [];
+          let minY = Infinity;
+          for (let i = 0; i < screenPts.length; i += 1) {
+            if (screenPts[i].y < minY) minY = screenPts[i].y;
+          }
           for (let i = 0; i < screenPts.length - 1; i += 1) {
             const p0 = screenPts[i];
             const p1 = screenPts[i + 1];
@@ -141,6 +150,7 @@ const ImplantGizmoOverlay = ({
             frontPath: frontSegments.join(' '),
             backPath: backSegments.join(' '),
             fullPath,
+            minY,
           });
         }
       }
@@ -150,28 +160,28 @@ const ImplantGizmoOverlay = ({
     if (mode === 'translate') {
       for (const axisKey of GIZMO_AXIS_ORDER) {
         const axisDef = GIZMO_AXES[axisKey];
-        const arrow3D = buildGizmoArrow3D(endpoints.center, axisKey, arrowLengthMm);
+        const arrow3D = buildGizmoArrow3D(centerMm, axisKey, arrowLengthMm);
         const tipScreen = projectWorldToViewport(arrow3D.tip);
         const unitScreen = projectWorldToViewport(arrow3D.unitEnd);
         if (!tipScreen || !unitScreen) continue;
         const dx = tipScreen.x - centerScreen.x;
         const dy = tipScreen.y - centerScreen.y;
         const screenLen = Math.hypot(dx, dy);
-        if (screenLen < 6) continue;
+        if (screenLen < 4) continue;
         const ux = dx / screenLen;
         const uy = dy / screenLen;
         const px = -uy;
         const py = ux;
-        const headLen = Math.min(13, Math.max(9, screenLen * 0.24));
+        const headLen = Math.min(13, Math.max(7, screenLen * 0.26));
         const headHalfW = headLen * 0.48;
         const shaftEndX = tipScreen.x - ux * (headLen * 0.85);
         const shaftEndY = tipScreen.y - uy * (headLen * 0.85);
         const baseL = `${(tipScreen.x - ux * headLen + px * headHalfW).toFixed(1)},${(tipScreen.y - uy * headLen + py * headHalfW).toFixed(1)}`;
         const baseR = `${(tipScreen.x - ux * headLen - px * headHalfW).toFixed(1)},${(tipScreen.y - uy * headLen - py * headHalfW).toFixed(1)}`;
         const tipPt = `${tipScreen.x.toFixed(1)},${tipScreen.y.toFixed(1)}`;
-        const depth = (arrow3D.tip[0] - endpoints.center[0]) * camVec[0]
-          + (arrow3D.tip[1] - endpoints.center[1]) * camVec[1]
-          + (arrow3D.tip[2] - endpoints.center[2]) * camVec[2];
+        const depth = (arrow3D.tip[0] - centerMm[0]) * camVec[0]
+          + (arrow3D.tip[1] - centerMm[1]) * camVec[1]
+          + (arrow3D.tip[2] - centerMm[2]) * camVec[2];
 
         arrows.push({
           axisKey,
@@ -188,18 +198,19 @@ const ImplantGizmoOverlay = ({
       arrows.sort((a, b) => a.depth - b.depth);
     }
 
-    // Anchor floating 2x2 popover directly above the highest projected gizmo/implant point
-    let topY = collarScreen ? Math.min(centerScreen.y, collarScreen.y) : centerScreen.y;
+    // Anchor floating 2x2 popover directly above the highest actual projected gizmo/implant point
+    let topY = centerScreen.y;
+    if (collarScreen) topY = Math.min(topY, collarScreen.y);
+    if (apexScreen) topY = Math.min(topY, apexScreen.y);
     for (const r of rings) {
-      // Keep clear above rotation rings
-      topY = Math.min(topY, centerScreen.y - 44);
+      if (Number.isFinite(r.minY)) topY = Math.min(topY, r.minY);
     }
     for (const a of arrows) {
       topY = Math.min(topY, a.tip.y);
     }
-    const anchorX = collarScreen ? (collarScreen.x * 0.55 + centerScreen.x * 0.45) : centerScreen.x;
+    const anchorX = centerScreen.x;
     const popoverLeft = Math.max(12, Math.min(width - POPOVER_WIDTH - 12, anchorX - POPOVER_WIDTH / 2));
-    const popoverTop = Math.max(14, Math.min(height - POPOVER_HEIGHT - 24, topY - POPOVER_HEIGHT - 22));
+    const popoverTop = Math.max(14, Math.min(height - POPOVER_HEIGHT - 24, topY - POPOVER_HEIGHT - 16));
     const caretX = Math.max(16, Math.min(POPOVER_WIDTH - 16, anchorX - popoverLeft));
 
     return {

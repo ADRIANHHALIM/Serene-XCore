@@ -12,10 +12,15 @@ import {
   buildGizmoArrow3D,
   buildGizmoRingPoints3D,
   computeAxisTranslationDeltaMm,
+  computeGizmoArrowLengthMm,
+  computeGizmoRingRadiusMm,
+  computeImplantGizmoCenterMm,
   computeLiftDeltaMm,
   computeProportionalScaleDimensions,
   computeRingRotationDeltaDeg,
 } from './implantGizmoMath.mjs';
+import { computeImplantEndpoints } from './implantMprMath.mjs';
+import { computeSafeCameraClippingRange } from './volumeStateIntegrity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -156,4 +161,51 @@ test('Safety Zone wireframe defaults to OFF (false) in VolumeViewer3D, LinkedVie
 
   const plannerSrc = fs.readFileSync(path.resolve(__dirname, '../components/ImplantPlanner.jsx'), 'utf8');
   assert.ok(plannerSrc.includes('safetyZonesVisible = false'));
+});
+
+test('gizmo center, ring radius, and arrow length match physical implant geometry in mm', () => {
+  const upright = { position: [52, 41, 63], pitchDeg: 0, rollDeg: 0, diameter: 4.1, length: 10.0, geometryType: 'tapered' };
+  const tilted = { position: [52, 41, 63], pitchDeg: 18, rollDeg: -12, diameter: 6.0, length: 16.0, geometryType: 'tissue_level' };
+
+  for (const imp of [upright, tilted]) {
+    const ep = computeImplantEndpoints(imp);
+    const center = computeImplantGizmoCenterMm(imp);
+    for (let i = 0; i < 3; i += 1) {
+      const expected = ep.collar[i] + ep.axis[i] * (ep.length * 0.5);
+      assert.ok(Math.abs(center[i] - expected) < 1e-6);
+      assert.ok(Math.abs(center[i] - ep.center[i]) < 1e-6);
+    }
+  }
+
+  const smallRing = computeGizmoRingRadiusMm(upright);
+  const largeRing = computeGizmoRingRadiusMm(tilted);
+  assert.equal(smallRing, 5.8); // max(10 * 0.58, 4.1 * 1.35) = 5.8 mm
+  assert.ok(largeRing > smallRing && largeRing < 12, `Expected tight world-mm ring radius, got ${largeRing}`);
+
+  const smallArrow = computeGizmoArrowLengthMm(upright);
+  const largeArrow = computeGizmoArrowLengthMm(tilted);
+  assert.equal(smallArrow, 6.5); // max(10 * 0.65, 6.0)
+  assert.equal(largeArrow, 10.4); // max(16 * 0.65, 6.0)
+});
+
+test('computeSafeCameraClippingRange keeps far/near <= 50 so VTK zBufferPass background never clips volume at close zoom', () => {
+  const volumeBounds = [0, 140, 0, 140, 0, 100];
+  // Simulate zoomed-in camera near anterior teeth while placing an implant
+  const [near, far] = computeSafeCameraClippingRange(
+    {
+      position: [70, -10, 50],
+      focalPoint: [70, 70, 50],
+    },
+    volumeBounds,
+  );
+  assert.ok(far / near <= 50.001, `Expected far/near <= 50 to prevent zBuffer background clipping, got ${(far / near).toFixed(1)}`);
+
+  // Verify VTK ForwardPass empty zBuffer clear color (1.0, 0.0) -> z_ndc = 256/257 decodes behind volume maxProj
+  const zNdc = 256 / 257;
+  const decodedBgEyeDepth = (near * far) / (far - zNdc * (far - near));
+  const maxVolumeDepthFromCam = 150; // y=140 minus camY=-10
+  assert.ok(
+    decodedBgEyeDepth > maxVolumeDepthFromCam,
+    `Decoded zBuffer background depth (${decodedBgEyeDepth.toFixed(1)}mm) must stay behind volume (${maxVolumeDepthFromCam}mm)`,
+  );
 });

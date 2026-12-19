@@ -45,6 +45,37 @@ export const GIZMO_AXES = Object.freeze({
 
 export const GIZMO_AXIS_ORDER = Object.freeze(['x', 'y', 'z']);
 
+/**
+ * Computes the geometric midpoint of an implant in world mm:
+ * centerMm = collar + axis * (length * 0.5) (identical to `endpoints.center`).
+ */
+export const computeImplantGizmoCenterMm = (implant) => {
+  const ep = computeImplantEndpoints(implant);
+  const halfLen = ep.length * 0.5;
+  return [
+    ep.collar[0] + ep.axis[0] * halfLen,
+    ep.collar[1] + ep.axis[1] * halfLen,
+    ep.collar[2] + ep.axis[2] * halfLen,
+  ];
+};
+
+/**
+ * Physical rotation ring radius in world mm tightly proportional to implant size.
+ */
+export const computeGizmoRingRadiusMm = (implant) => {
+  const ep = computeImplantEndpoints(implant);
+  const diameterMm = ep.spec?.platformDiameter ?? (ep.radius * 2);
+  return Number(Math.max(ep.length * 0.58, diameterMm * 1.35).toFixed(3));
+};
+
+/**
+ * Physical translation arrow length in world mm tightly proportional to implant size.
+ */
+export const computeGizmoArrowLengthMm = (implant) => {
+  const ep = computeImplantEndpoints(implant);
+  return Number(Math.max(ep.length * 0.65, 6.0).toFixed(3));
+};
+
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross3 = (a, b) => [
   a[1] * b[2] - a[2] * b[1],

@@ -2086,34 +2086,54 @@ const VolumeViewer3D = ({
     const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
     const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || implantGizmoDragging || (annotateMode && annotationTool !== 'select');
 
+    const projectionSyncRafRef = useRef(0);
+    const scheduleProjectionSync = useCallback(() => {
+        cameraRevisionRef.current += 1;
+        if (projectionSyncRafRef.current) return;
+        projectionSyncRafRef.current = requestAnimationFrame(() => {
+            projectionSyncRafRef.current = 0;
+            setProjectionTick((value) => value + 1);
+            updateMeasurementLabelPositionsRef.current?.();
+        });
+    }, []);
+    const scheduleProjectionSyncRef = useRef(scheduleProjectionSync);
+    scheduleProjectionSyncRef.current = scheduleProjectionSync;
+
+    useEffect(() => () => {
+        if (projectionSyncRafRef.current) {
+            cancelAnimationFrame(projectionSyncRafRef.current);
+            projectionSyncRafRef.current = 0;
+        }
+    }, []);
+
     useEffect(() => {
         const ctx = vtkContextRef.current;
         if (!ctx?.interactor || !ctx?.renderWindow || loading || error) return undefined;
 
-        let renderRaf = 0;
-        const bumpProjection = () => {
-            if (renderRaf) return;
-            cameraRevisionRef.current += 1;
-            renderRaf = requestAnimationFrame(() => {
-                renderRaf = 0;
-                setProjectionTick((value) => value + 1);
-                updateMeasurementLabelPositionsRef.current?.();
-            });
-        };
-
         const camera = ctx.renderer?.getActiveCamera?.();
-        const cameraSub = camera?.onModified?.(bumpProjection);
-        const renderWindowSub = ctx.renderWindow?.onModified?.(bumpProjection);
-        const interactSub = ctx.interactor.onInteraction?.(bumpProjection);
-        const endSub = ctx.interactor.onEndInteraction?.(bumpProjection);
+        const cameraStyle = ctx.interactor.getInteractorStyle?.();
+        const subs = [
+            camera?.onModified?.(scheduleProjectionSync),
+            ctx.renderWindow?.onModified?.(scheduleProjectionSync),
+            ctx.interactor.onInteraction?.(scheduleProjectionSync),
+            ctx.interactor.onEndInteraction?.(scheduleProjectionSync),
+            ctx.interactor.onAnimation?.(scheduleProjectionSync),
+            ctx.interactor.onMouseWheel?.(scheduleProjectionSync),
+            ctx.interactor.onEndMouseWheel?.(scheduleProjectionSync),
+            ctx.interactor.onPinch?.(scheduleProjectionSync),
+            ctx.interactor.onEndPinch?.(scheduleProjectionSync),
+            cameraStyle?.onInteractionEvent?.(scheduleProjectionSync),
+            cameraStyle?.onEndInteractionEvent?.(scheduleProjectionSync),
+        ].filter(Boolean);
+        scheduleProjectionSync();
+
         return () => {
-            if (renderRaf) cancelAnimationFrame(renderRaf);
-            [cameraSub, renderWindowSub, interactSub, endSub].forEach((sub) => {
+            subs.forEach((sub) => {
                 try { sub?.unsubscribe?.(); } catch (_) { }
                 try { sub?.remove?.(); } catch (_) { }
             });
         };
-    }, [cacheKey, error, loading]);
+    }, [cacheKey, error, loading, recoveryNonce, safeModeKey, scheduleProjectionSync, volumeInfo]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Slab Clipping
@@ -3354,6 +3374,7 @@ const VolumeViewer3D = ({
                     resizeHandler = () => {
                         const changed = applyCanvasSize();
                         if (!changed) return;
+                        scheduleProjectionSyncRef.current?.();
                         if (initialHqStageRef.current.pending) {
                             renderWindow?.render?.();
                             return;
@@ -3365,25 +3386,33 @@ const VolumeViewer3D = ({
                 }
                 // TrackballCamera emits these events on the style during a drag.
                 const cameraStyle = interactor.getInteractorStyle();
+                const projectionSyncHandler = () => scheduleProjectionSyncRef.current?.();
+                const projectionCameraSub = renderer.getActiveCamera()?.onModified?.(projectionSyncHandler);
                 const startQualitySub = cameraStyle.onStartInteractionEvent(enterInteractive);
                 const endQualitySub = cameraStyle.onEndInteractionEvent(() => {
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 80 });
                     persistCurrent3DViewState();
+                    projectionSyncHandler();
                 });
                 const startWheelSub = interactor.onStartMouseWheel?.(enterInteractive);
                 const wheelSub = interactor.onMouseWheel?.(() => {
                     enterInteractive();
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
+                    projectionSyncHandler();
                 });
                 const endWheelSub = interactor.onEndMouseWheel?.(() => {
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
                     persistCurrent3DViewState();
+                    projectionSyncHandler();
                 });
                 const startPinchSub = interactor.onStartPinch?.(enterInteractive);
+                const pinchSub = interactor.onPinch?.(projectionSyncHandler);
                 const endPinchSub = interactor.onEndPinch?.(() => {
                     annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
                     persistCurrent3DViewState();
+                    projectionSyncHandler();
                 });
+                const animProjectionSub = interactor.onAnimation?.(projectionSyncHandler);
 
                 setLoadingStage('Rendering...');
                 setLoadingProgress(95);
@@ -3428,13 +3457,16 @@ const VolumeViewer3D = ({
                     detachWebGLContextListeners: null,
                     interactionQualitySubs: [
                         cameraSub,
+                        projectionCameraSub,
                         startQualitySub,
                         endQualitySub,
                         startWheelSub,
                         wheelSub,
                         endWheelSub,
                         startPinchSub,
+                        pinchSub,
                         endPinchSub,
+                        animProjectionSub,
                     ].filter(Boolean),
                     slabPlanes,
                     cropPlanes,
@@ -4672,8 +4704,23 @@ const VolumeViewer3D = ({
         const ctx = vtkContextRef.current;
         const container = containerRef.current;
         if (!ctx?.renderer || !ctx?.renderWindow || !container || !worldPoint) return null;
-        const rect = container.getBoundingClientRect();
-        return projectWorldToOverlay(worldPoint, ctx.renderer, ctx.renderWindow, rect);
+        const containerRect = container.getBoundingClientRect();
+        const glCanvas = ctx.openGLRenderWindow?.getCanvas?.() || getActiveVtkCanvas(ctx, container);
+        const canvasRect = glCanvas?.getBoundingClientRect?.();
+        const useCanvasRect = canvasRect && canvasRect.width > 0 && canvasRect.height > 0;
+        const projected = projectWorldToOverlay(
+            worldPoint,
+            ctx.renderer,
+            ctx.renderWindow,
+            useCanvasRect ? canvasRect : containerRect,
+        );
+        if (!projected) return null;
+        if (!useCanvasRect) return projected;
+        return {
+            ...projected,
+            x: projected.x + (canvasRect.left - containerRect.left),
+            y: projected.y + (canvasRect.top - containerRect.top),
+        };
     }, []);
 
 
@@ -6823,8 +6870,27 @@ const VolumeViewer3D = ({
         ctx.implantActors = actors;
         ctx.implantSafetyActors = safetyActors;
         ctx.overlayActors = [...(ctx.overlayActors || []), ...actors, ...safetyActors];
-        applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
+
+        let implantBounds = null;
+        if (implantPlacements.length > 0) {
+            implantBounds = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+            implantPlacements.forEach((placement) => {
+                const ep = computeImplantEndpoints(placement);
+                const pad = Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, 2);
+                [ep.collar, ep.apex].forEach((pt) => {
+                    implantBounds[0] = Math.min(implantBounds[0], pt[0] - pad);
+                    implantBounds[1] = Math.max(implantBounds[1], pt[0] + pad);
+                    implantBounds[2] = Math.min(implantBounds[2], pt[1] - pad);
+                    implantBounds[3] = Math.max(implantBounds[3], pt[1] + pad);
+                    implantBounds[4] = Math.min(implantBounds[4], pt[2] - pad);
+                    implantBounds[5] = Math.max(implantBounds[5], pt[2] + pad);
+                });
+            });
+        }
+        ctx.actor?.setVisibility?.(true);
+        applySafeCameraClippingRange(ctx.renderer, ctx.imageData, implantBounds);
         ctx.renderWindow.render();
+        scheduleProjectionSync();
     }, [
         cacheKey,
         createImplantActor,
@@ -6833,6 +6899,7 @@ const VolumeViewer3D = ({
         implantClearancesById,
         implantPlacements,
         loading,
+        scheduleProjectionSync,
         selectedImplantId,
     ]);
 

@@ -173,9 +173,10 @@ export function computeSafeCameraClippingRange(cameraState, volumeBounds) {
     }
   }
 
-  const far = Math.max(maxProj + margin, dist + diag * 0.75, 10.0);
-  // Keep depth-buffer precision healthy (~1:1000 max ratio) while never clipping front faces.
-  const minNearFloor = Math.max(0.1, far * 0.001);
+  const far = Math.max(maxProj + margin, maxProj * 1.25 + 5.0, dist + diag * 0.75, 10.0);
+  // Keep far/near <= 50 so VTK ForwardPass zBufferPass clearColor (1.0, 0.0) always
+  // decodes strictly behind maxProj (> 0.837 * far > maxProj) and never erases the volume.
+  const minNearFloor = Math.max(0.5, far * 0.02);
   const near = Math.min(
     Math.max(minNearFloor, minProj - margin),
     Math.max(minNearFloor, far * 0.25)
@@ -184,14 +185,25 @@ export function computeSafeCameraClippingRange(cameraState, volumeBounds) {
   return [Number(near.toFixed(4)), Number(Math.max(far, near + 1.0).toFixed(4))];
 }
 
-export function applySafeCameraClippingRange(renderer, imageData) {
+export function applySafeCameraClippingRange(renderer, imageData, extraBounds = null) {
   if (!renderer) return null;
   const camera = renderer.getActiveCamera?.();
-  const bounds = imageData?.getBounds?.();
-  if (!camera || !isValidBounds(bounds)) {
+  const baseBounds = imageData?.getBounds?.();
+  if (!camera || !isValidBounds(baseBounds)) {
     renderer.resetCameraClippingRange?.();
     return camera?.getClippingRange?.() || null;
   }
+
+  const bounds = isValidBounds(extraBounds)
+    ? [
+        Math.min(baseBounds[0], extraBounds[0]),
+        Math.max(baseBounds[1], extraBounds[1]),
+        Math.min(baseBounds[2], extraBounds[2]),
+        Math.max(baseBounds[3], extraBounds[3]),
+        Math.min(baseBounds[4], extraBounds[4]),
+        Math.max(baseBounds[5], extraBounds[5]),
+      ]
+    : baseBounds;
 
   const [near, far] = computeSafeCameraClippingRange(
     {

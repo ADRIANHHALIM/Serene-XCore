@@ -1715,6 +1715,15 @@ const VolumeViewer3D = ({
         }
     }, [effectiveScalarStats, cacheKey]);
 
+    const implantPlacementsRef = useRef(implantPlacements);
+    implantPlacementsRef.current = implantPlacements;
+    const selectedImplantIdRef = useRef(selectedImplantId);
+    selectedImplantIdRef.current = selectedImplantId;
+    const implantClearancesByIdRef = useRef(implantClearancesById);
+    implantClearancesByIdRef.current = implantClearancesById;
+    const implantSafetyZonesVisibleRef = useRef(implantSafetyZonesVisible);
+    implantSafetyZonesVisibleRef.current = implantSafetyZonesVisible;
+
     const persistCurrent3DViewState = useCallback((ctxOverride = null) => {
         if (!viewStateKey) return;
         const ctx = ctxOverride || vtkContextRef.current;
@@ -1737,6 +1746,11 @@ const VolumeViewer3D = ({
             cropBounds: sanitizeCropBounds(cropBoundsRef.current),
             activeCameraView: ctx?.activeCameraView || 'front',
             camera: cameraPose,
+            scalarStats: scalarStatsRef.current || null,
+            implants: implantPlacementsRef.current || [],
+            selectedImplantId: selectedImplantIdRef.current ?? null,
+            clearancesById: implantClearancesByIdRef.current || {},
+            safetyZonesVisible: Boolean(implantSafetyZonesVisibleRef.current),
         });
     }, [viewStateKey]);
 
@@ -7016,24 +7030,19 @@ const VolumeViewer3D = ({
         if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('xcore:implants_updated', { detail: payload }));
         }
+        persistCurrent3DViewState();
     }, [
         implantClearancesById,
         implantPlacements,
         implantSafetyZonesVisible,
         nerveInfo,
         onImplantStateChange,
+        persistCurrent3DViewState,
         selectedImplantId,
         seriesUid,
         showNerveOverlay,
         studyKey,
     ]);
-
-    const implantPlacementsRef = useRef(implantPlacements);
-    implantPlacementsRef.current = implantPlacements;
-    const implantClearancesByIdRef = useRef(implantClearancesById);
-    implantClearancesByIdRef.current = implantClearancesById;
-    const implantSafetyZonesVisibleRef = useRef(implantSafetyZonesVisible);
-    implantSafetyZonesVisibleRef.current = implantSafetyZonesVisible;
     const onImplantStateChangeRef = useRef(onImplantStateChange);
     onImplantStateChangeRef.current = onImplantStateChange;
     const liveMprBroadcastRafRef = useRef(0);

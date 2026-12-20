@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { motion, AnimatePresence } from 'framer-motion';
 
 import '@kitware/vtk.js/Rendering/Profiles/Volume';
+import '@kitware/vtk.js/Rendering/Profiles/Geometry';
 
 import vtkXMLImageDataReader from '@kitware/vtk.js/IO/XML/XMLImageDataReader';
 import vtkInteractorStyleImage from '@kitware/vtk.js/Interaction/Style/InteractorStyleImage';
@@ -12,6 +13,11 @@ import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunc
 import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow';
 import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
+import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor';
+import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
+import vtkCylinderSource from '@kitware/vtk.js/Filters/Sources/CylinderSource';
+import vtkSphereSource from '@kitware/vtk.js/Filters/Sources/SphereSource';
+import vtkPlane from '@kitware/vtk.js/Common/DataModel/Plane';
 import vtkWidgetManager from '@kitware/vtk.js/Widgets/Core/WidgetManager';
 import vtkLineWidget from '@kitware/vtk.js/Widgets/Widgets3D/LineWidget';
 import vtkAngleWidget from '@kitware/vtk.js/Widgets/Widgets3D/AngleWidget';
@@ -20,11 +26,22 @@ import { SlicingMode } from '@kitware/vtk.js/Rendering/Core/ImageMapper/Constant
 
 import AppIcon from '../../../../components/AppIcon';
 import { useAuth } from '../../../../contexts/AuthContext';
-import { VOLUME_PRESETS, WL_LUT_LABELS, WL_LUTS } from '../config/volumePresets';
+import {
+    DEFAULT_VOLUME_PRESET_ID,
+    VOLUME_PRESETS,
+    WL_LUT_LABELS,
+    WL_LUTS,
+    normalizePresetId,
+    resolvePresetTransferFunction,
+} from '../config/volumePresets';
 import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
-import { buildVolumeCacheKey, volumeCache } from '../utils/volumeCache';
-import { attachWebGLContextListeners, disposeVtkPipeline, safeVtkDelete } from '../utils/vtkDisposal.mjs';
+import { buildViewStateKey, buildVolumeCacheKey, volumeCache, volumeViewStateCache } from '../utils/volumeCache';
+import {
+    attachWebGLContextListeners,
+    disposeVtkPipeline,
+    safeVtkDelete,
+} from '../utils/vtkDisposal.mjs';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { drawAnnotations, exportAnnotationsJson, exportPdfReport } from '../utils/reportUtils';
 import {
@@ -49,6 +66,7 @@ import {
     computeCenteredSliceIndices,
     computeSyncedSliceIndices,
     quantizeDisplayCoordinate,
+    toVec3Array,
 } from '../utils/sliceSyncMath';
 import {
     clamp,
@@ -70,9 +88,29 @@ import { normalizeSliceClinicalContext } from '../utils/annotationClinicalContex
 import AnnotationCanvas from './AnnotationCanvas';
 import ImplantSliceOverlay from './ImplantSliceOverlay';
 import {
+    computeImplantEndpoints,
     evaluateImplantClinicalClearance,
     normalizeImplant,
 } from '../utils/implantMprMath.mjs';
+import {
+    buildAbutmentVtkPolyData,
+    buildHealingCapVtkPolyData,
+    buildImplantActorUserMatrix,
+    buildImplantSafetyUserMatrix,
+    buildImplantVtkPolyData,
+    buildScanBodyVtkPolyData,
+    buildSurgicalSleeveVtkPolyData,
+    buildVirtualCrownVtkPolyData,
+} from '../utils/implantGeometry.mjs';
+import {
+    computeClientScalarStats,
+    computeSolidOpacityUnitDistance,
+    resolveVolumeScalarStats,
+} from '../utils/volumeScalarStats.mjs';
+import {
+    applySafeCameraClippingRange,
+    resolveSafeClippingSpecs,
+} from '../utils/volumeStateIntegrity.mjs';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
 import MetadataPanel from './MetadataPanel';
@@ -230,6 +268,25 @@ const drawMeasurementPillToCanvas = (ctx, label) => {
     ctx.restore();
 };
 
+const previewActorResources = new WeakMap();
+
+const disposePreviewActors = (renderer, actors) => {
+    if (!Array.isArray(actors) || actors.length === 0) return;
+    const deletedSet = new Set();
+    actors.forEach((actor) => {
+        if (!actor) return;
+        try { renderer?.removeActor?.(actor); } catch (_) { }
+        const extras = previewActorResources.get(actor);
+        if (extras) {
+            previewActorResources.delete(actor);
+            Object.values(extras).forEach((res) => safeVtkDelete(res, deletedSet));
+        }
+        try { safeVtkDelete(actor.getMapper?.(), deletedSet); } catch (_) { }
+        try { safeVtkDelete(actor.getProperty?.(), deletedSet); } catch (_) { }
+        safeVtkDelete(actor, deletedSet);
+    });
+};
+
 const SliceViewer = ({
     study,
     onBack,
@@ -367,7 +424,7 @@ const SliceViewer = ({
     }, []);
 
     const executeMprRegionCapture = useCallback(async ({ rect, viewportSize, preset: aspectPreset }) => {
-        const containerEl = viewMode === 'quad'
+        const containerEl = quadView
             ? (axis === 'coronal' ? quadCoronalRef.current : axis === 'sagittal' ? quadSagittalRef.current : quadAxialRef.current)
             : vtkContainerRef.current;
         const glCanvas = containerEl?.querySelector?.('canvas');
@@ -547,28 +604,41 @@ const SliceViewer = ({
         () => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`,
         [studyKey, seriesUid],
     );
+    const viewStateKey = useMemo(
+        () => buildViewStateKey(studyKey, seriesUid),
+        [studyKey, seriesUid],
+    );
 
     useEffect(() => {
         if (!implantStorageKey) return;
         try {
-            const raw = localStorage.getItem(implantStorageKey);
-            const parsed = raw ? JSON.parse(raw) : [];
+            const savedViewState = viewStateKey ? volumeViewStateCache.get(viewStateKey) : null;
+            const cachedImplants = Array.isArray(savedViewState?.implants) ? savedViewState.implants : null;
+            const raw = cachedImplants ? null : localStorage.getItem(implantStorageKey);
+            const parsed = cachedImplants || (raw ? JSON.parse(raw) : []);
             const normalized = Array.isArray(parsed) ? parsed.map((item) => normalizeImplant(item)) : [];
             const bounds = imageData?.getBounds?.() || null;
             const clearancesById = {};
             normalized.forEach((item) => {
                 clearancesById[item.id] = evaluateImplantClinicalClearance(item, normalized, [], bounds);
             });
+            const hasSavedSelection = savedViewState && Object.prototype.hasOwnProperty.call(savedViewState, 'selectedImplantId');
+            const selectedId = hasSavedSelection
+                ? (normalized.some((i) => i.id === savedViewState.selectedImplantId) ? savedViewState.selectedImplantId : null)
+                : (normalized[0]?.id ?? null);
             setSyncedImplants((prev) => ({
                 ...prev,
                 implants: normalized,
-                selectedImplantId: normalized[0]?.id ?? null,
+                selectedImplantId: selectedId,
                 clearancesById,
+                safetyZonesVisible: savedViewState && typeof savedViewState.safetyZonesVisible === 'boolean'
+                    ? savedViewState.safetyZonesVisible
+                    : prev.safetyZonesVisible,
             }));
         } catch (_) {
             setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false });
         }
-    }, [imageData, implantStorageKey]);
+    }, [imageData, implantStorageKey, viewStateKey]);
 
     useEffect(() => {
         let rafId = 0;
@@ -1015,6 +1085,18 @@ const SliceViewer = ({
         if (!ctx) return;
         disposeVtkPipeline(ctx, {
             disposeExtraActors: (targetCtx, deletedSet) => {
+                if (Array.isArray(targetCtx.implantActors) && targetCtx.implantActors.length > 0) {
+                    disposePreviewActors(targetCtx.renderer, targetCtx.implantActors);
+                    targetCtx.implantActors = [];
+                }
+                if (targetCtx.crosshairActor) {
+                    disposePreviewActors(targetCtx.renderer, [targetCtx.crosshairActor]);
+                    targetCtx.crosshairActor = null;
+                }
+                if (Array.isArray(targetCtx.clippingPlanes)) {
+                    targetCtx.clippingPlanes.forEach((plane) => safeVtkDelete(plane, deletedSet));
+                    targetCtx.clippingPlanes = [];
+                }
                 const prop = targetCtx.actor?.getProperty?.();
                 safeVtkDelete(prop?.getRGBTransferFunction?.(0), deletedSet);
                 safeVtkDelete(prop?.getPiecewiseFunction?.(0), deletedSet);
@@ -1032,37 +1114,103 @@ const SliceViewer = ({
 
         const renderer = grw.getRenderer();
         const renderWindow = grw.getRenderWindow();
-        renderer.setBackground(0.08, 0.08, 0.12);
+        renderer.setBackground(0.06, 0.07, 0.10);
+
+        const savedViewState = viewStateKey ? volumeViewStateCache.get(viewStateKey) : null;
+        const cachedEntry = cacheKey ? volumeCache.getEntry(cacheKey) : null;
+        const dataRange = nextImageData.getPointData?.()?.getScalars?.()?.getRange?.() || [0, 1];
+        const clientStats = computeClientScalarStats(nextImageData);
+        const scalarStats = resolveVolumeScalarStats(
+            savedViewState?.scalarStats || cachedEntry?.scalarStats || null,
+            clientStats,
+        );
+
+        const activePreset = normalizePresetId(savedViewState?.preset || DEFAULT_VOLUME_PRESET_ID);
+        const tf = resolvePresetTransferFunction(activePreset, scalarStats, {
+            dataRange,
+            thresholdValue: savedViewState?.thresholdOverridden ? savedViewState?.boneThresholdVtk : undefined,
+            surfaceOpacity: savedViewState?.surfaceOpacity,
+            shadingSharpness: savedViewState?.shadingSharpness,
+        });
 
         const mapper = vtkVolumeMapper.newInstance();
         mapper.setInputData(nextImageData);
-        mapper.setSampleDistance(0.7);
+        const spacing = nextImageData.getSpacing();
+        const minSpacing = Math.max(Math.min(spacing[0] || 0.5, spacing[1] || 0.5, spacing[2] || 0.5), 0.15);
+        mapper.setSampleDistance(Math.max(minSpacing * 0.85, 0.35));
         mapper.setMaximumSamplesPerRay(1200);
-        mapper.setBlendModeToComposite();
+        if (tf.blendMode === 'mip') {
+            mapper.setBlendModeToMaximumIntensity();
+        } else {
+            mapper.setBlendModeToComposite();
+        }
+
+        const clippingPlanes = [];
+        if (savedViewState?.cropBounds) {
+            const { cropSpecs } = resolveSafeClippingSpecs({
+                volumeBounds: nextImageData.getBounds(),
+                cropBounds: savedViewState.cropBounds,
+                slabEnabled: false,
+            });
+            cropSpecs.forEach(({ origin: planeOrigin, normal }) => {
+                const plane = vtkPlane.newInstance();
+                plane.setOrigin(planeOrigin);
+                plane.setNormal(normal);
+                mapper.addClippingPlane(plane);
+                clippingPlanes.push(plane);
+            });
+        }
 
         const actor = vtkVolume.newInstance();
         actor.setMapper(mapper);
 
         const ctf = vtkColorTransferFunction.newInstance();
         const ofun = vtkPiecewiseFunction.newInstance();
-        VOLUME_PRESETS.bone.color.forEach(([value, r, g, b]) => ctf.addRGBPoint(value, r, g, b));
-        VOLUME_PRESETS.bone.opacity.forEach(([value, opacity]) => ofun.addPoint(value, opacity));
+        const colorPts = Array.isArray(tf.colorPoints) && tf.colorPoints.length >= 2
+            ? tf.colorPoints
+            : VOLUME_PRESETS.bone.color;
+        const opacityPts = Array.isArray(tf.opacityPoints) && tf.opacityPoints.length >= 2
+            ? tf.opacityPoints
+            : VOLUME_PRESETS.bone.opacity;
+        colorPts.forEach(([value, r, g, b]) => ctf.addRGBPoint(value, r, g, b));
+        opacityPts.forEach(([value, opacity]) => ofun.addPoint(value, opacity));
 
-        actor.getProperty().setRGBTransferFunction(0, ctf);
-        actor.getProperty().setScalarOpacity(0, ofun);
-        actor.getProperty().setInterpolationTypeToLinear();
-        actor.getProperty().setShade(true);
-        actor.getProperty().setAmbient(0.3);
-        actor.getProperty().setDiffuse(0.7);
-        actor.getProperty().setSpecular(0.2);
-        actor.getProperty().setSpecularPower(10);
-
-        const spacingAverage = nextImageData.getSpacing().reduce((sum, value) => sum + value, 0) / 3;
-        actor.getProperty().setScalarOpacityUnitDistance(0, spacingAverage * 2.5);
+        const prop = actor.getProperty();
+        prop.setRGBTransferFunction(0, ctf);
+        prop.setScalarOpacity(0, ofun);
+        prop.setInterpolationTypeToLinear();
+        prop.setShade(Boolean(tf.material?.shade ?? true));
+        prop.setAmbient(tf.material?.ambient ?? 0.28);
+        prop.setDiffuse(tf.material?.diffuse ?? 0.72);
+        prop.setSpecular(tf.material?.specular ?? 0.22);
+        prop.setSpecularPower(tf.material?.specularPower ?? 24);
+        prop.setScalarOpacityUnitDistance(0, computeSolidOpacityUnitDistance(nextImageData, 1.0));
 
         renderer.addVolume(actor);
-        renderer.resetCamera();
-        renderer.getActiveCamera().zoom(1.2);
+        const camera = renderer.getActiveCamera();
+        const savedCam = savedViewState?.camera;
+        if (
+            savedCam
+            && Array.isArray(savedCam.position) && savedCam.position.length === 3
+            && Array.isArray(savedCam.focalPoint) && savedCam.focalPoint.length === 3
+            && Array.isArray(savedCam.viewUp) && savedCam.viewUp.length === 3
+        ) {
+            camera.setPosition(...savedCam.position);
+            camera.setFocalPoint(...savedCam.focalPoint);
+            camera.setViewUp(...savedCam.viewUp);
+        } else {
+            const bounds = nextImageData.getBounds();
+            const cx = (bounds[0] + bounds[1]) * 0.5;
+            const cy = (bounds[2] + bounds[3]) * 0.5;
+            const cz = (bounds[4] + bounds[5]) * 0.5;
+            const extent = Math.max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4], 50);
+            camera.setPosition(cx, cy - extent * 2.4, cz);
+            camera.setFocalPoint(cx, cy, cz);
+            camera.setViewUp(0, 0, 1);
+            renderer.resetCamera();
+            camera.zoom(1.15);
+        }
+        applySafeCameraClippingRange(renderer, nextImageData);
         renderWindow.render();
 
         const glCanvas = grw.getApiSpecificRenderWindow?.()?.getCanvas?.() || container.querySelector?.('canvas') || null;
@@ -1080,11 +1228,14 @@ const SliceViewer = ({
             actor,
             ctfun: ctf,
             ofun,
+            clippingPlanes,
+            implantActors: [],
+            crosshairActor: null,
             container,
             imageData: nextImageData,
             detachWebGLContextListeners,
         };
-    }, []);
+    }, [cacheKey, viewStateKey]);
 
     const getPaneContext = useCallback((axisName) => {
         if (quadView) return quadRefs.current[axisName];
@@ -1498,12 +1649,14 @@ const SliceViewer = ({
 
     const currentWorldPoint = useMemo(() => {
         if (!imageData) return null;
-        return imageData.indexToWorld([
+        return toVec3Array(imageData.indexToWorld([
             sliceIndices.sagittal,
             sliceIndices.coronal,
             sliceIndices.axial,
-        ]);
+        ]));
     }, [imageData, sliceIndices]);
+    const currentWorldPointRef = useRef(currentWorldPoint);
+    currentWorldPointRef.current = currentWorldPoint;
 
     const syncQuadCrosshairs = useCallback(() => {
         if (!quadView || !currentWorldPoint) {
@@ -1541,12 +1694,13 @@ const SliceViewer = ({
     }, [dimensions, scheduleProjectionRefresh]);
 
     const syncSlicesFromWorldPoint = useCallback((sourceAxis, worldPoint) => {
-        if (!imageData || !worldPoint) return;
+        const pt = toVec3Array(worldPoint);
+        if (!imageData || !pt) return;
 
         const dims = imageData.getDimensions();
-        const indexPoint = imageData.worldToIndex(worldPoint);
+        const indexPoint = toVec3Array(imageData.worldToIndex(pt));
 
-        if (!Array.isArray(indexPoint) || indexPoint.some((value) => !Number.isFinite(value))) {
+        if (!indexPoint) {
             return;
         }
 
@@ -1574,13 +1728,16 @@ const SliceViewer = ({
 
     useEffect(() => {
         const handleMprCrosshairSync = (event) => {
-            const point = event?.detail?.worldPoint;
-            if (!Array.isArray(point) || point.length !== 3) return;
+            const detail = event?.detail || {};
+            if (detail.source === 'slice_viewer') return;
+            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
+            const point = toVec3Array(detail.worldPoint);
+            if (!point) return;
             syncSlicesFromWorldPoint('3d', point);
         };
         window.addEventListener('xcore:mpr_crosshair_sync', handleMprCrosshairSync);
         return () => window.removeEventListener('xcore:mpr_crosshair_sync', handleMprCrosshairSync);
-    }, [syncSlicesFromWorldPoint]);
+    }, [studyKey, syncSlicesFromWorldPoint]);
 
     const handleUndoMeasurement = useCallback(() => {
         const axisPriority = [axis, ...AXIS_ORDER.filter((axisName) => axisName !== axis)];
@@ -1881,13 +2038,14 @@ const SliceViewer = ({
     }, [showMoreTools]);
 
     const projectQuadPointerToWorld = useCallback((axisName, clientX, clientY) => {
-        if (!imageData || !currentWorldPoint) return null;
+        const liveWorldPoint = currentWorldPointRef.current;
+        if (!imageData || !liveWorldPoint) return null;
 
         const ctx = quadRefs.current[axisName];
         if (!ctx?.container || !ctx.apiSpecificRenderWindow) return null;
 
         const rect = ctx.container.getBoundingClientRect();
-        const currentPosition = getPaneDisplayPosition(ctx, currentWorldPoint);
+        const currentPosition = getPaneDisplayPosition(ctx, liveWorldPoint);
         if (!currentPosition) return null;
 
         const cssX = clientX - rect.left;
@@ -1901,8 +2059,8 @@ const SliceViewer = ({
             currentPosition.z,
             ctx.renderer
         );
-        return Array.isArray(worldPoint) && worldPoint.length >= 3 ? worldPoint.slice(0, 3) : null;
-    }, [currentWorldPoint, getPaneDisplayPosition, imageData]);
+        return toVec3Array(worldPoint);
+    }, [getPaneDisplayPosition, imageData]);
 
     const applyQuadCrosshairFromClient = useCallback(({ axisName, clientX, clientY }) => {
         const worldPoint = projectQuadPointerToWorld(axisName, clientX, clientY);
@@ -1912,6 +2070,7 @@ const SliceViewer = ({
             detail: {
                 worldPoint,
                 studyKey,
+                source: 'slice_viewer',
             },
         }));
     }, [projectQuadPointerToWorld, studyKey, syncSlicesFromWorldPoint]);
@@ -2958,6 +3117,190 @@ const SliceViewer = ({
         };
     }, [createSlicePaneContext, createVolumePreviewContext, destroyPaneContext, imageData, paneRecoveryNonce, quadView, removeMeasurementsForAxis]);
 
+    // Sync actual placed implants + all prosthetic/surgical attachments into Quad View's 3D PREVIEW pane
+    useEffect(() => {
+        if (!quadView || !imageData) return;
+        const volumeCtx = quadRefs.current.volume;
+        if (!volumeCtx?.renderer || !volumeCtx?.renderWindow) return;
+
+        if (Array.isArray(volumeCtx.implantActors) && volumeCtx.implantActors.length > 0) {
+            disposePreviewActors(volumeCtx.renderer, volumeCtx.implantActors);
+            volumeCtx.implantActors = [];
+        }
+
+        const placements = Array.isArray(syncedImplants.implants) ? syncedImplants.implants : [];
+        const nextActors = [];
+        let implantBounds = null;
+
+        const addMeshActor = (polyData, userMatrix, style) => {
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputData(polyData);
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            actor.setUserMatrix(userMatrix);
+            previewActorResources.set(actor, { polyData });
+            const prop = actor.getProperty();
+            prop.setColor(...style.color);
+            prop.setOpacity(style.opacity);
+            prop.setAmbient(style.ambient ?? 0.28);
+            prop.setDiffuse(style.diffuse ?? 0.66);
+            prop.setSpecular(style.specular ?? 0.72);
+            prop.setSpecularPower(style.specularPower ?? 60);
+            volumeCtx.renderer.addActor(actor);
+            nextActors.push(actor);
+        };
+
+        if (placements.length > 0) {
+            implantBounds = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
+            placements.forEach((placement) => {
+                const ep = computeImplantEndpoints(placement);
+                const clearance = syncedImplants.clearancesById?.[placement.id] || null;
+                const isSelected = placement.id === syncedImplants.selectedImplantId;
+                const fixtureMatrix = buildImplantActorUserMatrix({
+                    center: ep.center,
+                    axis: ep.axis,
+                    yawDeg: placement.yawDeg || 0,
+                });
+
+                const fixtureColor = clearance?.severity === 'danger'
+                    ? [0.96, 0.32, 0.34]
+                    : clearance?.severity === 'warning'
+                        ? [0.98, 0.75, 0.20]
+                        : isSelected
+                            ? [0.22, 0.74, 0.97]
+                            : [0.76, 0.82, 0.89];
+
+                // Opacity < 1.0 preserves VTK ForwardPass depth rendering of cortical bone around implants.
+                addMeshActor(
+                    buildImplantVtkPolyData(placement, { localSpace: true, radialSegments: 24 }),
+                    fixtureMatrix,
+                    { color: fixtureColor, opacity: 0.92, specular: 0.75, specularPower: 64 },
+                );
+
+                if (placement.abutmentEnabled && !ep.spec.isOnePiece) {
+                    addMeshActor(
+                        buildAbutmentVtkPolyData(placement, { radialSegments: 22 }),
+                        fixtureMatrix,
+                        { color: [0.86, 0.77, 0.56], opacity: 0.88, specular: 0.88, specularPower: 80 },
+                    );
+                }
+                if (placement.healingCapEnabled && !ep.spec.isOnePiece) {
+                    addMeshActor(
+                        buildHealingCapVtkPolyData(placement, { radialSegments: 22 }),
+                        fixtureMatrix,
+                        { color: [0.84, 0.88, 0.93], opacity: 0.90, specular: 0.90, specularPower: 84 },
+                    );
+                }
+                if (placement.scanBodyEnabled && !ep.spec.isOnePiece) {
+                    addMeshActor(
+                        buildScanBodyVtkPolyData(placement, { radialSegments: 24 }),
+                        fixtureMatrix,
+                        { color: [0.93, 0.94, 0.96], opacity: 0.92, ambient: 0.36, diffuse: 0.68, specular: 0.18, specularPower: 18 },
+                    );
+                }
+                if (placement.crownEnabled) {
+                    addMeshActor(
+                        buildVirtualCrownVtkPolyData(placement, { radialSegments: 24 }),
+                        fixtureMatrix,
+                        { color: isSelected ? [0.84, 0.95, 0.98] : [0.95, 0.93, 0.86], opacity: 0.38, ambient: 0.35, diffuse: 0.60, specular: 0.45, specularPower: 36 },
+                    );
+                }
+                if (placement.sleeveEnabled) {
+                    addMeshActor(
+                        buildSurgicalSleeveVtkPolyData(placement, { radialSegments: 24 }),
+                        fixtureMatrix,
+                        { color: [0.64, 0.70, 0.78], opacity: 0.86, specular: 0.90, specularPower: 85 },
+                    );
+                }
+                if (syncedImplants.safetyZonesVisible) {
+                    const source = vtkCylinderSource.newInstance({
+                        radius: 1.0,
+                        height: 1.0,
+                        resolution: 20,
+                        capping: true,
+                    });
+                    const mapper = vtkMapper.newInstance();
+                    mapper.setInputConnection(source.getOutputPort());
+                    const safetyActor = vtkActor.newInstance();
+                    safetyActor.setMapper(mapper);
+                    safetyActor.setUserMatrix(buildImplantSafetyUserMatrix({
+                        safetyCenter: ep.safetyCenter,
+                        axis: ep.axis,
+                        yawDeg: placement.yawDeg || 0,
+                        safetyRadius: ep.safetyRadius,
+                        safetyLength: ep.safetyLength,
+                    }));
+                    previewActorResources.set(safetyActor, { source });
+                    const sProp = safetyActor.getProperty();
+                    sProp.setRepresentationToWireframe();
+                    sProp.setColor(0.22, 0.74, 0.97);
+                    sProp.setOpacity(0.42);
+                    volumeCtx.renderer.addActor(safetyActor);
+                    nextActors.push(safetyActor);
+                }
+
+                const hasCoronalAtt = Boolean(
+                    placement.abutmentEnabled
+                    || placement.healingCapEnabled
+                    || placement.scanBodyEnabled
+                    || placement.crownEnabled
+                    || placement.sleeveEnabled
+                );
+                const coronalExt = hasCoronalAtt ? 16 : (ep.spec.geometryType === 'mini' || ep.spec.geometryType === 'zygomatic' ? 6 : 0);
+                const pad = Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, hasCoronalAtt ? 6.5 : 2.5);
+                const coronalReach = coronalExt > 0
+                    ? [
+                        ep.collar[0] - ep.axis[0] * coronalExt,
+                        ep.collar[1] - ep.axis[1] * coronalExt,
+                        ep.collar[2] - ep.axis[2] * coronalExt,
+                    ]
+                    : ep.collar;
+                [coronalReach, ep.collar, ep.apex].forEach((pt) => {
+                    implantBounds[0] = Math.min(implantBounds[0], pt[0] - pad);
+                    implantBounds[1] = Math.max(implantBounds[1], pt[0] + pad);
+                    implantBounds[2] = Math.min(implantBounds[2], pt[1] - pad);
+                    implantBounds[3] = Math.max(implantBounds[3], pt[1] + pad);
+                    implantBounds[4] = Math.min(implantBounds[4], pt[2] - pad);
+                    implantBounds[5] = Math.max(implantBounds[5], pt[2] + pad);
+                });
+            });
+        }
+
+        volumeCtx.implantActors = nextActors;
+        applySafeCameraClippingRange(volumeCtx.renderer, volumeCtx.imageData, implantBounds);
+        volumeCtx.renderWindow.render();
+    }, [imageData, paneRecoveryNonce, quadView, syncedImplants]);
+
+    // Sync live MPR crosshair position into Quad View's 3D PREVIEW pane
+    useEffect(() => {
+        if (!quadView || !currentWorldPoint) return;
+        const volumeCtx = quadRefs.current.volume;
+        if (!volumeCtx?.renderer || !volumeCtx?.renderWindow) return;
+
+        if (!volumeCtx.crosshairActor) {
+            const source = vtkSphereSource.newInstance({
+                center: [0, 0, 0],
+                radius: 1.15,
+                thetaResolution: 14,
+                phiResolution: 14,
+            });
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputConnection(source.getOutputPort());
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            previewActorResources.set(actor, { source });
+            const prop = actor.getProperty();
+            prop.setColor(0.22, 0.74, 0.97);
+            prop.setOpacity(0.92);
+            prop.setAmbient(0.5);
+            prop.setDiffuse(0.5);
+            volumeCtx.renderer.addActor(actor);
+            volumeCtx.crosshairActor = actor;
+        }
+        volumeCtx.crosshairActor.setPosition(...currentWorldPoint);
+        volumeCtx.renderWindow.render();
+    }, [currentWorldPoint, paneRecoveryNonce, quadView]);
+
     useEffect(() => {
         if (!quadView) {
             applyWindowLevel(wlPreset, windowCenter, windowWidth, inverted);
@@ -3103,6 +3446,19 @@ const SliceViewer = ({
         };
     }, [annotateMode, axis, ensureMeasurementWidget, handleSingleWheel, measurementMode, quadView, startPaneCameraPan, startWindowLevelDrag]);
 
+    const quadInteractionRefs = useRef({});
+    quadInteractionRefs.current = {
+        annotateMode,
+        applyQuadCrosshairFromClient,
+        ensureMeasurementWidget,
+        measurementMode,
+        setSliceForAxis,
+        startPaneCameraPan,
+        startWindowLevelDrag,
+        zoomSlicePane,
+    };
+
+    // Attach Quad View MPR pane listeners once per quadView lifecycle (never tear down mid-drag or mid-scroll).
     useEffect(() => {
         if (!quadView) return undefined;
 
@@ -3127,14 +3483,17 @@ const SliceViewer = ({
             const activeAxis = quadCrosshairDragRef.current;
             if (!activeAxis) return;
             quadCrosshairDragRef.current = null;
-            quadCrosshairCoalescerRef.current?.schedule({
-                axisName: activeAxis,
-                clientX: event.clientX,
-                clientY: event.clientY,
-            });
-            quadCrosshairCoalescerRef.current?.flush();
+            if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+                quadCrosshairCoalescerRef.current?.schedule({
+                    axisName: activeAxis,
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                });
+                quadCrosshairCoalescerRef.current?.flush();
+            }
             document.removeEventListener('mousemove', handleQuadMouseMove);
             document.removeEventListener('mouseup', handleQuadMouseUp);
+            window.removeEventListener('blur', handleQuadMouseUp);
         };
 
         const cleanups = panes.map(([axisName, element]) => {
@@ -3145,43 +3504,45 @@ const SliceViewer = ({
                 event.stopPropagation();
                 const wheelAction = computeWheelSliceStep(event);
                 if (wheelAction.action === 'zoom') {
-                    zoomSlicePane(quadRefs.current[axisName], axisName, wheelAction.direction);
+                    quadInteractionRefs.current.zoomSlicePane(quadRefs.current[axisName], axisName, wheelAction.direction);
                     return;
                 }
                 if (wheelAction.action === 'slice') {
-                    setSliceForAxis(axisName, (current) => current + wheelAction.step);
+                    quadInteractionRefs.current.setSliceForAxis(axisName, (current) => current + wheelAction.step);
                 }
             };
 
             const handlePaneMouseDown = (event) => {
-                if (startWindowLevelDrag(event)) {
+                const live = quadInteractionRefs.current;
+                if (live.startWindowLevelDrag(event)) {
                     return;
                 }
 
                 const isQuickPan = event.button === 1 || (event.button === 0 && spacePanningRef.current);
                 if (isQuickPan) {
-                    if (startPaneCameraPan(quadRefs.current[axisName], axisName, event)) {
+                    if (live.startPaneCameraPan(quadRefs.current[axisName], axisName, event)) {
                         return;
                     }
                 }
 
-                if (measurementMode && event.button === 0) {
-                    ensureMeasurementWidget(axisName);
+                if (live.measurementMode && event.button === 0) {
+                    live.ensureMeasurementWidget(axisName);
                     return;
                 }
 
-                if (annotateMode || event.button !== 0) return;
+                if (live.annotateMode || event.button !== 0) return;
 
                 event.preventDefault();
                 event.stopPropagation();
                 quadCrosshairDragRef.current = axisName;
-                applyQuadCrosshairFromClient({
+                live.applyQuadCrosshairFromClient({
                     axisName,
                     clientX: event.clientX,
                     clientY: event.clientY,
                 });
                 document.addEventListener('mousemove', handleQuadMouseMove);
                 document.addEventListener('mouseup', handleQuadMouseUp);
+                window.addEventListener('blur', handleQuadMouseUp);
             };
 
             const handlePaneContextMenu = (event) => {
@@ -3204,19 +3565,10 @@ const SliceViewer = ({
             quadCrosshairDragRef.current = null;
             document.removeEventListener('mousemove', handleQuadMouseMove);
             document.removeEventListener('mouseup', handleQuadMouseUp);
+            window.removeEventListener('blur', handleQuadMouseUp);
             cleanups.forEach((cleanup) => cleanup());
         };
-    }, [
-        annotateMode,
-        applyQuadCrosshairFromClient,
-        ensureMeasurementWidget,
-        measurementMode,
-        quadView,
-        setSliceForAxis,
-        startPaneCameraPan,
-        startWindowLevelDrag,
-        zoomSlicePane,
-    ]);
+    }, [imageData, paneRecoveryNonce, quadView]);
 
     useEffect(() => {
         return () => {

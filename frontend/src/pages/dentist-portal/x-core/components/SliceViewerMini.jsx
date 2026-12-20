@@ -9,7 +9,7 @@ import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunc
 import { SlicingMode } from '@kitware/vtk.js/Rendering/Core/ImageMapper/Constants';
 import { attachWebGLContextListeners, disposeVtkPipeline, safeVtkDelete } from '../utils/vtkDisposal.mjs';
 import ImplantSliceOverlay from './ImplantSliceOverlay';
-import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
+import { clampVolumeIndexPoint, computeCenteredSliceIndices, toVec3Array } from '../utils/sliceSyncMath';
 import {
     clamp,
     computePhysicalScaleBar,
@@ -75,6 +75,7 @@ const SliceViewerMini = ({
     clearancesById = {},
     safetyZonesVisible = true,
 }) => {
+    const wrapperRef = useRef(null);
     const containerRef = useRef(null);
     const ctxRef = useRef(null);
     const crosshairWorldRef = useRef(crosshairWorld);
@@ -318,11 +319,11 @@ const SliceViewerMini = ({
             const camera = ctx.renderer.getActiveCamera();
             const focalPoint = camera.getFocalPoint();
             const displayFocal = view.worldToDisplay(focalPoint[0], focalPoint[1], focalPoint[2], ctx.renderer);
-            const world = view.displayToWorld(displayX, displayY, displayFocal[2], ctx.renderer);
-            if (!Array.isArray(world) || world.length < 3) return;
+            const world = toVec3Array(view.displayToWorld(displayX, displayY, displayFocal[2], ctx.renderer));
+            if (!world) return;
 
             const volDims = imageData.getDimensions();
-            const rawIdx = imageData.worldToIndex(world.slice(0, 3));
+            const rawIdx = imageData.worldToIndex(world);
             const clamped = clampVolumeIndexPoint(rawIdx, volDims);
             if (!clamped) return;
 
@@ -333,9 +334,9 @@ const SliceViewerMini = ({
                 ? Math.round(currentIdx[axisDef.dimIndex])
                 : sliceIndex;
 
-            const correctedWorld = imageData.indexToWorld(clamped);
-            if (Array.isArray(correctedWorld) && correctedWorld.length >= 3) {
-                onCrosshairChangeRef.current(correctedWorld.slice(0, 3));
+            const correctedWorld = toVec3Array(imageData.indexToWorld(clamped));
+            if (correctedWorld) {
+                onCrosshairChangeRef.current(correctedWorld);
             }
         } catch (_) {
             // Ignore transient projection errors during resize
@@ -368,6 +369,8 @@ const SliceViewerMini = ({
             return;
         }
         if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
         setIsPointerDown(true);
         event.currentTarget.setPointerCapture?.(event.pointerId);
         applyClientCrosshair({ clientX: event.clientX, clientY: event.clientY });
@@ -407,10 +410,11 @@ const SliceViewerMini = ({
         try { event.currentTarget.releasePointerCapture?.(event.pointerId); } catch (_) {}
     };
 
-    const handleWheel = (event) => {
+    const handleWheel = useCallback((event) => {
         const ctx = ctxRef.current;
         if (!ctx || !imageData) return;
         event.preventDefault();
+        event.stopPropagation();
         const wheelAction = computeWheelSliceStep(event);
         if (wheelAction.action === 'zoom') {
             const camera = ctx.renderer.getActiveCamera();
@@ -436,20 +440,42 @@ const SliceViewerMini = ({
         const nextSlice = clamp(Math.round(indexPoint[axisDef.dimIndex]) + wheelAction.step, 0, maxSlice);
         indexPoint[axisDef.dimIndex] = nextSlice;
 
-        const nextWorld = imageData.indexToWorld(indexPoint);
+        const nextWorld = toVec3Array(imageData.indexToWorld(indexPoint));
         if (nextWorld && onCrosshairChangeRef.current) {
-            onCrosshairChangeRef.current(nextWorld.slice(0, 3));
+            onCrosshairChangeRef.current(nextWorld);
         }
-    };
+    }, [axisDef.dimIndex, imageData, maxSlice, updateScaleBar]);
+
+    const handleWheelRef = useRef(handleWheel);
+    handleWheelRef.current = handleWheel;
+
+    // Non-passive capture-phase wheel listener prevents VTK InteractorStyleImage from stealing scroll events.
+    useEffect(() => {
+        const el = wrapperRef.current;
+        if (!el) return undefined;
+        const onNativeWheel = (event) => handleWheelRef.current(event);
+        const onNativeMouseDown = (event) => {
+            if (event.button === 0 || event.button === 2) {
+                event.stopPropagation();
+            }
+        };
+        el.addEventListener('wheel', onNativeWheel, { passive: false, capture: true });
+        el.addEventListener('mousedown', onNativeMouseDown, true);
+        return () => {
+            el.removeEventListener('wheel', onNativeWheel, { capture: true });
+            el.removeEventListener('mousedown', onNativeMouseDown, true);
+        };
+    }, []);
 
     return (
         <div
+            ref={wrapperRef}
             className="relative min-h-0 overflow-hidden rounded-2xl border bg-slate-950"
             style={{ borderColor: axisDef.color, touchAction: 'none' }}
-            onWheel={handleWheel}
-            onPointerDown={handlePointerDown}
+            onPointerDownCapture={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             onContextMenu={(event) => event.preventDefault()}
         >
             <div ref={containerRef} className="h-full w-full" />

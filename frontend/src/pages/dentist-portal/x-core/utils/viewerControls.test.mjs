@@ -18,7 +18,13 @@ import {
   clampVolumeIndexPoint,
   computeCenteredSliceIndices,
   computeSyncedSliceIndices,
+  toVec3Array,
 } from './sliceSyncMath.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test('isEditableEventTarget blocks inputs, textareas, selects, and contenteditable nodes', () => {
   assert.equal(isEditableEventTarget({ tagName: 'INPUT' }), true);
@@ -197,6 +203,36 @@ test('sliceSyncMath never produces NaN or out-of-bounds indices and centers cons
     dimensions: [256, 256, 256],
   });
   assert.deepEqual(nanSafe, { axial: 10, coronal: 20, sagittal: 30 });
+
+  // VTK.js displayToWorld/viewToWorld returns Float64Array where Array.isArray is false
+  const f64 = new Float64Array([142.5, 88.25, 64.0]);
+  assert.deepEqual(toVec3Array(f64), [142.5, 88.25, 64.0]);
+  assert.equal(toVec3Array(new Float64Array([1, Number.NaN, 3])), null);
+  assert.deepEqual(clampVolumeIndexPoint(new Float64Array([40.2, 120.5, 90.1]), [256, 256, 183]), [40.2, 120.5, 90.1]);
+  assert.deepEqual(
+    computeSyncedSliceIndices({
+      sourceAxis: 'axial',
+      currentIndices: { axial: 91, coronal: 128, sagittal: 128 },
+      worldIndexPoint: new Float64Array([62.4, 74.6, 10.0]),
+      dimensions: [256, 256, 183],
+    }),
+    { axial: 91, coronal: 75, sagittal: 62 },
+  );
+});
+
+test('Quad View regression guards: TypedArray displayToWorld, non-passive wheel, pointer-events-none overlay, and live 3D implant sync', () => {
+  const sliceSrc = fs.readFileSync(path.resolve(__dirname, '../components/SliceViewer.jsx'), 'utf8');
+  assert.ok(sliceSrc.includes('return toVec3Array(worldPoint);'), 'SliceViewer projectQuadPointerToWorld must accept Float64Array');
+  assert.ok(sliceSrc.includes("if (detail.source === 'slice_viewer') return;"), 'SliceViewer must ignore self-echoed crosshair sync');
+  assert.ok(sliceSrc.includes('buildImplantVtkPolyData') && sliceSrc.includes('buildAbutmentVtkPolyData') && sliceSrc.includes('buildHealingCapVtkPolyData') && sliceSrc.includes('buildScanBodyVtkPolyData') && sliceSrc.includes('buildVirtualCrownVtkPolyData') && sliceSrc.includes('buildSurgicalSleeveVtkPolyData'));
+  assert.ok(sliceSrc.includes('volumeViewStateCache.get(viewStateKey)'));
+
+  const miniSrc = fs.readFileSync(path.resolve(__dirname, '../components/SliceViewerMini.jsx'), 'utf8');
+  assert.ok(miniSrc.includes('toVec3Array(view.displayToWorld('), 'SliceViewerMini must accept Float64Array from displayToWorld');
+  assert.ok(miniSrc.includes("addEventListener('wheel', onNativeWheel, { passive: false, capture: true })"), 'SliceViewerMini must use non-passive capture wheel listener');
+
+  const overlaySrc = fs.readFileSync(path.resolve(__dirname, '../components/ImplantSliceOverlay.jsx'), 'utf8');
+  assert.ok(overlaySrc.includes('pointer-events-none'), 'ImplantSliceOverlay SVG must stay pointer-events-none');
 });
 
 test('shortcut help definitions stay populated and unique', () => {

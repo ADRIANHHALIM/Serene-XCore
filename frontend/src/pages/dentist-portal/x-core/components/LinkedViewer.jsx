@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import VolumeViewer3D from './VolumeViewer3D';
 import SliceViewerMini from './SliceViewerMini';
-import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
+import { clampVolumeIndexPoint, computeCenteredSliceIndices, toVec3Array } from '../utils/sliceSyncMath';
 import { createRafCoalescer, VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
 const LinkedViewer = ({
@@ -56,8 +56,8 @@ const LinkedViewer = ({
         const handleCrosshairSync = (event) => {
             const detail = event?.detail || {};
             if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
-            const point = detail.worldPoint;
-            if (Array.isArray(point) && point.length === 3 && point.every(Number.isFinite)) {
+            const point = toVec3Array(detail.worldPoint);
+            if (point) {
                 setCrosshairWorld(point);
             }
         };
@@ -66,17 +66,17 @@ const LinkedViewer = ({
     }, [studyKey]);
 
     const handleCrosshairChange = useCallback((point) => {
-        if (!Array.isArray(point) || point.length < 3 || !point.slice(0, 3).every(Number.isFinite)) return;
-        let normalizedPoint = point.slice(0, 3);
+        let normalizedPoint = toVec3Array(point);
+        if (!normalizedPoint) return;
         if (sharedImageData) {
             const clampedIdx = clampVolumeIndexPoint(
                 sharedImageData.worldToIndex(normalizedPoint),
                 sharedImageData.getDimensions()
             );
             if (clampedIdx) {
-                const clampedWorld = sharedImageData.indexToWorld(clampedIdx);
-                if (Array.isArray(clampedWorld) && clampedWorld.length >= 3) {
-                    normalizedPoint = clampedWorld.slice(0, 3);
+                const clampedWorld = toVec3Array(sharedImageData.indexToWorld(clampedIdx));
+                if (clampedWorld) {
+                    normalizedPoint = clampedWorld;
                 }
             }
         }

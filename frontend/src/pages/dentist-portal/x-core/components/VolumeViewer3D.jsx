@@ -2410,24 +2410,37 @@ const VolumeViewer3D = ({
         const element = containerRef.current;
         if (!element) return undefined;
 
-        const updateSize = () => {
+        let resizeRaf = 0;
+        const updateSize = (syncVtk = false) => {
             const rect = element.getBoundingClientRect();
-            setViewerSize({
-                width: Math.max(0, Math.round(rect.width)),
-                height: Math.max(0, Math.round(rect.height)),
-            });
+            const nextW = Math.max(0, Math.round(rect.width));
+            const nextH = Math.max(0, Math.round(rect.height));
+            setViewerSize((prev) => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
+            if (syncVtk && !resizeRaf) {
+                resizeRaf = requestAnimationFrame(() => {
+                    resizeRaf = 0;
+                    vtkContextRef.current?.resizeHandler?.();
+                });
+            }
         };
 
-        updateSize();
+        updateSize(false);
 
         if (typeof ResizeObserver === 'undefined') {
-            window.addEventListener('resize', updateSize);
-            return () => window.removeEventListener('resize', updateSize);
+            const onWinResize = () => updateSize(true);
+            window.addEventListener('resize', onWinResize);
+            return () => {
+                if (resizeRaf) cancelAnimationFrame(resizeRaf);
+                window.removeEventListener('resize', onWinResize);
+            };
         }
 
-        const observer = new ResizeObserver(() => updateSize());
+        const observer = new ResizeObserver(() => updateSize(true));
         observer.observe(element);
-        return () => observer.disconnect();
+        return () => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            observer.disconnect();
+        };
     }, [containerReady]);
 
     useEffect(() => {
@@ -10075,7 +10088,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 </div>
             )}
 
-            <div className="relative flex-1 min-h-[400px] overflow-hidden">
+            <div className="relative flex flex-1 min-h-[400px] overflow-hidden">
+              <div className="relative flex-1 min-w-0 overflow-hidden">
                 {!loading && !error && (measureMode3D || annotateMode) && (
                     <div data-xcore-ui="true" className="pointer-events-none absolute left-4 right-4 top-4 z-[90] flex justify-center">
                         <div className="pointer-events-auto">
@@ -10468,39 +10482,6 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                         </div>
                                     )}
                                 </div>
-                            )}
-
-                            {implantPlannerOpen && (
-                                <ImplantPlanner
-                                    brand={implantBrand}
-                                    geometryType={implantGeometryType}
-                                    diameter={implantDiameter}
-                                    length={implantLength}
-                                    placementCount={implantPlacements.length}
-                                    placements={implantPlacements}
-                                    selectedImplantId={selectedImplantId}
-                                    clearancesById={implantClearancesById}
-                                    hasNerveOverlay={showNerveOverlay && Boolean(nerveInfo?.centerline?.length)}
-                                    hasCollisions={implantCollisions.length > 0}
-                                    hasBoundaryWarnings={implantBoundaryWarnings.length > 0}
-                                    hasNerveWarnings={implantNerveWarnings.length > 0}
-                                    safetyZonesVisible={implantSafetyZonesVisible}
-                                    placeMode={implantPlaceMode}
-                                    linkedMode={linkedMode}
-                                    canFocusInMpr={linkedMode || typeof onSwitchToLinkedMode === 'function'}
-                                    onBrandChange={setImplantBrand}
-                                    onGeometryTypeChange={setImplantGeometryType}
-                                    onDiameterChange={setImplantDiameter}
-                                    onLengthChange={setImplantLength}
-                                    onSelectImplant={setSelectedImplantId}
-                                    onUpdateSelectedImplant={handleUpdateSelectedImplant}
-                                    onDeleteImplant={handleDeleteImplant}
-                                    onFocusInMpr={handleFocusImplantInMpr}
-                                    onExportStl={handleExportImplantStl}
-                                    onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
-                                    onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
-                                    onClear={clearImplants}
-                                />
                             )}
 
                             {/* Real-Time Bone Surface & Calibration Controls */}
@@ -11298,6 +11279,52 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </div>
                     )}
                 </div>
+              </div>
+
+              {implantPlannerOpen && (
+                <aside
+                    data-xcore-ui="true"
+                    aria-label="Implant Plan Side Panel"
+                    className={`relative z-30 flex h-full shrink-0 flex-col border-l border-slate-800 bg-slate-950 ${linkedMode ? 'w-[300px]' : 'w-[324px]'}`}
+                >
+                    <ImplantPlanner
+                        dockedRight
+                        onClose={() => {
+                            setImplantPlannerOpen(false);
+                            setImplantPlaceMode(false);
+                            syncVolumeRenderState(vtkContextRef.current);
+                        }}
+                        brand={implantBrand}
+                        geometryType={implantGeometryType}
+                        diameter={implantDiameter}
+                        length={implantLength}
+                        placementCount={implantPlacements.length}
+                        placements={implantPlacements}
+                        selectedImplantId={selectedImplantId}
+                        clearancesById={implantClearancesById}
+                        hasNerveOverlay={showNerveOverlay && Boolean(nerveInfo?.centerline?.length)}
+                        hasCollisions={implantCollisions.length > 0}
+                        hasBoundaryWarnings={implantBoundaryWarnings.length > 0}
+                        hasNerveWarnings={implantNerveWarnings.length > 0}
+                        safetyZonesVisible={implantSafetyZonesVisible}
+                        placeMode={implantPlaceMode}
+                        linkedMode={linkedMode}
+                        canFocusInMpr={linkedMode || typeof onSwitchToLinkedMode === 'function'}
+                        onBrandChange={setImplantBrand}
+                        onGeometryTypeChange={setImplantGeometryType}
+                        onDiameterChange={setImplantDiameter}
+                        onLengthChange={setImplantLength}
+                        onSelectImplant={setSelectedImplantId}
+                        onUpdateSelectedImplant={handleUpdateSelectedImplant}
+                        onDeleteImplant={handleDeleteImplant}
+                        onFocusInMpr={handleFocusImplantInMpr}
+                        onExportStl={handleExportImplantStl}
+                        onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
+                        onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
+                        onClear={clearImplants}
+                    />
+                </aside>
+              )}
             </div>
         </div>
     );

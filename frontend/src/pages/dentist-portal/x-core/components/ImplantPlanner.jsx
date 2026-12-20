@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 
 import AppIcon from '../../../../components/AppIcon';
+import ImplantPreview3D from './ImplantPreview3D';
 import {
     INTER_IMPLANT_WARNING_MM,
     MAX_IMPLANT_TILT_DEG,
@@ -63,6 +64,8 @@ const ImplantPlanner = ({
     hasNerveWarnings = false,
     safetyZonesVisible = false,
     onToggleSafetyZones,
+    dockedRight = false,
+    onClose = null,
 }) => {
     const [positionStepMm, setPositionStepMm] = useState(0.5);
 
@@ -72,6 +75,16 @@ const ImplantPlanner = ({
     const selectedSpec = selectedImplant ? resolveImplantSpec(selectedImplant) : null;
     const selectedAttachments = selectedImplant ? resolveImplantAttachments(selectedImplant, selectedSpec) : null;
     const selectedGeometryMeta = selectedSpec ? getImplantGeometryMeta(selectedSpec.geometryType) : null;
+
+    const previewGeometryType = selectedSpec?.geometryType ?? geometryType;
+    const previewDiameter = selectedSpec?.diameter ?? diameter;
+    const previewLength = selectedSpec?.length ?? length;
+    const diameterOptions = IMPLANT_CATALOG_DIAMETERS.includes(previewDiameter)
+        ? IMPLANT_CATALOG_DIAMETERS
+        : [...IMPLANT_CATALOG_DIAMETERS, previewDiameter].sort((a, b) => a - b);
+    const lengthOptions = IMPLANT_CATALOG_LENGTHS.includes(previewLength)
+        ? IMPLANT_CATALOG_LENGTHS
+        : [...IMPLANT_CATALOG_LENGTHS, previewLength].sort((a, b) => a - b);
 
     const handleNudgeAxis = (axisIndex, deltaMm) => {
         if (!selectedImplant || typeof onUpdateSelectedImplant !== 'function') return;
@@ -87,22 +100,75 @@ const ImplantPlanner = ({
     };
 
     return (
-        <div className="bg-black/80 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl max-h-[68vh] overflow-y-auto">
-            <div className="mb-2.5 flex items-center justify-between">
+        <div
+            className={dockedRight
+                ? 'flex h-full w-full flex-col bg-slate-950 text-slate-100'
+                : 'bg-black/80 backdrop-blur-md rounded-xl p-3 border border-white/10 shadow-2xl max-h-[68vh] overflow-y-auto'}
+        >
+            {/* Header */}
+            <div className={dockedRight
+                ? 'flex shrink-0 items-center justify-between border-b border-slate-800 px-3 py-2.5'
+                : 'mb-2.5 flex items-center justify-between'}
+            >
                 <div className="flex items-center gap-2">
                     <AppIcon name="CircleDotDashed" size={14} className="text-sky-300" />
                     <span className="text-xs font-semibold uppercase tracking-wider text-white">Implant Plan</span>
+                    <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
+                        {placementCount}
+                    </span>
                 </div>
-                <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
-                    {placementCount}
-                </span>
+                {typeof onClose === 'function' && (
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close Implant Plan panel"
+                        title="Close Implant Plan"
+                        className="flex h-6 w-6 items-center justify-center rounded border border-slate-800 bg-slate-900 text-slate-400 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                    >
+                        <AppIcon name="X" size={13} />
+                    </button>
+                )}
             </div>
+
+            {/* Pinned Live 3D Preview (Zero-WebGL Canvas 2D — never re-renders on world XYZ drag) */}
+            <div className={dockedRight ? 'shrink-0 border-b border-slate-800 p-2.5' : 'mb-2.5'}>
+                <ImplantPreview3D
+                    geometryType={previewGeometryType}
+                    diameter={previewDiameter}
+                    length={previewLength}
+                    threadPitch={selectedSpec?.threadPitch ?? null}
+                    collarHeight={selectedSpec?.collarHeight ?? null}
+                    abutmentEnabled={selectedAttachments?.abutmentEnabled ?? false}
+                    abutmentAngleDeg={selectedAttachments?.abutmentAngleDeg ?? 0}
+                    abutmentHeightMm={selectedAttachments?.abutmentHeightMm ?? 5.5}
+                    abutmentCuffMm={selectedAttachments?.abutmentCuffMm ?? 2.0}
+                    abutmentRotationDeg={selectedAttachments?.abutmentRotationDeg ?? 0}
+                    crownEnabled={selectedAttachments?.crownEnabled ?? false}
+                    crownType={selectedAttachments?.crownType ?? 'molar'}
+                    crownHeightMm={selectedAttachments?.crownHeightMm ?? null}
+                    crownWidthMm={selectedAttachments?.crownWidthMm ?? null}
+                    sleeveEnabled={selectedAttachments?.sleeveEnabled ?? false}
+                    sleeveOffsetMm={selectedAttachments?.sleeveOffsetMm ?? 3.0}
+                    sleeveHeightMm={selectedAttachments?.sleeveHeightMm ?? 5.0}
+                    sleeveInnerDiameterMm={selectedAttachments?.sleeveInnerDiameterMm ?? null}
+                    sleeveOuterDiameterMm={selectedAttachments?.sleeveOuterDiameterMm ?? null}
+                    isTemplatePreview={!selectedImplant}
+                />
+            </div>
+
+            {/* Scrollable Controls Body */}
+            <div className={dockedRight ? 'min-h-0 flex-1 overflow-y-auto p-3 space-y-2.5' : ''}>
 
             <label className="mb-2 block text-[10px] uppercase tracking-wide text-slate-400">
                 Brand
                 <select
-                    value={brand}
-                    onChange={(event) => onBrandChange(event.target.value)}
+                    value={selectedImplant?.brand ?? brand}
+                    onChange={(event) => {
+                        onBrandChange(event.target.value);
+                        if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
+                            onUpdateSelectedImplant(selectedImplant.id, { brand: event.target.value });
+                        }
+                    }}
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
                 >
                     {IMPLANT_BRANDS.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -113,7 +179,7 @@ const ImplantPlanner = ({
                 <span className="block text-[10px] uppercase tracking-wide text-slate-400">Fixture Geometry</span>
                 <div className="mt-1 grid grid-cols-3 gap-1">
                     {IMPLANT_GEOMETRY_TYPES.map((item) => {
-                        const active = geometryType === item.id;
+                        const active = previewGeometryType === item.id;
                         return (
                             <button
                                 key={item.id}
@@ -151,21 +217,48 @@ const ImplantPlanner = ({
                 <label className="block text-[10px] uppercase tracking-wide text-slate-400">
                     Diameter
                     <select
-                        value={diameter}
-                        onChange={(event) => onDiameterChange(Number(event.target.value))}
+                        value={previewDiameter}
+                        onChange={(event) => {
+                            const nextD = Number(event.target.value);
+                            onDiameterChange(nextD);
+                            if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
+                                const nextSpec = resolveImplantSpec({
+                                    ...selectedImplant,
+                                    diameter: nextD,
+                                }, { fallbackGeometryType: selectedImplant.geometryType });
+                                onUpdateSelectedImplant(selectedImplant.id, {
+                                    diameter: nextSpec.diameter,
+                                    threadPitch: nextSpec.threadPitch,
+                                    collarHeight: nextSpec.collarHeight,
+                                });
+                            }
+                        }}
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
                     >
-                        {IMPLANT_CATALOG_DIAMETERS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                        {diameterOptions.map((item) => <option key={item} value={item}>{item} mm</option>)}
                     </select>
                 </label>
                 <label className="block text-[10px] uppercase tracking-wide text-slate-400">
                     Length
                     <select
-                        value={length}
-                        onChange={(event) => onLengthChange(Number(event.target.value))}
+                        value={previewLength}
+                        onChange={(event) => {
+                            const nextL = Number(event.target.value);
+                            onLengthChange(nextL);
+                            if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
+                                const nextSpec = resolveImplantSpec({
+                                    ...selectedImplant,
+                                    length: nextL,
+                                }, { fallbackGeometryType: selectedImplant.geometryType });
+                                onUpdateSelectedImplant(selectedImplant.id, {
+                                    length: nextSpec.length,
+                                    collarHeight: nextSpec.collarHeight,
+                                });
+                            }
+                        }}
                         className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-sky-400"
                     >
-                        {IMPLANT_CATALOG_LENGTHS.map((item) => <option key={item} value={item}>{item} mm</option>)}
+                        {lengthOptions.map((item) => <option key={item} value={item}>{item} mm</option>)}
                     </select>
                 </label>
             </div>
@@ -605,11 +698,12 @@ const ImplantPlanner = ({
                 <button
                     type="button"
                     onClick={onClear}
-                    className="mt-2 w-full rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 transition hover:bg-slate-800 hover:text-white"
+                    className="mt-2 w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400 transition hover:bg-slate-800 hover:text-white"
                 >
                     Clear Implants
                 </button>
             )}
+            </div>
         </div>
     );
 };

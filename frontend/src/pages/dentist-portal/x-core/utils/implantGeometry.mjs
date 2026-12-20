@@ -773,9 +773,9 @@ const appendLoftedRings = (ptsOut, trisOut, rings, { capStart = null, capEnd = n
 };
 
 /**
- * Builds localSpace Abutment VTK PolyData (gingival cuff + straight/15/30 deg post + prosthetic axis pin when angled).
+ * Builds raw localSpace Abutment mesh data ({ points, polys }) for both VTK PolyData and Canvas 2D preview.
  */
-export const buildAbutmentVtkPolyData = (implant = {}, options = {}) => {
+export const buildAbutmentMeshData = (implant = {}, options = {}) => {
   const frame = computeAttachmentLocalFrames(implant);
   const { spec, attachments, cuffBaseLocal, cuffTopLocal, postTopLocal, prostheticAxisLocal, prostheticAxisTipLocal } = frame;
   const nTheta = clamp(Math.floor(Number(options.radialSegments) || 28), 16, 48);
@@ -857,14 +857,21 @@ export const buildAbutmentVtkPolyData = (implant = {}, options = {}) => {
     appendLoftedRings(pts, tris, rodRings, { capEnd: prostheticAxisTipLocal });
   }
 
-  return packPolyDataFromIndexed(new Float32Array(pts), new Uint32Array(tris));
+  return { points: new Float32Array(pts), polys: new Uint32Array(tris) };
 };
 
 /**
- * Builds localSpace anatomically-shaped Virtual Crown VTK PolyData (incisor/canine/premolar/molar)
- * seated directly above the abutment / fixture platform.
+ * Builds localSpace Abutment VTK PolyData (gingival cuff + straight/15/30 deg post + prosthetic axis pin when angled).
  */
-export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
+export const buildAbutmentVtkPolyData = (implant = {}, options = {}) => {
+  const { points, polys } = buildAbutmentMeshData(implant, options);
+  return packPolyDataFromIndexed(points, polys);
+};
+
+/**
+ * Builds raw localSpace Virtual Crown mesh data ({ points, polys }) for VTK and Canvas 2D preview.
+ */
+export const buildVirtualCrownMeshData = (implant = {}, options = {}) => {
   const frame = computeAttachmentLocalFrames(implant);
   const { spec, attachments, crownBaseLocal, crownAxisLocal } = frame;
   const nTheta = clamp(Math.floor(Number(options.radialSegments) || 32), 20, 48);
@@ -880,7 +887,6 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
   const axialSteps = 12;
   for (let i = 0; i <= axialSteps; i += 1) {
     const f = i / axialSteps; // 0 = cervical margin, 1 = occlusal / incisal surface
-    // Bulge smoothly from cervical margin to height-of-contour (~0.55) then converge slightly toward occlusal table
     const bulge = f < 0.55
       ? Math.sin((f / 0.55) * Math.PI * 0.5)
       : 1.0 - 0.14 * Math.pow((f - 0.55) / 0.45, 1.5);
@@ -895,16 +901,13 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
       let localH = f * height;
 
       if (crownType === 'incisor') {
-        // Taper labio-lingually into a crisp incisal wedge toward f -> 1
         ry *= (1.0 - 0.58 * Math.pow(f, 1.6));
-        // Slight rounded rectangle contour
         const sq = 1.0 + 0.06 * Math.cos(4 * a);
         rx *= sq;
         if (f > 0.85) {
           localH += (f - 0.85) * 0.8 * Math.abs(ca);
         }
       } else if (crownType === 'canine') {
-        // Pointed single central cusp tapering toward the tip
         const tipTaper = f > 0.65 ? 1.0 - 0.45 * ((f - 0.65) / 0.35) : 1.0;
         rx *= tipTaper;
         ry *= tipTaper * (1.0 - 0.25 * Math.pow(f, 2));
@@ -912,7 +915,6 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
           localH += ((f - 0.72) / 0.28) * 1.1 * (1.0 - 0.5 * Math.abs(ca));
         }
       } else if (crownType === 'premolar') {
-        // Two buccal/lingual cusps with central mesio-distal developmental groove
         const oval = 1.0 + 0.05 * Math.cos(4 * a);
         rx *= oval;
         ry *= oval;
@@ -921,7 +923,6 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
           localH += occlusalWeight * (0.75 * Math.abs(sa) - 0.35 * (1 - Math.abs(sa)));
         }
       } else {
-        // Molar: rounded-square broad occlusal table with 4 corner cusps + central fossa
         const sq = 1.0 + 0.09 * Math.cos(4 * a);
         rx *= sq;
         ry *= sq;
@@ -943,7 +944,6 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
     rings.push(ring);
   }
 
-  // Occlusal fossa / incisal cap center slightly recessed on molars/premolars, peaked on canines
   const topCapOffset = crownType === 'canine'
     ? height + 0.9
     : (crownType === 'incisor' ? height : height - 0.55);
@@ -956,14 +956,22 @@ export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
   const pts = [];
   const tris = [];
   appendLoftedRings(pts, tris, rings, { capStart: crownBaseLocal, capEnd: topCap });
-  return packPolyDataFromIndexed(new Float32Array(pts), new Uint32Array(tris));
+  return { points: new Float32Array(pts), polys: new Uint32Array(tris) };
 };
 
 /**
- * Builds localSpace watertight hollow cylindrical Surgical Guide Sleeve VTK PolyData
- * floating `sleeveOffsetMm` above the fixture platform along the drill axis (-Z).
+ * Builds localSpace anatomically-shaped Virtual Crown VTK PolyData (incisor/canine/premolar/molar)
+ * seated directly above the abutment / fixture platform.
  */
-export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
+export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
+  const { points, polys } = buildVirtualCrownMeshData(implant, options);
+  return packPolyDataFromIndexed(points, polys);
+};
+
+/**
+ * Builds raw localSpace Surgical Guide Sleeve mesh data ({ points, polys }) for VTK and Canvas 2D preview.
+ */
+export const buildSurgicalSleeveMeshData = (implant = {}, options = {}) => {
   const frame = computeAttachmentLocalFrames(implant);
   const { sleeveBottomLocal, sleeveTopLocal, sleeveInnerRadius, sleeveOuterRadius } = frame;
   const nTheta = clamp(Math.floor(Number(options.radialSegments) || 32), 18, 64);
@@ -972,7 +980,6 @@ export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
   const rOut = sleeveOuterRadius;
   const rIn = sleeveInnerRadius;
 
-  // 4 rings of nTheta vertices: 0=outerBottom, 1=outerTop, 2=innerTop, 3=innerBottom
   const points = new Float32Array(4 * nTheta * 3);
   const writePt = (idx, x, y, z) => {
     points[idx * 3] = x;
@@ -990,7 +997,6 @@ export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
     writePt(3 * nTheta + t, rIn * ca, rIn * sa, zBot);
   }
 
-  // 4 quad strips (outer wall, top rim, inner bore, bottom rim) = 8 triangles per radial slice
   const polys = new Uint32Array(nTheta * 8 * 4);
   let ptr = 0;
   const pushTri = (a, b, c) => {
@@ -1016,16 +1022,21 @@ export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
     const ib0 = 3 * nTheta + t;
     const ib1 = 3 * nTheta + tn;
 
-    // Outer wall (normal outward)
     pushQuad(ob0, ob1, ot1, ot0);
-    // Top annular flange (normal coronal -Z)
     pushQuad(ot0, ot1, it1, it0);
-    // Inner drill bore wall (normal inward toward axis)
     pushQuad(it0, it1, ib1, ib0);
-    // Bottom annular flange (normal apical +Z)
     pushQuad(ib0, ib1, ob1, ob0);
   }
 
+  return { points, polys };
+};
+
+/**
+ * Builds localSpace watertight hollow cylindrical Surgical Guide Sleeve VTK PolyData
+ * floating `sleeveOffsetMm` above the fixture platform along the drill axis (-Z).
+ */
+export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
+  const { points, polys } = buildSurgicalSleeveMeshData(implant, options);
   return packPolyDataFromIndexed(points, polys);
 };
 

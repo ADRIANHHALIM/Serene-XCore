@@ -533,4 +533,4 @@ const SliceViewerMini = ({
     );
 };
 
-export default SliceViewerMini;
+export default React.memo(SliceViewerMini);

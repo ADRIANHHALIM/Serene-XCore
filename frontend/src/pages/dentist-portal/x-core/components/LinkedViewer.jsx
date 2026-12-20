@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import AppIcon from '../../../../components/AppIcon';
 import VolumeViewer3D from './VolumeViewer3D';
 import SliceViewerMini from './SliceViewerMini';
 import { clampVolumeIndexPoint, computeCenteredSliceIndices } from '../utils/sliceSyncMath';
-import { VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
+import { createRafCoalescer, VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
 const LinkedViewer = ({
     study,
@@ -89,6 +89,25 @@ const LinkedViewer = ({
         }));
     }, [sharedImageData, studyKey]);
 
+    const implantStateCoalescerRef = useRef(null);
+    useEffect(() => {
+        implantStateCoalescerRef.current = createRafCoalescer((nextState) => {
+            if (nextState) setImplantOverlayState(nextState);
+        });
+        return () => {
+            implantStateCoalescerRef.current?.cancel?.();
+            implantStateCoalescerRef.current = null;
+        };
+    }, []);
+
+    const handleImplantStateChange = useCallback((nextState) => {
+        if (implantStateCoalescerRef.current) {
+            implantStateCoalescerRef.current.schedule(nextState);
+        } else {
+            setImplantOverlayState(nextState);
+        }
+    }, []);
+
     const isComparison = comparisonPaneId !== null;
     const containerClasses = `linked-viewer-container flex h-full flex-col overflow-hidden bg-slate-950 text-slate-100 outline-none ${
         isComparison
@@ -124,7 +143,7 @@ const LinkedViewer = ({
                         onSwitchSeries={onSwitchSeries}
                         onVolumeLoaded={setSharedImageData}
                         onSurfaceClick={handleCrosshairChange}
-                        onImplantStateChange={setImplantOverlayState}
+                        onImplantStateChange={handleImplantStateChange}
                         linkedMode
                     />
                 </div>

@@ -72,10 +72,23 @@ import {
 } from '../utils/implantMprMath.mjs';
 import {
     DEFAULT_IMPLANT_GEOMETRY_TYPE,
+    buildAbutmentVtkPolyData,
+    buildImplantActorUserMatrix,
+    buildImplantAttachmentMeshKeys,
+    buildImplantMeshKey,
+    buildImplantSafetyUserMatrix,
     buildImplantVtkPolyData,
+    buildSurgicalSleeveVtkPolyData,
+    buildVirtualCrownVtkPolyData,
     exportImplantToStlBinary,
     resolveImplantSpec,
 } from '../utils/implantGeometry.mjs';
+import {
+    buildCameraPlaneDragContext,
+    computeCameraPlaneDragPosition,
+    hitTestImplantInViewport,
+    isShortViewportClick,
+} from '../utils/implantGizmoMath.mjs';
 import SinusVolumePanel, { RoiAxisSliders } from './SinusVolumePanel';
 import {
     ROI_PRESETS,
@@ -1420,6 +1433,7 @@ const VolumeViewer3D = ({
     const [implantSafetyZonesVisible, setImplantSafetyZonesVisible] = useState(false);
     const [implantGizmoMode, setImplantGizmoMode] = useState('translate');
     const [implantGizmoDragging, setImplantGizmoDragging] = useState(false);
+    const [implantBodyDragging, setImplantBodyDragging] = useState(false);
     const [implantError, setImplantError] = useState(null);
     const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
     useEffect(() => {
@@ -2086,14 +2100,40 @@ const VolumeViewer3D = ({
     const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
     const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || implantGizmoDragging || (annotateMode && annotationTool !== 'select');
 
+    const projectionListenersRef = useRef(new Set());
+    const subscribeProjectionSync = useCallback((listener) => {
+        if (typeof listener !== 'function') return () => {};
+        projectionListenersRef.current.add(listener);
+        return () => {
+            projectionListenersRef.current.delete(listener);
+        };
+    }, []);
+    const needsReactProjectionTickRef = useRef(false);
+    needsReactProjectionTickRef.current = (
+        screen3DAnnotations.length > 0
+        || worldOverlayAnnotations.length > 0
+        || Boolean(snapshotOverlay?.annotations?.length)
+        || Boolean(worldOverlayDraft)
+        || Boolean(textDraft3D)
+        || measurements3D.length > 0
+        || polylineMeasurements.length > 0
+        || measureMode3D
+        || polylineMeasureMode
+    );
+
     const projectionSyncRafRef = useRef(0);
     const scheduleProjectionSync = useCallback(() => {
         cameraRevisionRef.current += 1;
         if (projectionSyncRafRef.current) return;
         projectionSyncRafRef.current = requestAnimationFrame(() => {
             projectionSyncRafRef.current = 0;
-            setProjectionTick((value) => value + 1);
+            projectionListenersRef.current.forEach((listener) => {
+                try { listener(); } catch (_) { }
+            });
             updateMeasurementLabelPositionsRef.current?.();
+            if (needsReactProjectionTickRef.current) {
+                setProjectionTick((value) => value + 1);
+            }
         });
     }, []);
     const scheduleProjectionSyncRef = useRef(scheduleProjectionSync);
@@ -2421,18 +2461,19 @@ const VolumeViewer3D = ({
                     window.devicePixelRatio
                 );
                 const isLightTier = ctx.safeMode || tier === 'fast' || tier === 'eco';
-                // Shadows & LAO are off while dragging, so keep ray spacing tight (~1.25x-1.5x voxel)
-                // and imageSampleDistance <= 1.25 to suppress heavy jitter grain during orbit/pan/zoom.
+                // Shadows & LAO are off during active motion; keep Retina imageSampleDistance at 1.65
+                // (~1.2x CSS resolution, 43% fewer GPU rays than 1.25) for smooth 50-60 FPS on Metal
+                // without coarse jitter grain, then restore full HQ automatically when idle.
                 const sampleDistance = isLightTier
-                    ? Math.max(adaptive.minSpacing * 1.5, 0.60)
-                    : Math.max(Math.min(adaptive.minSpacing * 1.5, 0.50), 0.35);
+                    ? Math.max(adaptive.minSpacing * 1.65, 0.62)
+                    : Math.max(Math.min(adaptive.minSpacing * 1.65, 0.58), 0.42);
                 const imageSampleDistance = isLightTier
-                    ? (adaptive.dpr >= 1.5 ? 1.6 : 1.35)
-                    : (adaptive.dpr >= 1.5 ? 1.25 : 1.0);
+                    ? (adaptive.dpr >= 1.5 ? 1.85 : 1.45)
+                    : (adaptive.dpr >= 1.5 ? 1.65 : 1.15);
                 return {
                     sampleDistance,
                     imageSampleDistance,
-                    maxSamplesPerRay: isLightTier ? 550 : 750,
+                    maxSamplesPerRay: isLightTier ? 500 : 600,
                 };
             },
             applyBaseQuality: () => {
@@ -2460,7 +2501,7 @@ const VolumeViewer3D = ({
     }, []);
 
     const endAnnotationInteractionQuality = useCallback(() => {
-        annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
+        annotationInteractionQualityRef.current?.end?.({ delayMs: 220 });
     }, []);
 
     useEffect(() => {
@@ -2855,6 +2896,7 @@ const VolumeViewer3D = ({
             setImplantClearancesById({});
             setImplantSafetyZonesVisible(false);
             setImplantGizmoDragging(false);
+            setImplantBodyDragging(false);
             setMprSyncEnabled(false);
             setAiReport('');
             setAiReportError(null);
@@ -3362,10 +3404,12 @@ const VolumeViewer3D = ({
                 );
 
                 // Adaptive sampling for drag, mouse wheel, and trackpad pinch-zoom
-                const enterInteractive = () => {
+                const enterInteractive = (skipRender = false) => {
                     cancelInitialHqPromotion();
-                    applyVolumeShadows(actor);
-                    annotationInteractionQualityRef.current?.begin?.();
+                    if (annotationInteractionQualityRef.current?.getState?.() === INTERACTION_STATE.IDLE) {
+                        applyVolumeShadows(actor);
+                    }
+                    annotationInteractionQualityRef.current?.begin?.({ skipRender });
                     // Keep autoAdjustSampleDistances off during drag so VTK does not spike
                     // downsampling scale exponentially after a slower HQ still frame.
                     mapper.setAutoAdjustSampleDistances?.(false);
@@ -3379,7 +3423,7 @@ const VolumeViewer3D = ({
                             renderWindow?.render?.();
                             return;
                         }
-                        enterInteractive();
+                        enterInteractive(false);
                         annotationInteractionQualityRef.current?.end?.({ delayMs: 180 });
                     };
                     window.addEventListener('resize', resizeHandler);
@@ -3388,27 +3432,28 @@ const VolumeViewer3D = ({
                 const cameraStyle = interactor.getInteractorStyle();
                 const projectionSyncHandler = () => scheduleProjectionSyncRef.current?.();
                 const projectionCameraSub = renderer.getActiveCamera()?.onModified?.(projectionSyncHandler);
-                const startQualitySub = cameraStyle.onStartInteractionEvent(enterInteractive);
+                // Priority 10 ensures shadows/LAO turn off BEFORE TrackballCamera renders the first wheel/orbit/pinch frame.
+                const startQualitySub = cameraStyle.onStartInteractionEvent(() => enterInteractive(true), 10);
                 const endQualitySub = cameraStyle.onEndInteractionEvent(() => {
-                    annotationInteractionQualityRef.current?.end?.({ delayMs: 80 });
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 220 });
                     persistCurrent3DViewState();
                     projectionSyncHandler();
                 });
-                const startWheelSub = interactor.onStartMouseWheel?.(enterInteractive);
+                const startWheelSub = interactor.onStartMouseWheel?.(() => enterInteractive(true), 10);
                 const wheelSub = interactor.onMouseWheel?.(() => {
-                    enterInteractive();
-                    annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
+                    enterInteractive(true);
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 220 });
                     projectionSyncHandler();
-                });
+                }, 10);
                 const endWheelSub = interactor.onEndMouseWheel?.(() => {
-                    annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 220 });
                     persistCurrent3DViewState();
                     projectionSyncHandler();
                 });
-                const startPinchSub = interactor.onStartPinch?.(enterInteractive);
+                const startPinchSub = interactor.onStartPinch?.(() => enterInteractive(true), 10);
                 const pinchSub = interactor.onPinch?.(projectionSyncHandler);
                 const endPinchSub = interactor.onEndPinch?.(() => {
-                    annotationInteractionQualityRef.current?.end?.({ delayMs: 150 });
+                    annotationInteractionQualityRef.current?.end?.({ delayMs: 220 });
                     persistCurrent3DViewState();
                     projectionSyncHandler();
                 });
@@ -6568,20 +6613,9 @@ const VolumeViewer3D = ({
         }
     }, [clipStorageKey, clippingMode, enableClipWidget]);
 
-    const createImplantActor = useCallback((placement, clearance = null, isSelected = false) => {
-        const ep = computeImplantEndpoints(placement);
-        const polyData = buildImplantVtkPolyData(placement, {
-            center: ep.center,
-            axis: ep.axis,
-            yawDeg: placement.yawDeg || 0,
-            radialSegments: 32,
-        });
-        const mapper = vtkMapper.newInstance();
-        mapper.setInputData(polyData);
-        const actor = vtkActor.newInstance();
-        actor.setMapper(mapper);
-        setOverlayResources(actor, { polyData });
-        const property = actor.getProperty();
+    const applyImplantActorAppearance = useCallback((actor, clearance = null, isSelected = false) => {
+        const property = actor?.getProperty?.();
+        if (!property) return;
         if (clearance?.severity === 'danger') {
             property.setColor(0.95, 0.24, 0.24);
         } else if (clearance?.severity === 'warning') {
@@ -6597,8 +6631,29 @@ const VolumeViewer3D = ({
         property.setDiffuse(0.66);
         property.setSpecular(0.85);
         property.setSpecularPower(72);
-        return actor;
     }, []);
+
+    const createImplantActor = useCallback((placement, clearance = null, isSelected = false) => {
+        const ep = computeImplantEndpoints(placement);
+        // Build fixture mesh once in localSpace ([0,0,0], axis [0,0,1]) and pose via setUserMatrix
+        // so translate/rotate/lift/scale drag never rebuilds vtkPolyData or re-uploads WebGL VBOs.
+        const polyData = buildImplantVtkPolyData(placement, {
+            localSpace: true,
+            radialSegments: 32,
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(buildImplantActorUserMatrix({
+            center: ep.center,
+            axis: ep.axis,
+            yawDeg: placement.yawDeg || 0,
+        }));
+        setOverlayResources(actor, { polyData });
+        applyImplantActorAppearance(actor, clearance, isSelected);
+        return actor;
+    }, [applyImplantActorAppearance]);
 
     const handleExportImplantStl = useCallback((placement) => {
         if (!placement || typeof window === 'undefined') return;
@@ -6616,23 +6671,10 @@ const VolumeViewer3D = ({
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, []);
 
-    const createImplantSafetyActor = useCallback((placement, clearance = null, isSelected = false) => {
-        const ep = computeImplantEndpoints(placement);
+    const applyImplantSafetyActorAppearance = useCallback((actor, clearance = null, isSelected = false, visible = false) => {
+        const property = actor?.getProperty?.();
+        if (!property) return;
         const isUnsafe = Boolean(clearance?.hasAnyWarning);
-        const source = vtkCylinderSource.newInstance({
-            radius: ep.safetyRadius,
-            height: ep.safetyLength,
-            resolution: 32,
-            capping: true,
-            center: ep.safetyCenter,
-            direction: ep.axis,
-        });
-        const mapper = vtkMapper.newInstance();
-        mapper.setInputConnection(source.getOutputPort());
-        const actor = vtkActor.newInstance();
-        actor.setMapper(mapper);
-        setOverlayResources(actor, { source });
-        const property = actor.getProperty();
         if (clearance?.severity === 'danger') {
             property.setColor(0.95, 0.24, 0.24);
         } else if (isUnsafe) {
@@ -6648,9 +6690,93 @@ const VolumeViewer3D = ({
         property.setAmbient(0.5);
         property.setDiffuse(0.5);
         property.setSpecular(0.15);
-        actor.setVisibility(Boolean(implantSafetyZonesVisible));
+        actor.setVisibility(Boolean(visible));
+    }, []);
+
+    const createImplantSafetyActor = useCallback((placement, clearance = null, isSelected = false) => {
+        const ep = computeImplantEndpoints(placement);
+        const source = vtkCylinderSource.newInstance({
+            radius: 1.0,
+            height: 1.0,
+            resolution: 32,
+            capping: true,
+            center: [0, 0, 0],
+            direction: [0, 1, 0],
+        });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputConnection(source.getOutputPort());
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(buildImplantSafetyUserMatrix({
+            safetyCenter: ep.safetyCenter,
+            axis: ep.axis,
+            yawDeg: placement.yawDeg || 0,
+            safetyRadius: ep.safetyRadius,
+            safetyLength: ep.safetyLength,
+        }));
+        setOverlayResources(actor, { source });
+        applyImplantSafetyActorAppearance(actor, clearance, isSelected, implantSafetyZonesVisible);
         return actor;
-    }, [implantSafetyZonesVisible]);
+    }, [applyImplantSafetyActorAppearance, implantSafetyZonesVisible]);
+
+    const createAbutmentActor = useCallback((placement, userMatrix) => {
+        const polyData = buildAbutmentVtkPolyData(placement, { radialSegments: 28 });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(userMatrix);
+        setOverlayResources(actor, { polyData });
+        const property = actor.getProperty();
+        // Warm titanium-gold metallic sheen; opacity < 1 preserves ForwardPass bone visibility.
+        property.setColor(0.86, 0.77, 0.56);
+        property.setOpacity(0.88);
+        property.setAmbient(0.28);
+        property.setDiffuse(0.66);
+        property.setSpecular(0.88);
+        property.setSpecularPower(80);
+        return actor;
+    }, []);
+
+    const createVirtualCrownActor = useCallback((placement, userMatrix, isSelected = false) => {
+        const polyData = buildVirtualCrownVtkPolyData(placement, { radialSegments: 32 });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(userMatrix);
+        setOverlayResources(actor, { polyData });
+        const property = actor.getProperty();
+        if (isSelected) {
+            property.setColor(0.84, 0.95, 0.98);
+        } else {
+            property.setColor(0.95, 0.93, 0.86);
+        }
+        property.setOpacity(0.38);
+        property.setAmbient(0.35);
+        property.setDiffuse(0.60);
+        property.setSpecular(0.45);
+        property.setSpecularPower(36);
+        return actor;
+    }, []);
+
+    const createSurgicalSleeveActor = useCallback((placement, userMatrix) => {
+        const polyData = buildSurgicalSleeveVtkPolyData(placement, { radialSegments: 32 });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(userMatrix);
+        setOverlayResources(actor, { polyData });
+        const property = actor.getProperty();
+        property.setColor(0.64, 0.70, 0.78);
+        property.setOpacity(0.86);
+        property.setAmbient(0.26);
+        property.setDiffuse(0.64);
+        property.setSpecular(0.90);
+        property.setSpecularPower(85);
+        return actor;
+    }, []);
 
     const updateMprCrosshairActor = useCallback((point) => {
         const ctx = vtkContextRef.current;
@@ -6797,10 +6923,18 @@ const VolumeViewer3D = ({
             if (selectedImplantId !== null) setSelectedImplantId(null);
             return;
         }
-        if (!implantPlacements.some((item) => item.id === selectedImplantId)) {
-            setSelectedImplantId(implantPlacements[implantPlacements.length - 1].id);
+        if (selectedImplantId !== null && !implantPlacements.some((item) => item.id === selectedImplantId)) {
+            setSelectedImplantId(null);
         }
     }, [implantPlacements, selectedImplantId]);
+
+    useEffect(() => {
+        if (selectedImplantId === null) {
+            setImplantGizmoMode('translate');
+            setImplantGizmoDragging(false);
+            setImplantBodyDragging(false);
+        }
+    }, [selectedImplantId]);
 
     useEffect(() => {
         if (!implantStorageKey) return;
@@ -6841,43 +6975,180 @@ const VolumeViewer3D = ({
         studyKey,
     ]);
 
+    const implantPlacementsRef = useRef(implantPlacements);
+    implantPlacementsRef.current = implantPlacements;
+    const implantClearancesByIdRef = useRef(implantClearancesById);
+    implantClearancesByIdRef.current = implantClearancesById;
+    const implantSafetyZonesVisibleRef = useRef(implantSafetyZonesVisible);
+    implantSafetyZonesVisibleRef.current = implantSafetyZonesVisible;
+    const onImplantStateChangeRef = useRef(onImplantStateChange);
+    onImplantStateChangeRef.current = onImplantStateChange;
+    const liveMprBroadcastRafRef = useRef(0);
+    const liveMprPendingPayloadRef = useRef(null);
+
+    useEffect(() => () => {
+        if (liveMprBroadcastRafRef.current) {
+            cancelAnimationFrame(liveMprBroadcastRafRef.current);
+            liveMprBroadcastRafRef.current = 0;
+        }
+    }, []);
+
     useEffect(() => {
         const ctx = vtkContextRef.current;
         if (!ctx || loading || error) return;
-        if (!implantPlacements.length && !ctx.implantActors?.length && !ctx.implantSafetyActors?.length) return;
+        const actorMap = ctx.implantActorMap || (ctx.implantActorMap = new Map());
+        if (!implantPlacements.length && actorMap.size === 0 && !ctx.implantActors?.length && !ctx.implantSafetyActors?.length) return;
 
-        if (ctx.implantActors?.length) {
-            disposeOverlayActors(ctx.renderer, ctx.implantActors);
-            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.implantActors.includes(actor));
+        const nextIds = new Set(implantPlacements.map((p) => p.id));
+        const removedActors = [];
+        for (const [id, entry] of actorMap.entries()) {
+            if (!nextIds.has(id)) {
+                [entry.actor, entry.safetyActor, entry.abutmentActor, entry.crownActor, entry.sleeveActor]
+                    .filter(Boolean)
+                    .forEach((a) => removedActors.push(a));
+                actorMap.delete(id);
+            }
         }
-        if (ctx.implantSafetyActors?.length) {
-            disposeOverlayActors(ctx.renderer, ctx.implantSafetyActors);
-            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !ctx.implantSafetyActors.includes(actor));
+        if (removedActors.length > 0) {
+            disposeOverlayActors(ctx.renderer, removedActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !removedActors.includes(actor));
         }
 
-        const actors = implantPlacements.map((placement) => createImplantActor(
-            placement,
-            implantClearancesById[placement.id] || null,
-            placement.id === selectedImplantId,
-        ));
-        const safetyActors = implantPlacements.map((placement) => createImplantSafetyActor(
-            placement,
-            implantClearancesById[placement.id] || null,
-            placement.id === selectedImplantId,
-        ));
-        actors.forEach((actor) => ctx.renderer.addActor(actor));
-        safetyActors.forEach((actor) => ctx.renderer.addActor(actor));
+        const actors = [];
+        const safetyActors = [];
+        const addedActors = [];
+        const staleAttachmentActors = [];
+
+        const syncChildAttachment = (entry, actorField, keyField, nextKey, builder) => {
+            const existing = entry[actorField];
+            if (!nextKey) {
+                if (existing) {
+                    staleAttachmentActors.push(existing);
+                    entry[actorField] = null;
+                    entry[keyField] = null;
+                }
+                return;
+            }
+            if (existing && entry[keyField] === nextKey) {
+                return;
+            }
+            if (existing) {
+                staleAttachmentActors.push(existing);
+            }
+            const created = builder();
+            ctx.renderer.addActor(created);
+            addedActors.push(created);
+            entry[actorField] = created;
+            entry[keyField] = nextKey;
+        };
+
+        implantPlacements.forEach((placement) => {
+            const ep = computeImplantEndpoints(placement);
+            const meshKey = buildImplantMeshKey(placement);
+            const attKeys = buildImplantAttachmentMeshKeys(placement);
+            const clearance = implantClearancesById[placement.id] || null;
+            const isSelected = placement.id === selectedImplantId;
+            const fixtureMatrix = buildImplantActorUserMatrix({
+                center: ep.center,
+                axis: ep.axis,
+                yawDeg: placement.yawDeg || 0,
+            });
+            let entry = actorMap.get(placement.id);
+
+            if (!entry) {
+                const actor = createImplantActor(placement, clearance, isSelected);
+                const safetyActor = createImplantSafetyActor(placement, clearance, isSelected);
+                ctx.renderer.addActor(actor);
+                ctx.renderer.addActor(safetyActor);
+                addedActors.push(actor, safetyActor);
+                entry = {
+                    actor,
+                    safetyActor,
+                    meshKey,
+                    baseDiameter: ep.spec.diameter,
+                    baseLength: ep.spec.length,
+                    abutmentActor: null,
+                    abutmentKey: null,
+                    crownActor: null,
+                    crownKey: null,
+                    sleeveActor: null,
+                    sleeveKey: null,
+                };
+                actorMap.set(placement.id, entry);
+            } else {
+                if (entry.meshKey !== meshKey) {
+                    const oldActor = entry.actor;
+                    disposeOverlayActors(ctx.renderer, [oldActor]);
+                    ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => actor !== oldActor);
+                    const nextActor = createImplantActor(placement, clearance, isSelected);
+                    ctx.renderer.addActor(nextActor);
+                    addedActors.push(nextActor);
+                    entry.actor = nextActor;
+                    entry.meshKey = meshKey;
+                    entry.baseDiameter = ep.spec.diameter;
+                    entry.baseLength = ep.spec.length;
+                } else {
+                    entry.actor.setUserMatrix(fixtureMatrix);
+                    applyImplantActorAppearance(entry.actor, clearance, isSelected);
+                }
+                entry.safetyActor.setUserMatrix(buildImplantSafetyUserMatrix({
+                    safetyCenter: ep.safetyCenter,
+                    axis: ep.axis,
+                    yawDeg: placement.yawDeg || 0,
+                    safetyRadius: ep.safetyRadius,
+                    safetyLength: ep.safetyLength,
+                }));
+                applyImplantSafetyActorAppearance(entry.safetyActor, clearance, isSelected, implantSafetyZonesVisible);
+            }
+
+            syncChildAttachment(entry, 'abutmentActor', 'abutmentKey', attKeys.abutmentKey, () => createAbutmentActor(placement, fixtureMatrix));
+            syncChildAttachment(entry, 'crownActor', 'crownKey', attKeys.crownKey, () => createVirtualCrownActor(placement, fixtureMatrix, isSelected));
+            syncChildAttachment(entry, 'sleeveActor', 'sleeveKey', attKeys.sleeveKey, () => createSurgicalSleeveActor(placement, fixtureMatrix));
+
+            if (entry.abutmentActor) entry.abutmentActor.setUserMatrix(fixtureMatrix);
+            if (entry.crownActor) {
+                entry.crownActor.setUserMatrix(fixtureMatrix);
+                const crownProp = entry.crownActor.getProperty?.();
+                if (crownProp) {
+                    if (isSelected) crownProp.setColor(0.84, 0.95, 0.98);
+                    else crownProp.setColor(0.95, 0.93, 0.86);
+                }
+            }
+            if (entry.sleeveActor) entry.sleeveActor.setUserMatrix(fixtureMatrix);
+
+            actors.push(entry.actor);
+            if (entry.abutmentActor) actors.push(entry.abutmentActor);
+            if (entry.crownActor) actors.push(entry.crownActor);
+            if (entry.sleeveActor) actors.push(entry.sleeveActor);
+            safetyActors.push(entry.safetyActor);
+        });
+
+        if (staleAttachmentActors.length > 0) {
+            disposeOverlayActors(ctx.renderer, staleAttachmentActors);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((actor) => !staleAttachmentActors.includes(actor));
+        }
+
         ctx.implantActors = actors;
         ctx.implantSafetyActors = safetyActors;
-        ctx.overlayActors = [...(ctx.overlayActors || []), ...actors, ...safetyActors];
+        if (addedActors.length > 0) {
+            ctx.overlayActors = [...(ctx.overlayActors || []), ...addedActors];
+        }
 
         let implantBounds = null;
         if (implantPlacements.length > 0) {
             implantBounds = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
             implantPlacements.forEach((placement) => {
                 const ep = computeImplantEndpoints(placement);
-                const pad = Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, 2);
-                [ep.collar, ep.apex].forEach((pt) => {
+                const hasCoronalAttachments = Boolean(placement.abutmentEnabled || placement.crownEnabled || placement.sleeveEnabled);
+                const pad = hasCoronalAttachments ? Math.max(ep.safetyRadius || 3, 6.5) : Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, 2);
+                const coronalReach = hasCoronalAttachments
+                    ? [
+                        ep.collar[0] - ep.axis[0] * 14,
+                        ep.collar[1] - ep.axis[1] * 14,
+                        ep.collar[2] - ep.axis[2] * 14,
+                    ]
+                    : ep.collar;
+                [coronalReach, ep.collar, ep.apex].forEach((pt) => {
                     implantBounds[0] = Math.min(implantBounds[0], pt[0] - pad);
                     implantBounds[1] = Math.max(implantBounds[1], pt[0] + pad);
                     implantBounds[2] = Math.min(implantBounds[2], pt[1] - pad);
@@ -6892,12 +7163,18 @@ const VolumeViewer3D = ({
         ctx.renderWindow.render();
         scheduleProjectionSync();
     }, [
+        applyImplantActorAppearance,
+        applyImplantSafetyActorAppearance,
         cacheKey,
+        createAbutmentActor,
         createImplantActor,
         createImplantSafetyActor,
+        createSurgicalSleeveActor,
+        createVirtualCrownActor,
         error,
         implantClearancesById,
         implantPlacements,
+        implantSafetyZonesVisible,
         loading,
         scheduleProjectionSync,
         selectedImplantId,
@@ -7452,10 +7729,84 @@ const VolumeViewer3D = ({
         [],
     );
 
+    const handleLiveImplantTransform = useCallback((implantId, patch, kind = 'translate') => {
+        const ctx = vtkContextRef.current;
+        const entry = ctx?.implantActorMap?.get?.(implantId);
+        const baseList = implantPlacementsRef.current || [];
+        const baseItem = baseList.find((item) => item.id === implantId);
+        if (!ctx || !entry || !baseItem) return;
+
+        const nextPitch = patch.pitchDeg !== undefined ? patch.pitchDeg : (baseItem.pitchDeg ?? 0);
+        const nextRoll = patch.rollDeg !== undefined ? patch.rollDeg : (baseItem.rollDeg ?? 0);
+        const nextYaw = patch.yawDeg !== undefined ? patch.yawDeg : (baseItem.yawDeg ?? 0);
+        const previewPlacement = normalizeImplant({
+            ...baseItem,
+            ...patch,
+            pitchDeg: nextPitch,
+            rollDeg: nextRoll,
+            yawDeg: Number(Number(nextYaw).toFixed(1)),
+            direction: patch.direction || implantDirectionFromAngles(nextPitch, nextRoll),
+        });
+        const ep = computeImplantEndpoints(previewPlacement);
+
+        const scaleRadial = kind === 'scale' && entry.baseDiameter > 0
+            ? ep.spec.diameter / entry.baseDiameter
+            : 1;
+        const scaleAxial = kind === 'scale' && entry.baseLength > 0
+            ? ep.spec.length / entry.baseLength
+            : 1;
+
+        const liveMatrix = buildImplantActorUserMatrix({
+            center: ep.center,
+            axis: ep.axis,
+            yawDeg: previewPlacement.yawDeg || 0,
+            scaleRadial,
+            scaleAxial,
+        });
+        entry.actor.setUserMatrix(liveMatrix);
+        if (entry.abutmentActor) entry.abutmentActor.setUserMatrix(liveMatrix);
+        if (entry.crownActor) entry.crownActor.setUserMatrix(liveMatrix);
+        if (entry.sleeveActor) entry.sleeveActor.setUserMatrix(liveMatrix);
+        entry.safetyActor.setUserMatrix(buildImplantSafetyUserMatrix({
+            safetyCenter: ep.safetyCenter,
+            axis: ep.axis,
+            yawDeg: previewPlacement.yawDeg || 0,
+            safetyRadius: ep.safetyRadius,
+            safetyLength: ep.safetyLength,
+        }));
+        renderCoalescerRef.current?.requestRender?.('implant_gizmo_drag');
+
+        // Coalesce live MPR overlay updates to 1 RAF without re-rendering VolumeViewer3D.
+        const previewList = baseList.map((item) => (item.id === implantId ? previewPlacement : item));
+        liveMprPendingPayloadRef.current = {
+            studyKey,
+            seriesUid,
+            implants: previewList,
+            selectedImplantId: implantId,
+            clearancesById: implantClearancesByIdRef.current || {},
+            safetyZonesVisible: Boolean(implantSafetyZonesVisibleRef.current),
+            nerveCenterline: showNerveOverlay && Array.isArray(nerveInfo?.centerline) ? nerveInfo.centerline : [],
+        };
+        if (!liveMprBroadcastRafRef.current) {
+            liveMprBroadcastRafRef.current = requestAnimationFrame(() => {
+                liveMprBroadcastRafRef.current = 0;
+                const payload = liveMprPendingPayloadRef.current;
+                liveMprPendingPayloadRef.current = null;
+                if (!payload) return;
+                if (typeof onImplantStateChangeRef.current === 'function') {
+                    onImplantStateChangeRef.current(payload);
+                }
+                if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('xcore:implants_updated', { detail: payload }));
+                }
+            });
+        }
+    }, [nerveInfo, seriesUid, showNerveOverlay, studyKey]);
+
     const handleImplantGizmoDragStart = useCallback(() => {
         cancelInitialHqPromotion();
         const ctx = vtkContextRef.current;
-        if (ctx?.actor) {
+        if (ctx?.actor && annotationInteractionQualityRef.current?.getState?.() === INTERACTION_STATE.IDLE) {
             applyVolumeShadows(ctx.actor);
         }
         setImplantGizmoDragging(true);
@@ -7466,6 +7817,193 @@ const VolumeViewer3D = ({
         setImplantGizmoDragging(false);
         endAnnotationInteractionQuality();
     }, [endAnnotationInteractionQuality]);
+
+    const freeRoamDragRef = useRef(null);
+    const freeRoamRafRef = useRef(0);
+    const freeRoamPendingClientRef = useRef(null);
+    const implantClickCandidateRef = useRef(null);
+
+    const finishFreeRoamDrag = useCallback((commit = true) => {
+        if (freeRoamRafRef.current) {
+            cancelAnimationFrame(freeRoamRafRef.current);
+            freeRoamRafRef.current = 0;
+        }
+        const session = freeRoamDragRef.current;
+        freeRoamDragRef.current = null;
+        const pendingClient = freeRoamPendingClientRef.current;
+        freeRoamPendingClientRef.current = null;
+        if (!session) return;
+
+        if (typeof session.cleanupListeners === 'function') {
+            session.cleanupListeners();
+        }
+        try {
+            containerRef.current?.releasePointerCapture?.(session.pointerId);
+        } catch (_) { }
+
+        if (session.active) {
+            let finalPosition = session.lastPosition;
+            if (commit && pendingClient) {
+                finalPosition = computeCameraPlaneDragPosition(session.dragContext, {
+                    x: pendingClient.x - session.startClient.x,
+                    y: pendingClient.y - session.startClient.y,
+                });
+            }
+            if (commit && finalPosition) {
+                handleUpdateSelectedImplant(session.implantId, { position: finalPosition });
+            }
+            setImplantBodyDragging(false);
+            handleImplantGizmoDragEnd();
+            scheduleProjectionSyncRef.current?.();
+        }
+    }, [handleImplantGizmoDragEnd, handleUpdateSelectedImplant]);
+
+    useEffect(() => () => {
+        finishFreeRoamDrag(false);
+    }, [finishFreeRoamDrag]);
+
+    const deselectImplant = useCallback(() => {
+        finishFreeRoamDrag(false);
+        setSelectedImplantId(null);
+        setImplantGizmoMode('translate');
+        setImplantGizmoDragging(false);
+        setImplantBodyDragging(false);
+        endAnnotationInteractionQuality();
+    }, [endAnnotationInteractionQuality, finishFreeRoamDrag]);
+
+    const handleViewportPointerDownCapture = useCallback((event) => {
+        if (event.button !== 0) return;
+        if (loading || error || webglContextLost) return;
+        if (
+            measureMode3D
+            || implantPlaceMode
+            || polylineMeasureMode
+            || annotateMode
+            || regionCaptureMode
+            || implantGizmoDragging
+            || freeRoamDragRef.current
+        ) {
+            return;
+        }
+        if (isViewportUiEvent(event)) return;
+        const placements = implantPlacementsRef.current;
+        if (!placements?.length) return;
+
+        const screenPt = getViewportPointerPoint(event);
+        const hitId = screenPt
+            ? hitTestImplantInViewport(screenPt, placements, projectWorldToViewport)
+            : null;
+        if (!hitId) return;
+
+        const targetImplant = placements.find((item) => item.id === hitId);
+        const ctx = vtkContextRef.current;
+        const camera = ctx?.renderer?.getActiveCamera?.();
+        if (!targetImplant || !camera) return;
+
+        // Intercept before VTK RenderWindowInteractor starts an orbit drag on the canvas.
+        event.preventDefault();
+        event.stopPropagation();
+        implantClickCandidateRef.current = null;
+        if (selectedImplantId !== hitId) {
+            setSelectedImplantId(hitId);
+        }
+
+        const dragContext = buildCameraPlaneDragContext({
+            startPosition: targetImplant.position,
+            cameraPosition: camera.getPosition?.(),
+            cameraFocalPoint: camera.getFocalPoint?.(),
+            cameraViewUp: camera.getViewUp?.(),
+            projectWorldToViewport,
+            fallbackMmPerPx: getMmPerViewportPx(viewerSize),
+        });
+
+        const session = {
+            implantId: hitId,
+            pointerId: event.pointerId,
+            startClient: { x: event.clientX, y: event.clientY },
+            dragContext,
+            active: false,
+            lastPosition: [...(targetImplant.position || [0, 0, 0])],
+            cleanupListeners: null,
+        };
+
+        const flushMove = () => {
+            freeRoamRafRef.current = 0;
+            const activeSession = freeRoamDragRef.current;
+            const pt = freeRoamPendingClientRef.current;
+            freeRoamPendingClientRef.current = null;
+            if (!activeSession || !activeSession.active || !pt) return;
+            const nextPos = computeCameraPlaneDragPosition(activeSession.dragContext, {
+                x: pt.x - activeSession.startClient.x,
+                y: pt.y - activeSession.startClient.y,
+            });
+            activeSession.lastPosition = nextPos;
+            handleLiveImplantTransform(activeSession.implantId, { position: nextPos }, 'translate');
+        };
+
+        const onWindowMove = (moveEvent) => {
+            const activeSession = freeRoamDragRef.current;
+            if (!activeSession || moveEvent.pointerId !== activeSession.pointerId) return;
+            moveEvent.preventDefault();
+            const dx = moveEvent.clientX - activeSession.startClient.x;
+            const dy = moveEvent.clientY - activeSession.startClient.y;
+            if (!activeSession.active) {
+                if (Math.hypot(dx, dy) < 5) return;
+                activeSession.active = true;
+                setImplantBodyDragging(true);
+                handleImplantGizmoDragStart();
+            }
+            freeRoamPendingClientRef.current = { x: moveEvent.clientX, y: moveEvent.clientY };
+            if (!freeRoamRafRef.current) {
+                freeRoamRafRef.current = requestAnimationFrame(flushMove);
+            }
+        };
+
+        const onWindowUp = (upEvent) => {
+            if (freeRoamDragRef.current && upEvent.pointerId === freeRoamDragRef.current.pointerId) {
+                finishFreeRoamDrag(true);
+            }
+        };
+
+        const onWindowCancel = () => {
+            finishFreeRoamDrag(true);
+        };
+
+        session.cleanupListeners = () => {
+            window.removeEventListener('pointermove', onWindowMove, true);
+            window.removeEventListener('pointerup', onWindowUp, true);
+            window.removeEventListener('pointercancel', onWindowCancel, true);
+            window.removeEventListener('blur', onWindowCancel);
+        };
+
+        freeRoamDragRef.current = session;
+        try {
+            containerRef.current?.setPointerCapture?.(event.pointerId);
+        } catch (_) { }
+        window.addEventListener('pointermove', onWindowMove, true);
+        window.addEventListener('pointerup', onWindowUp, true);
+        window.addEventListener('pointercancel', onWindowCancel, true);
+        window.addEventListener('blur', onWindowCancel);
+    }, [
+        annotateMode,
+        error,
+        finishFreeRoamDrag,
+        getMmPerViewportPx,
+        getViewportPointerPoint,
+        handleImplantGizmoDragStart,
+        handleLiveImplantTransform,
+        implantGizmoDragging,
+        implantPlaceMode,
+        isViewportUiEvent,
+        loading,
+        measureMode3D,
+        polylineMeasureMode,
+        projectWorldToViewport,
+        regionCaptureMode,
+        selectedImplantId,
+        viewerSize,
+        webglContextLost,
+    ]);
 
     const handleDeleteImplant = useCallback((implantId) => {
         setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
@@ -7932,7 +8470,16 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             return;
         }
 
-        if (!measureMode3D && !implantPlaceMode && !polylineMeasureMode) return;
+        if (!measureMode3D && !implantPlaceMode && !polylineMeasureMode) {
+            if (!annotateMode && !regionCaptureMode && !implantGizmoDragging && implantPlacementsRef.current?.length > 0) {
+                implantClickCandidateRef.current = {
+                    pointerId: event.pointerId,
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                };
+            }
+            return;
+        }
         event.preventDefault();
         event.stopPropagation();
 
@@ -7977,6 +8524,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             });
             setImplantPlacements((current) => [...current, placement]);
             setSelectedImplantId(placement.id);
+            setImplantPlaceMode(false);
             setImplantError(null);
             if (linkedMode) {
                 emitMprCrosshairSync(placement.position);
@@ -8018,8 +8566,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         implantBrand,
         implantDiameter,
         implantGeometryType,
+        implantGizmoDragging,
         implantLength,
         implantPlaceMode,
+        regionCaptureMode,
         applyMeasurementChange,
         getViewportPointerPoint,
         isViewportUiEvent,
@@ -8165,7 +8715,35 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
     }, [annotateMode, annotationTool, getViewportPointerPoint, implantPlaceMode, isViewportUiEvent, measureMode3D, mprSyncEnabled, polylineMeasureMode, processBrushPointerMove, processMeasurementPointerMove, processMprSyncPointerMove, processSurfacePointerMove, processWorldOverlayDraftPointerMove, worldOverlayDraft]);
 
     const handleViewportPointerUp = useCallback((event) => {
+        const clickCandidate = implantClickCandidateRef.current;
+        implantClickCandidateRef.current = null;
         if (!brushTraceActiveRef.current && !surfaceTraceActiveRef.current && !worldOverlayDraft?.startWorld && isViewportUiEvent(event)) return;
+
+        if (
+            clickCandidate
+            && clickCandidate.pointerId === event.pointerId
+            && !brushTraceActiveRef.current
+            && !surfaceTraceActiveRef.current
+            && !worldOverlayDraft?.startWorld
+            && !measureMode3D
+            && !implantPlaceMode
+            && !polylineMeasureMode
+            && !annotateMode
+            && !regionCaptureMode
+            && !implantGizmoDragging
+            && isShortViewportClick(clickCandidate, event, 5)
+        ) {
+            const screenPt = getViewportPointerPoint(event);
+            const hitImplantId = screenPt
+                ? hitTestImplantInViewport(screenPt, implantPlacementsRef.current, projectWorldToViewport)
+                : null;
+            if (hitImplantId) {
+                setSelectedImplantId(hitImplantId);
+            } else if (selectedImplantId !== null) {
+                deselectImplant();
+            }
+            return;
+        }
         if (brushTraceActiveRef.current && annotateMode && annotationTool === 'brush') {
             event.preventDefault();
             event.stopPropagation();
@@ -8358,9 +8936,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         };
 
         pushAnnotationChange((current) => [...current, nextAnnotation]);
-    }, [activeAnnotationColor, annotateMode, annotationTool, applyBrushStrokeToAnnotations, brushRadiusMm, buildAnnotationSurfaceAnchor, buildWorldOverlayAnnotation, endAnnotationInteractionQuality, getViewportPointerPoint, isViewportUiEvent, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, projectWorldToViewportCached, pushAnnotationChange, worldOverlayDraft]);
+    }, [activeAnnotationColor, annotateMode, annotationTool, applyBrushStrokeToAnnotations, brushRadiusMm, buildAnnotationSurfaceAnchor, buildWorldOverlayAnnotation, deselectImplant, endAnnotationInteractionQuality, getViewportPointerPoint, implantGizmoDragging, implantPlaceMode, isViewportUiEvent, measureMode3D, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, polylineMeasureMode, projectWorldToViewport, projectWorldToViewportCached, pushAnnotationChange, regionCaptureMode, selectedImplantId, worldOverlayDraft]);
 
     const handleViewportPointerCancel = useCallback((event) => {
+        implantClickCandidateRef.current = null;
         const hadActiveDraft = brushTraceActiveRef.current
             || surfaceTraceActiveRef.current
             || Boolean(worldOverlayDraft?.startWorld);
@@ -8484,6 +9063,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         setAnnotateMode(next.annotateMode);
         setImplantPlaceMode(next.implantPlaceMode);
         setMprSyncEnabled(next.mprSyncEnabled);
+        if (next.implantPlaceMode) {
+            setSelectedImplantId(null);
+            setImplantGizmoDragging(false);
+        }
 
         if (next.clearMeasureDraft) {
             setMeasurePoints([]);
@@ -8602,6 +9185,11 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 activateExclusiveTool('none');
                 return;
             }
+            if (selectedImplantId !== null && key === 'escape') {
+                event.preventDefault();
+                deselectImplant();
+                return;
+            }
             if (polylineMeasureMode) {
                 if (key === 'escape') {
                     event.preventDefault();
@@ -8658,7 +9246,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [activateExclusiveTool, annotateMode, annotationTool, changePreset, clippingMode, handleRedo, handleUndo, implantPlaceMode, measureMode3D, mprSyncEnabled, polylineMeasureMode, commitPolyline, preset, resetCamera, toggleFullscreen, toggleInvert]);
+    }, [activateExclusiveTool, annotateMode, annotationTool, changePreset, clippingMode, deselectImplant, handleRedo, handleUndo, implantPlaceMode, measureMode3D, mprSyncEnabled, polylineMeasureMode, commitPolyline, preset, resetCamera, selectedImplantId, toggleFullscreen, toggleInvert]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Render
@@ -9530,6 +10118,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                 {/* ─── Main Viewport Area ────────────────────────────── */}
                 <div
                     ref={containerRef}
+                    onPointerDownCapture={handleViewportPointerDownCapture}
                     onPointerDown={handleViewportPointerDown}
                     onPointerMove={handleViewportPointerMove}
                     onPointerUp={handleViewportPointerUp}
@@ -9538,9 +10127,11 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     onClick={handleViewportClick}
                     className="absolute inset-0"
                     style={{
-                        cursor: annotateMode
-                            ? (annotationTool === 'select' ? 'grab' : 'crosshair')
-                            : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : undefined),
+                        cursor: implantBodyDragging
+                            ? 'grabbing'
+                            : (annotateMode
+                                ? (annotationTool === 'select' ? 'grab' : 'crosshair')
+                                : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : undefined)),
                     }}
                 >
                     {/* Dedicated VTK WebGL canvas host so native VTK interactor pointer capture never hijacks overlay UI buttons */}
@@ -9548,7 +10139,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
                     <Volume3DInteractionLayer
                         active={!loading && !error && viewportInteractionLocked}
-                        cursor={annotateMode && annotationTool !== 'select' ? 'crosshair' : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : 'default')}
+                        cursor={implantBodyDragging ? 'grabbing' : (annotateMode && annotationTool !== 'select' ? 'crosshair' : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : 'default'))}
                         onPointerDown={handleViewportPointerDown}
                         onPointerMove={handleViewportPointerMove}
                         onPointerUp={handleViewportPointerUp}
@@ -9558,7 +10149,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     />
 
                     {!loading && !error && !webglContextLost && selectedImplantForGizmo
-                        && !implantPlaceMode && !annotateMode && !measureMode3D
+                        && !implantPlaceMode && !implantBodyDragging && !annotateMode && !measureMode3D
                         && !polylineMeasureMode && !regionCaptureMode
                         && viewerSize.width > 0 && viewerSize.height > 0 && (
                         <ImplantGizmoOverlay
@@ -9570,7 +10161,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             projectWorldToViewport={projectWorldToViewport}
                             getCameraPosition={getActiveCameraPosition}
                             mmPerViewportPx={getMmPerViewportPx(viewerSize)}
-                            projectionTick={projectionTick}
+                            subscribeProjectionSync={subscribeProjectionSync}
+                            onLiveTransformImplant={handleLiveImplantTransform}
                             onUpdateImplant={handleUpdateSelectedImplant}
                             onDragStart={handleImplantGizmoDragStart}
                             onDragEnd={handleImplantGizmoDragEnd}
@@ -10711,4 +11303,4 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
     );
 };
 
-export default VolumeViewer3D;
+export default React.memo(VolumeViewer3D);

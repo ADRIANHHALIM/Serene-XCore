@@ -25,7 +25,7 @@ const formatSigned = (val, digits = 1) => {
   return `${num >= 0 ? '+' : ''}${num.toFixed(digits)}`;
 };
 
-const ImplantGizmoOverlay = ({
+const ImplantGizmoOverlay = React.memo(({
   implant,
   mode = 'translate',
   onModeChange,
@@ -35,29 +35,48 @@ const ImplantGizmoOverlay = ({
   getCameraPosition,
   mmPerViewportPx = 0.12,
   projectionTick = 0,
+  subscribeProjectionSync = null,
+  onLiveTransformImplant = null,
   onUpdateImplant,
   onDragStart,
   onDragEnd,
 }) => {
   const [hoveredAxis, setHoveredAxis] = useState(null);
   const [activeDrag, setActiveDrag] = useState(null); // { kind, axisKey, label }
+  const [localProjectionTick, setLocalProjectionTick] = useState(0);
+  const [dragPreviewImplant, setDragPreviewImplant] = useState(null);
   const dragSessionRef = useRef(null);
   const rafRef = useRef(0);
   const pendingPatchRef = useRef(null);
+  const latestCommittedPatchRef = useRef(null);
   const implantRef = useRef(implant);
   implantRef.current = implant;
+
+  useEffect(() => {
+    if (typeof subscribeProjectionSync !== 'function') return undefined;
+    return subscribeProjectionSync(() => {
+      setLocalProjectionTick((v) => v + 1);
+    });
+  }, [subscribeProjectionSync]);
 
   const flushPendingPatch = useCallback(() => {
     rafRef.current = 0;
     const pending = pendingPatchRef.current;
     pendingPatchRef.current = null;
-    if (pending && typeof onUpdateImplant === 'function') {
+    if (!pending) return;
+    latestCommittedPatchRef.current = { id: pending.id, patch: pending.patch };
+    if (pending.previewImplant) {
+      setDragPreviewImplant(pending.previewImplant);
+    }
+    if (typeof onLiveTransformImplant === 'function') {
+      onLiveTransformImplant(pending.id, pending.patch, pending.kind);
+    } else if (typeof onUpdateImplant === 'function') {
       onUpdateImplant(pending.id, pending.patch);
     }
-  }, [onUpdateImplant]);
+  }, [onLiveTransformImplant, onUpdateImplant]);
 
-  const schedulePatch = useCallback((id, patch) => {
-    pendingPatchRef.current = { id, patch };
+  const schedulePatch = useCallback((id, patch, kind = 'translate', previewImplant = null) => {
+    pendingPatchRef.current = { id, patch, kind, previewImplant };
     if (!rafRef.current) {
       rafRef.current = requestAnimationFrame(flushPendingPatch);
     }
@@ -68,11 +87,16 @@ const ImplantGizmoOverlay = ({
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     }
-    if (pendingPatchRef.current && typeof onUpdateImplant === 'function') {
-      const { id, patch } = pendingPatchRef.current;
-      pendingPatchRef.current = null;
-      onUpdateImplant(id, patch);
+    const pending = pendingPatchRef.current;
+    pendingPatchRef.current = null;
+    const finalUpdate = pending
+      ? { id: pending.id, patch: pending.patch }
+      : latestCommittedPatchRef.current;
+    latestCommittedPatchRef.current = null;
+    if (finalUpdate && typeof onUpdateImplant === 'function') {
+      onUpdateImplant(finalUpdate.id, finalUpdate.patch);
     }
+    setDragPreviewImplant(null);
     if (dragSessionRef.current) {
       dragSessionRef.current = null;
       setActiveDrag(null);
@@ -84,17 +108,44 @@ const ImplantGizmoOverlay = ({
     finishDragSession();
   }, [finishDragSession]);
 
+  // If the user switches gizmo mode or releases pointer outside the SVG/window, never leave drag stuck.
+  useEffect(() => {
+    if (dragSessionRef.current && (dragSessionRef.current.kind === 'rotate' || dragSessionRef.current.kind === 'translate')) {
+      finishDragSession();
+    }
+  }, [finishDragSession, mode]);
+
+  useEffect(() => {
+    if (!activeDrag) return undefined;
+    const handleGlobalEnd = () => finishDragSession();
+    window.addEventListener('pointerup', handleGlobalEnd, true);
+    window.addEventListener('pointercancel', handleGlobalEnd, true);
+    window.addEventListener('blur', handleGlobalEnd);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalEnd, true);
+      window.removeEventListener('pointercancel', handleGlobalEnd, true);
+      window.removeEventListener('blur', handleGlobalEnd);
+    };
+  }, [activeDrag, finishDragSession]);
+
+  const effectiveImplant = useMemo(() => {
+    if (dragPreviewImplant && implant && dragPreviewImplant.id === implant.id) {
+      return dragPreviewImplant;
+    }
+    return implant;
+  }, [dragPreviewImplant, implant]);
+
   const endpoints = useMemo(
-    () => (implant ? computeImplantEndpoints(implant) : null),
-    [implant],
+    () => (effectiveImplant ? computeImplantEndpoints(effectiveImplant) : null),
+    [effectiveImplant],
   );
 
   // Project 3D world geometry (exact midpoint, collar, apex, rings, arrows) to viewport CSS pixels.
   const projected = useMemo(() => {
-    if (!implant || !endpoints || typeof projectWorldToViewport !== 'function' || width <= 0 || height <= 0) {
+    if (!effectiveImplant || !endpoints || typeof projectWorldToViewport !== 'function' || width <= 0 || height <= 0) {
       return null;
     }
-    const centerMm = computeImplantGizmoCenterMm(implant);
+    const centerMm = computeImplantGizmoCenterMm(effectiveImplant);
     const centerScreen = projectWorldToViewport(centerMm);
     const collarScreen = projectWorldToViewport(endpoints.collar);
     const apexScreen = projectWorldToViewport(endpoints.apex);
@@ -107,8 +158,8 @@ const ImplantGizmoOverlay = ({
       ? [camPos[0] - centerMm[0], camPos[1] - centerMm[1], camPos[2] - centerMm[2]]
       : [0, -1, 0];
 
-    const ringRadiusMm = computeGizmoRingRadiusMm(implant);
-    const arrowLengthMm = computeGizmoArrowLengthMm(implant);
+    const ringRadiusMm = computeGizmoRingRadiusMm(effectiveImplant);
+    const arrowLengthMm = computeGizmoArrowLengthMm(effectiveImplant);
 
     const rings = [];
     if (mode === 'rotate') {
@@ -222,9 +273,9 @@ const ImplantGizmoOverlay = ({
       popoverTop,
       caretX,
     };
-  }, [endpoints, getCameraPosition, height, implant, mode, projectWorldToViewport, projectionTick, width]);
+  }, [effectiveImplant, endpoints, getCameraPosition, height, localProjectionTick, mode, projectWorldToViewport, projectionTick, width]);
 
-  if (!implant || !projected || width <= 0 || height <= 0) {
+  if (!effectiveImplant || !projected || width <= 0 || height <= 0) {
     return null;
   }
 
@@ -237,9 +288,10 @@ const ImplantGizmoOverlay = ({
     dragSessionRef.current = {
       kind: 'translate',
       axisKey,
-      implantId: implant.id,
+      implantId: effectiveImplant.id,
       startClient: { x: event.clientX, y: event.clientY },
-      startPosition: [...(implant.position || [0, 0, 0])],
+      startImplant: { ...effectiveImplant, position: [...(effectiveImplant.position || [0, 0, 0])] },
+      startPosition: [...(effectiveImplant.position || [0, 0, 0])],
       screenOrigin: arrow.origin,
       screenAxisUnitEnd: arrow.unitEnd,
     };
@@ -258,12 +310,12 @@ const ImplantGizmoOverlay = ({
     dragSessionRef.current = {
       kind: 'rotate',
       axisKey,
-      implantId: implant.id,
+      implantId: effectiveImplant.id,
       centerScreen: projected.centerScreen,
       viewDotAxis,
       prevPointer: { x: event.clientX, y: event.clientY },
       accumulatedDeg: 0,
-      workingImplant: { ...implant },
+      workingImplant: { ...effectiveImplant },
     };
     setActiveDrag({ kind: 'rotate', axisKey, label: `${axisKey.toUpperCase()} +0.0°` });
   };
@@ -275,9 +327,9 @@ const ImplantGizmoOverlay = ({
     onDragStart?.();
     dragSessionRef.current = {
       kind: 'lift',
-      implantId: implant.id,
+      implantId: effectiveImplant.id,
       startClientY: event.clientY,
-      startImplant: { ...implant, position: [...(implant.position || [0, 0, 0])] },
+      startImplant: { ...effectiveImplant, position: [...(effectiveImplant.position || [0, 0, 0])] },
       mmPerPx: Math.max(0.04, Math.min(0.45, Number(mmPerViewportPx) || 0.12)),
     };
     setActiveDrag({ kind: 'lift', axisKey: null, label: 'Δ +0.0 mm' });
@@ -290,17 +342,18 @@ const ImplantGizmoOverlay = ({
     onDragStart?.();
     dragSessionRef.current = {
       kind: 'scale',
-      implantId: implant.id,
+      implantId: effectiveImplant.id,
       startClient: { x: event.clientX, y: event.clientY },
-      startDiameter: Number(implant.diameter) || 4.1,
-      startLength: Number(implant.length) || 10.0,
-      geometryType: implant.geometryType,
-      safetyMarginMm: implant.safetyMarginMm ?? implant.safetyMargin,
+      startImplant: { ...effectiveImplant, position: [...(effectiveImplant.position || [0, 0, 0])] },
+      startDiameter: Number(effectiveImplant.diameter) || 4.1,
+      startLength: Number(effectiveImplant.length) || 10.0,
+      geometryType: effectiveImplant.geometryType,
+      safetyMarginMm: effectiveImplant.safetyMarginMm ?? effectiveImplant.safetyMargin,
     };
     setActiveDrag({
       kind: 'scale',
       axisKey: null,
-      label: `Ø ${Number(implant.diameter || 4.1).toFixed(1)} × L ${Number(implant.length || 10).toFixed(1)} mm`,
+      label: `Ø ${Number(effectiveImplant.diameter || 4.1).toFixed(1)} × L ${Number(effectiveImplant.length || 10).toFixed(1)} mm`,
     });
   };
 
@@ -323,7 +376,8 @@ const ImplantGizmoOverlay = ({
       });
       const snappedMm = Math.round(deltaMm * 10) / 10;
       const nextPosition = applyAxisTranslation(session.startPosition, session.axisKey, snappedMm);
-      schedulePatch(session.implantId, { position: nextPosition });
+      const patch = { position: nextPosition };
+      schedulePatch(session.implantId, patch, 'translate', { ...session.startImplant, ...patch });
       setActiveDrag({
         kind: 'translate',
         axisKey: session.axisKey,
@@ -355,7 +409,7 @@ const ImplantGizmoOverlay = ({
       session.accumulatedDeg += deltaDeg;
       const rotated = applyAxisRotationToImplant(session.workingImplant, session.axisKey, deltaDeg);
       session.workingImplant = { ...session.workingImplant, ...rotated };
-      schedulePatch(session.implantId, rotated);
+      schedulePatch(session.implantId, rotated, 'rotate', session.workingImplant);
       setActiveDrag({
         kind: 'rotate',
         axisKey: session.axisKey,
@@ -370,7 +424,8 @@ const ImplantGizmoOverlay = ({
         mmPerPx: session.mmPerPx,
       });
       const nextPosition = applyLiftToImplant(session.startImplant, deltaMm);
-      schedulePatch(session.implantId, { position: nextPosition });
+      const patch = { position: nextPosition };
+      schedulePatch(session.implantId, patch, 'lift', { ...session.startImplant, ...patch });
       setActiveDrag({
         kind: 'lift',
         axisKey: null,
@@ -391,12 +446,13 @@ const ImplantGizmoOverlay = ({
         dragDeltaPx,
         sensitivityPx: 145,
       });
-      schedulePatch(session.implantId, {
+      const patch = {
         diameter: scaled.diameter,
         length: scaled.length,
         threadPitch: scaled.threadPitch,
         collarHeight: scaled.collarHeight,
-      });
+      };
+      schedulePatch(session.implantId, patch, 'scale', { ...session.startImplant, ...patch });
       setActiveDrag({
         kind: 'scale',
         axisKey: null,
@@ -473,6 +529,7 @@ const ImplantGizmoOverlay = ({
                 onPointerMove={handleDragMove}
                 onPointerUp={handleDragEnd}
                 onPointerCancel={handleDragEnd}
+                onLostPointerCapture={handleDragEnd}
               />
             </g>
           );
@@ -519,6 +576,7 @@ const ImplantGizmoOverlay = ({
                     onPointerMove={handleDragMove}
                     onPointerUp={handleDragEnd}
                     onPointerCancel={handleDragEnd}
+                    onLostPointerCapture={handleDragEnd}
                   />
                   <circle
                     cx={arrow.tip.x}
@@ -533,6 +591,7 @@ const ImplantGizmoOverlay = ({
                     onPointerMove={handleDragMove}
                     onPointerUp={handleDragEnd}
                     onPointerCancel={handleDragEnd}
+                    onLostPointerCapture={handleDragEnd}
                   />
                 </g>
               );
@@ -632,6 +691,7 @@ const ImplantGizmoOverlay = ({
             onPointerMove={handleDragMove}
             onPointerUp={handleDragEnd}
             onPointerCancel={handleDragEnd}
+            onLostPointerCapture={handleDragEnd}
             className={`flex h-10 items-center justify-center rounded-lg border text-slate-700 shadow-[0_2px_0_0_rgba(148,163,184,0.65)] transition cursor-ns-resize focus-visible:outline-2 focus-visible:outline-sky-500 ${
               activeDrag?.kind === 'lift'
                 ? 'border-sky-500 bg-sky-500 text-white translate-y-[1px] shadow-none'
@@ -652,6 +712,7 @@ const ImplantGizmoOverlay = ({
             onPointerMove={handleDragMove}
             onPointerUp={handleDragEnd}
             onPointerCancel={handleDragEnd}
+            onLostPointerCapture={handleDragEnd}
             className={`flex h-10 items-center justify-center rounded-lg border text-slate-700 shadow-[0_2px_0_0_rgba(148,163,184,0.65)] transition cursor-nesw-resize focus-visible:outline-2 focus-visible:outline-sky-500 ${
               activeDrag?.kind === 'scale'
                 ? 'border-sky-500 bg-sky-500 text-white translate-y-[1px] shadow-none'
@@ -680,6 +741,8 @@ const ImplantGizmoOverlay = ({
       </div>
     </div>
   );
-};
+});
+
+ImplantGizmoOverlay.displayName = 'ImplantGizmoOverlay';
 
 export default ImplantGizmoOverlay;

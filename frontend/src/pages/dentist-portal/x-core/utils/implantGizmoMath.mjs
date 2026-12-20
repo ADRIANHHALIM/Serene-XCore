@@ -309,3 +309,176 @@ export const computeProportionalScaleDimensions = ({
     safetyMarginMm: spec.safetyMarginMm,
   };
 };
+
+/**
+ * Returns true if pointerdown -> pointerup stayed under the click movement threshold (px),
+ * distinguishing deliberate short clicks from camera orbit/pan drags.
+ */
+export const isShortViewportClick = (downPoint, upPoint, thresholdPx = 5) => {
+  if (!downPoint || !upPoint) return false;
+  const dx = (Number(upPoint.clientX ?? upPoint.x) || 0) - (Number(downPoint.clientX ?? downPoint.x) || 0);
+  const dy = (Number(upPoint.clientY ?? upPoint.y) || 0) - (Number(downPoint.clientY ?? downPoint.y) || 0);
+  return Math.hypot(dx, dy) < thresholdPx;
+};
+
+const pointToSegmentDistance2D = (px, py, ax, ay, bx, by) => {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= EPSILON) return Math.hypot(px - ax, py - ay);
+  const t = clampValue(((px - ax) * vx + (py - ay) * vy) / lenSq, 0, 1);
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+};
+
+/**
+ * Screen-space capsule hit-test against placed 3D implants.
+ * Returns the closest hit implant id (by camera depth), or null if the click missed all implants.
+ */
+export const hitTestImplantInViewport = (screenPoint, implants = [], projectWorldToViewport = null) => {
+  if (!screenPoint || !Array.isArray(implants) || implants.length === 0 || typeof projectWorldToViewport !== 'function') {
+    return null;
+  }
+  const px = Number(screenPoint.x);
+  const py = Number(screenPoint.y);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+
+  let bestId = null;
+  let bestDepth = Infinity;
+  let bestDist = Infinity;
+
+  for (const implant of implants) {
+    if (!implant?.id) continue;
+    const ep = computeImplantEndpoints(implant);
+    const collarScreen = projectWorldToViewport(ep.collar);
+    const apexScreen = projectWorldToViewport(ep.apex);
+    const centerScreen = projectWorldToViewport(ep.center);
+    if (!collarScreen || !apexScreen || !centerScreen) continue;
+
+    // Estimate projected fixture radius in screen px along a vector orthogonal to the implant axis.
+    const ref = Math.abs(ep.axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const radialVec = normalizeVector3(cross3(ref, ep.axis), [1, 0, 0]);
+    const rimWorld = [
+      ep.center[0] + radialVec[0] * ep.maxOuterRadius,
+      ep.center[1] + radialVec[1] * ep.maxOuterRadius,
+      ep.center[2] + radialVec[2] * ep.maxOuterRadius,
+    ];
+    const rimScreen = projectWorldToViewport(rimWorld);
+    const projectedRadiusPx = rimScreen
+      ? Math.hypot(rimScreen.x - centerScreen.x, rimScreen.y - centerScreen.y)
+      : 10;
+    const hitRadiusPx = Math.max(projectedRadiusPx + 3, 9);
+
+    const dist = pointToSegmentDistance2D(
+      px,
+      py,
+      collarScreen.x,
+      collarScreen.y,
+      apexScreen.x,
+      apexScreen.y,
+    );
+    if (dist <= hitRadiusPx) {
+      const depth = Number.isFinite(centerScreen.depth) ? centerScreen.depth : 0.5;
+      if (depth < bestDepth - 1e-4 || (Math.abs(depth - bestDepth) <= 1e-4 && dist < bestDist)) {
+        bestId = implant.id;
+        bestDepth = depth;
+        bestDist = dist;
+      }
+    }
+  }
+
+  return bestId;
+};
+
+/**
+ * Computes orthonormal world-space screen basis vectors (right, up, forward) from a VTK camera.
+ */
+export const computeCameraPlaneBasis = ({ position, focalPoint, viewUp }) => {
+  const pos = Array.isArray(position) && position.length >= 3 ? position : [0, -200, 0];
+  const fp = Array.isArray(focalPoint) && focalPoint.length >= 3 ? focalPoint : [0, 0, 0];
+  const upHint = Array.isArray(viewUp) && viewUp.length >= 3 ? viewUp : [0, 0, 1];
+
+  const forward = normalizeVector3([fp[0] - pos[0], fp[1] - pos[1], fp[2] - pos[2]], [0, 1, 0]);
+  let right = cross3(forward, upHint);
+  if (Math.hypot(right[0], right[1], right[2]) <= EPSILON) {
+    const fallbackUp = Math.abs(forward[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    right = cross3(forward, fallbackUp);
+  }
+  right = normalizeVector3(right, [1, 0, 0]);
+  const up = normalizeVector3(cross3(right, forward), [0, 0, 1]);
+  return { right, up, forward };
+};
+
+/**
+ * Captures the 1:1 screen-to-world Jacobian at `startPosition` on the camera-aligned plane.
+ * Solving the 2x2 Jacobian maps any CSS pixel delta (dx, dy) to exact world mm offsets
+ * along (cameraRight, cameraUp), matching cursor motion 1:1 under perspective or orthographic views.
+ */
+export const buildCameraPlaneDragContext = ({
+  startPosition,
+  cameraPosition,
+  cameraFocalPoint,
+  cameraViewUp,
+  projectWorldToViewport = null,
+  fallbackMmPerPx = 0.12,
+}) => {
+  const origin = Array.isArray(startPosition) && startPosition.length >= 3
+    ? [Number(startPosition[0]) || 0, Number(startPosition[1]) || 0, Number(startPosition[2]) || 0]
+    : [0, 0, 0];
+  const { right, up, forward } = computeCameraPlaneBasis({
+    position: cameraPosition,
+    focalPoint: cameraFocalPoint,
+    viewUp: cameraViewUp,
+  });
+
+  let jacobian = null;
+  if (typeof projectWorldToViewport === 'function') {
+    const s0 = projectWorldToViewport(origin);
+    const sR = projectWorldToViewport([origin[0] + right[0], origin[1] + right[1], origin[2] + right[2]]);
+    const sU = projectWorldToViewport([origin[0] + up[0], origin[1] + up[1], origin[2] + up[2]]);
+    if (s0 && sR && sU) {
+      const rx = sR.x - s0.x;
+      const ry = sR.y - s0.y;
+      const ux = sU.x - s0.x;
+      const uy = sU.y - s0.y;
+      const det = rx * uy - ry * ux;
+      if (Number.isFinite(det) && Math.abs(det) > 1e-4) {
+        jacobian = { rx, ry, ux, uy, det };
+      }
+    }
+  }
+
+  return {
+    startPosition: origin,
+    right,
+    up,
+    forward,
+    jacobian,
+    fallbackMmPerPx: Math.max(0.02, Math.min(2.0, Number(fallbackMmPerPx) || 0.12)),
+  };
+};
+
+/**
+ * Computes the next world position (mm) on the camera-aligned plane for a CSS pointer delta.
+ */
+export const computeCameraPlaneDragPosition = (dragContext, screenDeltaPx) => {
+  if (!dragContext?.startPosition) return [0, 0, 0];
+  const dx = Number(screenDeltaPx?.x) || 0;
+  const dy = Number(screenDeltaPx?.y) || 0;
+  const { startPosition, right, up, jacobian, fallbackMmPerPx } = dragContext;
+
+  let dRightMm;
+  let dUpMm;
+  if (jacobian && Math.abs(jacobian.det) > 1e-4) {
+    dRightMm = (dx * jacobian.uy - dy * jacobian.ux) / jacobian.det;
+    dUpMm = (jacobian.rx * dy - jacobian.ry * dx) / jacobian.det;
+  } else {
+    dRightMm = dx * fallbackMmPerPx;
+    dUpMm = -dy * fallbackMmPerPx;
+  }
+
+  return [
+    Number((startPosition[0] + right[0] * dRightMm + up[0] * dUpMm).toFixed(3)),
+    Number((startPosition[1] + right[1] * dRightMm + up[1] * dUpMm).toFixed(3)),
+    Number((startPosition[2] + right[2] * dRightMm + up[2] * dUpMm).toFixed(3)),
+  ];
+};

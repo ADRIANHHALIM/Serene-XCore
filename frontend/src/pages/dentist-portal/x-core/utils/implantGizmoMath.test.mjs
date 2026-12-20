@@ -9,17 +9,35 @@ import {
   applyAxisRotationToImplant,
   applyAxisTranslation,
   applyLiftToImplant,
+  buildCameraPlaneDragContext,
   buildGizmoArrow3D,
   buildGizmoRingPoints3D,
   computeAxisTranslationDeltaMm,
+  computeCameraPlaneBasis,
+  computeCameraPlaneDragPosition,
   computeGizmoArrowLengthMm,
   computeGizmoRingRadiusMm,
   computeImplantGizmoCenterMm,
   computeLiftDeltaMm,
   computeProportionalScaleDimensions,
   computeRingRotationDeltaDeg,
+  hitTestImplantInViewport,
+  isShortViewportClick,
 } from './implantGizmoMath.mjs';
-import { computeImplantEndpoints } from './implantMprMath.mjs';
+import { computeImplantEndpoints, projectImplantToSlice } from './implantMprMath.mjs';
+import {
+  CROWN_TYPE_IDS,
+  buildAbutmentVtkPolyData,
+  buildImplantActorUserMatrix,
+  buildImplantAttachmentMeshKeys,
+  buildImplantMeshData,
+  buildImplantMeshKey,
+  buildImplantSafetyUserMatrix,
+  buildSurgicalSleeveVtkPolyData,
+  buildVirtualCrownVtkPolyData,
+  computeAttachmentLocalFrames,
+  resolveImplantAttachments,
+} from './implantGeometry.mjs';
 import { computeSafeCameraClippingRange } from './volumeStateIntegrity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -208,4 +226,232 @@ test('computeSafeCameraClippingRange keeps far/near <= 50 so VTK zBufferPass bac
     decodedBgEyeDepth > maxVolumeDepthFromCam,
     `Decoded zBuffer background depth (${decodedBgEyeDepth.toFixed(1)}mm) must stay behind volume (${maxVolumeDepthFromCam}mm)`,
   );
+});
+
+test('localSpace mesh + buildImplantActorUserMatrix matches world-baked mesh bit-for-bit and keeps meshKey invariant across pose edits', () => {
+  const impA = { position: [52, 41, 63], pitchDeg: 14, rollDeg: -9, yawDeg: 25, diameter: 4.1, length: 10.0, geometryType: 'tapered' };
+  const impMoved = { ...impA, position: [60, 48, 70], pitchDeg: -22, rollDeg: 17, yawDeg: 85 };
+  const impScaled = { ...impA, diameter: 5.0, length: 12.0 };
+
+  assert.equal(buildImplantMeshKey(impA), buildImplantMeshKey(impMoved));
+  assert.notEqual(buildImplantMeshKey(impA), buildImplantMeshKey(impScaled));
+
+  const ep = computeImplantEndpoints(impA);
+  const baked = buildImplantMeshData(impA, { center: ep.center, axis: ep.axis, yawDeg: impA.yawDeg, radialSegments: 24 });
+  const local = buildImplantMeshData(impA, { localSpace: true, radialSegments: 24 });
+  const m = buildImplantActorUserMatrix({ center: ep.center, axis: ep.axis, yawDeg: impA.yawDeg });
+
+  assert.equal(baked.points.length, local.points.length);
+  for (let i = 0; i < local.points.length; i += 3) {
+    const lx = local.points[i];
+    const ly = local.points[i + 1];
+    const lz = local.points[i + 2];
+    const wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+    const wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+    const wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+    assert.ok(Math.abs(wx - baked.points[i]) < 1e-4);
+    assert.ok(Math.abs(wy - baked.points[i + 1]) < 1e-4);
+    assert.ok(Math.abs(wz - baked.points[i + 2]) < 1e-4);
+  }
+
+  const safetyM = buildImplantSafetyUserMatrix({
+    safetyCenter: ep.safetyCenter,
+    axis: ep.axis,
+    yawDeg: impA.yawDeg,
+    safetyRadius: ep.safetyRadius,
+    safetyLength: ep.safetyLength,
+  });
+  assert.equal(safetyM.length, 16);
+  assert.ok(Math.abs(safetyM[12] - ep.safetyCenter[0]) < 1e-6);
+  assert.ok(Math.abs(safetyM[13] - ep.safetyCenter[1]) < 1e-6);
+  assert.ok(Math.abs(safetyM[14] - ep.safetyCenter[2]) < 1e-6);
+});
+
+test('isShortViewportClick distinguishes short clicks (<5px) from orbit drags and hitTestImplantInViewport selects/deselects accurately', () => {
+  assert.equal(isShortViewportClick({ clientX: 200, clientY: 200 }, { clientX: 202, clientY: 203 }, 5), true);
+  assert.equal(isShortViewportClick({ clientX: 200, clientY: 200 }, { clientX: 205, clientY: 200 }, 5), false);
+  assert.equal(isShortViewportClick({ clientX: 200, clientY: 200 }, { clientX: 220, clientY: 210 }, 5), false);
+
+  const implants = [
+    { id: 'imp-1', position: [30, 50, 40], pitchDeg: 0, rollDeg: 0, diameter: 4.1, length: 10 },
+    { id: 'imp-2', position: [70, 50, 40], pitchDeg: 0, rollDeg: 0, diameter: 4.5, length: 12 },
+  ];
+  // Simple orthographic screen projector: 1 mm -> 5 px, X -> right, Z -> up
+  const projector = ([wx, wy, wz]) => ({
+    x: 100 + wx * 5,
+    y: 400 - wz * 5,
+    depth: wy / 200,
+  });
+
+  // Clicking on imp-1 center (x=250, y=200) hits imp-1
+  assert.equal(hitTestImplantInViewport({ x: 250, y: 200 }, implants, projector), 'imp-1');
+  // Clicking on imp-2 body (x=450, y=195) switches selection to imp-2
+  assert.equal(hitTestImplantInViewport({ x: 450, y: 195 }, implants, projector), 'imp-2');
+  // Clicking empty background or bone away from both implants returns null (deselects)
+  assert.equal(hitTestImplantInViewport({ x: 120, y: 120 }, implants, projector), null);
+  assert.equal(hitTestImplantInViewport({ x: 350, y: 200 }, implants, projector), null);
+});
+
+test('free-roam camera-plane drag tracks cursor 1:1 on anterior and oblique cameras with zero depth drift', () => {
+  // Oblique camera looking at [50, 50, 50] from front-right-superior with tilted viewUp
+  const camPos = [140, -130, 120];
+  const camFocal = [50, 50, 50];
+  const camUp = [0.15, 0.25, 0.95];
+
+  const basis = computeCameraPlaneBasis({ position: camPos, focalPoint: camFocal, viewUp: camUp });
+  const dotRU = basis.right[0] * basis.up[0] + basis.right[1] * basis.up[1] + basis.right[2] * basis.up[2];
+  const dotRF = basis.right[0] * basis.forward[0] + basis.right[1] * basis.forward[1] + basis.right[2] * basis.forward[2];
+  const dotUF = basis.up[0] * basis.forward[0] + basis.up[1] * basis.forward[1] + basis.up[2] * basis.forward[2];
+  assert.ok(Math.abs(dotRU) < 1e-6 && Math.abs(dotRF) < 1e-6 && Math.abs(dotUF) < 1e-6, 'camera basis must be orthonormal');
+
+  // Exact orthographic projector using the camera basis (8 px per mm)
+  const pxPerMm = 8.0;
+  const project = (worldPt) => {
+    const rel = [worldPt[0] - camFocal[0], worldPt[1] - camFocal[1], worldPt[2] - camFocal[2]];
+    const r = rel[0] * basis.right[0] + rel[1] * basis.right[1] + rel[2] * basis.right[2];
+    const u = rel[0] * basis.up[0] + rel[1] * basis.up[1] + rel[2] * basis.up[2];
+    return { x: 400 + r * pxPerMm, y: 300 - u * pxPerMm };
+  };
+
+  const startPos = [54, 42, 58];
+  const ctx = buildCameraPlaneDragContext({
+    startPosition: startPos,
+    cameraPosition: camPos,
+    cameraFocalPoint: camFocal,
+    cameraViewUp: camUp,
+    projectWorldToViewport: project,
+  });
+
+  const deltaPx = { x: 64, y: -40 }; // +8 mm right, +5 mm up on screen
+  const nextPos = computeCameraPlaneDragPosition(ctx, deltaPx);
+  const s0 = project(startPos);
+  const s1 = project(nextPos);
+  assert.ok(Math.abs((s1.x - s0.x) - deltaPx.x) < 0.02, `Expected dx=${deltaPx.x}, got ${s1.x - s0.x}`);
+  assert.ok(Math.abs((s1.y - s0.y) - deltaPx.y) < 0.02, `Expected dy=${deltaPx.y}, got ${s1.y - s0.y}`);
+
+  // Must stay strictly inside the camera-aligned plane (zero drift along view forward)
+  const moveVec = [nextPos[0] - startPos[0], nextPos[1] - startPos[1], nextPos[2] - startPos[2]];
+  const depthDrift = moveVec[0] * basis.forward[0] + moveVec[1] * basis.forward[1] + moveVec[2] * basis.forward[2];
+  assert.ok(Math.abs(depthDrift) < 0.01, `Expected zero depth drift, got ${depthDrift}`);
+
+  // Fallback without projector uses fallbackMmPerPx cleanly
+  const fallbackCtx = buildCameraPlaneDragContext({
+    startPosition: [10, 20, 30],
+    cameraPosition: [10, -100, 30],
+    cameraFocalPoint: [10, 20, 30],
+    cameraViewUp: [0, 0, 1],
+    projectWorldToViewport: null,
+    fallbackMmPerPx: 0.25,
+  });
+  const fbNext = computeCameraPlaneDragPosition(fallbackCtx, { x: 20, y: -12 });
+  assert.deepEqual(fbNext, [15, 20, 33]);
+});
+
+test('prosthetic & surgical attachments default OFF, resolve 0/15/30 deg abutment and 2-4mm sleeve offsets, and keep mesh keys pose-invariant', () => {
+  const clean = resolveImplantAttachments({ diameter: 4.1, length: 10.0 });
+  assert.equal(clean.abutmentEnabled, false);
+  assert.equal(clean.crownEnabled, false);
+  assert.equal(clean.sleeveEnabled, false);
+  assert.equal(clean.abutmentAngleDeg, 0);
+  assert.equal(clean.sleeveOffsetMm, 3.0);
+  assert.equal(clean.sleeveInnerDiameterMm, 4.6); // min(4.1 + 0.5, 5.2)
+  assert.equal(clean.sleeveOuterDiameterMm, 5.8); // 4.6 + 1.2
+
+  // Verify 0°, 15°, 30° local-space prosthetic axis tilt & post height
+  for (const deg of [0, 15, 30]) {
+    const imp = {
+      diameter: 4.1,
+      length: 10.0,
+      abutmentEnabled: true,
+      abutmentAngleDeg: deg,
+      abutmentHeightMm: 5.5,
+      abutmentCuffMm: 2.0,
+      abutmentRotationDeg: 45,
+    };
+    const frame = computeAttachmentLocalFrames(imp);
+    assert.equal(frame.platformZ, -5.0);
+    assert.deepEqual(frame.cuffTopLocal, [0, 0, -7.0]);
+    const cosAngle = -frame.prostheticAxisLocal[2]; // dot with coronal [0,0,-1]
+    const actualDeg = Math.acos(Math.max(-1, Math.min(1, cosAngle))) * (180 / Math.PI);
+    assert.ok(Math.abs(actualDeg - deg) < 1e-4, `Expected ${deg} deg, got ${actualDeg}`);
+
+    const postLen = Math.hypot(
+      frame.postTopLocal[0] - frame.cuffTopLocal[0],
+      frame.postTopLocal[1] - frame.cuffTopLocal[1],
+      frame.postTopLocal[2] - frame.cuffTopLocal[2],
+    );
+    assert.ok(Math.abs(postLen - 5.5) < 1e-5);
+
+    const poly = buildAbutmentVtkPolyData(imp);
+    assert.ok(poly.getNumberOfPoints() > 100 && poly.getNumberOfPolys() > 100);
+  }
+
+  // Verify sleeve offset clamping (2.0-4.0 mm) and hollow cylinder mesh
+  for (const [rawOffset, expected] of [[1.0, 2.0], [2.5, 2.5], [4.0, 4.0], [6.5, 4.0]]) {
+    const imp = { diameter: 4.5, length: 10.0, sleeveEnabled: true, sleeveOffsetMm: rawOffset, sleeveHeightMm: 5.0 };
+    const frame = computeAttachmentLocalFrames(imp);
+    assert.equal(frame.attachments.sleeveOffsetMm, expected);
+    assert.equal(frame.sleeveBottomLocal[2], -5.0 - expected);
+    assert.equal(frame.sleeveTopLocal[2], -5.0 - expected - 5.0);
+    const sleevePoly = buildSurgicalSleeveVtkPolyData(imp);
+    assert.ok(sleevePoly.getNumberOfPoints() >= 72 && sleevePoly.getNumberOfPolys() >= 144);
+  }
+
+  // Verify all 4 virtual crown anatomical meshes build cleanly
+  for (const crownType of CROWN_TYPE_IDS) {
+    const crownPoly = buildVirtualCrownVtkPolyData({
+      diameter: 4.1,
+      length: 10.0,
+      abutmentEnabled: true,
+      abutmentAngleDeg: 15,
+      crownEnabled: true,
+      crownType,
+    });
+    assert.ok(crownPoly.getNumberOfPoints() > 200 && crownPoly.getNumberOfPolys() > 300);
+  }
+
+  // Pose invariance: moving/rotating implant never invalidates attachment mesh keys (zero rebuild during drag)
+  const poseA = {
+    position: [40, 40, 40], pitchDeg: 0, rollDeg: 0, yawDeg: 0,
+    diameter: 4.1, length: 10, abutmentEnabled: true, abutmentAngleDeg: 15,
+    crownEnabled: true, crownType: 'molar', sleeveEnabled: true, sleeveOffsetMm: 3.0,
+  };
+  const poseB = { ...poseA, position: [62, 51, 48], pitchDeg: 20, rollDeg: -14, yawDeg: 75 };
+  assert.deepEqual(buildImplantAttachmentMeshKeys(poseA), buildImplantAttachmentMeshKeys(poseB));
+
+  // Verify parent-child world transform & MPR 2D projection of abutment, crown, and floating sleeve
+  const dims = [200, 200, 200];
+  const spacing = [0.5, 0.5, 0.5];
+  const origin = [0, 0, 0];
+  const uprightWithAll = {
+    id: 'imp-att',
+    position: [50, 50, 50],
+    pitchDeg: 0,
+    rollDeg: 0,
+    diameter: 4.1,
+    length: 10.0,
+    abutmentEnabled: true,
+    abutmentAngleDeg: 15,
+    abutmentHeightMm: 5.5,
+    crownEnabled: true,
+    crownType: 'molar',
+    sleeveEnabled: true,
+    sleeveOffsetMm: 3.0,
+    sleeveHeightMm: 5.0,
+  };
+  // Coronal slice through y = 50 mm (slice 100) sees body + abutment + crown + sleeve + prosthetic axis
+  const coronalProj = projectImplantToSlice(uprightWithAll, 'coronal', 100, dims, spacing, origin);
+  assert.equal(coronalProj.intersects, true);
+  assert.equal(coronalProj.abutmentIntersects, true);
+  assert.equal(coronalProj.crownIntersects, true);
+  assert.equal(coronalProj.sleeveIntersects, true);
+  assert.ok(Array.isArray(coronalProj.prostheticAxisSegmentWorld) && coronalProj.prostheticAxisSegmentWorld.length === 2);
+  assert.ok(Array.isArray(coronalProj.crownPolygonWorld) && coronalProj.crownPolygonWorld.length >= 6);
+  assert.ok(Array.isArray(coronalProj.sleeveOuterPolygonWorld) && coronalProj.sleeveInnerPolygonWorld);
+
+  // Axial slice at z = 60 mm (slice 120, 5mm above platform at z=55mm) intersects floating sleeve (z=58..63mm)
+  const axialSleeveProj = projectImplantToSlice(uprightWithAll, 'axial', 120, dims, spacing, origin);
+  assert.equal(axialSleeveProj.intersects, true);
+  assert.equal(axialSleeveProj.bodyIntersects, false);
+  assert.equal(axialSleeveProj.sleeveIntersects, true);
 });

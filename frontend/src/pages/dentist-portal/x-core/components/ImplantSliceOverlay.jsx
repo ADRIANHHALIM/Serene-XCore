@@ -97,9 +97,15 @@ const ImplantSliceOverlay = ({
       const bodyScreen = projectList(projection.bodyPolygonWorld);
       const safetyScreen = safetyZonesVisible ? projectList(projection.safetyPolygonWorld) : null;
       const axisScreen = projectList(projection.axisSegmentWorld);
+      const abutmentCuffScreen = projectList(projection.abutmentCuffPolygonWorld);
+      const abutmentPostScreen = projectList(projection.abutmentPostPolygonWorld);
+      const prostheticAxisScreen = projectList(projection.prostheticAxisSegmentWorld);
+      const crownScreen = projectList(projection.crownPolygonWorld);
+      const sleeveOuterScreen = projectList(projection.sleeveOuterPolygonWorld);
+      const sleeveInnerScreen = projectList(projection.sleeveInnerPolygonWorld);
       const centerScreen = projection.centerWorld ? projectWorldToScreen(projection.centerWorld) : null;
 
-      if (!bodyScreen && !safetyScreen) return;
+      if (!bodyScreen && !safetyScreen && !abutmentCuffScreen && !abutmentPostScreen && !crownScreen && !sleeveOuterScreen) return;
       items.push({
         id: implant.id || `imp-${idx}`,
         label: `#${idx + 1}`,
@@ -109,6 +115,12 @@ const ImplantSliceOverlay = ({
         bodyScreen,
         safetyScreen,
         axisScreen,
+        abutmentCuffScreen,
+        abutmentPostScreen,
+        prostheticAxisScreen,
+        crownScreen,
+        sleeveOuterScreen,
+        sleeveInnerScreen,
         centerScreen,
       });
     });
@@ -159,6 +171,59 @@ const ImplantSliceOverlay = ({
                 fill={palette.bodyFill}
                 stroke={palette.bodyStroke}
                 strokeWidth={item.isSelected ? 1.9 : 1.35}
+              />
+            )}
+            {item.crownScreen && (
+              <polygon
+                points={toPointsAttr(item.crownScreen)}
+                fill="rgba(248, 244, 227, 0.18)"
+                stroke="#fde68a"
+                strokeWidth={item.isSelected ? 1.5 : 1.15}
+                strokeDasharray="3 2"
+              />
+            )}
+            {item.abutmentCuffScreen && (
+              <polygon
+                points={toPointsAttr(item.abutmentCuffScreen)}
+                fill="rgba(219, 196, 143, 0.28)"
+                stroke="#eab308"
+                strokeWidth={1.35}
+              />
+            )}
+            {item.abutmentPostScreen && (
+              <polygon
+                points={toPointsAttr(item.abutmentPostScreen)}
+                fill="rgba(219, 196, 143, 0.30)"
+                stroke="#facc15"
+                strokeWidth={1.45}
+              />
+            )}
+            {item.prostheticAxisScreen && item.prostheticAxisScreen.length === 2 && (
+              <line
+                x1={item.prostheticAxisScreen[0].x}
+                y1={item.prostheticAxisScreen[0].y}
+                x2={item.prostheticAxisScreen[1].x}
+                y2={item.prostheticAxisScreen[1].y}
+                stroke="#fde047"
+                strokeWidth={1.25}
+                strokeDasharray="4 2"
+              />
+            )}
+            {item.sleeveOuterScreen && (
+              <polygon
+                points={toPointsAttr(item.sleeveOuterScreen)}
+                fill="rgba(148, 163, 184, 0.24)"
+                stroke="#cbd5e1"
+                strokeWidth={1.55}
+              />
+            )}
+            {item.sleeveInnerScreen && (
+              <polygon
+                points={toPointsAttr(item.sleeveInnerScreen)}
+                fill="rgba(15, 23, 42, 0.35)"
+                stroke="#94a3b8"
+                strokeWidth={1.0}
+                strokeDasharray="2 2"
               />
             )}
             {item.axisScreen && item.axisScreen.length === 2 && (

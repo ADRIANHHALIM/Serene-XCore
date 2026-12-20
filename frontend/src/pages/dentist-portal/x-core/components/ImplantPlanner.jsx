@@ -7,12 +7,16 @@ import {
     NERVE_CLEARANCE_WARNING_MM,
 } from '../utils/implantMprMath.mjs';
 import {
+    ABUTMENT_ANGLES_DEG,
+    CROWN_TYPE_CATALOG,
     DEFAULT_IMPLANT_GEOMETRY_TYPE,
     IMPLANT_BRANDS,
     IMPLANT_CATALOG_DIAMETERS,
     IMPLANT_CATALOG_LENGTHS,
     IMPLANT_GEOMETRY_TYPES,
+    SLEEVE_OFFSET_RANGE_MM,
     getImplantGeometryMeta,
+    resolveImplantAttachments,
     resolveImplantSpec,
 } from '../utils/implantGeometry.mjs';
 
@@ -63,9 +67,10 @@ const ImplantPlanner = ({
     const [positionStepMm, setPositionStepMm] = useState(0.5);
 
     const selectedIndex = placements.findIndex((item) => item.id === selectedImplantId);
-    const selectedImplant = selectedIndex >= 0 ? placements[selectedIndex] : (placements[0] || null);
+    const selectedImplant = selectedIndex >= 0 ? placements[selectedIndex] : null;
     const selectedClearance = selectedImplant ? (clearancesById?.[selectedImplant.id] || null) : null;
     const selectedSpec = selectedImplant ? resolveImplantSpec(selectedImplant) : null;
+    const selectedAttachments = selectedImplant ? resolveImplantAttachments(selectedImplant, selectedSpec) : null;
     const selectedGeometryMeta = selectedSpec ? getImplantGeometryMeta(selectedSpec.geometryType) : null;
 
     const handleNudgeAxis = (axisIndex, deltaMm) => {
@@ -130,11 +135,10 @@ const ImplantPlanner = ({
                                         });
                                     }
                                 }}
-                                className={`rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                                    active
+                                className={`rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ${active
                                         ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
                                         : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
-                                }`}
+                                    }`}
                             >
                                 {item.shortLabel}
                             </button>
@@ -205,15 +209,15 @@ const ImplantPlanner = ({
                             return (
                                 <div
                                     key={item.id}
-                                    className={`inline-flex items-center rounded-md border text-[10px] font-mono ${
-                                        active
+                                    className={`inline-flex items-center rounded-md border text-[10px] font-mono ${active
                                             ? 'border-sky-400/70 bg-sky-500/20 text-white'
                                             : 'border-slate-700 bg-slate-900/90 text-slate-300'
-                                    }`}
+                                        }`}
                                 >
                                     <button
                                         type="button"
-                                        onClick={() => onSelectImplant?.(item.id)}
+                                        onClick={() => onSelectImplant?.(active ? null : item.id)}
+                                        title={active ? 'Click to deselect implant' : 'Click to select implant'}
                                         className="flex items-center gap-1.5 px-2 py-1"
                                     >
                                         <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass(clearance)}`} />
@@ -286,9 +290,8 @@ const ImplantPlanner = ({
                                         key={step}
                                         type="button"
                                         onClick={() => setPositionStepMm(step)}
-                                        className={`rounded px-1.5 py-0.5 ${
-                                            positionStepMm === step ? 'bg-sky-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
-                                        }`}
+                                        className={`rounded px-1.5 py-0.5 ${positionStepMm === step ? 'bg-sky-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                                            }`}
                                     >
                                         ±{step}
                                     </button>
@@ -376,14 +379,169 @@ const ImplantPlanner = ({
                         </div>
                     </div>
 
+                    {/* Prosthetic & Surgical Attachments */}
+                    {selectedAttachments && (
+                        <div className="space-y-2 border-t border-white/10 pt-2">
+                            <span className="block text-[10px] uppercase tracking-wide text-slate-400">
+                                Prosthetic & Guide
+                            </span>
+
+                            {/* Abutment */}
+                            <div className="rounded-md border border-slate-800 bg-slate-900/80 p-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold text-slate-200">Abutment</span>
+                                    <button
+                                        type="button"
+                                        aria-pressed={selectedAttachments.abutmentEnabled}
+                                        onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                            abutmentEnabled: !selectedAttachments.abutmentEnabled,
+                                        })}
+                                        className={`rounded px-2 py-0.5 text-[9px] font-mono font-semibold uppercase transition ${
+                                            selectedAttachments.abutmentEnabled
+                                                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/50'
+                                                : 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-white'
+                                        }`}
+                                    >
+                                        {selectedAttachments.abutmentEnabled ? 'ON' : 'OFF'}
+                                    </button>
+                                </div>
+                                {selectedAttachments.abutmentEnabled && (
+                                    <div className="mt-1.5 space-y-1.5">
+                                        <div className="grid grid-cols-3 gap-1">
+                                            {ABUTMENT_ANGLES_DEG.map((deg) => (
+                                                <button
+                                                    key={deg}
+                                                    type="button"
+                                                    onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, { abutmentAngleDeg: deg })}
+                                                    className={`rounded border py-0.5 font-mono text-[10px] transition ${
+                                                        selectedAttachments.abutmentAngleDeg === deg
+                                                            ? 'border-amber-400/70 bg-amber-400/20 text-amber-100 font-semibold'
+                                                            : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:text-white'
+                                                    }`}
+                                                >
+                                                    {deg}°
+                                                </button>
+                                            ))}
+                                        </div>
+                                        {selectedAttachments.abutmentAngleDeg > 0 && (
+                                            <div>
+                                                <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                                    <span>Direction</span>
+                                                    <span className="font-mono tabular-nums text-amber-200">
+                                                        {Math.round(selectedAttachments.abutmentRotationDeg)}°
+                                                    </span>
+                                                </div>
+                                                <input
+                                                    type="range"
+                                                    min={0}
+                                                    max={355}
+                                                    step={5}
+                                                    value={selectedAttachments.abutmentRotationDeg}
+                                                    onChange={(e) => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                        abutmentRotationDeg: Number(e.target.value),
+                                                    })}
+                                                    className="mt-0.5 h-1.5 w-full cursor-pointer accent-amber-400"
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Virtual Crown */}
+                            <div className="rounded-md border border-slate-800 bg-slate-900/80 p-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold text-slate-200">Virtual Crown</span>
+                                    <button
+                                        type="button"
+                                        aria-pressed={selectedAttachments.crownEnabled}
+                                        onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                            crownEnabled: !selectedAttachments.crownEnabled,
+                                        })}
+                                        className={`rounded px-2 py-0.5 text-[9px] font-mono font-semibold uppercase transition ${
+                                            selectedAttachments.crownEnabled
+                                                ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-400/50'
+                                                : 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-white'
+                                        }`}
+                                    >
+                                        {selectedAttachments.crownEnabled ? 'ON' : 'OFF'}
+                                    </button>
+                                </div>
+                                {selectedAttachments.crownEnabled && (
+                                    <div className="mt-1.5 grid grid-cols-2 gap-1">
+                                        {CROWN_TYPE_CATALOG.map((item) => (
+                                            <button
+                                                key={item.id}
+                                                type="button"
+                                                onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                    crownType: item.id,
+                                                    crownHeightMm: item.heightMm,
+                                                    crownWidthMm: item.widthMm,
+                                                })}
+                                                className={`rounded border px-1.5 py-0.5 text-[10px] transition ${
+                                                    selectedAttachments.crownType === item.id
+                                                        ? 'border-cyan-400/70 bg-cyan-400/20 text-cyan-100 font-semibold'
+                                                        : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:text-white'
+                                                }`}
+                                            >
+                                                {item.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Surgical Guide Sleeve */}
+                            <div className="rounded-md border border-slate-800 bg-slate-900/80 p-1.5">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-[10px] font-semibold text-slate-200">Guide Sleeve</span>
+                                    <button
+                                        type="button"
+                                        aria-pressed={selectedAttachments.sleeveEnabled}
+                                        onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                            sleeveEnabled: !selectedAttachments.sleeveEnabled,
+                                        })}
+                                        className={`rounded px-2 py-0.5 text-[9px] font-mono font-semibold uppercase transition ${
+                                            selectedAttachments.sleeveEnabled
+                                                ? 'bg-slate-300/20 text-slate-100 border border-slate-400/60'
+                                                : 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-white'
+                                        }`}
+                                    >
+                                        {selectedAttachments.sleeveEnabled ? 'ON' : 'OFF'}
+                                    </button>
+                                </div>
+                                {selectedAttachments.sleeveEnabled && (
+                                    <div className="mt-1.5">
+                                        <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                            <span>Offset</span>
+                                            <span className="font-mono tabular-nums text-slate-200">
+                                                {selectedAttachments.sleeveOffsetMm.toFixed(1)} mm • Ø{selectedAttachments.sleeveInnerDiameterMm.toFixed(1)}/{selectedAttachments.sleeveOuterDiameterMm.toFixed(1)}
+                                            </span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min={SLEEVE_OFFSET_RANGE_MM.min}
+                                            max={SLEEVE_OFFSET_RANGE_MM.max}
+                                            step={0.5}
+                                            value={selectedAttachments.sleeveOffsetMm}
+                                            onChange={(e) => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                sleeveOffsetMm: Number(e.target.value),
+                                            })}
+                                            className="mt-0.5 h-1.5 w-full cursor-pointer accent-slate-300"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     {/* Clinical Clearance Readout */}
                     <div className="space-y-1 border-t border-white/10 pt-2 text-[10px]">
                         <div className="flex items-center justify-between">
                             <span className="text-slate-400">Inter-implant</span>
                             {selectedClearance?.minInterImplantClearanceMm != null ? (
-                                <span className={`font-mono font-semibold tabular-nums ${
-                                    selectedClearance.hasInterImplantWarning ? 'text-rose-300' : 'text-emerald-300'
-                                }`}>
+                                <span className={`font-mono font-semibold tabular-nums ${selectedClearance.hasInterImplantWarning ? 'text-rose-300' : 'text-emerald-300'
+                                    }`}>
                                     {selectedClearance.minInterImplantClearanceMm.toFixed(2)} mm
                                     {selectedClearance.hasInterImplantWarning ? ` (<${INTER_IMPLANT_WARNING_MM}mm)` : ''}
                                 </span>
@@ -394,9 +552,8 @@ const ImplantPlanner = ({
                         <div className="flex items-center justify-between">
                             <span className="text-slate-400">Nerve canal</span>
                             {selectedClearance?.minNerveClearanceMm != null ? (
-                                <span className={`font-mono font-semibold tabular-nums ${
-                                    selectedClearance.hasNerveWarning ? 'text-rose-300' : 'text-emerald-300'
-                                }`}>
+                                <span className={`font-mono font-semibold tabular-nums ${selectedClearance.hasNerveWarning ? 'text-rose-300' : 'text-emerald-300'
+                                    }`}>
                                     {selectedClearance.minNerveClearanceMm.toFixed(2)} mm
                                     {selectedClearance.hasNerveWarning ? ` (<${NERVE_CLEARANCE_WARNING_MM}mm)` : ''}
                                 </span>
@@ -408,9 +565,8 @@ const ImplantPlanner = ({
                         </div>
                         <div className="flex items-center justify-between">
                             <span className="text-slate-400">Volume FOV</span>
-                            <span className={`font-mono font-semibold ${
-                                selectedClearance?.outOfBounds ? 'text-amber-300' : 'text-emerald-300'
-                            }`}>
+                            <span className={`font-mono font-semibold ${selectedClearance?.outOfBounds ? 'text-amber-300' : 'text-emerald-300'
+                                }`}>
                                 {selectedClearance?.outOfBounds ? 'Near boundary' : 'Inside FOV'}
                             </span>
                         </div>
@@ -458,4 +614,4 @@ const ImplantPlanner = ({
     );
 };
 
-export default ImplantPlanner;
+export default React.memo(ImplantPlanner);

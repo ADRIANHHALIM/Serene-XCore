@@ -571,11 +571,13 @@ const SliceViewer = ({
     }, [imageData, implantStorageKey]);
 
     useEffect(() => {
-        const handleImplantsUpdated = (event) => {
-            const detail = event?.detail;
+        let rafId = 0;
+        let pendingDetail = null;
+        const flushImplants = () => {
+            rafId = 0;
+            const detail = pendingDetail;
+            pendingDetail = null;
             if (!detail) return;
-            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
-            if (detail.seriesUid && seriesUid && detail.seriesUid !== seriesUid) return;
             setSyncedImplants({
                 implants: Array.isArray(detail.implants) ? detail.implants : [],
                 selectedImplantId: detail.selectedImplantId ?? null,
@@ -583,8 +585,21 @@ const SliceViewer = ({
                 safetyZonesVisible: Boolean(detail.safetyZonesVisible),
             });
         };
+        const handleImplantsUpdated = (event) => {
+            const detail = event?.detail;
+            if (!detail) return;
+            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
+            if (detail.seriesUid && seriesUid && detail.seriesUid !== seriesUid) return;
+            pendingDetail = detail;
+            if (!rafId) {
+                rafId = requestAnimationFrame(flushImplants);
+            }
+        };
         window.addEventListener('xcore:implants_updated', handleImplantsUpdated);
-        return () => window.removeEventListener('xcore:implants_updated', handleImplantsUpdated);
+        return () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            window.removeEventListener('xcore:implants_updated', handleImplantsUpdated);
+        };
     }, [seriesUid, studyKey]);
     const studyRef = useRef(study);
     studyRef.current = study;

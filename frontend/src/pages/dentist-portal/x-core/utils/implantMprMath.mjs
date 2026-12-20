@@ -1,6 +1,9 @@
 import {
   DEFAULT_IMPLANT_SAFETY_MARGIN_MM as GEOM_DEFAULT_SAFETY_MARGIN_MM,
+  buildImplantActorUserMatrix,
+  computeAttachmentLocalFrames,
   evaluateImplantProfileRadiusMm,
+  resolveImplantAttachments,
   resolveImplantSpec,
 } from './implantGeometry.mjs';
 
@@ -96,6 +99,7 @@ export const normalizeImplant = (implant) => {
   }
 
   const spec = resolveImplantSpec(implant, { fallbackGeometryType: 'cylindrical' });
+  const attachments = resolveImplantAttachments(implant, spec);
 
   return {
     ...implant,
@@ -110,6 +114,7 @@ export const normalizeImplant = (implant) => {
     collarHeight: spec.collarHeight,
     safetyMargin: spec.safetyMarginMm,
     safetyMarginMm: spec.safetyMarginMm,
+    ...attachments,
   };
 };
 
@@ -384,6 +389,23 @@ export const projectImplantToSlice = (
 
   const ep = computeImplantEndpoints(implant);
   const halfLen = ep.length / 2;
+  const attFrame = computeAttachmentLocalFrames(implant, ep.spec);
+  const att = attFrame.attachments;
+  const actorMatrix = buildImplantActorUserMatrix({
+    center: ep.center,
+    axis: ep.axis,
+    yawDeg: Number(implant?.yawDeg) || 0,
+  });
+  const localToWorldPt = (p) => [
+    actorMatrix[0] * p[0] + actorMatrix[4] * p[1] + actorMatrix[8] * p[2] + actorMatrix[12],
+    actorMatrix[1] * p[0] + actorMatrix[5] * p[1] + actorMatrix[9] * p[2] + actorMatrix[13],
+    actorMatrix[2] * p[0] + actorMatrix[6] * p[1] + actorMatrix[10] * p[2] + actorMatrix[14],
+  ];
+  const localToWorldDir = (d) => normalizeVector3([
+    actorMatrix[0] * d[0] + actorMatrix[4] * d[1] + actorMatrix[8] * d[2],
+    actorMatrix[1] * d[0] + actorMatrix[5] * d[1] + actorMatrix[9] * d[2],
+    actorMatrix[2] * d[0] + actorMatrix[6] * d[1] + actorMatrix[10] * d[2],
+  ]);
 
   const bodyHit = intersectCylinderWithPlane({
     center: ep.center,
@@ -406,7 +428,100 @@ export const projectImplantToSlice = (
     planeCoord,
   });
 
-  if (!bodyHit && !safetyHit) {
+  const coronalDirWorld = localToWorldDir([0, 0, -1]);
+
+  let abutmentCuffHit = null;
+  let abutmentPostHit = null;
+  let prostheticAxisWorld = null;
+  if (att.abutmentEnabled) {
+    const cuffBaseW = localToWorldPt(attFrame.cuffBaseLocal);
+    const cuffTopW = localToWorldPt(attFrame.cuffTopLocal);
+    const prosDirW = localToWorldDir(attFrame.prostheticAxisLocal);
+    abutmentCuffHit = intersectCylinderWithPlane({
+      center: cuffBaseW,
+      axis: coronalDirWorld,
+      tMin: 0,
+      tMax: att.abutmentCuffMm,
+      radius: ep.platformRadius * 1.06,
+      spec,
+      planeCoord,
+    });
+    const rPostBase = ep.platformRadius * 0.90;
+    const rPostTop = Math.max(0.85, ep.platformRadius * 0.62);
+    abutmentPostHit = intersectCylinderWithPlane({
+      center: cuffTopW,
+      axis: prosDirW,
+      tMin: 0,
+      tMax: att.abutmentHeightMm,
+      radius: rPostBase,
+      radiusAtT: (t) => rPostBase + (rPostTop - rPostBase) * clampValue(t / Math.max(att.abutmentHeightMm, EPSILON), 0, 1),
+      spec,
+      planeCoord,
+    });
+    if (abutmentCuffHit || abutmentPostHit) {
+      const tipW = localToWorldPt(attFrame.prostheticAxisTipLocal);
+      const p0 = [...cuffTopW];
+      const p1 = [...tipW];
+      p0[spec.fixedIdx] = planeCoord;
+      p1[spec.fixedIdx] = planeCoord;
+      prostheticAxisWorld = [p0, p1];
+    }
+  }
+
+  let crownHit = null;
+  if (att.crownEnabled) {
+    const crownBaseW = localToWorldPt(attFrame.crownBaseLocal);
+    const crownDirW = localToWorldDir(attFrame.crownAxisLocal);
+    const crownHalfW = att.crownWidthMm * 0.5;
+    const neckR = Math.min(crownHalfW * 0.62, ep.platformRadius * 1.12);
+    crownHit = intersectCylinderWithPlane({
+      center: crownBaseW,
+      axis: crownDirW,
+      tMin: 0,
+      tMax: att.crownHeightMm,
+      radius: crownHalfW,
+      radiusAtT: (t) => {
+        const f = clampValue(t / Math.max(att.crownHeightMm, EPSILON), 0, 1);
+        const bulge = f < 0.55
+          ? Math.sin((f / 0.55) * Math.PI * 0.5)
+          : 1.0 - 0.14 * Math.pow((f - 0.55) / 0.45, 1.5);
+        let r = neckR + (crownHalfW - neckR) * bulge;
+        if (att.crownType === 'canine' && f > 0.65) {
+          r *= 1.0 - 0.45 * ((f - 0.65) / 0.35);
+        }
+        return Math.max(0.4, r);
+      },
+      spec,
+      planeCoord,
+    });
+  }
+
+  let sleeveOuterHit = null;
+  let sleeveInnerHit = null;
+  if (att.sleeveEnabled) {
+    const sleeveBotW = localToWorldPt(attFrame.sleeveBottomLocal);
+    sleeveOuterHit = intersectCylinderWithPlane({
+      center: sleeveBotW,
+      axis: coronalDirWorld,
+      tMin: 0,
+      tMax: att.sleeveHeightMm,
+      radius: attFrame.sleeveOuterRadius,
+      spec,
+      planeCoord,
+    });
+    sleeveInnerHit = intersectCylinderWithPlane({
+      center: sleeveBotW,
+      axis: coronalDirWorld,
+      tMin: 0,
+      tMax: att.sleeveHeightMm,
+      radius: attFrame.sleeveInnerRadius,
+      spec,
+      planeCoord,
+    });
+  }
+
+  const anyAttachmentHit = abutmentCuffHit || abutmentPostHit || crownHit || sleeveOuterHit;
+  if (!bodyHit && !safetyHit && !anyAttachmentHit) {
     return {
       intersects: false,
       bodyIntersects: false,
@@ -417,7 +532,7 @@ export const projectImplantToSlice = (
     };
   }
 
-  const primary = bodyHit || safetyHit;
+  const primary = bodyHit || safetyHit || anyAttachmentHit;
   const centerProj = projectWorldPointToSliceCoords(primary.centerWorld, spec, d, s, o);
   const collarProj = projectWorldPointToSliceCoords(ep.collar, spec, d, s, o);
   const apexProj = projectWorldPointToSliceCoords(ep.apex, spec, d, s, o);
@@ -430,6 +545,9 @@ export const projectImplantToSlice = (
     intersects: true,
     bodyIntersects: Boolean(bodyHit),
     safetyIntersects: Boolean(safetyHit),
+    abutmentIntersects: Boolean(abutmentCuffHit || abutmentPostHit),
+    crownIntersects: Boolean(crownHit),
+    sleeveIntersects: Boolean(sleeveOuterHit),
     mode: primary.mode,
     axis,
     sliceIndex: clampedSlice,
@@ -443,6 +561,12 @@ export const projectImplantToSlice = (
     apexNorm: apexProj.norm,
     rxMm: primary.rMajorMm,
     ryMm: primary.rMinorMm,
+    abutmentCuffPolygonWorld: abutmentCuffHit?.polygonWorld || null,
+    abutmentPostPolygonWorld: abutmentPostHit?.polygonWorld || null,
+    prostheticAxisSegmentWorld: prostheticAxisWorld,
+    crownPolygonWorld: crownHit?.polygonWorld || null,
+    sleeveOuterPolygonWorld: sleeveOuterHit?.polygonWorld || null,
+    sleeveInnerPolygonWorld: sleeveInnerHit?.polygonWorld || null,
     rxPx: primary.rMajorMm / s[spec.uIdx],
     ryPx: primary.rMinorMm / s[spec.vIdx],
     angleRad: primary.angleRad,

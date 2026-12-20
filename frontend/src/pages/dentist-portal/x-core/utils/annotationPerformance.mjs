@@ -195,13 +195,13 @@ export const createInteractionQualityController = ({
   };
 
   return {
-    begin() {
+    begin({ skipRender = false } = {}) {
       if (settleTimerId) {
         cancelTimeout(settleTimerId);
         settleTimerId = null;
       }
 
-      if (state !== INTERACTION_STATE.INTERACTING) {
+      if (state === INTERACTION_STATE.IDLE) {
         const mapper = typeof getMapper === 'function' ? getMapper() : null;
         const profile = typeof getInteractiveProfile === 'function' ? getInteractiveProfile() : null;
         const sampleDist = profile?.sampleDistance ?? interactiveSampleDistance;
@@ -221,8 +221,20 @@ export const createInteractionQualityController = ({
         }
         state = INTERACTION_STATE.INTERACTING;
         notifyState();
+        if (!skipRender) {
+          renderNow();
+        }
+        return;
       }
-      renderNow();
+
+      if (state === INTERACTION_STATE.SETTLING) {
+        // Mapper already uses interactive profile; just keep it active without churning properties.
+        state = INTERACTION_STATE.INTERACTING;
+        notifyState();
+      }
+      if (!skipRender) {
+        renderNow();
+      }
     },
     end({ immediate = false, delayMs = settleDelayMs } = {}) {
       if (state === INTERACTION_STATE.IDLE && !settleTimerId) return;

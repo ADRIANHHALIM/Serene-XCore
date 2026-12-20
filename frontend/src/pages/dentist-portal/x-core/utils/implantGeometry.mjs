@@ -21,6 +21,18 @@ export const IMPLANT_GEOMETRY_TYPES = Object.freeze([
     shortLabel: 'Tissue-Level',
     description: 'Flared tulip collar, internal connection recess, threaded body, rounded apex',
   },
+  {
+    id: 'mini',
+    label: 'Mini / One-Piece',
+    shortLabel: 'Mini',
+    description: 'Slim one-piece narrow fixture (2.0-2.9mm) with integrated hex neck and ball attachment',
+  },
+  {
+    id: 'zygomatic',
+    label: 'Zygomatic',
+    shortLabel: 'Zygomatic',
+    description: 'Extra-long fixture (30-55mm) with smooth sinus shaft, apical threads, and 45° angled head',
+  },
 ]);
 
 export const IMPLANT_GEOMETRY_IDS = Object.freeze(IMPLANT_GEOMETRY_TYPES.map((item) => item.id));
@@ -34,11 +46,46 @@ export const IMPLANT_CATALOG_LENGTHS = Object.freeze([5.0, 6.0, 8.0, 10.0, 11.5,
 export const IMPLANT_DIAMETER_RANGE_MM = Object.freeze({ min: 2.9, max: 6.0 });
 export const IMPLANT_LENGTH_RANGE_MM = Object.freeze({ min: 5.0, max: 16.0 });
 
+export const MINI_DIAMETER_RANGE_MM = Object.freeze({ min: 2.0, max: 2.9, default: 2.4 });
+export const MINI_LENGTH_RANGE_MM = Object.freeze({ min: 10.0, max: 15.0, default: 13.0 });
+export const MINI_CATALOG_DIAMETERS = Object.freeze([2.0, 2.2, 2.4, 2.5, 2.7, 2.9]);
+export const MINI_CATALOG_LENGTHS = Object.freeze([10.0, 11.5, 13.0, 15.0]);
+
+export const ZYGOMATIC_DIAMETER_RANGE_MM = Object.freeze({ min: 4.0, max: 4.5, default: 4.2 });
+export const ZYGOMATIC_LENGTH_RANGE_MM = Object.freeze({ min: 30.0, max: 55.0, default: 42.5 });
+export const ZYGOMATIC_CATALOG_DIAMETERS = Object.freeze([4.0, 4.2, 4.3, 4.5]);
+export const ZYGOMATIC_CATALOG_LENGTHS = Object.freeze([30.0, 35.0, 37.5, 40.0, 42.5, 45.0, 47.5, 50.0, 52.5, 55.0]);
+
 export const ABUTMENT_ANGLES_DEG = Object.freeze([0, 15, 30]);
 export const ABUTMENT_HEIGHT_RANGE_MM = Object.freeze({ min: 3.5, max: 8.0, default: 5.5 });
 export const ABUTMENT_CUFF_RANGE_MM = Object.freeze({ min: 0.5, max: 4.5, default: 2.0 });
+export const HEALING_HEIGHT_RANGE_MM = Object.freeze({ min: 2.0, max: 6.0, default: 4.0 });
+export const SCAN_BODY_HEIGHT_RANGE_MM = Object.freeze({ min: 6.0, max: 10.0, default: 8.0 });
 export const SLEEVE_OFFSET_RANGE_MM = Object.freeze({ min: 2.0, max: 4.0, default: 3.0 });
 export const SLEEVE_HEIGHT_RANGE_MM = Object.freeze({ min: 3.0, max: 8.0, default: 5.0 });
+
+/**
+ * Returns authoritative clinical diameter & length bounds/catalog for any fixture category.
+ */
+export const getImplantDimensionBounds = (geometryType) => {
+  const type = normalizeImplantGeometryType(geometryType, DEFAULT_IMPLANT_GEOMETRY_TYPE);
+  if (type === 'mini') {
+    return {
+      diameter: { min: MINI_DIAMETER_RANGE_MM.min, max: MINI_DIAMETER_RANGE_MM.max, default: MINI_DIAMETER_RANGE_MM.default, step: 0.1, catalog: MINI_CATALOG_DIAMETERS },
+      length: { min: MINI_LENGTH_RANGE_MM.min, max: MINI_LENGTH_RANGE_MM.max, default: MINI_LENGTH_RANGE_MM.default, step: 0.5, catalog: MINI_CATALOG_LENGTHS },
+    };
+  }
+  if (type === 'zygomatic') {
+    return {
+      diameter: { min: ZYGOMATIC_DIAMETER_RANGE_MM.min, max: ZYGOMATIC_DIAMETER_RANGE_MM.max, default: ZYGOMATIC_DIAMETER_RANGE_MM.default, step: 0.1, catalog: ZYGOMATIC_CATALOG_DIAMETERS },
+      length: { min: ZYGOMATIC_LENGTH_RANGE_MM.min, max: ZYGOMATIC_LENGTH_RANGE_MM.max, default: ZYGOMATIC_LENGTH_RANGE_MM.default, step: 2.5, catalog: ZYGOMATIC_CATALOG_LENGTHS },
+    };
+  }
+  return {
+    diameter: { min: IMPLANT_DIAMETER_RANGE_MM.min, max: IMPLANT_DIAMETER_RANGE_MM.max, default: 4.1, step: 0.1, catalog: IMPLANT_CATALOG_DIAMETERS },
+    length: { min: IMPLANT_LENGTH_RANGE_MM.min, max: IMPLANT_LENGTH_RANGE_MM.max, default: 10.0, step: 0.5, catalog: IMPLANT_CATALOG_LENGTHS },
+  };
+};
 
 export const CROWN_TYPE_CATALOG = Object.freeze([
   { id: 'incisor', label: 'Incisor', heightMm: 10.0, widthMm: 8.5, depthRatio: 0.58 },
@@ -75,7 +122,18 @@ export const resolveImplantAttachments = (implant = {}, specOverride = null) => 
   const crownType = normalizeCrownType(implant?.crownType, 'molar');
   const crownMeta = getCrownTypeMeta(crownType);
 
-  const abutmentEnabled = Boolean(implant?.abutmentEnabled);
+  // One-piece Mini implants carry an integrated ball head, so separate top prosthetic components are disabled.
+  let abutmentEnabled = spec.isOnePiece ? false : Boolean(implant?.abutmentEnabled);
+  let healingCapEnabled = spec.isOnePiece ? false : Boolean(implant?.healingCapEnabled);
+  let scanBodyEnabled = spec.isOnePiece ? false : Boolean(implant?.scanBodyEnabled);
+  // Keep top components mutually exclusive so they never overlap in 3D/MPR.
+  if (scanBodyEnabled) {
+    abutmentEnabled = false;
+    healingCapEnabled = false;
+  } else if (healingCapEnabled) {
+    abutmentEnabled = false;
+  }
+
   const abutmentAngleDeg = normalizeAbutmentAngleDeg(implant?.abutmentAngleDeg);
   const rawAbutH = Number(implant?.abutmentHeightMm);
   const abutmentHeightMm = Number.isFinite(rawAbutH)
@@ -88,6 +146,25 @@ export const resolveImplantAttachments = (implant = {}, specOverride = null) => 
   const rawAbutRot = Number(implant?.abutmentRotationDeg);
   const abutmentRotationDeg = Number.isFinite(rawAbutRot)
     ? Number((((rawAbutRot % 360) + 360) % 360).toFixed(1))
+    : 0;
+
+  const rawHealH = Number(implant?.healingHeightMm);
+  const healingHeightMm = Number.isFinite(rawHealH)
+    ? Number(clamp(rawHealH, HEALING_HEIGHT_RANGE_MM.min, HEALING_HEIGHT_RANGE_MM.max).toFixed(2))
+    : HEALING_HEIGHT_RANGE_MM.default;
+  const defaultHealD = Number(Math.min(spec.platformDiameter + 0.8, spec.platformDiameter * 1.24).toFixed(2));
+  const rawHealD = Number(implant?.healingDiameterMm);
+  const healingDiameterMm = Number.isFinite(rawHealD) && rawHealD > 0
+    ? Number(clamp(rawHealD, spec.platformDiameter, spec.platformDiameter + 2.0).toFixed(2))
+    : defaultHealD;
+
+  const rawScanH = Number(implant?.scanBodyHeightMm);
+  const scanBodyHeightMm = Number.isFinite(rawScanH)
+    ? Number(clamp(rawScanH, SCAN_BODY_HEIGHT_RANGE_MM.min, SCAN_BODY_HEIGHT_RANGE_MM.max).toFixed(2))
+    : SCAN_BODY_HEIGHT_RANGE_MM.default;
+  const rawScanRot = Number(implant?.scanBodyRotationDeg);
+  const scanBodyRotationDeg = Number.isFinite(rawScanRot)
+    ? Number((((rawScanRot % 360) + 360) % 360).toFixed(1))
     : 0;
 
   const crownEnabled = Boolean(implant?.crownEnabled);
@@ -125,6 +202,12 @@ export const resolveImplantAttachments = (implant = {}, specOverride = null) => 
     abutmentHeightMm,
     abutmentCuffMm,
     abutmentRotationDeg,
+    healingCapEnabled,
+    healingHeightMm,
+    healingDiameterMm,
+    scanBodyEnabled,
+    scanBodyHeightMm,
+    scanBodyRotationDeg,
     crownEnabled,
     crownType,
     crownHeightMm,
@@ -141,23 +224,50 @@ export const resolveImplantAttachments = (implant = {}, specOverride = null) => 
 /**
  * Single authoritative local-space coordinates (relative to fixture center [0,0,0],
  * where platform sits at z = -length/2 and coronal direction is -Z) for abutment,
- * virtual crown, and surgical guide sleeve. Shared by 3D VTK meshes and 2D MPR math.
+ * healing cap, scan body, virtual crown, surgical guide sleeve, and specialty heads.
+ * Shared by 3D VTK meshes, Canvas 2D preview, and 2D MPR math.
  */
 export const computeAttachmentLocalFrames = (implant = {}, specOverride = null) => {
   const spec = specOverride || resolveImplantSpec(implant, { fallbackGeometryType: DEFAULT_IMPLANT_GEOMETRY_TYPE });
   const att = resolveImplantAttachments(implant, spec);
   const platformZ = -spec.length / 2;
 
-  const theta = (att.abutmentAngleDeg * Math.PI) / 180;
-  const phi = (att.abutmentRotationDeg * Math.PI) / 180;
-  const prostheticAxisLocal = [
-    Math.sin(theta) * Math.cos(phi),
-    Math.sin(theta) * Math.sin(phi),
-    -Math.cos(theta),
+  // Specialty integrated coronal heads (Mini ball head & Zygomatic 45 deg angled head)
+  const miniBallRadiusMm = spec.miniBallRadiusMm || 0.95;
+  const miniNeckHeightMm = spec.miniNeckHeightMm || 2.1;
+  const miniBallCenterLocal = [0, 0, platformZ - miniNeckHeightMm - miniBallRadiusMm];
+
+  const zygoRad = ((spec.zygomaticHeadAngleDeg || 45) * Math.PI) / 180;
+  const zygomaticHeadAxisLocal = [Math.sin(zygoRad), 0, -Math.cos(zygoRad)];
+  const zygomaticHeadBaseLocal = [0, 0, platformZ];
+  const zygoLen = spec.zygomaticHeadLengthMm || 4.0;
+  const zygomaticHeadTopLocal = [
+    zygomaticHeadBaseLocal[0] + zygomaticHeadAxisLocal[0] * zygoLen,
+    zygomaticHeadBaseLocal[1] + zygomaticHeadAxisLocal[1] * zygoLen,
+    zygomaticHeadBaseLocal[2] + zygomaticHeadAxisLocal[2] * zygoLen,
   ];
 
-  const cuffBaseLocal = [0, 0, platformZ];
-  const cuffTopLocal = [0, 0, platformZ - att.abutmentCuffMm];
+  // For Zygomatic fixtures, top attachments seat cleanly on the 45 deg angled head platform.
+  const seatOriginLocal = spec.geometryType === 'zygomatic' ? zygomaticHeadTopLocal : [0, 0, platformZ];
+  const seatAxisLocal = spec.geometryType === 'zygomatic' ? zygomaticHeadAxisLocal : [0, 0, -1];
+  const { u: su, v: sv, w: sw } = buildOrthonormalBasis(seatAxisLocal, 0);
+
+  const theta = (att.abutmentAngleDeg * Math.PI) / 180;
+  const phi = (att.abutmentRotationDeg * Math.PI) / 180;
+  const sinT = Math.sin(theta);
+  const cosT = Math.cos(theta);
+  const prostheticAxisLocal = normalizeVec3([
+    su[0] * (sinT * Math.cos(phi)) + sv[0] * (sinT * Math.sin(phi)) + sw[0] * cosT,
+    su[1] * (sinT * Math.cos(phi)) + sv[1] * (sinT * Math.sin(phi)) + sw[1] * cosT,
+    su[2] * (sinT * Math.cos(phi)) + sv[2] * (sinT * Math.sin(phi)) + sw[2] * cosT,
+  ], [0, 0, -1]);
+
+  const cuffBaseLocal = [...seatOriginLocal];
+  const cuffTopLocal = [
+    seatOriginLocal[0] + sw[0] * att.abutmentCuffMm,
+    seatOriginLocal[1] + sw[1] * att.abutmentCuffMm,
+    seatOriginLocal[2] + sw[2] * att.abutmentCuffMm,
+  ];
   const postTopLocal = [
     cuffTopLocal[0] + prostheticAxisLocal[0] * att.abutmentHeightMm,
     cuffTopLocal[1] + prostheticAxisLocal[1] * att.abutmentHeightMm,
@@ -170,15 +280,45 @@ export const computeAttachmentLocalFrames = (implant = {}, specOverride = null) 
     postTopLocal[2] + prostheticAxisLocal[2] * axisExtendMm,
   ];
 
-  // Crown seats onto the abutment emergence margin when abutment is ON, or 1.4mm above platform when OFF.
-  const crownAxisLocal = att.abutmentEnabled ? prostheticAxisLocal : [0, 0, -1];
+  // Healing Cap (smooth domed cylinder seated on platform)
+  const healingBaseLocal = [...seatOriginLocal];
+  const healingTopLocal = [
+    seatOriginLocal[0] + sw[0] * att.healingHeightMm,
+    seatOriginLocal[1] + sw[1] * att.healingHeightMm,
+    seatOriginLocal[2] + sw[2] * att.healingHeightMm,
+  ];
+  const healingRadiusMm = att.healingDiameterMm * 0.5;
+
+  // Intraoral Scan Body (PEEK cylindrical-hex post with flat angled bevel face oriented by scanBodyRotationDeg)
+  const scanBodyBaseLocal = [...seatOriginLocal];
+  const scanBodyTopLocal = [
+    seatOriginLocal[0] + sw[0] * att.scanBodyHeightMm,
+    seatOriginLocal[1] + sw[1] * att.scanBodyHeightMm,
+    seatOriginLocal[2] + sw[2] * att.scanBodyHeightMm,
+  ];
+  const scanBodyRadiusMm = Math.max(1.25, spec.platformRadius * 0.96);
+  const scanRotRad = (att.scanBodyRotationDeg * Math.PI) / 180;
+  const scanBodyBevelDirLocal = normalizeVec3([
+    su[0] * Math.cos(scanRotRad) + sv[0] * Math.sin(scanRotRad),
+    su[1] * Math.cos(scanRotRad) + sv[1] * Math.sin(scanRotRad),
+    su[2] * Math.cos(scanRotRad) + sv[2] * Math.sin(scanRotRad),
+  ], [1, 0, 0]);
+
+  // Crown seats onto abutment emergence margin, Mini ball head, or 1.4mm above platform.
+  const crownAxisLocal = att.abutmentEnabled ? prostheticAxisLocal : seatAxisLocal;
   const crownBaseLocal = att.abutmentEnabled
     ? [
         cuffTopLocal[0] + prostheticAxisLocal[0] * 0.35,
         cuffTopLocal[1] + prostheticAxisLocal[1] * 0.35,
         cuffTopLocal[2] + prostheticAxisLocal[2] * 0.35,
       ]
-    : [0, 0, platformZ - 1.4];
+    : (spec.isOnePiece
+      ? [0, 0, platformZ - miniNeckHeightMm * 0.85]
+      : [
+          seatOriginLocal[0] + sw[0] * 1.4,
+          seatOriginLocal[1] + sw[1] * 1.4,
+          seatOriginLocal[2] + sw[2] * 1.4,
+        ]);
   const crownTopLocal = [
     crownBaseLocal[0] + crownAxisLocal[0] * att.crownHeightMm,
     crownBaseLocal[1] + crownAxisLocal[1] * att.crownHeightMm,
@@ -193,11 +333,26 @@ export const computeAttachmentLocalFrames = (implant = {}, specOverride = null) 
     spec,
     attachments: att,
     platformZ,
+    seatOriginLocal,
+    seatAxisLocal,
+    miniBallRadiusMm,
+    miniNeckHeightMm,
+    miniBallCenterLocal,
+    zygomaticHeadBaseLocal,
+    zygomaticHeadTopLocal,
+    zygomaticHeadAxisLocal,
     cuffBaseLocal,
     cuffTopLocal,
     postTopLocal,
     prostheticAxisLocal,
     prostheticAxisTipLocal,
+    healingBaseLocal,
+    healingTopLocal,
+    healingRadiusMm,
+    scanBodyBaseLocal,
+    scanBodyTopLocal,
+    scanBodyRadiusMm,
+    scanBodyBevelDirLocal,
     crownBaseLocal,
     crownTopLocal,
     crownAxisLocal,
@@ -215,6 +370,12 @@ export const buildImplantAttachmentMeshKeys = (implant = {}) => {
   return {
     abutmentKey: att.abutmentEnabled
       ? `${base}|ab|${att.abutmentAngleDeg}|${att.abutmentHeightMm}|${att.abutmentCuffMm}|${att.abutmentRotationDeg}`
+      : null,
+    healingCapKey: att.healingCapEnabled
+      ? `${base}|hc|${att.healingHeightMm}|${att.healingDiameterMm}`
+      : null,
+    scanBodyKey: att.scanBodyEnabled
+      ? `${base}|sb|${att.scanBodyHeightMm}|${att.scanBodyRotationDeg}`
       : null,
     crownKey: att.crownEnabled
       ? `${base}|cr|${att.crownType}|${att.crownHeightMm}|${att.crownWidthMm}|${att.abutmentEnabled ? `${att.abutmentAngleDeg}|${att.abutmentCuffMm}|${att.abutmentRotationDeg}` : 'direct'}`
@@ -234,6 +395,8 @@ export const normalizeImplantGeometryType = (rawType, fallback = 'cylindrical') 
   const key = String(rawType || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (key === 'tapered' || key === 'conical') return 'tapered';
   if (key === 'tissue_level' || key === 'tissuelevel' || key === 'tulip') return 'tissue_level';
+  if (key === 'mini' || key === 'one_piece' || key === 'onepiece' || key === 'mini_implant') return 'mini';
+  if (key === 'zygomatic' || key === 'zygo' || key === 'zygoma') return 'zygomatic';
   if (key === 'cylindrical' || key === 'parallel' || key === 'straight') return 'cylindrical';
   return fallback;
 };
@@ -250,23 +413,24 @@ export const getImplantGeometryMeta = (geometryType) => {
 export const resolveImplantSpec = (implant = {}, options = {}) => {
   const fallbackType = options.fallbackGeometryType || 'cylindrical';
   const geometryType = normalizeImplantGeometryType(implant?.geometryType, fallbackType);
+  const bounds = getImplantDimensionBounds(geometryType);
 
   const rawDiameter = Number(implant?.diameter);
-  const diameter = Number.isFinite(rawDiameter)
-    ? clamp(rawDiameter, 1.5, 10.0)
-    : 4.1;
+  const diameter = geometryType === 'mini' || geometryType === 'zygomatic'
+    ? Number((Number.isFinite(rawDiameter) ? clamp(rawDiameter, bounds.diameter.min, bounds.diameter.max) : bounds.diameter.default).toFixed(2))
+    : (Number.isFinite(rawDiameter) ? clamp(rawDiameter, 1.5, 10.0) : 4.1);
 
   const rawLength = Number(implant?.length);
-  const length = Number.isFinite(rawLength)
-    ? clamp(rawLength, 4.0, 24.0)
-    : 10.0;
+  const length = geometryType === 'mini' || geometryType === 'zygomatic'
+    ? Number((Number.isFinite(rawLength) ? clamp(rawLength, bounds.length.min, bounds.length.max) : bounds.length.default).toFixed(2))
+    : (Number.isFinite(rawLength) ? clamp(rawLength, 4.0, 24.0) : 10.0);
 
   const rawSafety = Number.isFinite(Number(implant?.safetyMarginMm))
     ? Number(implant.safetyMarginMm)
     : (Number.isFinite(Number(implant?.safetyMargin)) ? Number(implant.safetyMargin) : DEFAULT_IMPLANT_SAFETY_MARGIN_MM);
   const safetyMarginMm = clamp(rawSafety, 0, 5.0);
 
-  const defaultThreadPitch = diameter <= 3.3 ? 0.7 : 0.8;
+  const defaultThreadPitch = geometryType === 'mini' ? 0.6 : (geometryType === 'zygomatic' ? 0.9 : (diameter <= 3.3 ? 0.7 : 0.8));
   const rawPitch = Number(implant?.threadPitch);
   const threadPitch = Number.isFinite(rawPitch) && rawPitch > 0
     ? clamp(rawPitch, 0.4, 1.5)
@@ -274,7 +438,9 @@ export const resolveImplantSpec = (implant = {}, options = {}) => {
 
   const defaultCollarHeight = geometryType === 'tissue_level'
     ? clamp(length * 0.22, 1.6, 2.8)
-    : clamp(length * 0.12, 0.8, 1.4);
+    : (geometryType === 'zygomatic'
+      ? clamp(length * 0.08, 2.2, 3.6)
+      : (geometryType === 'mini' ? 1.1 : clamp(length * 0.12, 0.8, 1.4)));
   const rawCollar = Number(implant?.collarHeight);
   const maxCollar = Math.max(0.6, length * 0.36);
   const collarHeight = Number.isFinite(rawCollar) && rawCollar > 0
@@ -284,25 +450,28 @@ export const resolveImplantSpec = (implant = {}, options = {}) => {
   const bodyRadius = diameter / 2;
   const platformDiameter = geometryType === 'tissue_level'
     ? Number(Math.min(diameter * 1.24, diameter + 1.15).toFixed(3))
-    : diameter;
+    : (geometryType === 'zygomatic' ? Number((diameter + 0.35).toFixed(3)) : diameter);
   const platformRadius = platformDiameter / 2;
 
-  const threadDepth = Number(Math.min(bodyRadius * 0.16, threadPitch * 0.38).toFixed(3));
+  const threadDepth = Number(Math.min(bodyRadius * (geometryType === 'mini' ? 0.14 : 0.16), threadPitch * 0.38).toFixed(3));
   const coreRadius = Math.max(bodyRadius - threadDepth, bodyRadius * 0.72);
-  const apexCoreRadius = geometryType === 'tapered'
-    ? Math.max(coreRadius * 0.56, 0.55)
-    : coreRadius * 0.96;
+  const apexCoreRadius = geometryType === 'tapered' || geometryType === 'mini'
+    ? Math.max(coreRadius * 0.58, 0.48)
+    : (geometryType === 'zygomatic' ? Math.max(coreRadius * 0.80, 1.1) : coreRadius * 0.96);
 
   // Rounded apical dome height scales cleanly with apical radius.
   const apexDomeHeight = Number(
     clamp(
-      (geometryType === 'tapered' ? apexCoreRadius * 0.78 : bodyRadius * 0.62),
-      0.5,
+      (geometryType === 'tapered' || geometryType === 'mini' ? apexCoreRadius * 0.78 : bodyRadius * 0.62),
+      0.45,
       Math.max(0.6, (length - collarHeight) * 0.24),
     ).toFixed(3),
   );
 
-  const threadStartZ = collarHeight;
+  // Zygomatic implants keep a smooth machined sinus-traversing upper shaft (~42%) and deep apical zygomatic threads.
+  const threadStartZ = geometryType === 'zygomatic'
+    ? Number(Math.max(collarHeight, length * 0.42).toFixed(2))
+    : collarHeight;
   const threadEndZ = Math.max(threadStartZ + threadPitch * 0.5, length - apexDomeHeight);
   const maxOuterRadius = Math.max(bodyRadius, platformRadius);
 
@@ -315,8 +484,15 @@ export const resolveImplantSpec = (implant = {}, options = {}) => {
     ).toFixed(3),
   );
 
+  const isOnePiece = geometryType === 'mini';
+  const miniBallRadiusMm = isOnePiece ? Number(clamp(diameter * 0.41, 0.88, 1.12).toFixed(3)) : 0;
+  const miniNeckHeightMm = isOnePiece ? 2.1 : 0;
+  const zygomaticHeadAngleDeg = geometryType === 'zygomatic' ? 45 : 0;
+  const zygomaticHeadLengthMm = geometryType === 'zygomatic' ? 4.0 : 0;
+
   return {
     geometryType,
+    isOnePiece,
     diameter,
     length,
     threadPitch,
@@ -334,6 +510,10 @@ export const resolveImplantSpec = (implant = {}, options = {}) => {
     threadEndZ,
     connectionRadius,
     connectionDepth,
+    miniBallRadiusMm,
+    miniNeckHeightMm,
+    zygomaticHeadAngleDeg,
+    zygomaticHeadLengthMm,
     fluteCount: geometryType === 'tapered' ? 3 : 0,
   };
 };
@@ -361,14 +541,23 @@ export const evaluateImplantProfileRadiusMm = (zFromCollar, spec) => {
       const tulipEase = Math.pow(Math.sin(u * Math.PI * 0.5), 1.35);
       return spec.platformRadius + (spec.bodyRadius - spec.platformRadius) * tulipEase;
     }
+    if (spec.geometryType === 'zygomatic') {
+      return spec.platformRadius + (spec.bodyRadius - spec.platformRadius) * u;
+    }
     // Straight collar transitioning smoothly into body
     return spec.bodyRadius;
+  }
+
+  // Smooth machined coronal sinus shaft on Zygomatic implants (between collar and apical threads)
+  if (spec.geometryType === 'zygomatic' && z < spec.threadStartZ) {
+    const u = (z - spec.collarHeight) / Math.max(spec.threadStartZ - spec.collarHeight, EPSILON);
+    return spec.bodyRadius * (1.0 - 0.05 * u);
   }
 
   // Rounded apical dome
   if (z >= spec.threadEndZ) {
     const u = clamp((z - spec.threadEndZ) / Math.max(spec.length - spec.threadEndZ, EPSILON), 0, 1);
-    const domeBaseRadius = spec.geometryType === 'tapered'
+    const domeBaseRadius = spec.geometryType === 'tapered' || spec.geometryType === 'mini'
       ? spec.apexCoreRadius + spec.threadDepth * 0.25
       : spec.bodyRadius * 0.96;
     return domeBaseRadius * Math.sqrt(Math.max(0, 1 - u * u));
@@ -377,9 +566,13 @@ export const evaluateImplantProfileRadiusMm = (zFromCollar, spec) => {
   // Threaded body envelope
   const bodySpan = Math.max(spec.threadEndZ - spec.threadStartZ, EPSILON);
   const bodyU = clamp((z - spec.threadStartZ) / bodySpan, 0, 1);
-  if (spec.geometryType === 'tapered') {
+  if (spec.geometryType === 'tapered' || spec.geometryType === 'mini') {
     const apicalOuter = spec.apexCoreRadius + spec.threadDepth * 0.55;
     return spec.bodyRadius + (apicalOuter - spec.bodyRadius) * bodyU;
+  }
+  if (spec.geometryType === 'zygomatic') {
+    const apicalOuter = spec.apexCoreRadius + spec.threadDepth * 0.65;
+    return spec.bodyRadius * 0.96 + (apicalOuter - spec.bodyRadius * 0.96) * bodyU;
   }
   return spec.bodyRadius;
 };
@@ -400,7 +593,7 @@ const evaluateThreadCrestFactor = (phase) => {
 const evaluateSurfaceRadiusAt = (z, theta, spec) => {
   const bevel = Math.min(0.18, spec.collarHeight * 0.22);
 
-  if (z <= spec.collarHeight) {
+  if (z <= spec.threadStartZ) {
     return evaluateImplantProfileRadiusMm(z, spec);
   }
 
@@ -411,7 +604,7 @@ const evaluateSurfaceRadiusAt = (z, theta, spec) => {
   const bodySpan = Math.max(spec.threadEndZ - spec.threadStartZ, EPSILON);
   const bodyU = clamp((z - spec.threadStartZ) / bodySpan, 0, 1);
 
-  const coreR = spec.geometryType === 'tapered'
+  const coreR = spec.geometryType === 'tapered' || spec.geometryType === 'mini' || spec.geometryType === 'zygomatic'
     ? spec.coreRadius + (spec.apexCoreRadius - spec.coreRadius) * bodyU
     : spec.coreRadius;
 
@@ -485,36 +678,114 @@ const buildOrthonormalBasis = (axis, yawDeg = 0) => {
 
 /**
  * Generates a closed, watertight, manifold triangle mesh in local or world mm coordinates
- * for any of the 3 dental implant fixture categories (`tapered`, `cylindrical`, `tissue_level`).
+ * for all 5 dental implant fixture categories (`tapered`, `cylindrical`, `tissue_level`, `mini`, `zygomatic`).
  */
 export const buildImplantMeshData = (implant = {}, options = {}) => {
   const spec = resolveImplantSpec(implant, { fallbackGeometryType: DEFAULT_IMPLANT_GEOMETRY_TYPE });
   const nTheta = clamp(Math.floor(Number(options.radialSegments) || 32), 16, 72);
 
-  // Build ordered axial rings from internal connection recess -> top platform -> collar -> helical threads -> apex dome.
-  // Each ring entry is either { z, radiusOverride } (axisymmetric) or { z } (evaluated per-theta).
+  // Build ordered axial rings from coronal top -> collar -> body -> apex dome.
+  // Optional ring fields: { cx, cz, tiltRad, polygonSides } support seamless integrated heads on mini & zygomatic.
   const bevel = Math.min(0.18, spec.collarHeight * 0.22);
   const rings = [];
+  let topPoleLocal = [0, 0, spec.connectionDepth]; // [lx, ly, zFromCollar]
 
-  // 1. Internal connection recess (coronal top opening)
-  rings.push({ z: spec.connectionDepth, radiusOverride: spec.connectionRadius * 0.82 });
-  rings.push({ z: 0.0, radiusOverride: spec.connectionRadius });
+  if (spec.geometryType === 'mini') {
+    // One-piece Mini Implant: integrated O-ball head -> narrow undercut -> square/hex driver neck -> platform shoulder
+    const ballR = spec.miniBallRadiusMm;
+    const neckH = spec.miniNeckHeightMm;
+    const ballCenterZ = -(neckH + ballR); // negative zFromCollar = coronal above platform
+    topPoleLocal = [0, 0, ballCenterZ - ballR];
 
-  // 2. Top coronal platform & outer bevel
-  rings.push({ z: 0.0, radiusOverride: Math.max(spec.connectionRadius + 0.1, spec.platformRadius - bevel * 0.55) });
-  rings.push({ z: bevel, radiusOverride: spec.platformRadius });
+    // Spherical O-ball head (7 latitude rings from top pole down to undercut junction)
+    const ballAngles = [0.22, 0.52, 0.88, 1.28, 1.65, 2.02, 2.38];
+    for (const phi of ballAngles) {
+      rings.push({
+        z: ballCenterZ - ballR * Math.cos(phi),
+        radiusOverride: Math.max(0.22, ballR * Math.sin(phi)),
+      });
+    }
+    // Narrow undercut groove below ball
+    const undercutR = Math.max(0.50, ballR * 0.56);
+    rings.push({ z: -neckH * 0.88, radiusOverride: undercutR });
+    rings.push({ z: -neckH * 0.72, radiusOverride: undercutR });
+    // Square/hexagonal driver collar (subtle faceted flats)
+    const hexR = Math.max(spec.bodyRadius * 0.94, undercutR + 0.22);
+    rings.push({ z: -neckH * 0.62, radiusOverride: hexR, polygonSides: 4 });
+    rings.push({ z: -neckH * 0.16, radiusOverride: hexR, polygonSides: 4 });
+    // Gingival shoulder transitioning smoothly onto threaded shaft
+    rings.push({ z: 0.0, radiusOverride: spec.bodyRadius * 1.04 });
+    rings.push({ z: spec.collarHeight * 0.5, radiusOverride: spec.bodyRadius });
+    rings.push({ z: spec.collarHeight, radiusOverride: null });
+  } else if (spec.geometryType === 'zygomatic') {
+    // Zygomatic Implant: integrated 45 deg angled prosthetic head + internal connection recess
+    const headAngleRad = (spec.zygomaticHeadAngleDeg * Math.PI) / 180; // 45 deg
+    const headLen = spec.zygomaticHeadLengthMm; // ~4.0 mm
+    const sinH = Math.sin(headAngleRad);
+    const cosH = Math.cos(headAngleRad);
+    const headTopX = sinH * headLen;
+    const headTopZ = -cosH * headLen;
+    const recessDepth = Math.min(1.6, headLen * 0.42);
+    // Vertex 0: floor of 45 deg tilted internal screw recess
+    topPoleLocal = [headTopX - sinH * recessDepth, 0, headTopZ + cosH * recessDepth];
 
-  // 3. Collar (6 steps for flared tulip collar, 2 steps for straight collar)
-  const collarSteps = spec.geometryType === 'tissue_level' ? 6 : 2;
-  for (let i = 1; i <= collarSteps; i += 1) {
-    const z = bevel + ((spec.collarHeight - bevel) * i) / collarSteps;
-    rings.push({ z, radiusOverride: null });
+    const pushTiltedRing = (distAlongHead, radius, tilt = headAngleRad) => {
+      rings.push({
+        z: -cosH * distAlongHead,
+        cx: sinH * distAlongHead,
+        tiltRad: tilt,
+        radiusOverride: radius,
+      });
+    };
+    // 1. Internal screw recess opening on 45 deg face
+    pushTiltedRing(headLen - recessDepth, spec.connectionRadius * 0.82, headAngleRad);
+    pushTiltedRing(headLen, spec.connectionRadius, headAngleRad);
+    // 2. 45 deg platform rim & bevel
+    pushTiltedRing(headLen, Math.max(spec.connectionRadius + 0.15, spec.platformRadius - 0.14), headAngleRad);
+    pushTiltedRing(headLen - 0.22, spec.platformRadius, headAngleRad);
+    // 3. Smooth elbow sweeping from 45 deg head back to straight sinus shaft at z = 0
+    const elbowSteps = 5;
+    for (let i = 1; i <= elbowSteps; i += 1) {
+      const f = i / elbowSteps;
+      const dist = headLen * (1 - f) * 0.88;
+      const tilt = headAngleRad * (1 - f);
+      const rad = spec.platformRadius + (spec.bodyRadius - spec.platformRadius) * f;
+      rings.push({
+        z: -cosH * dist,
+        cx: sinH * dist,
+        tiltRad: tilt,
+        radiusOverride: rad,
+      });
+    }
+    // 4. Smooth machined coronal sinus shaft (z = 0 .. threadStartZ)
+    const shaftSteps = 8;
+    for (let i = 1; i <= shaftSteps; i += 1) {
+      const z = (spec.threadStartZ * i) / shaftSteps;
+      rings.push({ z, radiusOverride: null });
+    }
+  } else {
+    // Standard two-piece fixtures (Tapered, Cylindrical, Tissue-Level)
+    // 1. Internal connection recess (coronal top opening)
+    rings.push({ z: spec.connectionDepth, radiusOverride: spec.connectionRadius * 0.82 });
+    rings.push({ z: 0.0, radiusOverride: spec.connectionRadius });
+
+    // 2. Top coronal platform & outer bevel
+    rings.push({ z: 0.0, radiusOverride: Math.max(spec.connectionRadius + 0.1, spec.platformRadius - bevel * 0.55) });
+    rings.push({ z: bevel, radiusOverride: spec.platformRadius });
+
+    // 3. Collar (6 steps for flared tulip collar, 2 steps for straight collar)
+    const collarSteps = spec.geometryType === 'tissue_level' ? 6 : 2;
+    for (let i = 1; i <= collarSteps; i += 1) {
+      const z = bevel + ((spec.collarHeight - bevel) * i) / collarSteps;
+      rings.push({ z, radiusOverride: null });
+    }
   }
 
   // 4. Helical threaded body (~5 axial rings per thread pitch for crisp thread crests)
   const bodySpan = Math.max(spec.threadEndZ - spec.threadStartZ, EPSILON);
   const threadTurns = bodySpan / spec.threadPitch;
-  const bodyRings = clamp(Math.round(threadTurns * 5), 24, 84);
+  const maxBodyRings = spec.geometryType === 'zygomatic' ? 110 : 84;
+  const bodyRings = clamp(Math.round(threadTurns * 5), 24, maxBodyRings);
   for (let i = 1; i <= bodyRings; i += 1) {
     const z = spec.threadStartZ + (bodySpan * i) / bodyRings;
     rings.push({ z, radiusOverride: null });
@@ -524,13 +795,12 @@ export const buildImplantMeshData = (implant = {}, options = {}) => {
   const apexSteps = 5;
   for (let i = 1; i < apexSteps; i += 1) {
     const frac = i / apexSteps;
-    // Cosine spacing gives smoother curvature near the pole
     const z = spec.threadEndZ + (spec.length - spec.threadEndZ) * Math.sin(frac * Math.PI * 0.5);
     rings.push({ z, radiusOverride: null });
   }
 
   const numRings = rings.length;
-  const totalVertices = 2 + numRings * nTheta; // index 0 = recess floor center, last = apex pole
+  const totalVertices = 2 + numRings * nTheta; // index 0 = top pole / recess floor, last = apex pole
   const points = new Float32Array(totalVertices * 3);
 
   const useLocalSpace = Boolean(options.localSpace);
@@ -552,19 +822,35 @@ export const buildImplantMeshData = (implant = {}, options = {}) => {
     points[base + 2] = center[2] + u[2] * lx + v[2] * ly + w[2] * lz;
   };
 
-  // Vertex 0: center of internal connection recess floor
-  writeVertex(0, 0, 0, spec.connectionDepth);
+  // Vertex 0: top coronal pole (Mini ball crown) or internal connection recess floor
+  writeVertex(0, topPoleLocal[0], topPoleLocal[1], topPoleLocal[2]);
 
   // Ring vertices
   for (let r = 0; r < numRings; r += 1) {
     const ring = rings[r];
     const rowStart = 1 + r * nTheta;
+    const cx = ring.cx || 0;
+    const tilt = ring.tiltRad || 0;
+    const cosTilt = Math.cos(tilt);
+    const sinTilt = Math.sin(tilt);
+    const polySides = ring.polygonSides || 0;
+
     for (let t = 0; t < nTheta; t += 1) {
       const theta = (t / nTheta) * TWO_PI;
-      const rad = ring.radiusOverride !== null
+      let rad = ring.radiusOverride !== null
         ? ring.radiusOverride
         : evaluateSurfaceRadiusAt(ring.z, theta, spec);
-      writeVertex(rowStart + t, rad * Math.cos(theta), rad * Math.sin(theta), ring.z);
+      if (polySides > 0) {
+        // Gentle crisp polygon facet modulation (e.g. square/hex driver neck on Mini implant)
+        rad *= 1.0 + 0.085 * Math.cos(polySides * theta);
+      }
+      const rx = rad * Math.cos(theta);
+      const ry = rad * Math.sin(theta);
+      // Tilt plane around local Y axis when constructing Zygomatic 45 deg head
+      const lx = cx + rx * cosTilt;
+      const ly = ry;
+      const zCollar = ring.z + rx * sinTilt;
+      writeVertex(rowStart + t, lx, ly, zCollar);
     }
   }
 
@@ -783,7 +1069,8 @@ export const buildAbutmentMeshData = (implant = {}, options = {}) => {
   const pts = [];
   const tris = [];
 
-  // 1. Transmucosal gingival cuff emerging from fixture platform (-Z is coronal)
+  // 1. Transmucosal gingival cuff emerging along seatAxisLocal (handles straight & Zygomatic 45 deg heads)
+  const { u: cu, v: cv, w: cw } = buildOrthonormalBasis(frame.seatAxisLocal, 0);
   const rPlatform = spec.platformRadius * 0.88;
   const rCuffMid = spec.platformRadius * 1.04;
   const rCuffTop = spec.platformRadius * 1.08;
@@ -791,12 +1078,21 @@ export const buildAbutmentMeshData = (implant = {}, options = {}) => {
   const cuffSteps = 5;
   for (let i = 0; i <= cuffSteps; i += 1) {
     const f = i / cuffSteps;
-    const z = cuffBaseLocal[2] + (cuffTopLocal[2] - cuffBaseLocal[2]) * f;
+    const dist = f * attachments.abutmentCuffMm;
     const rad = rPlatform + (rCuffMid - rPlatform) * Math.sin(f * Math.PI * 0.5) + (rCuffTop - rCuffMid) * f * f;
+    const cx = cuffBaseLocal[0] + cw[0] * dist;
+    const cy = cuffBaseLocal[1] + cw[1] * dist;
+    const cz = cuffBaseLocal[2] + cw[2] * dist;
     const ring = [];
     for (let t = 0; t < nTheta; t += 1) {
       const a = (t / nTheta) * TWO_PI;
-      ring.push([rad * Math.cos(a), rad * Math.sin(a), z]);
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      ring.push([
+        cx + (cu[0] * ca + cv[0] * sa) * rad,
+        cy + (cu[1] * ca + cv[1] * sa) * rad,
+        cz + (cu[2] * ca + cv[2] * sa) * rad,
+      ]);
     }
     cuffRings.push(ring);
   }
@@ -1037,6 +1333,149 @@ export const buildSurgicalSleeveMeshData = (implant = {}, options = {}) => {
  */
 export const buildSurgicalSleeveVtkPolyData = (implant = {}, options = {}) => {
   const { points, polys } = buildSurgicalSleeveMeshData(implant, options);
+  return packPolyDataFromIndexed(points, polys);
+};
+
+/**
+ * Builds raw localSpace Healing Cap / Healing Abutment mesh data ({ points, polys }):
+ * smooth transmucosal emergence cylinder topped with a rounded hemispherical dome.
+ */
+export const buildHealingCapMeshData = (implant = {}, options = {}) => {
+  const frame = computeAttachmentLocalFrames(implant);
+  const { spec, attachments, healingBaseLocal, healingTopLocal, healingRadiusMm, seatAxisLocal } = frame;
+  const nTheta = clamp(Math.floor(Number(options.radialSegments) || 28), 16, 48);
+  const { u, v, w } = buildOrthonormalBasis(seatAxisLocal, 0);
+
+  const totalH = attachments.healingHeightMm;
+  const rBase = spec.platformRadius * 0.90;
+  const rBody = healingRadiusMm;
+  const domeH = Math.min(rBody * 0.48, totalH * 0.36);
+  const cylH = Math.max(0.4, totalH - domeH);
+
+  const rings = [];
+  // Smooth emergence cylinder up to dome shoulder
+  const cylSteps = 6;
+  for (let i = 0; i <= cylSteps; i += 1) {
+    const f = i / cylSteps;
+    const dist = f * cylH;
+    const rad = rBase + (rBody - rBase) * Math.sin(f * Math.PI * 0.5);
+    const cx = healingBaseLocal[0] + w[0] * dist;
+    const cy = healingBaseLocal[1] + w[1] * dist;
+    const cz = healingBaseLocal[2] + w[2] * dist;
+    const ring = [];
+    for (let t = 0; t < nTheta; t += 1) {
+      const a = (t / nTheta) * TWO_PI;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      ring.push([
+        cx + (u[0] * ca + v[0] * sa) * rad,
+        cy + (u[1] * ca + v[1] * sa) * rad,
+        cz + (u[2] * ca + v[2] * sa) * rad,
+      ]);
+    }
+    rings.push(ring);
+  }
+
+  // Smooth rounded occlusal dome
+  const domeSteps = 6;
+  for (let i = 1; i < domeSteps; i += 1) {
+    const phi = (i / domeSteps) * (Math.PI * 0.5);
+    const dist = cylH + domeH * Math.sin(phi);
+    const rad = Math.max(0.2, rBody * Math.cos(phi));
+    const cx = healingBaseLocal[0] + w[0] * dist;
+    const cy = healingBaseLocal[1] + w[1] * dist;
+    const cz = healingBaseLocal[2] + w[2] * dist;
+    const ring = [];
+    for (let t = 0; t < nTheta; t += 1) {
+      const a = (t / nTheta) * TWO_PI;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      ring.push([
+        cx + (u[0] * ca + v[0] * sa) * rad,
+        cy + (u[1] * ca + v[1] * sa) * rad,
+        cz + (u[2] * ca + v[2] * sa) * rad,
+      ]);
+    }
+    rings.push(ring);
+  }
+
+  const pts = [];
+  const tris = [];
+  appendLoftedRings(pts, tris, rings, { capStart: healingBaseLocal, capEnd: healingTopLocal });
+  return { points: new Float32Array(pts), polys: new Uint32Array(tris) };
+};
+
+export const buildHealingCapVtkPolyData = (implant = {}, options = {}) => {
+  const { points, polys } = buildHealingCapMeshData(implant, options);
+  return packPolyDataFromIndexed(points, polys);
+};
+
+/**
+ * Builds raw localSpace Intraoral Scan Body mesh data ({ points, polys }):
+ * cylindrical-polygonal PEEK post featuring a prominent asymmetric flat angled bevel face
+ * on the coronal section oriented by `scanBodyRotationDeg` for optical scanner indexing.
+ */
+export const buildScanBodyMeshData = (implant = {}, options = {}) => {
+  const frame = computeAttachmentLocalFrames(implant);
+  const { spec, attachments, scanBodyBaseLocal, scanBodyRadiusMm, seatAxisLocal } = frame;
+  const nTheta = clamp(Math.floor(Number(options.radialSegments) || 32), 18, 48);
+  const { u, v, w } = buildOrthonormalBasis(seatAxisLocal, attachments.scanBodyRotationDeg);
+
+  const totalH = attachments.scanBodyHeightMm;
+  const baseR = spec.platformRadius * 0.90;
+  const postR = scanBodyRadiusMm;
+  const bevelStartH = totalH * 0.56; // Asymmetric flat bevel starts 56% up the post
+  const steps = 14;
+  const rings = [];
+
+  for (let i = 0; i <= steps; i += 1) {
+    const f = i / steps;
+    const dist = f * totalH;
+    const baseRad = f < 0.14 ? (baseR + (postR - baseR) * (f / 0.14)) : postR;
+    // Flat indexing plane slices progressively inward along +u on the upper 44% of the post
+    const bevelProgress = dist > bevelStartH
+      ? clamp((dist - bevelStartH) / Math.max(totalH - bevelStartH, EPSILON), 0, 1)
+      : 0;
+    const xCut = postR * (1.0 - 0.88 * bevelProgress);
+
+    const cx = scanBodyBaseLocal[0] + w[0] * dist;
+    const cy = scanBodyBaseLocal[1] + w[1] * dist;
+    const cz = scanBodyBaseLocal[2] + w[2] * dist;
+    const ring = [];
+    for (let t = 0; t < nTheta; t += 1) {
+      const a = (t / nTheta) * TWO_PI;
+      // Subtle 6-sided polygonal grip in the mid-section, clean circular base
+      const polyFactor = f > 0.14 && f < 0.55 ? (1.0 + 0.03 * Math.cos(6 * a)) : 1.0;
+      let lx = baseRad * polyFactor * Math.cos(a);
+      const ly = baseRad * polyFactor * Math.sin(a);
+      if (bevelProgress > 0 && lx > xCut) {
+        lx = xCut;
+      }
+      ring.push([
+        cx + u[0] * lx + v[0] * ly,
+        cy + u[1] * lx + v[1] * ly,
+        cz + u[2] * lx + v[2] * ly,
+      ]);
+    }
+    rings.push(ring);
+  }
+
+  // Cap center shifted slightly toward -u to stay centered inside the beveled top face
+  const topCapOffsetU = -postR * 0.32;
+  const topCap = [
+    scanBodyBaseLocal[0] + w[0] * totalH + u[0] * topCapOffsetU,
+    scanBodyBaseLocal[1] + w[1] * totalH + u[1] * topCapOffsetU,
+    scanBodyBaseLocal[2] + w[2] * totalH + u[2] * topCapOffsetU,
+  ];
+
+  const pts = [];
+  const tris = [];
+  appendLoftedRings(pts, tris, rings, { capStart: scanBodyBaseLocal, capEnd: topCap });
+  return { points: new Float32Array(pts), polys: new Uint32Array(tris) };
+};
+
+export const buildScanBodyVtkPolyData = (implant = {}, options = {}) => {
+  const { points, polys } = buildScanBodyMeshData(implant, options);
   return packPolyDataFromIndexed(points, polys);
 };
 

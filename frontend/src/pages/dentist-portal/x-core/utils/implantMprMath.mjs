@@ -240,7 +240,17 @@ const projectWorldPointToSliceCoords = (point, spec, dims, spacing, origin) => {
   };
 };
 
-const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, radiusAtT = null, spec, planeCoord }) => {
+const intersectCylinderWithPlane = ({
+  center,
+  axis,
+  tMin,
+  tMax,
+  radius,
+  radiusAtT = null,
+  bevelSpec = null,
+  spec,
+  planeCoord,
+}) => {
   const fixedIdx = spec.fixedIdx;
   const cN = center[fixedIdx];
   const dN = axis[fixedIdx];
@@ -284,14 +294,35 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, radiusAt
 
     const rMajorMm = localRadius / Math.max(absDN, 0.35);
     const rMinorMm = localRadius;
+    const totalSpan = Math.max(tMax - tMin, EPSILON);
+    const fracT = clampValue((tClamped - tMin) / totalSpan, 0, 1);
+    let bevelFlatLimit = null;
+    let bevelDirPlane = null;
+    if (bevelSpec && fracT > bevelSpec.startFrac) {
+      const bf = clampValue((fracT - bevelSpec.startFrac) / Math.max(1 - bevelSpec.startFrac, EPSILON), 0, 1);
+      const flatPlaneVec = [...bevelSpec.dirWorld];
+      flatPlaneVec[fixedIdx] = 0;
+      const flatLen = vecLen(flatPlaneVec);
+      if (flatLen > 1e-4) {
+        bevelDirPlane = vecScale(flatPlaneVec, 1 / flatLen);
+        bevelFlatLimit = localRadius * (1.0 - bevelSpec.cutDepthRatio * bf);
+      }
+    }
+
     const segments = 24;
     const polygonWorld = [];
     for (let k = 0; k < segments; k += 1) {
       const phi = (k / segments) * Math.PI * 2;
-      const offset = vecAdd(
+      let offset = vecAdd(
         vecScale(eMajor, Math.cos(phi) * rMajorMm),
         vecScale(eMinor, Math.sin(phi) * rMinorMm),
       );
+      if (bevelDirPlane && bevelFlatLimit !== null) {
+        const proj = vecDot(offset, bevelDirPlane);
+        if (proj > bevelFlatLimit) {
+          offset = vecSub(offset, vecScale(bevelDirPlane, proj - bevelFlatLimit));
+        }
+      }
       const pt = vecAdd(centerOnPlane, offset);
       pt[fixedIdx] = planeCoord;
       polygonWorld.push(pt);
@@ -323,8 +354,10 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, radiusAt
   inPlaneDir[fixedIdx] = 0;
   const eAlong = normalizeVector3(inPlaneDir, [spec.uIdx === 0 ? 1 : 0, spec.uIdx === 1 ? 1 : 0, spec.uIdx === 2 ? 1 : 0]);
   const ePerp = normalizeVector3(vecCross(spec.normal, eAlong));
+  const bevelPerpDot = bevelSpec ? vecDot(bevelSpec.dirWorld, ePerp) : 0;
+  const totalSpan = Math.max(tMax - tMin, EPSILON);
 
-  const sampleCount = typeof radiusAtT === 'function' ? 24 : 12;
+  const sampleCount = typeof radiusAtT === 'function' || bevelSpec ? 24 : 12;
   const leftSide = [];
   const rightSide = [];
   for (let i = 0; i <= sampleCount; i += 1) {
@@ -335,11 +368,26 @@ const intersectCylinderWithPlane = ({ center, axis, tMin, tMax, radius, radiusAt
     const effectiveRatio = sinTheta > EPSILON ? clampValue(Math.abs(s) / (localRadius * sinTheta), 0, 1) : 0;
     const halfWidth = localRadius * Math.sqrt(Math.max(0, 1 - effectiveRatio * effectiveRatio));
 
+    let halfWidthL = halfWidth;
+    let halfWidthR = halfWidth;
+    if (bevelSpec) {
+      const fracT = clampValue((t - tMin) / totalSpan, 0, 1);
+      if (fracT > bevelSpec.startFrac) {
+        const bf = clampValue((fracT - bevelSpec.startFrac) / Math.max(1 - bevelSpec.startFrac, EPSILON), 0, 1);
+        const cutScale = 1.0 - bevelSpec.cutDepthRatio * bf * Math.abs(bevelPerpDot);
+        if (bevelPerpDot >= 0) {
+          halfWidthL = Math.max(0.15, halfWidth * cutScale);
+        } else {
+          halfWidthR = Math.max(0.15, halfWidth * cutScale);
+        }
+      }
+    }
+
     const spinePt = vecAdd(center, vecScale(axis, t));
     spinePt[fixedIdx] = planeCoord;
 
-    const ptL = vecAdd(spinePt, vecScale(ePerp, halfWidth));
-    const ptR = vecAdd(spinePt, vecScale(ePerp, -halfWidth));
+    const ptL = vecAdd(spinePt, vecScale(ePerp, halfWidthL));
+    const ptR = vecAdd(spinePt, vecScale(ePerp, -halfWidthR));
     ptL[fixedIdx] = planeCoord;
     ptR[fixedIdx] = planeCoord;
     leftSide.push(ptL);
@@ -429,6 +477,54 @@ export const projectImplantToSlice = (
   });
 
   const coronalDirWorld = localToWorldDir([0, 0, -1]);
+  const seatAxisWorld = localToWorldDir(attFrame.seatAxisLocal);
+
+  let specialtyHeadHit = null;
+  let specialtyHeadAxisWorld = null;
+  if (ep.spec.geometryType === 'mini') {
+    const neckH = attFrame.miniNeckHeightMm;
+    const ballR = attFrame.miniBallRadiusMm;
+    const totalH = neckH + ballR * 2;
+    const baseW = localToWorldPt([0, 0, attFrame.platformZ]);
+    specialtyHeadHit = intersectCylinderWithPlane({
+      center: baseW,
+      axis: coronalDirWorld,
+      tMin: 0,
+      tMax: totalH,
+      radius: Math.max(ballR, ep.platformRadius * 0.85),
+      radiusAtT: (t) => {
+        if (t < neckH) {
+          const nf = t / Math.max(neckH, EPSILON);
+          return ep.platformRadius * (0.78 - 0.24 * nf);
+        }
+        const u = clampValue(((t - neckH) - ballR) / Math.max(ballR, EPSILON), -0.995, 0.995);
+        return Math.max(0.18, ballR * Math.sqrt(Math.max(0, 1 - u * u)));
+      },
+      spec,
+      planeCoord,
+    });
+  } else if (ep.spec.geometryType === 'zygomatic') {
+    const headBaseW = localToWorldPt(attFrame.zygomaticHeadBaseLocal);
+    const headTopW = localToWorldPt(attFrame.zygomaticHeadTopLocal);
+    const headAxisW = localToWorldDir(attFrame.zygomaticHeadAxisLocal);
+    const headLen = ep.spec.zygomaticHeadLengthMm || 4.0;
+    specialtyHeadHit = intersectCylinderWithPlane({
+      center: headBaseW,
+      axis: headAxisW,
+      tMin: 0,
+      tMax: headLen,
+      radius: ep.platformRadius * 0.96,
+      spec,
+      planeCoord,
+    });
+    if (specialtyHeadHit) {
+      const p0 = [...headBaseW];
+      const p1 = [...headTopW];
+      p0[spec.fixedIdx] = planeCoord;
+      p1[spec.fixedIdx] = planeCoord;
+      specialtyHeadAxisWorld = [p0, p1];
+    }
+  }
 
   let abutmentCuffHit = null;
   let abutmentPostHit = null;
@@ -439,7 +535,7 @@ export const projectImplantToSlice = (
     const prosDirW = localToWorldDir(attFrame.prostheticAxisLocal);
     abutmentCuffHit = intersectCylinderWithPlane({
       center: cuffBaseW,
-      axis: coronalDirWorld,
+      axis: seatAxisWorld,
       tMin: 0,
       tMax: att.abutmentCuffMm,
       radius: ep.platformRadius * 1.06,
@@ -466,6 +562,60 @@ export const projectImplantToSlice = (
       p1[spec.fixedIdx] = planeCoord;
       prostheticAxisWorld = [p0, p1];
     }
+  }
+
+  let healingCapHit = null;
+  if (att.healingCapEnabled) {
+    const healingBaseW = localToWorldPt(attFrame.healingBaseLocal);
+    const healH = att.healingHeightMm;
+    const healR = attFrame.healingRadiusMm;
+    const rPlat = ep.platformRadius * 0.96;
+    healingCapHit = intersectCylinderWithPlane({
+      center: healingBaseW,
+      axis: seatAxisWorld,
+      tMin: 0,
+      tMax: healH,
+      radius: healR,
+      radiusAtT: (t) => {
+        const f = clampValue(t / Math.max(healH, EPSILON), 0, 1);
+        if (f < 0.25) {
+          return rPlat + (healR - rPlat) * (f / 0.25);
+        }
+        if (f <= 0.72) {
+          return healR;
+        }
+        const df = clampValue((f - 0.72) / 0.28, 0, 0.995);
+        return Math.max(0.2, healR * Math.sqrt(Math.max(0, 1 - df * df)));
+      },
+      spec,
+      planeCoord,
+    });
+  }
+
+  let scanBodyHit = null;
+  if (att.scanBodyEnabled) {
+    const scanBaseW = localToWorldPt(attFrame.scanBodyBaseLocal);
+    const scanBevelDirW = localToWorldDir(attFrame.scanBodyBevelDirLocal);
+    const scanH = att.scanBodyHeightMm;
+    const scanR = attFrame.scanBodyRadiusMm;
+    scanBodyHit = intersectCylinderWithPlane({
+      center: scanBaseW,
+      axis: seatAxisWorld,
+      tMin: 0,
+      tMax: scanH,
+      radius: scanR,
+      radiusAtT: (t) => {
+        const f = clampValue(t / Math.max(scanH, EPSILON), 0, 1);
+        return f < 0.14 ? ep.platformRadius * 0.95 + (scanR - ep.platformRadius * 0.95) * (f / 0.14) : scanR;
+      },
+      bevelSpec: {
+        dirWorld: scanBevelDirW,
+        startFrac: 0.56,
+        cutDepthRatio: 0.62,
+      },
+      spec,
+      planeCoord,
+    });
   }
 
   let crownHit = null;
@@ -520,7 +670,13 @@ export const projectImplantToSlice = (
     });
   }
 
-  const anyAttachmentHit = abutmentCuffHit || abutmentPostHit || crownHit || sleeveOuterHit;
+  const anyAttachmentHit = specialtyHeadHit
+    || abutmentCuffHit
+    || abutmentPostHit
+    || healingCapHit
+    || scanBodyHit
+    || crownHit
+    || sleeveOuterHit;
   if (!bodyHit && !safetyHit && !anyAttachmentHit) {
     return {
       intersects: false,
@@ -532,7 +688,7 @@ export const projectImplantToSlice = (
     };
   }
 
-  const primary = bodyHit || safetyHit || anyAttachmentHit;
+  const primary = bodyHit || specialtyHeadHit || safetyHit || anyAttachmentHit;
   const centerProj = projectWorldPointToSliceCoords(primary.centerWorld, spec, d, s, o);
   const collarProj = projectWorldPointToSliceCoords(ep.collar, spec, d, s, o);
   const apexProj = projectWorldPointToSliceCoords(ep.apex, spec, d, s, o);
@@ -545,7 +701,10 @@ export const projectImplantToSlice = (
     intersects: true,
     bodyIntersects: Boolean(bodyHit),
     safetyIntersects: Boolean(safetyHit),
+    specialtyHeadIntersects: Boolean(specialtyHeadHit),
     abutmentIntersects: Boolean(abutmentCuffHit || abutmentPostHit),
+    healingCapIntersects: Boolean(healingCapHit),
+    scanBodyIntersects: Boolean(scanBodyHit),
     crownIntersects: Boolean(crownHit),
     sleeveIntersects: Boolean(sleeveOuterHit),
     mode: primary.mode,
@@ -561,9 +720,13 @@ export const projectImplantToSlice = (
     apexNorm: apexProj.norm,
     rxMm: primary.rMajorMm,
     ryMm: primary.rMinorMm,
+    specialtyHeadPolygonWorld: specialtyHeadHit?.polygonWorld || null,
+    specialtyHeadAxisSegmentWorld: specialtyHeadAxisWorld,
     abutmentCuffPolygonWorld: abutmentCuffHit?.polygonWorld || null,
     abutmentPostPolygonWorld: abutmentPostHit?.polygonWorld || null,
     prostheticAxisSegmentWorld: prostheticAxisWorld,
+    healingCapPolygonWorld: healingCapHit?.polygonWorld || null,
+    scanBodyPolygonWorld: scanBodyHit?.polygonWorld || null,
     crownPolygonWorld: crownHit?.polygonWorld || null,
     sleeveOuterPolygonWorld: sleeveOuterHit?.polygonWorld || null,
     sleeveInnerPolygonWorld: sleeveInnerHit?.polygonWorld || null,

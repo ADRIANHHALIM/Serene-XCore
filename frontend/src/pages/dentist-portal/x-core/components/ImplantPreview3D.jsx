@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import {
   DEFAULT_IMPLANT_GEOMETRY_TYPE,
   buildAbutmentMeshData,
+  buildHealingCapMeshData,
   buildImplantMeshData,
+  buildScanBodyMeshData,
   buildSurgicalSleeveMeshData,
   buildVirtualCrownMeshData,
   getCrownTypeMeta,
@@ -35,6 +37,24 @@ const PART_STYLES = Object.freeze({
     diffuse: 0.66,
     specular: 0.46,
     shininess: 26,
+    alpha: 1.0,
+    doubleSided: false,
+  },
+  healingCap: {
+    baseRgb: [216, 224, 236],
+    ambient: 0.26,
+    diffuse: 0.64,
+    specular: 0.56,
+    shininess: 32,
+    alpha: 1.0,
+    doubleSided: false,
+  },
+  scanBody: {
+    baseRgb: [236, 239, 244],
+    ambient: 0.34,
+    diffuse: 0.66,
+    specular: 0.14,
+    shininess: 10,
     alpha: 1.0,
     doubleSided: false,
   },
@@ -76,6 +96,12 @@ const ImplantPreview3D = React.memo(({
   abutmentHeightMm = 5.5,
   abutmentCuffMm = 2.0,
   abutmentRotationDeg = 0,
+  healingCapEnabled = false,
+  healingHeightMm = 4.0,
+  healingDiameterMm = null,
+  scanBodyEnabled = false,
+  scanBodyHeightMm = 8.0,
+  scanBodyRotationDeg = 0,
   crownEnabled = false,
   crownType = 'molar',
   crownHeightMm = null,
@@ -104,6 +130,12 @@ const ImplantPreview3D = React.memo(({
       abutmentHeightMm,
       abutmentCuffMm,
       abutmentRotationDeg,
+      healingCapEnabled,
+      healingHeightMm,
+      ...(healingDiameterMm != null ? { healingDiameterMm } : {}),
+      scanBodyEnabled,
+      scanBodyHeightMm,
+      scanBodyRotationDeg,
       crownEnabled,
       crownType,
       ...(crownHeightMm != null ? { crownHeightMm } : {}),
@@ -130,7 +162,13 @@ const ImplantPreview3D = React.memo(({
     crownWidthMm,
     diameter,
     geometryType,
+    healingCapEnabled,
+    healingDiameterMm,
+    healingHeightMm,
     length,
+    scanBodyEnabled,
+    scanBodyHeightMm,
+    scanBodyRotationDeg,
     sleeveEnabled,
     sleeveHeightMm,
     sleeveInnerDiameterMm,
@@ -151,6 +189,18 @@ const ImplantPreview3D = React.memo(({
       parts.push({
         kind: 'abutment',
         mesh: buildAbutmentMeshData(specConfig.raw, { radialSegments: 20 }),
+      });
+    }
+    if (specConfig.attachments.healingCapEnabled) {
+      parts.push({
+        kind: 'healingCap',
+        mesh: buildHealingCapMeshData(specConfig.raw, { radialSegments: 20 }),
+      });
+    }
+    if (specConfig.attachments.scanBodyEnabled) {
+      parts.push({
+        kind: 'scanBody',
+        mesh: buildScanBodyMeshData(specConfig.raw, { radialSegments: 22 }),
       });
     }
     if (specConfig.attachments.sleeveEnabled) {
@@ -243,11 +293,11 @@ const ImplantPreview3D = React.memo(({
     const cosP = Math.cos(pitch);
     const sinP = Math.sin(pitch);
 
-    const { parts, center, spanY, maxRadius } = sceneMeshes;
-    const camDist = Math.max(maxRadius * 3.4, 24);
-    const usableH = cssH - 42;
+    const { parts, center, spanX, spanY, maxRadius } = sceneMeshes;
+    const camDist = Math.max(maxRadius * 3.5, 24);
+    const usableH = cssH - 44;
     const usableW = cssW - 32;
-    const fitExtent = Math.max(spanY * 0.58, maxRadius * 0.78);
+    const fitExtent = Math.max(spanY * 0.56, spanX * 0.56, maxRadius * 0.78);
     const focalScale = (Math.min(usableH, usableW) * 0.46 * camDist) / Math.max(fitExtent, 1.5);
     const cx = cssW * 0.5;
     const cy = cssH * 0.52;
@@ -466,9 +516,29 @@ const ImplantPreview3D = React.memo(({
         <span className="rounded border border-sky-500/35 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-sky-300">
           {geomMeta.shortLabel}
         </span>
+        {specConfig.spec.geometryType === 'mini' && (
+          <span className="rounded border border-sky-400/35 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-200">
+            BALL
+          </span>
+        )}
+        {specConfig.spec.geometryType === 'zygomatic' && (
+          <span className="rounded border border-sky-400/35 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-200">
+            45° HEAD
+          </span>
+        )}
         {att.abutmentEnabled && (
           <span className="rounded border border-amber-400/40 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-200">
             AB {att.abutmentAngleDeg}°
+          </span>
+        )}
+        {att.healingCapEnabled && (
+          <span className="rounded border border-slate-300/45 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-100">
+            HC {att.healingHeightMm.toFixed(1)}
+          </span>
+        )}
+        {att.scanBodyEnabled && (
+          <span className="rounded border border-emerald-300/40 bg-slate-950/85 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-100">
+            SCAN {Math.round(att.scanBodyRotationDeg)}°
           </span>
         )}
         {att.crownEnabled && crownMeta && (

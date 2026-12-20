@@ -28,15 +28,21 @@ import { computeImplantEndpoints, projectImplantToSlice } from './implantMprMath
 import {
   CROWN_TYPE_IDS,
   buildAbutmentVtkPolyData,
+  buildHealingCapMeshData,
+  buildHealingCapVtkPolyData,
   buildImplantActorUserMatrix,
   buildImplantAttachmentMeshKeys,
   buildImplantMeshData,
   buildImplantMeshKey,
   buildImplantSafetyUserMatrix,
+  buildScanBodyMeshData,
+  buildScanBodyVtkPolyData,
   buildSurgicalSleeveVtkPolyData,
   buildVirtualCrownVtkPolyData,
   computeAttachmentLocalFrames,
+  getImplantDimensionBounds,
   resolveImplantAttachments,
+  resolveImplantSpec,
 } from './implantGeometry.mjs';
 import { computeSafeCameraClippingRange } from './volumeStateIntegrity.mjs';
 
@@ -454,4 +460,204 @@ test('prosthetic & surgical attachments default OFF, resolve 0/15/30 deg abutmen
   assert.equal(axialSleeveProj.intersects, true);
   assert.equal(axialSleeveProj.bodyIntersects, false);
   assert.equal(axialSleeveProj.sleeveIntersects, true);
+});
+
+test('specialty fixtures (mini one-piece & zygomatic 45 deg) enforce clinical bounds, Drag-to-Scale clamping, and MPR contours', () => {
+  const miniBounds = getImplantDimensionBounds('mini');
+  assert.equal(miniBounds.diameter.min, 2.0);
+  assert.equal(miniBounds.diameter.max, 2.9);
+  assert.equal(miniBounds.length.min, 10.0);
+  assert.equal(miniBounds.length.max, 15.0);
+
+  const zygoBounds = getImplantDimensionBounds('zygomatic');
+  assert.equal(zygoBounds.diameter.min, 4.0);
+  assert.equal(zygoBounds.diameter.max, 4.5);
+  assert.equal(zygoBounds.length.min, 30.0);
+  assert.equal(zygoBounds.length.max, 55.0);
+
+  // Mini one-piece automatically disables separate abutment, healing cap, and scan body
+  const miniSpec = resolveImplantSpec({ geometryType: 'mini', diameter: 5.0, length: 8.0 });
+  assert.equal(miniSpec.isOnePiece, true);
+  assert.equal(miniSpec.diameter, 2.9);
+  assert.equal(miniSpec.length, 10.0);
+  const miniAtt = resolveImplantAttachments({
+    geometryType: 'mini',
+    abutmentEnabled: true,
+    healingCapEnabled: true,
+    scanBodyEnabled: true,
+    crownEnabled: true,
+  }, miniSpec);
+  assert.equal(miniAtt.abutmentEnabled, false);
+  assert.equal(miniAtt.healingCapEnabled, false);
+  assert.equal(miniAtt.scanBodyEnabled, false);
+  assert.equal(miniAtt.crownEnabled, true);
+
+  // Drag to Scale clamps strictly to specialty clinical bounds
+  const miniUp = computeProportionalScaleDimensions({
+    startDiameter: 2.4,
+    startLength: 13.0,
+    dragDeltaPx: 500,
+    geometryType: 'mini',
+  });
+  assert.equal(miniUp.diameter, 2.9);
+  assert.equal(miniUp.length, 15.0);
+
+  const miniDown = computeProportionalScaleDimensions({
+    startDiameter: 2.4,
+    startLength: 13.0,
+    dragDeltaPx: -500,
+    geometryType: 'mini',
+  });
+  assert.equal(miniDown.diameter, 2.0);
+  assert.equal(miniDown.length, 10.0);
+
+  const zygoUp = computeProportionalScaleDimensions({
+    startDiameter: 4.2,
+    startLength: 42.5,
+    dragDeltaPx: 500,
+    geometryType: 'zygomatic',
+  });
+  assert.equal(zygoUp.diameter, 4.5);
+  assert.equal(zygoUp.length, 55.0);
+
+  const zygoDown = computeProportionalScaleDimensions({
+    startDiameter: 4.2,
+    startLength: 42.5,
+    dragDeltaPx: -500,
+    geometryType: 'zygomatic',
+  });
+  assert.equal(zygoDown.diameter, 4.0);
+  assert.equal(zygoDown.length, 30.0);
+
+  // Zygomatic 45-degree angled head frame check
+  const zygoFrame = computeAttachmentLocalFrames({ geometryType: 'zygomatic', diameter: 4.2, length: 42.5 });
+  const cos45 = -zygoFrame.zygomaticHeadAxisLocal[2];
+  const headAngleDeg = Math.acos(Math.max(-1, Math.min(1, cos45))) * (180 / Math.PI);
+  assert.ok(Math.abs(headAngleDeg - 45) < 0.05, `Expected 45 deg zygomatic head, got ${headAngleDeg}`);
+
+  // MPR projections for mini ball head and zygomatic 45-deg head
+  const dims = [240, 240, 240];
+  const spacing = [0.5, 0.5, 0.5];
+  const origin = [0, 0, 0];
+  const miniMpr = projectImplantToSlice(
+    { id: 'mini-1', geometryType: 'mini', position: [60, 60, 60], diameter: 2.4, length: 13.0, pitchDeg: 0, rollDeg: 0 },
+    'coronal',
+    120,
+    dims,
+    spacing,
+    origin,
+  );
+  assert.equal(miniMpr.intersects, true);
+  assert.equal(miniMpr.specialtyHeadIntersects, true);
+  assert.ok(Array.isArray(miniMpr.specialtyHeadPolygonWorld) && miniMpr.specialtyHeadPolygonWorld.length >= 6);
+
+  const zygoMpr = projectImplantToSlice(
+    { id: 'zygo-1', geometryType: 'zygomatic', position: [60, 60, 60], diameter: 4.2, length: 40.0, pitchDeg: 0, rollDeg: 0 },
+    'coronal',
+    120,
+    dims,
+    spacing,
+    origin,
+  );
+  assert.equal(zygoMpr.intersects, true);
+  assert.equal(zygoMpr.specialtyHeadIntersects, true);
+  assert.ok(Array.isArray(zygoMpr.specialtyHeadAxisSegmentWorld) && zygoMpr.specialtyHeadAxisSegmentWorld.length === 2);
+});
+
+test('healing cap and scan body enforce mutual exclusion, build watertight/asymmetric meshes, and project onto MPR', () => {
+  // Mutual exclusion precedence: scanBody > healingCap > abutment if multiple flags set
+  const resolvedHeal = resolveImplantAttachments({
+    geometryType: 'tapered',
+    diameter: 4.1,
+    length: 10.0,
+    healingCapEnabled: true,
+    healingHeightMm: 9.0, // clamps to 6.0
+    abutmentEnabled: true,
+  });
+  assert.equal(resolvedHeal.healingCapEnabled, true);
+  assert.equal(resolvedHeal.healingHeightMm, 6.0);
+  assert.equal(resolvedHeal.abutmentEnabled, false);
+  assert.equal(resolvedHeal.scanBodyEnabled, false);
+
+  const resolvedScan = resolveImplantAttachments({
+    geometryType: 'tapered',
+    diameter: 4.1,
+    length: 10.0,
+    scanBodyEnabled: true,
+    scanBodyHeightMm: 4.0, // clamps to 6.0
+    scanBodyRotationDeg: 90,
+    healingCapEnabled: true,
+  });
+  assert.equal(resolvedScan.scanBodyEnabled, true);
+  assert.equal(resolvedScan.scanBodyHeightMm, 6.0);
+  assert.equal(resolvedScan.scanBodyRotationDeg, 90);
+  assert.equal(resolvedScan.healingCapEnabled, false);
+  assert.equal(resolvedScan.abutmentEnabled, false);
+
+  // Build Healing Cap mesh & VTK PolyData
+  const healImp = { geometryType: 'tapered', diameter: 4.1, length: 10.0, healingCapEnabled: true, healingHeightMm: 4.0 };
+  const healMesh = buildHealingCapMeshData(healImp, { radialSegments: 24 });
+  const healPoly = buildHealingCapVtkPolyData(healImp, { radialSegments: 24 });
+  const healVerts = healMesh.points.length / 3;
+  const healTris = healMesh.polys.length / 4;
+  assert.ok(healVerts > 100 && healTris > 150);
+  assert.equal(healPoly.getNumberOfPoints(), healVerts);
+
+  // Build Scan Body mesh and verify asymmetric bevel reduces radius along scanBodyBevelDirLocal
+  const scanImp = {
+    geometryType: 'cylindrical',
+    diameter: 4.1,
+    length: 10.0,
+    scanBodyEnabled: true,
+    scanBodyHeightMm: 8.0,
+    scanBodyRotationDeg: 0,
+  };
+  const scanFrame = computeAttachmentLocalFrames(scanImp);
+  const bevelDir = scanFrame.scanBodyBevelDirLocal;
+  const scanMesh = buildScanBodyMeshData(scanImp, { radialSegments: 28 });
+  const scanPoly = buildScanBodyVtkPolyData(scanImp, { radialSegments: 28 });
+  const scanVerts = scanMesh.points.length / 3;
+  const scanTris = scanMesh.polys.length / 4;
+  assert.ok(scanVerts > 100 && scanTris > 150);
+  assert.equal(scanPoly.getNumberOfPoints(), scanVerts);
+
+  // Near the top of the scan body (localZ near -5 - 8 = -13), max projection along +bevelDir is sliced inward vs |-bevelDir|
+  let topMaxPos = -Infinity;
+  let topMinNeg = Infinity;
+  for (let i = 0; i < scanMesh.points.length; i += 3) {
+    const x = scanMesh.points[i];
+    const y = scanMesh.points[i + 1];
+    const z = scanMesh.points[i + 2];
+    if (z < -11.5) {
+      const proj = x * bevelDir[0] + y * bevelDir[1] + z * bevelDir[2];
+      if (proj > topMaxPos) topMaxPos = proj;
+      if (proj < topMinNeg) topMinNeg = proj;
+    }
+  }
+  assert.ok(Math.abs(topMinNeg) - topMaxPos > 0.6, `Expected asymmetric bevel cut along bevelDir (maxPos=${topMaxPos.toFixed(2)}, minNeg=${topMinNeg.toFixed(2)})`);
+
+  // Pose-invariant attachment keys for healingCap and scanBody
+  const healPoseA = { ...healImp, position: [40, 40, 40], pitchDeg: 0, rollDeg: 0 };
+  const healPoseB = { ...healImp, position: [70, 55, 62], pitchDeg: 18, rollDeg: -10 };
+  assert.deepEqual(buildImplantAttachmentMeshKeys(healPoseA), buildImplantAttachmentMeshKeys(healPoseB));
+  assert.ok(buildImplantAttachmentMeshKeys(healPoseA).healingCapKey !== null);
+
+  const scanPoseA = { ...scanImp, position: [40, 40, 40], pitchDeg: 0, rollDeg: 0 };
+  const scanPoseB = { ...scanImp, position: [70, 55, 62], pitchDeg: 18, rollDeg: -10 };
+  assert.deepEqual(buildImplantAttachmentMeshKeys(scanPoseA), buildImplantAttachmentMeshKeys(scanPoseB));
+  assert.ok(buildImplantAttachmentMeshKeys(scanPoseA).scanBodyKey !== null);
+
+  // MPR 2D projection for healingCap and scanBody (including axial slice above platform)
+  const dims = [200, 200, 200];
+  const spacing = [0.5, 0.5, 0.5];
+  const origin = [0, 0, 0];
+  const healCoronal = projectImplantToSlice({ ...healImp, position: [50, 50, 50] }, 'coronal', 100, dims, spacing, origin);
+  assert.equal(healCoronal.healingCapIntersects, true);
+  assert.ok(Array.isArray(healCoronal.healingCapPolygonWorld) && healCoronal.healingCapPolygonWorld.length >= 6);
+
+  const scanAxialTop = projectImplantToSlice({ ...scanImp, position: [50, 50, 50] }, 'axial', 124, dims, spacing, origin); // z = 62mm (7mm above platform z=55)
+  assert.equal(scanAxialTop.intersects, true);
+  assert.equal(scanAxialTop.bodyIntersects, false);
+  assert.equal(scanAxialTop.scanBodyIntersects, true);
+  assert.ok(Array.isArray(scanAxialTop.scanBodyPolygonWorld) && scanAxialTop.scanBodyPolygonWorld.length >= 6);
 });

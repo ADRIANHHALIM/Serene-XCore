@@ -11,11 +11,12 @@ import {
     ABUTMENT_ANGLES_DEG,
     CROWN_TYPE_CATALOG,
     DEFAULT_IMPLANT_GEOMETRY_TYPE,
+    HEALING_HEIGHT_RANGE_MM,
     IMPLANT_BRANDS,
-    IMPLANT_CATALOG_DIAMETERS,
-    IMPLANT_CATALOG_LENGTHS,
     IMPLANT_GEOMETRY_TYPES,
+    SCAN_BODY_HEIGHT_RANGE_MM,
     SLEEVE_OFFSET_RANGE_MM,
+    getImplantDimensionBounds,
     getImplantGeometryMeta,
     resolveImplantAttachments,
     resolveImplantSpec,
@@ -77,14 +78,70 @@ const ImplantPlanner = ({
     const selectedGeometryMeta = selectedSpec ? getImplantGeometryMeta(selectedSpec.geometryType) : null;
 
     const previewGeometryType = selectedSpec?.geometryType ?? geometryType;
+    const dimBounds = getImplantDimensionBounds(previewGeometryType);
     const previewDiameter = selectedSpec?.diameter ?? diameter;
     const previewLength = selectedSpec?.length ?? length;
-    const diameterOptions = IMPLANT_CATALOG_DIAMETERS.includes(previewDiameter)
-        ? IMPLANT_CATALOG_DIAMETERS
-        : [...IMPLANT_CATALOG_DIAMETERS, previewDiameter].sort((a, b) => a - b);
-    const lengthOptions = IMPLANT_CATALOG_LENGTHS.includes(previewLength)
-        ? IMPLANT_CATALOG_LENGTHS
-        : [...IMPLANT_CATALOG_LENGTHS, previewLength].sort((a, b) => a - b);
+    const diameterOptions = dimBounds.diameter.catalog.includes(previewDiameter)
+        ? dimBounds.diameter.catalog
+        : [...dimBounds.diameter.catalog, previewDiameter].sort((a, b) => a - b);
+    const lengthOptions = dimBounds.length.catalog.includes(previewLength)
+        ? dimBounds.length.catalog
+        : [...dimBounds.length.catalog, previewLength].sort((a, b) => a - b);
+
+    const standardFixtures = IMPLANT_GEOMETRY_TYPES.filter((item) => item.id !== 'mini' && item.id !== 'zygomatic');
+    const specialtyFixtures = IMPLANT_GEOMETRY_TYPES.filter((item) => item.id === 'mini' || item.id === 'zygomatic');
+
+    const handleSelectGeometryType = (nextTypeId) => {
+        const nextBounds = getImplantDimensionBounds(nextTypeId);
+        const curD = selectedImplant ? Number(selectedImplant.diameter) : Number(diameter);
+        const curL = selectedImplant ? Number(selectedImplant.length) : Number(length);
+        const nextD = curD >= nextBounds.diameter.min && curD <= nextBounds.diameter.max
+            ? curD
+            : nextBounds.diameter.default;
+        const nextL = curL >= nextBounds.length.min && curL <= nextBounds.length.max
+            ? curL
+            : nextBounds.length.default;
+
+        onGeometryTypeChange?.(nextTypeId);
+        if (nextD !== diameter) onDiameterChange?.(nextD);
+        if (nextL !== length) onLengthChange?.(nextL);
+
+        if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
+            const nextSpec = resolveImplantSpec({
+                diameter: nextD,
+                length: nextL,
+                geometryType: nextTypeId,
+                safetyMarginMm: selectedImplant.safetyMarginMm ?? selectedImplant.safetyMargin,
+            }, { fallbackGeometryType: nextTypeId });
+            onUpdateSelectedImplant(selectedImplant.id, {
+                geometryType: nextSpec.geometryType,
+                diameter: nextSpec.diameter,
+                length: nextSpec.length,
+                threadPitch: nextSpec.threadPitch,
+                collarHeight: nextSpec.collarHeight,
+                ...(nextSpec.isOnePiece ? {
+                    abutmentEnabled: false,
+                    healingCapEnabled: false,
+                    scanBodyEnabled: false,
+                } : {}),
+            });
+        }
+    };
+
+    const activeTopComponent = selectedAttachments?.abutmentEnabled
+        ? 'abutment'
+        : (selectedAttachments?.healingCapEnabled
+            ? 'healing'
+            : (selectedAttachments?.scanBodyEnabled ? 'scan' : 'off'));
+
+    const handleSelectTopComponent = (mode) => {
+        if (!selectedImplant || selectedSpec?.isOnePiece || typeof onUpdateSelectedImplant !== 'function') return;
+        onUpdateSelectedImplant(selectedImplant.id, {
+            abutmentEnabled: mode === 'abutment',
+            healingCapEnabled: mode === 'healing',
+            scanBodyEnabled: mode === 'scan',
+        });
+    };
 
     const handleNudgeAxis = (axisIndex, deltaMm) => {
         if (!selectedImplant || typeof onUpdateSelectedImplant !== 'function') return;
@@ -143,6 +200,12 @@ const ImplantPlanner = ({
                     abutmentHeightMm={selectedAttachments?.abutmentHeightMm ?? 5.5}
                     abutmentCuffMm={selectedAttachments?.abutmentCuffMm ?? 2.0}
                     abutmentRotationDeg={selectedAttachments?.abutmentRotationDeg ?? 0}
+                    healingCapEnabled={selectedAttachments?.healingCapEnabled ?? false}
+                    healingHeightMm={selectedAttachments?.healingHeightMm ?? 4.0}
+                    healingDiameterMm={selectedAttachments?.healingDiameterMm ?? null}
+                    scanBodyEnabled={selectedAttachments?.scanBodyEnabled ?? false}
+                    scanBodyHeightMm={selectedAttachments?.scanBodyHeightMm ?? 8.0}
+                    scanBodyRotationDeg={selectedAttachments?.scanBodyRotationDeg ?? 0}
                     crownEnabled={selectedAttachments?.crownEnabled ?? false}
                     crownType={selectedAttachments?.crownType ?? 'molar'}
                     crownHeightMm={selectedAttachments?.crownHeightMm ?? null}
@@ -178,29 +241,33 @@ const ImplantPlanner = ({
             <div className="mb-2">
                 <span className="block text-[10px] uppercase tracking-wide text-slate-400">Fixture Geometry</span>
                 <div className="mt-1 grid grid-cols-3 gap-1">
-                    {IMPLANT_GEOMETRY_TYPES.map((item) => {
+                    {standardFixtures.map((item) => {
                         const active = previewGeometryType === item.id;
                         return (
                             <button
                                 key={item.id}
                                 type="button"
                                 title={item.description}
-                                onClick={() => {
-                                    onGeometryTypeChange?.(item.id);
-                                    if (selectedImplant && typeof onUpdateSelectedImplant === 'function') {
-                                        const nextSpec = resolveImplantSpec({
-                                            diameter: selectedImplant.diameter,
-                                            length: selectedImplant.length,
-                                            geometryType: item.id,
-                                            safetyMarginMm: selectedImplant.safetyMarginMm ?? selectedImplant.safetyMargin,
-                                        }, { fallbackGeometryType: item.id });
-                                        onUpdateSelectedImplant(selectedImplant.id, {
-                                            geometryType: nextSpec.geometryType,
-                                            threadPitch: nextSpec.threadPitch,
-                                            collarHeight: nextSpec.collarHeight,
-                                        });
-                                    }
-                                }}
+                                onClick={() => handleSelectGeometryType(item.id)}
+                                className={`rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ${active
+                                        ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                                    }`}
+                            >
+                                {item.shortLabel}
+                            </button>
+                        );
+                    })}
+                </div>
+                <div className="mt-1 grid grid-cols-2 gap-1">
+                    {specialtyFixtures.map((item) => {
+                        const active = previewGeometryType === item.id;
+                        return (
+                            <button
+                                key={item.id}
+                                type="button"
+                                title={item.description}
+                                onClick={() => handleSelectGeometryType(item.id)}
                                 className={`rounded-lg border px-1.5 py-1.5 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ${active
                                         ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
                                         : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -479,25 +546,49 @@ const ImplantPlanner = ({
                                 Prosthetic & Guide
                             </span>
 
-                            {/* Abutment */}
+                            {/* Mutually Exclusive Top Component (Abutment / Healing Cap / Scan Body) */}
                             <div className="rounded-md border border-slate-800 bg-slate-900/80 p-1.5">
                                 <div className="flex items-center justify-between">
-                                    <span className="text-[10px] font-semibold text-slate-200">Abutment</span>
-                                    <button
-                                        type="button"
-                                        aria-pressed={selectedAttachments.abutmentEnabled}
-                                        onClick={() => onUpdateSelectedImplant?.(selectedImplant.id, {
-                                            abutmentEnabled: !selectedAttachments.abutmentEnabled,
-                                        })}
-                                        className={`rounded px-2 py-0.5 text-[9px] font-mono font-semibold uppercase transition ${
-                                            selectedAttachments.abutmentEnabled
-                                                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/50'
-                                                : 'bg-slate-800 text-slate-400 border border-slate-700 hover:text-white'
-                                        }`}
-                                    >
-                                        {selectedAttachments.abutmentEnabled ? 'ON' : 'OFF'}
-                                    </button>
+                                    <span className="text-[10px] font-semibold text-slate-200">Top Component</span>
+                                    <span className="font-mono text-[9px] uppercase text-slate-500">
+                                        {selectedSpec?.isOnePiece ? 'One-Piece' : activeTopComponent}
+                                    </span>
                                 </div>
+                                <div className="mt-1.5 grid grid-cols-4 gap-1">
+                                    {[
+                                        { id: 'off', label: 'Off', activeCls: 'border-slate-500 bg-slate-800 text-white font-semibold' },
+                                        { id: 'abutment', label: 'Abut.', activeCls: 'border-amber-400/70 bg-amber-400/20 text-amber-100 font-semibold' },
+                                        { id: 'healing', label: 'Heal', activeCls: 'border-slate-300/70 bg-slate-200/20 text-white font-semibold' },
+                                        { id: 'scan', label: 'Scan', activeCls: 'border-emerald-400/70 bg-emerald-400/20 text-emerald-100 font-semibold' },
+                                    ].map((opt) => {
+                                        const isActive = !selectedSpec?.isOnePiece && activeTopComponent === opt.id;
+                                        return (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                disabled={Boolean(selectedSpec?.isOnePiece)}
+                                                aria-pressed={isActive}
+                                                onClick={() => handleSelectTopComponent(opt.id)}
+                                                className={`rounded border py-1 text-[9.5px] font-mono transition focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                                                    selectedSpec?.isOnePiece
+                                                        ? 'cursor-not-allowed border-slate-800 bg-slate-950/40 text-slate-600'
+                                                        : (isActive
+                                                            ? opt.activeCls
+                                                            : 'border-slate-700 bg-slate-950/70 text-slate-400 hover:text-white')
+                                                }`}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+
+                                {selectedSpec?.isOnePiece && (
+                                    <p className="mt-1.5 text-[9.5px] leading-snug text-slate-400">
+                                        Ball head is integrated on one-piece Mini implants; separate top attachments are disabled.
+                                    </p>
+                                )}
+
                                 {selectedAttachments.abutmentEnabled && (
                                     <div className="mt-1.5 space-y-1.5">
                                         <div className="grid grid-cols-3 gap-1">
@@ -537,6 +628,71 @@ const ImplantPlanner = ({
                                                 />
                                             </div>
                                         )}
+                                    </div>
+                                )}
+
+                                {selectedAttachments.healingCapEnabled && (
+                                    <div className="mt-1.5">
+                                        <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                            <span>Healing Height</span>
+                                            <span className="font-mono tabular-nums text-slate-200">
+                                                {selectedAttachments.healingHeightMm.toFixed(1)} mm • Ø{selectedAttachments.healingDiameterMm.toFixed(1)}
+                                            </span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min={HEALING_HEIGHT_RANGE_MM.min}
+                                            max={HEALING_HEIGHT_RANGE_MM.max}
+                                            step={0.5}
+                                            value={selectedAttachments.healingHeightMm}
+                                            onChange={(e) => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                healingHeightMm: Number(e.target.value),
+                                            })}
+                                            className="mt-0.5 h-1.5 w-full cursor-pointer accent-slate-200"
+                                        />
+                                    </div>
+                                )}
+
+                                {selectedAttachments.scanBodyEnabled && (
+                                    <div className="mt-1.5 space-y-1.5">
+                                        <div>
+                                            <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                                <span>Scan Height</span>
+                                                <span className="font-mono tabular-nums text-emerald-200">
+                                                    {selectedAttachments.scanBodyHeightMm.toFixed(1)} mm
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={SCAN_BODY_HEIGHT_RANGE_MM.min}
+                                                max={SCAN_BODY_HEIGHT_RANGE_MM.max}
+                                                step={0.5}
+                                                value={selectedAttachments.scanBodyHeightMm}
+                                                onChange={(e) => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                    scanBodyHeightMm: Number(e.target.value),
+                                                })}
+                                                className="mt-0.5 h-1.5 w-full cursor-pointer accent-emerald-300"
+                                            />
+                                        </div>
+                                        <div>
+                                            <div className="flex items-center justify-between text-[9px] text-slate-400">
+                                                <span>Bevel Orientation</span>
+                                                <span className="font-mono tabular-nums text-emerald-200">
+                                                    {Math.round(selectedAttachments.scanBodyRotationDeg)}°
+                                                </span>
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={0}
+                                                max={355}
+                                                step={5}
+                                                value={selectedAttachments.scanBodyRotationDeg}
+                                                onChange={(e) => onUpdateSelectedImplant?.(selectedImplant.id, {
+                                                    scanBodyRotationDeg: Number(e.target.value),
+                                                })}
+                                                className="mt-0.5 h-1.5 w-full cursor-pointer accent-emerald-300"
+                                            />
+                                        </div>
                                     </div>
                                 )}
                             </div>

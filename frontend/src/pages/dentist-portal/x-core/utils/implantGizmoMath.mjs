@@ -9,6 +9,7 @@ import {
 import {
   IMPLANT_DIAMETER_RANGE_MM,
   IMPLANT_LENGTH_RANGE_MM,
+  getImplantDimensionBounds,
   resolveImplantSpec,
 } from './implantGeometry.mjs';
 
@@ -282,16 +283,23 @@ export const computeProportionalScaleDimensions = ({
   dragDeltaPx,
   sensitivityPx = 150,
 }) => {
-  const baseD = clampValue(Number(startDiameter) || 4.1, IMPLANT_DIAMETER_RANGE_MM.min, IMPLANT_DIAMETER_RANGE_MM.max);
-  const baseL = clampValue(Number(startLength) || 10.0, IMPLANT_LENGTH_RANGE_MM.min, IMPLANT_LENGTH_RANGE_MM.max);
+  const bounds = getImplantDimensionBounds(geometryType);
+  const dMin = bounds.diameter.min ?? IMPLANT_DIAMETER_RANGE_MM.min;
+  const dMax = bounds.diameter.max ?? IMPLANT_DIAMETER_RANGE_MM.max;
+  const lMin = bounds.length.min ?? IMPLANT_LENGTH_RANGE_MM.min;
+  const lMax = bounds.length.max ?? IMPLANT_LENGTH_RANGE_MM.max;
+  const lStep = bounds.length.step || 0.5;
+
+  const baseD = clampValue(Number(startDiameter) || bounds.diameter.default, dMin, dMax);
+  const baseL = clampValue(Number(startLength) || bounds.length.default, lMin, lMax);
   const delta = Number(dragDeltaPx) || 0;
   const factor = clampValue(1 + delta / Math.max(40, sensitivityPx), 0.45, 2.25);
 
-  const rawD = clampValue(baseD * factor, IMPLANT_DIAMETER_RANGE_MM.min, IMPLANT_DIAMETER_RANGE_MM.max);
-  const rawL = clampValue(baseL * factor, IMPLANT_LENGTH_RANGE_MM.min, IMPLANT_LENGTH_RANGE_MM.max);
+  const rawD = clampValue(baseD * factor, dMin, dMax);
+  const rawL = clampValue(baseL * factor, lMin, lMax);
 
   const diameter = Number((Math.round(rawD * 10) / 10).toFixed(1));
-  const length = Number((Math.round(rawL * 2) / 2).toFixed(1));
+  const length = Number((Math.round(rawL / lStep) * lStep).toFixed(1));
 
   const spec = resolveImplantSpec({
     geometryType,

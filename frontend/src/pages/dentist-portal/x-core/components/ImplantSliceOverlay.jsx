@@ -97,15 +97,29 @@ const ImplantSliceOverlay = ({
       const bodyScreen = projectList(projection.bodyPolygonWorld);
       const safetyScreen = safetyZonesVisible ? projectList(projection.safetyPolygonWorld) : null;
       const axisScreen = projectList(projection.axisSegmentWorld);
+      const specialtyHeadScreen = projectList(projection.specialtyHeadPolygonWorld);
+      const specialtyHeadAxisScreen = projectList(projection.specialtyHeadAxisSegmentWorld);
       const abutmentCuffScreen = projectList(projection.abutmentCuffPolygonWorld);
       const abutmentPostScreen = projectList(projection.abutmentPostPolygonWorld);
       const prostheticAxisScreen = projectList(projection.prostheticAxisSegmentWorld);
+      const healingCapScreen = projectList(projection.healingCapPolygonWorld);
+      const scanBodyScreen = projectList(projection.scanBodyPolygonWorld);
       const crownScreen = projectList(projection.crownPolygonWorld);
       const sleeveOuterScreen = projectList(projection.sleeveOuterPolygonWorld);
       const sleeveInnerScreen = projectList(projection.sleeveInnerPolygonWorld);
       const centerScreen = projection.centerWorld ? projectWorldToScreen(projection.centerWorld) : null;
 
-      if (!bodyScreen && !safetyScreen && !abutmentCuffScreen && !abutmentPostScreen && !crownScreen && !sleeveOuterScreen) return;
+      if (
+        !bodyScreen
+        && !safetyScreen
+        && !specialtyHeadScreen
+        && !abutmentCuffScreen
+        && !abutmentPostScreen
+        && !healingCapScreen
+        && !scanBodyScreen
+        && !crownScreen
+        && !sleeveOuterScreen
+      ) return;
       items.push({
         id: implant.id || `imp-${idx}`,
         label: `#${idx + 1}`,
@@ -115,9 +129,13 @@ const ImplantSliceOverlay = ({
         bodyScreen,
         safetyScreen,
         axisScreen,
+        specialtyHeadScreen,
+        specialtyHeadAxisScreen,
         abutmentCuffScreen,
         abutmentPostScreen,
         prostheticAxisScreen,
+        healingCapScreen,
+        scanBodyScreen,
         crownScreen,
         sleeveOuterScreen,
         sleeveInnerScreen,
@@ -173,6 +191,25 @@ const ImplantSliceOverlay = ({
                 strokeWidth={item.isSelected ? 1.9 : 1.35}
               />
             )}
+            {item.specialtyHeadScreen && (
+              <polygon
+                points={toPointsAttr(item.specialtyHeadScreen)}
+                fill={palette.bodyFill}
+                stroke={palette.bodyStroke}
+                strokeWidth={item.isSelected ? 1.8 : 1.3}
+              />
+            )}
+            {item.specialtyHeadAxisScreen && item.specialtyHeadAxisScreen.length === 2 && (
+              <line
+                x1={item.specialtyHeadAxisScreen[0].x}
+                y1={item.specialtyHeadAxisScreen[0].y}
+                x2={item.specialtyHeadAxisScreen[1].x}
+                y2={item.specialtyHeadAxisScreen[1].y}
+                stroke="#7dd3fc"
+                strokeWidth={1.2}
+                strokeDasharray="3 2"
+              />
+            )}
             {item.crownScreen && (
               <polygon
                 points={toPointsAttr(item.crownScreen)}
@@ -207,6 +244,22 @@ const ImplantSliceOverlay = ({
                 stroke="#fde047"
                 strokeWidth={1.25}
                 strokeDasharray="4 2"
+              />
+            )}
+            {item.healingCapScreen && (
+              <polygon
+                points={toPointsAttr(item.healingCapScreen)}
+                fill="rgba(226, 232, 240, 0.28)"
+                stroke="#e2e8f0"
+                strokeWidth={1.45}
+              />
+            )}
+            {item.scanBodyScreen && (
+              <polygon
+                points={toPointsAttr(item.scanBodyScreen)}
+                fill="rgba(248, 250, 252, 0.28)"
+                stroke="#a7f3d0"
+                strokeWidth={1.5}
               />
             )}
             {item.sleeveOuterScreen && (

@@ -56,7 +56,7 @@ test('catalog covers 2.9-6.0 mm diameters and 5.0-16.0 mm lengths with single-so
   assert.equal(IMPLANT_CATALOG_DIAMETERS[IMPLANT_CATALOG_DIAMETERS.length - 1], 6.0);
   assert.equal(IMPLANT_CATALOG_LENGTHS[0], 5.0);
   assert.equal(IMPLANT_CATALOG_LENGTHS[IMPLANT_CATALOG_LENGTHS.length - 1], 16.0);
-  assert.deepEqual(IMPLANT_GEOMETRY_IDS, ['tapered', 'cylindrical', 'tissue_level']);
+  assert.deepEqual(IMPLANT_GEOMETRY_IDS, ['tapered', 'cylindrical', 'tissue_level', 'mini', 'zygomatic']);
 
   const tissueSpec = resolveImplantSpec({
     geometryType: 'tissue_level',
@@ -73,27 +73,45 @@ test('catalog covers 2.9-6.0 mm diameters and 5.0-16.0 mm lengths with single-so
   assert.ok(tissueSpec.platformDiameter > tissueSpec.diameter, 'Tissue-Level platform must flare wider than threaded body');
 });
 
-test('all 3 fixture geometries generate closed watertight manifold VTK meshes matching physical dimensions', () => {
-  for (const geometryType of IMPLANT_GEOMETRY_IDS) {
+test('all 5 fixture geometries generate closed watertight manifold VTK meshes matching physical dimensions', () => {
+  const testCases = [
+    { geometryType: 'tapered', diameter: 4.1, length: 11.5, exactAxial: true },
+    { geometryType: 'cylindrical', diameter: 4.1, length: 11.5, exactAxial: true },
+    { geometryType: 'tissue_level', diameter: 4.1, length: 11.5, exactAxial: true },
+    { geometryType: 'mini', diameter: 2.4, length: 13.0, exactAxial: false },
+    { geometryType: 'zygomatic', diameter: 4.2, length: 42.5, exactAxial: false },
+  ];
+  for (const tc of testCases) {
     const implant = {
-      geometryType,
-      diameter: 4.1,
-      length: 11.5,
+      geometryType: tc.geometryType,
+      diameter: tc.diameter,
+      length: tc.length,
       threadPitch: 0.8,
       safetyMarginMm: 1.5,
     };
     const mesh = buildImplantMeshData(implant, { center: [50, 50, 50], axis: [0, 0, -1] });
-    assertClosedManifold(mesh, geometryType);
+    assertClosedManifold(mesh, tc.geometryType);
 
     const [minX, maxX, minY, maxY, minZ, maxZ] = mesh.bounds;
     const spanZ = maxZ - minZ;
-    assert.ok(Math.abs(spanZ - 11.5) < 1e-3, `${geometryType}: axial span ${spanZ} must equal length 11.5mm`);
-
-    const spanX = maxX - minX;
-    const spanY = maxY - minY;
-    const expectedMaxDiameter = mesh.spec.platformDiameter;
-    assert.ok(Math.abs(spanX - expectedMaxDiameter) < 0.08, `${geometryType}: X diameter ${spanX} should match ${expectedMaxDiameter}`);
-    assert.ok(Math.abs(spanY - expectedMaxDiameter) < 0.08, `${geometryType}: Y diameter ${spanY} should match ${expectedMaxDiameter}`);
+    if (tc.exactAxial) {
+      assert.ok(Math.abs(spanZ - tc.length) < 1e-3, `${tc.geometryType}: axial span ${spanZ} must equal length ${tc.length}mm`);
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      const expectedMaxDiameter = mesh.spec.platformDiameter;
+      assert.ok(Math.abs(spanX - expectedMaxDiameter) < 0.08, `${tc.geometryType}: X diameter ${spanX} should match ${expectedMaxDiameter}`);
+      assert.ok(Math.abs(spanY - expectedMaxDiameter) < 0.08, `${tc.geometryType}: Y diameter ${spanY} should match ${expectedMaxDiameter}`);
+    } else if (tc.geometryType === 'mini') {
+      // One-piece mini adds integrated coronal neck + O-ball attachment (~3.5 mm above platform)
+      assert.ok(spanZ > tc.length + 2.5 && spanZ < tc.length + 5.0, `mini axial span ${spanZ} should include integrated ball head`);
+    } else if (tc.geometryType === 'zygomatic') {
+      // Zygomatic adds seamless 45-deg angled head above platform
+      assert.ok(spanZ > tc.length + 1.5 && spanZ < tc.length + 6.0, `zygomatic axial span ${spanZ} should include 45-deg angled head`);
+      assert.ok(
+        Math.max(maxX - minX, maxY - minY) > mesh.spec.platformDiameter + 1.2,
+        'zygomatic 45-deg head must extend laterally beyond shaft diameter',
+      );
+    }
 
     const polyData = buildImplantVtkPolyData(implant, { center: [50, 50, 50], axis: [0, 0, -1] });
     assert.equal(polyData.getNumberOfPoints(), mesh.vertexCount);

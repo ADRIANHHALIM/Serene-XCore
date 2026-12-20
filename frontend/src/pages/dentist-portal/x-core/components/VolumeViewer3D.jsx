@@ -73,11 +73,13 @@ import {
 import {
     DEFAULT_IMPLANT_GEOMETRY_TYPE,
     buildAbutmentVtkPolyData,
+    buildHealingCapVtkPolyData,
     buildImplantActorUserMatrix,
     buildImplantAttachmentMeshKeys,
     buildImplantMeshKey,
     buildImplantSafetyUserMatrix,
     buildImplantVtkPolyData,
+    buildScanBodyVtkPolyData,
     buildSurgicalSleeveVtkPolyData,
     buildVirtualCrownVtkPolyData,
     exportImplantToStlBinary,
@@ -6751,6 +6753,44 @@ const VolumeViewer3D = ({
         return actor;
     }, []);
 
+    const createHealingCapActor = useCallback((placement, userMatrix) => {
+        const polyData = buildHealingCapVtkPolyData(placement, { radialSegments: 28 });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(userMatrix);
+        setOverlayResources(actor, { polyData });
+        const property = actor.getProperty();
+        // Smooth brushed silver titanium; opacity < 1 preserves ForwardPass bone visibility.
+        property.setColor(0.84, 0.88, 0.93);
+        property.setOpacity(0.90);
+        property.setAmbient(0.28);
+        property.setDiffuse(0.64);
+        property.setSpecular(0.90);
+        property.setSpecularPower(84);
+        return actor;
+    }, []);
+
+    const createScanBodyActor = useCallback((placement, userMatrix) => {
+        const polyData = buildScanBodyVtkPolyData(placement, { radialSegments: 28 });
+        const mapper = vtkMapper.newInstance();
+        mapper.setInputData(polyData);
+        const actor = vtkActor.newInstance();
+        actor.setMapper(mapper);
+        actor.setUserMatrix(userMatrix);
+        setOverlayResources(actor, { polyData });
+        const property = actor.getProperty();
+        // Matte medical PEEK polymer (high-visibility off-white, low specular).
+        property.setColor(0.93, 0.94, 0.96);
+        property.setOpacity(0.92);
+        property.setAmbient(0.36);
+        property.setDiffuse(0.68);
+        property.setSpecular(0.18);
+        property.setSpecularPower(18);
+        return actor;
+    }, []);
+
     const createVirtualCrownActor = useCallback((placement, userMatrix, isSelected = false) => {
         const polyData = buildVirtualCrownVtkPolyData(placement, { radialSegments: 32 });
         const mapper = vtkMapper.newInstance();
@@ -7016,7 +7056,15 @@ const VolumeViewer3D = ({
         const removedActors = [];
         for (const [id, entry] of actorMap.entries()) {
             if (!nextIds.has(id)) {
-                [entry.actor, entry.safetyActor, entry.abutmentActor, entry.crownActor, entry.sleeveActor]
+                [
+                    entry.actor,
+                    entry.safetyActor,
+                    entry.abutmentActor,
+                    entry.healingCapActor,
+                    entry.scanBodyActor,
+                    entry.crownActor,
+                    entry.sleeveActor,
+                ]
                     .filter(Boolean)
                     .forEach((a) => removedActors.push(a));
                 actorMap.delete(id);
@@ -7082,6 +7130,10 @@ const VolumeViewer3D = ({
                     baseLength: ep.spec.length,
                     abutmentActor: null,
                     abutmentKey: null,
+                    healingCapActor: null,
+                    healingCapKey: null,
+                    scanBodyActor: null,
+                    scanBodyKey: null,
                     crownActor: null,
                     crownKey: null,
                     sleeveActor: null,
@@ -7115,10 +7167,14 @@ const VolumeViewer3D = ({
             }
 
             syncChildAttachment(entry, 'abutmentActor', 'abutmentKey', attKeys.abutmentKey, () => createAbutmentActor(placement, fixtureMatrix));
+            syncChildAttachment(entry, 'healingCapActor', 'healingCapKey', attKeys.healingCapKey, () => createHealingCapActor(placement, fixtureMatrix));
+            syncChildAttachment(entry, 'scanBodyActor', 'scanBodyKey', attKeys.scanBodyKey, () => createScanBodyActor(placement, fixtureMatrix));
             syncChildAttachment(entry, 'crownActor', 'crownKey', attKeys.crownKey, () => createVirtualCrownActor(placement, fixtureMatrix, isSelected));
             syncChildAttachment(entry, 'sleeveActor', 'sleeveKey', attKeys.sleeveKey, () => createSurgicalSleeveActor(placement, fixtureMatrix));
 
             if (entry.abutmentActor) entry.abutmentActor.setUserMatrix(fixtureMatrix);
+            if (entry.healingCapActor) entry.healingCapActor.setUserMatrix(fixtureMatrix);
+            if (entry.scanBodyActor) entry.scanBodyActor.setUserMatrix(fixtureMatrix);
             if (entry.crownActor) {
                 entry.crownActor.setUserMatrix(fixtureMatrix);
                 const crownProp = entry.crownActor.getProperty?.();
@@ -7131,6 +7187,8 @@ const VolumeViewer3D = ({
 
             actors.push(entry.actor);
             if (entry.abutmentActor) actors.push(entry.abutmentActor);
+            if (entry.healingCapActor) actors.push(entry.healingCapActor);
+            if (entry.scanBodyActor) actors.push(entry.scanBodyActor);
             if (entry.crownActor) actors.push(entry.crownActor);
             if (entry.sleeveActor) actors.push(entry.sleeveActor);
             safetyActors.push(entry.safetyActor);
@@ -7152,13 +7210,21 @@ const VolumeViewer3D = ({
             implantBounds = [Infinity, -Infinity, Infinity, -Infinity, Infinity, -Infinity];
             implantPlacements.forEach((placement) => {
                 const ep = computeImplantEndpoints(placement);
-                const hasCoronalAttachments = Boolean(placement.abutmentEnabled || placement.crownEnabled || placement.sleeveEnabled);
-                const pad = hasCoronalAttachments ? Math.max(ep.safetyRadius || 3, 6.5) : Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, 2);
-                const coronalReach = hasCoronalAttachments
+                const hasCoronalAttachments = Boolean(
+                    placement.abutmentEnabled
+                    || placement.healingCapEnabled
+                    || placement.scanBodyEnabled
+                    || placement.crownEnabled
+                    || placement.sleeveEnabled
+                );
+                const hasSpecialtyHead = ep.spec.geometryType === 'mini' || ep.spec.geometryType === 'zygomatic';
+                const coronalExtMm = hasCoronalAttachments ? 16 : (hasSpecialtyHead ? 6 : 0);
+                const pad = hasCoronalAttachments ? Math.max(ep.safetyRadius || 3, 6.5) : Math.max(ep.safetyRadius || ep.maxOuterRadius || 3, 2.5);
+                const coronalReach = coronalExtMm > 0
                     ? [
-                        ep.collar[0] - ep.axis[0] * 14,
-                        ep.collar[1] - ep.axis[1] * 14,
-                        ep.collar[2] - ep.axis[2] * 14,
+                        ep.collar[0] - ep.axis[0] * coronalExtMm,
+                        ep.collar[1] - ep.axis[1] * coronalExtMm,
+                        ep.collar[2] - ep.axis[2] * coronalExtMm,
                     ]
                     : ep.collar;
                 [coronalReach, ep.collar, ep.apex].forEach((pt) => {
@@ -7180,8 +7246,10 @@ const VolumeViewer3D = ({
         applyImplantSafetyActorAppearance,
         cacheKey,
         createAbutmentActor,
+        createHealingCapActor,
         createImplantActor,
         createImplantSafetyActor,
+        createScanBodyActor,
         createSurgicalSleeveActor,
         createVirtualCrownActor,
         error,
@@ -7778,6 +7846,8 @@ const VolumeViewer3D = ({
         });
         entry.actor.setUserMatrix(liveMatrix);
         if (entry.abutmentActor) entry.abutmentActor.setUserMatrix(liveMatrix);
+        if (entry.healingCapActor) entry.healingCapActor.setUserMatrix(liveMatrix);
+        if (entry.scanBodyActor) entry.scanBodyActor.setUserMatrix(liveMatrix);
         if (entry.crownActor) entry.crownActor.setUserMatrix(liveMatrix);
         if (entry.sleeveActor) entry.sleeveActor.setUserMatrix(liveMatrix);
         entry.safetyActor.setUserMatrix(buildImplantSafetyUserMatrix({

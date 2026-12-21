@@ -170,7 +170,9 @@ import {
     createRafInputScheduler,
     createRenderCoalescer,
     INTERACTION_STATE,
+    resolveOrbitQuality,
 } from '../utils/annotationPerformance.mjs';
+import { resolveMapperQualityParams } from '../utils/volumeMapperQuality.mjs';
 import {
     computeAdaptiveSampleDistances,
     computeClientScalarStats,
@@ -717,21 +719,14 @@ function applyMapperQuality(mapper, qualityKey, presetName, imageData = null, sa
             ? (adaptive.dpr >= 1.5 ? 2.25 : 1.6)
             : (adaptive.dpr >= 1.5 ? 1.56 : 1.0);
         mapper.setInitialInteractionScale?.(interactionScale);
-        // Recovery uses the coarser spacing supplied by the Standard/Fast tier.
-        const refine = !safeMode && qualityKey !== 'fast' && qualityKey !== 'eco'
-            && presetName !== 'mip' && presetName !== 'xray';
-        const bounds = resolvedImageData.getBounds?.();
-        const diagonal = bounds?.length === 6
-            ? Math.hypot(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
-            : 0;
-        const nativeBone = qualityKey === 'native' && presetName === DEFAULT_VOLUME_PRESET_ID;
-        const maxSamples = nativeBone ? QUALITY_SETTINGS.native.maxSamples : adaptive.stillMaxSamplesPerRay;
-        const target = Math.max(0.14, adaptive.minSpacing * 0.40);
-        // Leave headroom for endpoint samples without shortening the ray.
-        const step = refine && Number.isFinite(diagonal) && diagonal > 0
-            ? Math.max(Math.min(adaptive.stillSampleDistance, target), diagonal / (maxSamples - 4))
-            : adaptive.stillSampleDistance;
-        mapper.setImageSampleDistance?.(refine ? (adaptive.dpr >= 1.5 ? 1.25 : 1.0) : adaptive.stillImageSampleDistance);
+        const { step, maxSamples, imageStep } = resolveMapperQualityParams({
+            adaptive,
+            qualityKey,
+            presetName,
+            safeMode,
+            bounds: resolvedImageData.getBounds?.(),
+        });
+        mapper.setImageSampleDistance?.(imageStep);
         mapper.setSampleDistance(step);
         mapper.setMaximumSamplesPerRay(maxSamples);
         return;
@@ -2483,6 +2478,13 @@ const VolumeViewer3D = ({
                 const ctx = vtkContextRef.current;
                 if (!ctx?.imageData) return null;
                 const tier = qualityRef.current;
+                const orbitProfile = resolveOrbitQuality({
+                    tier,
+                    safeMode: Boolean(ctx.safeMode),
+                    preset: presetRef.current,
+                    bounds: ctx.imageData.getBounds?.(),
+                });
+                if (orbitProfile) return orbitProfile;
                 const adaptive = computeAdaptiveSampleDistances(
                     ctx.imageData,
                     tier,
@@ -2490,9 +2492,6 @@ const VolumeViewer3D = ({
                     window.devicePixelRatio
                 );
                 const isLightTier = ctx.safeMode || tier === 'fast' || tier === 'eco';
-                // Shadows & LAO are off during active motion; keep Retina imageSampleDistance at 1.65
-                // (~1.2x CSS resolution, 43% fewer GPU rays than 1.25) for smooth 50-60 FPS on Metal
-                // without coarse jitter grain, then restore full HQ automatically when idle.
                 const sampleDistance = isLightTier
                     ? Math.max(adaptive.minSpacing * 1.65, 0.62)
                     : Math.max(Math.min(adaptive.minSpacing * 1.65, 0.58), 0.42);
@@ -4779,7 +4778,7 @@ const VolumeViewer3D = ({
         const container = containerRef.current;
         if (!ctx?.renderer || !ctx?.renderWindow || !container || !worldPoint) return null;
         const containerRect = container.getBoundingClientRect();
-        const glCanvas = ctx.openGLRenderWindow?.getCanvas?.() || getActiveVtkCanvas(ctx, container);
+        const glCanvas = ctx.openGLRenderWindow?.getCanvas?.() || getPrimaryViewportCanvas(container, ctx);
         const canvasRect = glCanvas?.getBoundingClientRect?.();
         const useCanvasRect = canvasRect && canvasRect.width > 0 && canvasRect.height > 0;
         const projected = projectWorldToOverlay(

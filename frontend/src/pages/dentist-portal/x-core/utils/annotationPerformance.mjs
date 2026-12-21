@@ -152,6 +152,23 @@ export const createRenderCoalescer = ({
   };
 };
 
+export function resolveOrbitQuality({ tier, safeMode, preset, bounds }) {
+  if (safeMode || (tier !== 'high' && tier !== 'native') || preset === 'mip' || preset === 'xray') return null;
+  if (bounds?.length !== 6 || !bounds.every(Number.isFinite)) return null;
+  const lengths = [bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]];
+  const diagonal = Math.hypot(...lengths);
+  if (!Number.isFinite(diagonal) || diagonal <= 0 || lengths.some(length => length < 0)) return null;
+
+  const maxSamplesPerRay = 1400;
+  return {
+    // Cover the full ray even on large native volumes, reserving four endpoint samples.
+    sampleDistance: Math.max(0.18, diagonal / (maxSamplesPerRay - 4)),
+    imageSampleDistance: 1.95,
+    maxSamplesPerRay,
+    autoAdjust: false,
+  };
+}
+
 export const createInteractionQualityController = ({
   getMapper,
   getInteractiveProfile,
@@ -208,7 +225,7 @@ export const createInteractionQualityController = ({
         const imageSampleDist = profile?.imageSampleDistance ?? interactiveImageSampleDistance;
         const maxSamples = profile?.maxSamplesPerRay ?? interactiveMaxSamplesPerRay;
         if (mapper?.setAutoAdjustSampleDistances) {
-          mapper.setAutoAdjustSampleDistances(true);
+          mapper.setAutoAdjustSampleDistances(profile?.autoAdjust ?? true);
         }
         if (mapper?.setSampleDistance) {
           mapper.setSampleDistance(sampleDist);

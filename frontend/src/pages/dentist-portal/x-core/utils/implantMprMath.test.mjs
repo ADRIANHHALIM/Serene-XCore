@@ -16,6 +16,7 @@ import {
   computeImplantFocusWorldPoint,
   computeImplantAlignedPlaneBasis,
   applyMprImplantApexDrag,
+  sampleObliqueSlicePlane,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -321,4 +322,29 @@ test('collar-fixed rotation keeps collar drift <= 0.001 mm across coronal, sagit
     collarDragged[2] - collarBefore[2],
   );
   assert.ok(driftDragged <= 0.001, `Expected apex-drag collar drift <= 0.001mm, got ${driftDragged}`);
+});
+
+test('sampleObliqueSlicePlane resamples scalar values trilinearly along an implant-aligned plane', () => {
+  const dims = [16, 16, 16];
+  const data = new Float32Array(16 * 16 * 16);
+  for (let z = 0; z < 16; z += 1) {
+    for (let y = 0; y < 16; y += 1) {
+      for (let x = 0; x < 16; x += 1) {
+        data[z * 256 + y * 16 + x] = x + y * 0.5 + z * 0.25;
+      }
+    }
+  }
+  const fakeImage = {
+    getDimensions: () => dims,
+    getExtent: () => [0, 15, 0, 15, 0, 15],
+    worldToIndex: (pt) => [pt[0], pt[1], pt[2]],
+    getPointData: () => ({ getScalars: () => ({ getData: () => data }) }),
+  };
+  const imp = { position: [8, 8, 8], diameter: 4.1, length: 10, pitchDeg: 15, rollDeg: 0 };
+  const basis = computeImplantAlignedPlaneBasis(imp, 'cross_section');
+  const slice = sampleObliqueSlicePlane(fakeImage, basis, { widthPx: 17, heightPx: 17, fovMm: 8, offsetAlongNormalMm: 0 });
+  assert.ok(slice);
+  assert.equal(slice.scalars.length, 17 * 17);
+  const centerVal = slice.scalars[8 * 17 + 8];
+  assert.ok(Math.abs(centerVal - (8 + 8 * 0.5 + 8 * 0.25)) < 1e-4);
 });

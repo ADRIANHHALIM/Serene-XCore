@@ -1071,3 +1071,90 @@ export const computeImplantAlignedPlaneBasis = (implant, planeMode = 'longitudin
   }
   return { origin: ep.center, uAxis: t1, vAxis: axis, normal: t2 };
 };
+
+export const sampleObliqueSlicePlane = (
+  imageData,
+  planeBasis,
+  { widthPx = 180, heightPx = 180, fovMm = 36, offsetAlongNormalMm = 0 } = {},
+) => {
+  if (!imageData || !planeBasis?.origin || !planeBasis?.uAxis || !planeBasis?.vAxis || !planeBasis?.normal) {
+    return null;
+  }
+  const scalarsObj = imageData.getPointData?.()?.getScalars?.();
+  const data = scalarsObj?.getData?.();
+  const dims = imageData.getDimensions?.();
+  const extent = imageData.getExtent?.() || [0, (dims?.[0] || 1) - 1, 0, (dims?.[1] || 1) - 1, 0, (dims?.[2] || 1) - 1];
+  if (!data || !dims || dims[0] < 2 || dims[1] < 2 || dims[2] < 2) return null;
+
+  const nx = dims[0];
+  const ny = dims[1];
+  const nxy = nx * ny;
+  const ex0 = extent[0];
+  const ex1 = extent[1];
+  const ey0 = extent[2];
+  const ey1 = extent[3];
+  const ez0 = extent[4];
+  const ez1 = extent[5];
+
+  const w = Math.max(16, Math.round(widthPx));
+  const h = Math.max(16, Math.round(heightPx));
+  const out = new Float32Array(w * h);
+  const { origin, uAxis, vAxis, normal } = planeBasis;
+  const planeOrigin = [
+    origin[0] + normal[0] * offsetAlongNormalMm,
+    origin[1] + normal[1] * offsetAlongNormalMm,
+    origin[2] + normal[2] * offsetAlongNormalMm,
+  ];
+  const halfFov = fovMm / 2;
+  const worldPt = [0, 0, 0];
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+
+  for (let py = 0; py < h; py += 1) {
+    const v = ((py / (h - 1)) * 2 - 1) * halfFov;
+    for (let px = 0; px < w; px += 1) {
+      const u = ((px / (w - 1)) * 2 - 1) * halfFov;
+      worldPt[0] = planeOrigin[0] + uAxis[0] * u + vAxis[0] * v;
+      worldPt[1] = planeOrigin[1] + uAxis[1] * u + vAxis[1] * v;
+      worldPt[2] = planeOrigin[2] + uAxis[2] * u + vAxis[2] * v;
+
+      const idx = imageData.worldToIndex(worldPt);
+      const ix = idx[0];
+      const iy = idx[1];
+      const iz = idx[2];
+      let val = 0;
+      if (ix >= ex0 && ix <= ex1 && iy >= ey0 && iy <= ey1 && iz >= ez0 && iz <= ez1) {
+        const lx = ix - ex0;
+        const ly = iy - ey0;
+        const lz = iz - ez0;
+        const x0 = Math.min(Math.floor(lx), nx - 2);
+        const y0 = Math.min(Math.floor(ly), ny - 2);
+        const z0 = Math.min(Math.floor(lz), dims[2] - 2);
+        const fx = lx - x0;
+        const fy = ly - y0;
+        const fz = lz - z0;
+        const base = z0 * nxy + y0 * nx + x0;
+        const c000 = data[base];
+        const c100 = data[base + 1];
+        const c010 = data[base + nx];
+        const c110 = data[base + nx + 1];
+        const c001 = data[base + nxy];
+        const c101 = data[base + nxy + 1];
+        const c011 = data[base + nxy + nx];
+        const c111 = data[base + nxy + nx + 1];
+        const c00 = c000 + (c100 - c000) * fx;
+        const c10 = c010 + (c110 - c010) * fx;
+        const c01 = c001 + (c101 - c001) * fx;
+        const c11 = c011 + (c111 - c011) * fx;
+        const c0 = c00 + (c10 - c00) * fy;
+        const c1 = c01 + (c11 - c01) * fy;
+        val = c0 + (c1 - c0) * fz;
+      }
+      out[py * w + px] = val;
+      if (val < minVal) minVal = val;
+      if (val > maxVal) maxVal = val;
+    }
+  }
+
+  return { widthPx: w, heightPx: h, scalars: out, min: minVal, max: maxVal, planeOrigin, fovMm };
+};

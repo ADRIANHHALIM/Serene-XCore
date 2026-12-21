@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import VolumeViewer3D from './VolumeViewer3D';
 import SliceViewerMini from './SliceViewerMini';
+import ImplantAlignedMprView from './ImplantAlignedMprView';
 import { clampVolumeIndexPoint, computeCenteredSliceIndices, toVec3Array } from '../utils/sliceSyncMath';
 import { createRafCoalescer, VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
@@ -18,6 +19,7 @@ const LinkedViewer = ({
 }) => {
     const planningRef = useRef(null);
     const [sharedImageData, setSharedImageData] = useState(null);
+    const [mprResliceMode, setMprResliceMode] = useState('standard');
     const mutateImplant = useCallback((action, id, value) => {
         if (!study?.readOnly) planningRef.current?.mutate(sharedImageData, action, id, value);
     }, [sharedImageData, study?.readOnly]);
@@ -204,6 +206,16 @@ const LinkedViewer = ({
                         linkedMode
                     />
                 </div>
+                {mprResliceMode === 'implant_aligned' ? (
+                    <ImplantAlignedMprView
+                        imageData={sharedImageData}
+                        implant={
+                            implantOverlayState.implants.find((i) => i.id === implantOverlayState.selectedImplantId)
+                            || implantOverlayState.implants[0]
+                            || null
+                        }
+                    />
+                ) : (
                 <div className="grid min-h-0 grid-rows-3 gap-1">
                     <SliceViewerMini
                         axis="axial"
@@ -263,6 +275,7 @@ const LinkedViewer = ({
                         onFinishTraceNerveCanal={readOnly ? null : handleFinishTraceNerveCanal}
                     />
                 </div>
+                )}
             </div>
         </div>
     );

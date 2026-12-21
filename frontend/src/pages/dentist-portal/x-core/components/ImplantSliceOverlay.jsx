@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { projectImplantToSlice } from '../utils/implantMprMath.mjs';
+import { projectImplantToImageSlice } from '../utils/implantMprMath.mjs';
 import { projectNerveCanalToSlice, formatNerveClearanceMm } from '../utils/nerveClearanceMath.mjs';
 
 const toPointsAttr = (pts) => pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -78,14 +78,9 @@ const ImplantSliceOverlay = ({
       return [];
     }
 
-    const dims = imageData.getDimensions?.();
-    const spacing = imageData.getSpacing?.();
-    const origin = imageData.getOrigin?.();
-    if (!dims || !spacing || !origin) return [];
-
     const items = [];
     implants.forEach((implant, idx) => {
-      const projection = projectImplantToSlice(implant, axis, sliceIndex, dims, spacing, origin);
+      const projection = projectImplantToImageSlice(implant, axis, sliceIndex, imageData);
       if (!projection.intersects) return;
 
       const projectList = (worldPts) => {

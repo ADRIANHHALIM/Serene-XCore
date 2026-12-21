@@ -10,6 +10,7 @@ import {
   implantAnglesFromDirection,
   implantDirectionFromAngles,
   projectImplantToSlice,
+  projectImplantToImageSlice,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -216,4 +217,38 @@ test('evaluateImplantClinicalClearance flags nerve < 2mm, inter-implant < 3mm, a
   const edgeEval = evaluateImplantClinicalClearance(edgeImplant, [edgeImplant], [], BOUNDS);
   assert.equal(edgeEval.outOfBounds, true);
   assert.equal(edgeEval.severity, 'warning');
+});
+
+test('oblique section clips fixture polygon to the finite collar and apex', () => {
+  const implant = { position: [50, 50, 50], diameter: 4, length: 10,
+    pitchDeg: 30, rollDeg: 0, geometryType: 'cylindrical' };
+  const { center, axis, length } = computeImplantEndpoints(implant);
+  const section = projectImplantToSlice(implant, 'axial', 54, [100, 100, 100], [1, 1, 1]);
+  assert.equal(section.bodyIntersects, true);
+  assert.ok(section.bodyPolygonWorld.length >= 3);
+  for (const point of section.bodyPolygonWorld) {
+    const station = point.reduce((sum, value, i) => sum + (value - center[i]) * axis[i], 0);
+    assert.ok(Math.abs(station) <= length / 2 + 1e-9);
+    assert.ok(Math.abs(point[2] - 54) < 1e-9);
+  }
+});
+
+test('rotated anisotropic image with nonzero extent defines the section in world coordinates', () => {
+  const imageData = {
+    getDimensions: () => [15, 17, 20],
+    getSpacing: () => [0.5, 0.8, 1.2],
+    getExtent: () => [4, 18, -6, 10, 10, 29],
+    indexToWorld: ([i, j, k]) => [12 + 1.2 * k, -3 + 0.5 * i, 20 + 0.8 * j],
+  };
+  const implant = {
+    position: imageData.indexToWorld([8, 0, 16]), direction: [-1, 0, 0],
+    geometryType: 'cylindrical', length: 10, diameter: 4,
+  };
+  const section = projectImplantToImageSlice(implant, 'axial', 16, imageData);
+  assert.ok(section.bodyIntersects);
+  for (const vertex of section.bodyPolygonWorld) {
+    assert.ok(Math.abs(vertex[0] - implant.position[0]) < 1e-10);
+    assert.ok(Math.abs(Math.hypot(vertex[1] - implant.position[1], vertex[2] - implant.position[2]) - 2) < 1e-10);
+  }
+  assert.equal(projectImplantToImageSlice(implant, 'axial', 27, imageData).bodyIntersects, false);
 });

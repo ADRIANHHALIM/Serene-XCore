@@ -240,6 +240,23 @@ const projectWorldPointToSliceCoords = (point, spec, dims, spacing, origin) => {
   };
 };
 
+// Clip an ordered section polygon to a half space using its signed distance.
+function clipSectionPolygon(polygon, signedDistance) {
+  const clipped = [];
+  for (let i = 0; i < polygon.length; i += 1) {
+    const from = polygon[i];
+    const to = polygon[(i + 1) % polygon.length];
+    const fromDistance = signedDistance(from);
+    const toDistance = signedDistance(to);
+    if (fromDistance >= 0) clipped.push(from);
+    if ((fromDistance < 0 && toDistance > 0) || (fromDistance > 0 && toDistance < 0)) {
+      const fraction = fromDistance / (fromDistance - toDistance);
+      clipped.push(vecAdd(from, vecScale(vecSub(to, from), fraction)));
+    }
+  }
+  return clipped;
+}
+
 const intersectCylinderWithPlane = ({
   center,
   axis,
@@ -273,7 +290,7 @@ const intersectCylinderWithPlane = ({
     const tRaw = (planeCoord - cN) / dN;
     const tClamped = clampValue(tRaw, tMin, tMax);
     const localRadius = typeof radiusAtT === 'function' ? Math.max(0.1, radiusAtT(tClamped)) : radius;
-    const centerOnPlane = vecAdd(center, vecScale(axis, tClamped));
+    const centerOnPlane = vecAdd(center, vecScale(axis, tRaw));
     centerOnPlane[fixedIdx] = planeCoord;
 
     const inPlaneDir = [axis[0], axis[1], axis[2]];
@@ -328,13 +345,19 @@ const intersectCylinderWithPlane = ({
       polygonWorld.push(pt);
     }
 
+    const station = (point) => vecDot(vecSub(point, center), axis);
+    const afterCollar = clipSectionPolygon(polygonWorld, (point) => station(point) - tMin);
+    const finiteSection = clipSectionPolygon(afterCollar, (point) => tMax - station(point));
+    if (finiteSection.length < 3) return null;
+    const sectionCenter = vecScale(finiteSection.reduce(vecAdd, [0, 0, 0]), 1 / finiteSection.length);
+
     return {
       mode: 'cross_section',
-      centerWorld: centerOnPlane,
+      centerWorld: sectionCenter,
       rMajorMm,
       rMinorMm,
       angleRad: Math.atan2(eMajor[spec.vIdx], eMajor[spec.uIdx]),
-      polygonWorld,
+      polygonWorld: finiteSection,
       axisSegmentWorld: null,
     };
   }
@@ -745,6 +768,56 @@ export const projectImplantToSlice = (
       : null,
   };
 };
+
+// Convert the physical image basis to the existing orthogonal section frame.
+export function projectImplantToImageSlice(implant, axis, sliceIndex, imageData) {
+  const dimensions = Array.from(imageData.getDimensions());
+  const spacing = Array.from(imageData.getSpacing());
+  const extent = imageData.getExtent();
+  const start = extent ? [extent[0], extent[2], extent[4]] : [0, 0, 0];
+  const origin = Array.from(imageData.indexToWorld(start));
+  const basis = [0, 1, 2].map((dimension) => {
+    const next = [...start];
+    next[dimension] += 1;
+    return vecScale(vecSub(Array.from(imageData.indexToWorld(next)), origin), 1 / spacing[dimension]);
+  });
+  if (basis.some((v, i) => !v.every(Number.isFinite) || Math.abs(vecLen(v) - 1) > 1e-6
+    || basis.slice(0, i).some((other) => Math.abs(vecDot(v, other)) > 1e-6))) {
+    return { intersects: false, bodyIntersects: false };
+  }
+  const axisSpec = AXIS_SPEC[axis];
+  if (!axisSpec) return { intersects: false, bodyIntersects: false };
+  const localIndex = sliceIndex - start[axisSpec.fixedIdx];
+  const toLocalVector = (vector) => basis.map((unit) => vecDot(vector, unit));
+  const toWorldPoint = (point) => basis.reduce(
+    (world, unit, index) => vecAdd(world, vecScale(unit, point[index])), origin,
+  );
+  const endpoints = computeImplantEndpoints(implant);
+  const direction = toLocalVector(endpoints.axis);
+  const worldMatrix = buildImplantActorUserMatrix({
+    center: endpoints.center, axis: endpoints.axis, yawDeg: implant.yawDeg,
+  });
+  const localMatrix = buildImplantActorUserMatrix({ center: [0, 0, 0], axis: direction });
+  const fixtureRight = toLocalVector(Array.from(worldMatrix).slice(0, 3));
+  const yawDeg = Math.atan2(
+    vecDot(fixtureRight, Array.from(localMatrix).slice(4, 7)),
+    vecDot(fixtureRight, Array.from(localMatrix).slice(0, 3)),
+  ) * 180 / Math.PI;
+
+  const result = projectImplantToSlice({
+    ...implant,
+    position: toLocalVector(vecSub(endpoints.center, origin)),
+    pitchDeg: undefined,
+    rollDeg: undefined,
+    direction,
+    yawDeg,
+  }, axis, localIndex, dimensions, spacing);
+  for (const [key, value] of Object.entries(result)) {
+    if (!value || !key.endsWith('World')) continue;
+    result[key] = key === 'centerWorld' ? toWorldPoint(value) : value.map(toWorldPoint);
+  }
+  return result;
+}
 
 export const distanceBetweenSegments3D = (p1, q1, p2, q2) => {
   const d1 = vecSub(q1, p1);

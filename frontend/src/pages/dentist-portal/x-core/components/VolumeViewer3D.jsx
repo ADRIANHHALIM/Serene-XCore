@@ -71,6 +71,7 @@ import {
     createDefaultNerveCanals,
     normalizeNerveCanals,
     sampleNerveCanalCenterline,
+    updateNerveCanalVtkPolyDataInPlace,
 } from '../utils/nerveCanalGeometry.mjs';
 import {
     computeImplantToNerveCanalClearance,
@@ -1459,6 +1460,7 @@ const VolumeViewer3D = ({
     const [nerveControlPointDragging, setNerveControlPointDragging] = useState(false);
     const liveClearanceListenersRef = useRef(new Set());
     const preSampledNerveCanalsRef = useRef([]);
+    const liveNerveCanalsRef = useRef(null);
     const [implantError, setImplantError] = useState(null);
     const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
     useEffect(() => {
@@ -7054,12 +7056,13 @@ const VolumeViewer3D = ({
             }
 
             let actor = null;
+            let tubePolyData = null;
             if (isSinglePoint) {
                 const sphere = vtkSphereSource.newInstance({
                     center: canal.points[0],
                     radius: Math.max(0.75, (canal.diameterMm || 2.5) * 0.5),
-                    thetaResolution: 16,
-                    phiResolution: 12,
+                    thetaResolution: 20,
+                    phiResolution: 16,
                 });
                 const mapper = vtkMapper.newInstance();
                 mapper.setInputConnection(sphere.getOutputPort());
@@ -7067,27 +7070,28 @@ const VolumeViewer3D = ({
                 actor.setMapper(mapper);
                 setOverlayResources(actor, { sphere });
             } else {
-                const polyData = buildNerveCanalVtkPolyData(canal, { radialSegments: 20, samplesPerSegment: 10 });
-                if (!polyData) return;
+                tubePolyData = buildNerveCanalVtkPolyData(canal, { radialSegments: 28, samplesPerSegment: 18 });
+                if (!tubePolyData) return;
                 const mapper = vtkMapper.newInstance();
-                mapper.setInputData(polyData);
+                mapper.setInputData(tubePolyData);
                 actor = vtkActor.newInstance();
                 actor.setMapper(mapper);
-                setOverlayResources(actor, { polyData });
+                setOverlayResources(actor, { polyData: tubePolyData });
             }
 
             const prop = actor.getProperty();
             prop.setColor(...NERVE_CANAL_COLOR_RGB);
-            prop.setOpacity(NERVE_CANAL_OPACITY);
+            prop.setOpacity(Math.min(NERVE_CANAL_OPACITY, 0.90));
             prop.setInterpolationToPhong?.();
-            prop.setAmbient(0.32);
-            prop.setDiffuse(0.68);
-            prop.setSpecular(0.35);
-            prop.setSpecularPower(28);
+            // Higher ambient/softer diffuse avoids dark-maroon non-MSAA stair-step edges against ivory bone
+            prop.setAmbient(0.54);
+            prop.setDiffuse(0.52);
+            prop.setSpecular(0.28);
+            prop.setSpecularPower(22);
 
             ctx.renderer.addActor(actor);
             added.push(actor);
-            canalActorMap.set(canal.id, { actor, meshKey });
+            canalActorMap.set(canal.id, { actor, polyData: tubePolyData, meshKey });
         });
 
         for (const [id, entry] of canalActorMap.entries()) {
@@ -8176,24 +8180,110 @@ const VolumeViewer3D = ({
 
     const handleAppendNervePoint = useCallback((canalId, worldPoint) => {
         if (!canalId || !Array.isArray(worldPoint) || worldPoint.length < 3) return;
+        const ctx = vtkContextRef.current;
+        cancelInitialHqPromotion();
+        if (ctx?.actor && annotationInteractionQualityRef.current?.getState?.() === INTERACTION_STATE.IDLE) {
+            applyVolumeShadows(ctx.actor);
+        }
+        beginAnnotationInteractionQuality();
         const cleanPt = worldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId
                 ? { ...canal, visible: true, points: [...canal.points, cleanPt] }
                 : canal
         )));
-    }, []);
+        endAnnotationInteractionQuality();
+    }, [beginAnnotationInteractionQuality, cancelInitialHqPromotion, endAnnotationInteractionQuality]);
 
+    const handleNerveControlPointDragStart = useCallback(() => {
+        cancelInitialHqPromotion();
+        const ctx = vtkContextRef.current;
+        if (ctx?.actor && annotationInteractionQualityRef.current?.getState?.() === INTERACTION_STATE.IDLE) {
+            applyVolumeShadows(ctx.actor);
+        }
+        liveNerveCanalsRef.current = (nerveCanalsRef.current || []).map((c) => ({
+            ...c,
+            points: Array.isArray(c.points) ? c.points.map((p) => [...p]) : [],
+        }));
+        setNerveControlPointDragging(true);
+        beginAnnotationInteractionQuality();
+    }, [beginAnnotationInteractionQuality, cancelInitialHqPromotion]);
+
+    // Zero-React-rerender 60 FPS control-point drag: mutates VTK PolyData in place and updates clearance imperatively
     const handleMoveNerveControlPoint = useCallback((canalId, pointIndex, nextWorldPoint) => {
         if (!canalId || !Number.isInteger(pointIndex) || !Array.isArray(nextWorldPoint)) return;
         const cleanPt = nextWorldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
-        setNerveCanals((prev) => prev.map((canal) => {
-            if (canal.id !== canalId || pointIndex < 0 || pointIndex >= canal.points.length) return canal;
-            const nextPts = [...canal.points];
-            nextPts[pointIndex] = cleanPt;
-            return { ...canal, points: nextPts };
-        }));
-    }, []);
+        const draftCanals = liveNerveCanalsRef.current;
+        const ctx = vtkContextRef.current;
+        if (!draftCanals || !ctx) {
+            setNerveCanals((prev) => prev.map((canal) => {
+                if (canal.id !== canalId || pointIndex < 0 || pointIndex >= canal.points.length) return canal;
+                const nextPts = [...canal.points];
+                nextPts[pointIndex] = cleanPt;
+                return { ...canal, points: nextPts };
+            }));
+            return;
+        }
+
+        const targetCanal = draftCanals.find((c) => c.id === canalId);
+        if (!targetCanal || pointIndex < 0 || pointIndex >= targetCanal.points.length) return;
+        targetCanal.points[pointIndex] = cleanPt;
+
+        const entry = ctx.nerveCanalActorMap?.get?.(canalId);
+        if (entry?.polyData && targetCanal.points.length >= 2) {
+            updateNerveCanalVtkPolyDataInPlace(entry.polyData, targetCanal, {
+                radialSegments: 18,
+                samplesPerSegment: 10,
+                uniformArcLength: false,
+            });
+            entry.meshKey = null; // Force full high-res rebuild once on drag end
+        }
+
+        // Update live clearance badges & implant danger colors imperatively at 60 FPS
+        const placements = implantPlacementsRef.current || [];
+        if (placements.length > 0) {
+            const liveSampled = draftCanals
+                .filter((c) => c.visible && c.points.length >= 2)
+                .map((c) => ({ ...c, sampledCenterline: sampleNerveCanalCenterline(c.points, { samplesPerSegment: 8, uniformArcLength: false }) }));
+            const focusId = selectedImplantId || placements[0]?.id;
+            placements.forEach((pl) => {
+                const detail = computeImplantToNerveCanalClearance(pl, liveSampled);
+                const impEntry = ctx.implantActorMap?.get?.(pl.id);
+                if (detail && impEntry) {
+                    const prevEval = implantClearancesByIdRef.current?.[pl.id] || {};
+                    const liveEval = {
+                        ...prevEval,
+                        minNerveClearanceMm: detail.clearanceMm,
+                        hasNerveWarning: detail.isDanger,
+                        nerveClearanceDetail: detail,
+                        severity: (detail.isDanger || prevEval.hasInterImplantWarning) ? 'danger' : (prevEval.outOfBounds ? 'warning' : 'safe'),
+                    };
+                    applyImplantActorAppearance(impEntry.actor, liveEval, pl.id === selectedImplantId);
+                    applyImplantSafetyActorAppearance(impEntry.safetyActor, liveEval, pl.id === selectedImplantId, Boolean(implantSafetyZonesVisibleRef.current));
+                }
+                if (detail && pl.id === focusId) {
+                    liveClearanceListenersRef.current.forEach((listener) => {
+                        try { listener({ implantId: pl.id, clearance: detail }); } catch (_) { }
+                    });
+                }
+            });
+        }
+
+        renderCoalescerRef.current?.requestRender?.('nerve_control_point_drag');
+    }, [applyImplantActorAppearance, applyImplantSafetyActorAppearance, selectedImplantId]);
+
+    const handleNerveControlPointDragEnd = useCallback(() => {
+        const committed = liveNerveCanalsRef.current;
+        liveNerveCanalsRef.current = null;
+        setNerveControlPointDragging(false);
+        liveClearanceListenersRef.current.forEach((listener) => {
+            try { listener(null); } catch (_) { }
+        });
+        if (Array.isArray(committed)) {
+            setNerveCanals(committed);
+        }
+        endAnnotationInteractionQuality();
+    }, [endAnnotationInteractionQuality]);
 
     const handleUndoNervePoint = useCallback((canalId) => {
         setNerveCanals((prev) => prev.map((canal) => (
@@ -10592,14 +10682,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             subscribeProjectionSync={subscribeProjectionSync}
                             subscribeLiveClearance={subscribeLiveClearance}
                             onMoveControlPoint={handleMoveNerveControlPoint}
-                            onControlPointDragStart={() => {
-                                setNerveControlPointDragging(true);
-                                beginAnnotationInteractionQuality();
-                            }}
-                            onControlPointDragEnd={() => {
-                                setNerveControlPointDragging(false);
-                                endAnnotationInteractionQuality();
-                            }}
+                            onControlPointDragStart={handleNerveControlPointDragStart}
+                            onControlPointDragEnd={handleNerveControlPointDragEnd}
                             onFinishTracing={handleFinishTraceNerveCanal}
                         />
                     )}
@@ -11701,7 +11785,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     })()}
 
                     {/* ─── Bottom Status Bar ─────────────────────────── */}
-                    {!loading && !error && (
+                    {!loading && !error && !nerveTraceCanalId && (
                         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 bg-black/60 backdrop-blur-md px-5 py-2 rounded-full text-white text-[11px] border border-white/10 shadow-2xl">
                             <span className="flex items-center gap-3">
                                 <span className="text-gray-400">Drag: Rotate</span>

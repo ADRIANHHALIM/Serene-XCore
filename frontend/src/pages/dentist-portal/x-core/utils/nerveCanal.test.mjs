@@ -9,6 +9,7 @@ import {
   createDefaultNerveCanals,
   normalizeNerveCanals,
   sampleNerveCanalCenterline,
+  updateNerveCanalVtkPolyDataInPlace,
 } from './nerveCanalGeometry.mjs';
 import {
   NERVE_CLEARANCE_DANGER_MM,
@@ -82,7 +83,7 @@ test('IAN spline tube generates watertight closed manifold mesh with accurate ph
   const expectedRadius = 1.3;
   const midCenterIdx = Math.floor(mesh.centerline.length / 2);
   const midCenter = mesh.centerline[midCenterIdx];
-  const midRingIdx = 3 + midCenterIdx; // 3 start-cap rings precede body rings
+  const midRingIdx = 4 + midCenterIdx; // 4 start-cap latitude rings precede body rings
   const ringVertexStart = 1 + midRingIdx * 20;
   for (let s = 0; s < 20; s += 1) {
     const vi = (ringVertexStart + s) * 3;
@@ -94,12 +95,19 @@ test('IAN spline tube generates watertight closed manifold mesh with accurate ph
     assert.ok(Math.abs(dist - expectedRadius) < 1e-3, `Tube radius ${dist}mm must equal ${expectedRadius}mm`);
   }
 
-  // Verify VTK PolyData attaches smooth unit vertex normals
+  // Verify VTK PolyData attaches smooth unit vertex normals and supports zero-alloc in-place updates
   const poly = buildNerveCanalVtkPolyData(canal, { radialSegments: 20 });
   const normals = poly.getPointData().getNormals();
   assert.ok(normals);
   assert.equal(normals.getNumberOfTuples(), mesh.vertexCount);
   assert.ok(buildNerveCanalMeshKey(canal)?.includes('ian_left|2.60|'));
+
+  const movedCanal = {
+    ...canal,
+    points: canal.points.map((pt, idx) => (idx === 1 ? [pt[0] + 2, pt[1], pt[2] + 1.5] : pt)),
+  };
+  assert.equal(updateNerveCanalVtkPolyDataInPlace(poly, movedCanal, { radialSegments: 18, samplesPerSegment: 10 }), true);
+  assert.ok(poly.getNumberOfPoints() > 100);
 });
 
 test('surface-to-surface implant-to-IAN clearance distinguishes safe (>2.0mm), danger (<2.0mm), and intersection (0.0mm)', () => {

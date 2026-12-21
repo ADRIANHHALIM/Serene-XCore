@@ -152,7 +152,7 @@ export const sampleNerveCanalCenterline = (controlPoints = [], options = {}) => 
   }
   if (pts.length < 2) return pts;
 
-  const samplesPerSegment = clamp(Math.floor(Number(options.samplesPerSegment) || 10), 2, 32);
+  const samplesPerSegment = clamp(Math.floor(Number(options.samplesPerSegment) || 18), 4, 40);
   if (pts.length === 2) {
     const out = [];
     for (let i = 0; i <= samplesPerSegment; i += 1) {
@@ -202,7 +202,7 @@ export const sampleNerveCanalCenterline = (controlPoints = [], options = {}) => 
     return lerpPt(B1, B2, t1, t2);
   };
 
-  const sampled = [];
+  const dense = [];
   for (let seg = 0; seg < pts.length - 1; seg += 1) {
     const p0 = ext[seg];
     const p1 = ext[seg + 1];
@@ -211,10 +211,42 @@ export const sampleNerveCanalCenterline = (controlPoints = [], options = {}) => 
     const startIdx = seg === 0 ? 0 : 1;
     for (let s = startIdx; s <= samplesPerSegment; s += 1) {
       const u = s / samplesPerSegment;
-      sampled.push(evalCatmullRom(p0, p1, p2, p3, u));
+      dense.push(evalCatmullRom(p0, p1, p2, p3, u));
     }
   }
-  return sampled;
+
+  // Uniform arc-length resampling eliminates uneven chord facets across tight vs wide control spans
+  if (options.uniformArcLength === false || dense.length < 3) {
+    return dense;
+  }
+  const cumLen = new Float64Array(dense.length);
+  for (let i = 1; i < dense.length; i += 1) {
+    cumLen[i] = cumLen[i - 1] + len3(sub3(dense[i], dense[i - 1]));
+  }
+  const totalLen = cumLen[dense.length - 1];
+  if (totalLen <= 1e-4) return dense;
+
+  const targetCount = clamp(Math.max(dense.length, Math.round(totalLen / 0.75) + 1), dense.length, 160);
+  const resampled = new Array(targetCount);
+  resampled[0] = dense[0];
+  resampled[targetCount - 1] = dense[dense.length - 1];
+  let cursor = 0;
+  for (let i = 1; i < targetCount - 1; i += 1) {
+    const targetDist = (i / (targetCount - 1)) * totalLen;
+    while (cursor < dense.length - 2 && cumLen[cursor + 1] < targetDist) {
+      cursor += 1;
+    }
+    const segLen = Math.max(cumLen[cursor + 1] - cumLen[cursor], EPSILON);
+    const frac = clamp((targetDist - cumLen[cursor]) / segLen, 0, 1);
+    const a = dense[cursor];
+    const b = dense[cursor + 1];
+    resampled[i] = [
+      a[0] + (b[0] - a[0]) * frac,
+      a[1] + (b[1] - a[1]) * frac,
+      a[2] + (b[2] - a[2]) * frac,
+    ];
+  }
+  return resampled;
 };
 
 const computeParallelTransportFrames = (centerline) => {
@@ -299,19 +331,19 @@ const computeSmoothVertexNormals = (points, polys) => {
 export const buildNerveCanalMeshData = (canal = {}, options = {}) => {
   const normalized = normalizeNerveCanal(canal);
   const centerline = sampleNerveCanalCenterline(normalized.points, {
-    samplesPerSegment: options.samplesPerSegment ?? 10,
+    samplesPerSegment: options.samplesPerSegment ?? 18,
   });
   if (centerline.length < 2) {
     return null;
   }
 
   const radius = normalized.diameterMm * 0.5;
-  const nSides = clamp(Math.floor(Number(options.radialSegments) || 20), 12, 48);
+  const nSides = clamp(Math.floor(Number(options.radialSegments) || 28), 12, 48);
   const { tangents, normals, binormals } = computeParallelTransportFrames(centerline);
 
   // Build ordered rings: start hemispherical cap rings -> spline body rings -> end hemispherical cap rings
   const rings = [];
-  const capLatAngles = [0.45, 0.92, 1.32]; // 0 = pole, PI/2 = tube rim
+  const capLatAngles = [0.38, 0.78, 1.16, 1.42]; // 0 = pole, PI/2 = tube rim
 
   // Start cap pole and latitude rings (pointing along -tangents[0])
   const startCenter = centerline[0];
@@ -457,6 +489,26 @@ export const buildNerveCanalVtkPolyData = (canal = {}, options = {}) => {
     vtkDataArray.newInstance({ name: 'Normals', values: normals, numberOfComponents: 3 }),
   );
   return polyData;
+};
+
+export const updateNerveCanalVtkPolyDataInPlace = (polyData, canal = {}, options = {}) => {
+  if (!polyData) return false;
+  const mesh = buildNerveCanalMeshData(canal, options);
+  if (!mesh) return false;
+  polyData.getPoints().setData(mesh.points, 3);
+  polyData.getPolys().setData(mesh.polys);
+  const normals = computeSmoothVertexNormals(mesh.points, mesh.polys);
+  const existingNormals = polyData.getPointData().getNormals();
+  if (existingNormals) {
+    existingNormals.setData(normals, 3);
+    existingNormals.modified();
+  } else {
+    polyData.getPointData().setNormals(
+      vtkDataArray.newInstance({ name: 'Normals', values: normals, numberOfComponents: 3 }),
+    );
+  }
+  polyData.modified();
+  return true;
 };
 
 export const buildNerveCanalMeshKey = (canal = {}) => {

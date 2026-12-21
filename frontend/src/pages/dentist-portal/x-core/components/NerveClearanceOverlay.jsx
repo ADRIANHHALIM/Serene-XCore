@@ -3,6 +3,7 @@ import {
   buildCameraPlaneDragContext,
   computeCameraPlaneDragPosition,
 } from '../utils/implantGizmoMath.mjs';
+import { sampleNerveCanalCenterline } from '../utils/nerveCanalGeometry.mjs';
 import { NERVE_CLEARANCE_DANGER_MM } from '../utils/nerveClearanceMath.mjs';
 
 /**
@@ -33,6 +34,7 @@ const NerveClearanceOverlay = ({
 }) => {
   const [, setRenderTick] = useState(0);
   const liveOverrideRef = useRef(null); // { implantId, clearance } during 60 FPS drag
+  const livePointOverrideRef = useRef(null); // { canalId, pointIndex, worldPoint } during 60 FPS CP drag
   const dragSessionRef = useRef(null);
   const dragRafRef = useRef(0);
   const pendingDragRef = useRef(null);
@@ -104,16 +106,53 @@ const NerveClearanceOverlay = ({
     });
   });
 
-  // Build draggable 3D control-point handles for visible canals
+  // Build draggable 3D control-point handles + smooth anti-aliased SVG centerline for visible canals
   const controlHandles = [];
+  const smoothCanalPaths = [];
+  const pointOverride = livePointOverrideRef.current;
+
   const showHandlesForCanal = (canal) => {
     if (!canal?.visible || !Array.isArray(canal.points) || canal.points.length === 0) return false;
     return canal.id === nerveTraceCanalId || canal.id === activeNerveCanalId;
   };
 
   nerveCanals.forEach((canal) => {
+    if (!canal?.visible || !Array.isArray(canal.points) || canal.points.length === 0) return;
+
+    const effectivePoints = canal.points.map((pt, idx) => (
+      pointOverride && pointOverride.canalId === canal.id && pointOverride.pointIndex === idx
+        ? pointOverride.worldPoint
+        : pt
+    ));
+
+    // Anti-aliased sub-pixel SVG smooth spline ribbon along the canal so curves look silky-smooth
+    // with zero WebGL non-MSAA stair-stepping, especially while tracing or dragging control points.
+    if (effectivePoints.length >= 2) {
+      const sampled = sampleNerveCanalCenterline(effectivePoints, { samplesPerSegment: 14 });
+      const screenPts = [];
+      for (const wp of sampled) {
+        const sp = projectWorldToViewport(wp);
+        if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
+          screenPts.push(`${sp.x.toFixed(1)},${sp.y.toFixed(1)}`);
+        }
+      }
+      if (screenPts.length >= 2) {
+        const strokeWidthPx = Math.max(
+          2.2,
+          Math.min(10, (Number(canal.diameterMm) || 2.5) / Math.max(mmPerViewportPx || 0.25, 0.08) * 0.42),
+        );
+        smoothCanalPaths.push({
+          canalId: canal.id,
+          pointsAttr: screenPts.join(' '),
+          color: canal.color || '#FF4D6D',
+          strokeWidth: strokeWidthPx,
+          isDragging: Boolean(pointOverride && pointOverride.canalId === canal.id),
+        });
+      }
+    }
+
     if (!showHandlesForCanal(canal)) return;
-    canal.points.forEach((pt, pointIndex) => {
+    effectivePoints.forEach((pt, pointIndex) => {
       const sp = projectWorldToViewport(pt);
       if (!sp) return;
       if (sp.x < -16 || sp.x > width + 16 || sp.y < -16 || sp.y > height + 16) return;
@@ -163,6 +202,12 @@ const NerveClearanceOverlay = ({
         x: pt.x - cur.startClient.x,
         y: pt.y - cur.startClient.y,
       });
+      livePointOverrideRef.current = {
+        canalId: cur.canalId,
+        pointIndex: cur.pointIndex,
+        worldPoint: nextWorld,
+      };
+      setRenderTick((t) => (t + 1) & 0x3fffffff);
       onMoveControlPoint?.(cur.canalId, cur.pointIndex, nextWorld);
     };
 
@@ -183,9 +228,12 @@ const NerveClearanceOverlay = ({
       if (pendingDragRef.current && dragSessionRef.current) {
         flush();
       }
+      const committed = livePointOverrideRef.current;
+      livePointOverrideRef.current = null;
       session.cleanup?.();
       dragSessionRef.current = null;
-      onControlPointDragEnd?.();
+      setRenderTick((t) => (t + 1) & 0x3fffffff);
+      onControlPointDragEnd?.(committed);
     };
 
     const onUp = (upEvent) => {
@@ -206,14 +254,14 @@ const NerveClearanceOverlay = ({
     window.addEventListener('blur', finish);
   };
 
-  if (!activeTraceCanal && clearanceLines.length === 0 && controlHandles.length === 0) {
+  if (!activeTraceCanal && clearanceLines.length === 0 && controlHandles.length === 0 && smoothCanalPaths.length === 0) {
     return null;
   }
 
   return (
     <div
       data-xcore-ui="true"
-      className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+      className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
     >
       <svg
         width={width}
@@ -221,6 +269,19 @@ const NerveClearanceOverlay = ({
         viewBox={`0 0 ${width} ${height}`}
         className="pointer-events-none absolute inset-0 overflow-visible"
       >
+        {/* Anti-aliased vector sheen along active IAN spline to soften WebGL non-MSAA diagonal edges */}
+        {smoothCanalPaths.map((item) => (
+          <polyline
+            key={`smooth-${item.canalId}`}
+            points={item.pointsAttr}
+            fill="none"
+            stroke={item.color}
+            strokeWidth={item.isDragging ? item.strokeWidth * 1.15 : item.strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeOpacity={item.isDragging ? 0.72 : 0.42}
+          />
+        ))}
         {/* 3D -> 2D Surface-to-Surface Clearance Dimension Lines & Warning Badges */}
         {clearanceLines.map((line) => {
           const stroke = line.isDanger ? '#ff3b5c' : '#34d399';
@@ -309,9 +370,9 @@ const NerveClearanceOverlay = ({
         ))}
       </svg>
 
-      {/* Compact Active Tracing Banner */}
+      {/* Compact Active Tracing Banner (replaces bottom status bar cleanly with zero overlap) */}
       {activeTraceCanal && (
-        <div className="pointer-events-auto absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2.5 rounded-lg border border-rose-400/60 bg-slate-950/92 px-3 py-1.5 text-[11px] text-rose-100 shadow-lg">
+        <div className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-full border border-rose-400/60 bg-slate-950/95 px-4 py-1.5 text-[11px] text-rose-100 shadow-2xl backdrop-blur-md">
           <span className="h-2 w-2 rounded-full bg-rose-400 animate-pulse" />
           <span className="font-semibold text-white">Tracing {activeTraceCanal.label}</span>
           <span className="font-mono text-[10px] text-rose-200 tabular-nums">
@@ -322,7 +383,7 @@ const NerveClearanceOverlay = ({
             <button
               type="button"
               onClick={onFinishTracing}
-              className="rounded border border-rose-400/60 bg-rose-500/25 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500/40"
+              className="rounded-full border border-rose-400/60 bg-rose-500/25 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500/40"
             >
               Done
             </button>

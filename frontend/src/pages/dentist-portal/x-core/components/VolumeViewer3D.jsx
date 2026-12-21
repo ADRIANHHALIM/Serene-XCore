@@ -9020,6 +9020,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             const strictHit = pickPlanningSurfaceFromPointer(event);
             if (!strictHit) return;
             handleAppendNervePoint(nerveTraceCanalId, strictHit.world);
+            if (linkedMode) emitMprCrosshairSync(strictHit.world);
             return;
         }
 
@@ -9560,6 +9561,11 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             });
             return;
         }
+        // Pointer down already resolved the strict hit. Never repick a trace click at another depth.
+        if (nerveTraceCanalId) {
+            if (event.detail >= 2) setNerveTraceCanalId(null);
+            return;
+        }
         if (measureMode3D || implantPlaceMode || annotateMode) return;
         if (mprSyncEnabled) {
             const point = pickSurfaceWorldPointFromPointer(event) || pickWorldPointFromPointer(event);
@@ -9571,7 +9577,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         if (point) {
             onSurfaceClick(point);
         }
-    }, [annotateMode, annotationTool, emitMprCrosshairSync, implantPlaceMode, isViewportUiEvent, linkedMode, measureMode3D, mprSyncEnabled, onSurfaceClick, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, projectWorldToViewportCached]);
+    }, [annotateMode, annotationTool, emitMprCrosshairSync, implantPlaceMode, isViewportUiEvent, linkedMode, measureMode3D, mprSyncEnabled, nerveTraceCanalId, onSurfaceClick, pickAnnotationWorldPointFromPointer, pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer, projectWorldToViewportCached]);
 
     const commitTextDraft3D = useCallback((value) => {
         if (!textDraft3D?.worldPoint) {

@@ -16,6 +16,7 @@ const RadiographImplant2DOverlay = ({
   implants2d = [],
   nerveLines2d = [],
   selectedImplantId = null,
+  showSafetyEnvelope = false,
   readOnly = false,
   onSelectImplant,
   onUpdateImplant,
@@ -114,6 +115,15 @@ const RadiographImplant2DOverlay = ({
             onPointerEnter={() => setHoveredId(imp.id)}
             onPointerLeave={() => setHoveredId((prev) => (prev === imp.id ? null : prev))}
           >
+            {showSafetyEnvelope && geom.safetyEnvelopePolygonPx && (
+              <polygon
+                points={toPts(geom.safetyEnvelopePolygonPx)}
+                fill="rgba(56, 189, 248, 0.06)"
+                stroke="#0ea5e9"
+                strokeWidth={Math.max(1, imageWidth * 0.0012)}
+                strokeDasharray="4 3"
+              />
+            )}
             <polygon
               points={toPts(geom.outlinePolygonPx)}
               fill={fill}
@@ -122,6 +132,47 @@ const RadiographImplant2DOverlay = ({
               style={{ pointerEvents: readOnly ? 'none' : 'auto', cursor: readOnly ? 'default' : 'grab' }}
               onPointerDown={(e) => startDrag(e, imp, 'translate')}
             />
+            {geom.attachmentsPx?.abutment && (
+              <polygon
+                points={toPts(geom.attachmentsPx.abutment)}
+                fill="rgba(234, 179, 8, 0.28)"
+                stroke="#facc15"
+                strokeWidth={Math.max(1.2, imageWidth * 0.0015)}
+              />
+            )}
+            {geom.attachmentsPx?.crown && (
+              <polygon
+                points={toPts(geom.attachmentsPx.crown)}
+                fill="rgba(248, 244, 227, 0.22)"
+                stroke="#fde68a"
+                strokeWidth={Math.max(1.2, imageWidth * 0.0015)}
+                strokeDasharray="3 2"
+              />
+            )}
+            {geom.attachmentsPx?.healingCap && (
+              <polygon
+                points={toPts(geom.attachmentsPx.healingCap)}
+                fill="rgba(226, 232, 240, 0.30)"
+                stroke="#e2e8f0"
+                strokeWidth={Math.max(1.2, imageWidth * 0.0015)}
+              />
+            )}
+            {geom.attachmentsPx?.scanBody && (
+              <polygon
+                points={toPts(geom.attachmentsPx.scanBody)}
+                fill="rgba(167, 243, 208, 0.25)"
+                stroke="#6ee7b7"
+                strokeWidth={Math.max(1.2, imageWidth * 0.0015)}
+              />
+            )}
+            {geom.attachmentsPx?.guideSleeve && (
+              <polygon
+                points={toPts(geom.attachmentsPx.guideSleeve)}
+                fill="rgba(148, 163, 184, 0.24)"
+                stroke="#cbd5e1"
+                strokeWidth={Math.max(1.2, imageWidth * 0.0015)}
+              />
+            )}
             <line
               x1={geom.collarPx[0]}
               y1={geom.collarPx[1]}

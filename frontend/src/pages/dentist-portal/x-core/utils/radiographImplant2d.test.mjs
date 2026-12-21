@@ -94,7 +94,7 @@ test('image-2d contract rejects world-3d coordinates and adapts shared implant c
   assert.equal(overlay.lengthPx, 100);
   assert.deepEqual(overlay.collarPx, [400, 250]);
   assert.deepEqual(overlay.apexPx, [400, 350]);
-  assert.equal(overlay.outlinePolygonPx.length, 4);
+  assert.ok(overlay.outlinePolygonPx.length >= 20, "Threaded contour should have >= 20 vertices");
 });
 
 import {
@@ -160,4 +160,46 @@ test('2D IAN projected clearance warns < 2.0 mm only when calibrated and labels 
   assert.equal(summary.calibrationStatus, CALIBRATED_STATUS_LABEL);
   assert.equal(summary.implantCount, 1);
   assert.equal(summary.nerveLineCount, 1);
+});
+
+test('tapered vs cylindrical 2D contours, 5 attachments, and fixture dimension bounds match 3D catalog', () => {
+  const cal = createImage2DCalibration({ imageId: 'pano_3', startPx: { x: 0, y: 0 }, endPx: { x: 100, y: 0 }, referenceLengthMm: 10 });
+  const tapered = createImage2DImplantRecord({
+    imageId: 'pano_3',
+    positionPx: [200, 200],
+    geometryType: 'tapered',
+    diameterMm: 4.1,
+    lengthMm: 10,
+    attachments: { abutment: true, crown: true, healing_cap: true, scan_body: true, guide_sleeve: true },
+    isCalibrated: true,
+    calibrationId: cal.calibrationId,
+  });
+  const cylindrical = createImage2DImplantRecord({
+    imageId: 'pano_3',
+    positionPx: [200, 200],
+    geometryType: 'cylindrical',
+    diameterMm: 4.1,
+    lengthMm: 10,
+    isCalibrated: true,
+    calibrationId: cal.calibrationId,
+  });
+
+  const gTap = computeImplant2DOverlayGeometry(tapered, cal);
+  const gCyl = computeImplant2DOverlayGeometry(cylindrical, cal);
+  assert.ok(gTap.outlinePolygonPx.length > 40);
+  assert.ok(gCyl.outlinePolygonPx.length > 40);
+  assert.ok(gTap.safetyEnvelopePolygonPx.length === 4);
+  assert.ok(gTap.attachmentsPx.abutment?.length === 4);
+  assert.ok(gTap.attachmentsPx.crown?.length === 6);
+  assert.ok(gTap.attachmentsPx.healingCap?.length === 6);
+  assert.ok(gTap.attachmentsPx.scanBody?.length === 5);
+  assert.ok(gTap.attachmentsPx.guideSleeve?.length === 4);
+
+  // Fixture dimension bounds: mini (2.0-2.9mm) and zygomatic (30-55mm)
+  const mini = createImage2DImplantRecord({ imageId: 'pano_3', positionPx: [100, 100], geometryType: 'mini', diameterMm: 5.0, lengthMm: 20 });
+  assert.ok(mini.diameterMm <= 2.9);
+  assert.ok(mini.lengthMm <= 15.0);
+
+  const zygo = createImage2DImplantRecord({ imageId: 'pano_3', positionPx: [100, 100], geometryType: 'zygomatic', diameterMm: 4.2, lengthMm: 10 });
+  assert.ok(zygo.lengthMm >= 30.0);
 });

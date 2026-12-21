@@ -220,7 +220,7 @@ const SideBar = () => {
           </nav>
 
           {/* Footer: Storage Quota, Theme Toggle & Dentist Profile */}
-          <div className="border-t border-primary p-4 space-y-3 bg-surface-elevated">
+          <div className="border-t border-primary p-4 space-y-3 bg-surface-elevated rounded-b-3xl">
             {!isCollapsed && storageQuota && (
               <div className="rounded-lg border border-primary bg-surface px-3 py-2 text-xs">
                 <div className="flex items-center justify-between text-secondary">

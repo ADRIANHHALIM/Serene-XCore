@@ -5,6 +5,11 @@ import {
   IMPLANT_CATALOG_LENGTHS,
   IMPLANT_GEOMETRY_TYPES,
   resolveImplantSpec,
+  evaluateImplantProfileRadiusMm,
+  MINI_CATALOG_DIAMETERS,
+  MINI_CATALOG_LENGTHS,
+  ZYGOMATIC_CATALOG_DIAMETERS,
+  ZYGOMATIC_CATALOG_LENGTHS,
 } from './implantGeometry.mjs';
 
 export const COORDINATE_SPACE_IMAGE_2D = 'image-2d';
@@ -95,6 +100,23 @@ export function createImage2DImplantRecord({
   geometryType = 'tapered',
   diameterMm = 4.1,
   lengthMm = 10.0,
+  safetyMarginMm = 1.5,
+  attachments = {},
+  abutmentAngleDeg = 0,
+  abutmentHeightMm = 5.5,
+  abutmentCuffMm = 2.0,
+  abutmentRotationDeg = 0,
+  healingHeightMm = 4.0,
+  healingDiameterMm = null,
+  scanBodyHeightMm = 8.0,
+  scanBodyRotationDeg = 0,
+  crownType = 'molar',
+  crownHeightMm = null,
+  crownWidthMm = null,
+  sleeveOffsetMm = 3.0,
+  sleeveHeightMm = 5.0,
+  sleeveInnerDiameterMm = null,
+  sleeveOuterDiameterMm = null,
   coordinateSpace = COORDINATE_SPACE_IMAGE_2D,
 } = {}) {
   if (coordinateSpace !== COORDINATE_SPACE_IMAGE_2D) {
@@ -128,15 +150,49 @@ export function createImage2DImplantRecord({
     geometryType: spec.geometryType,
     diameterMm: spec.diameter,
     lengthMm: spec.length,
+    safetyMarginMm: Number.isFinite(Number(safetyMarginMm)) ? Number(safetyMarginMm) : 1.5,
+    attachments: {
+      abutment: Boolean(attachments?.abutment),
+      crown: Boolean(attachments?.crown),
+      healing_cap: Boolean(attachments?.healing_cap),
+      scan_body: Boolean(attachments?.scan_body),
+      guide_sleeve: Boolean(attachments?.guide_sleeve),
+    },
+    abutmentAngleDeg: Number.isFinite(Number(abutmentAngleDeg)) ? Number(abutmentAngleDeg) : 0,
+    abutmentHeightMm: Number.isFinite(Number(abutmentHeightMm)) ? Number(abutmentHeightMm) : 5.5,
+    abutmentCuffMm: Number.isFinite(Number(abutmentCuffMm)) ? Number(abutmentCuffMm) : 2.0,
+    abutmentRotationDeg: Number.isFinite(Number(abutmentRotationDeg)) ? Number(abutmentRotationDeg) : 0,
+    healingHeightMm: Number.isFinite(Number(healingHeightMm)) ? Number(healingHeightMm) : 4.0,
+    healingDiameterMm: Number.isFinite(Number(healingDiameterMm)) && Number(healingDiameterMm) > 0 ? Number(healingDiameterMm) : Number((spec.diameter + 0.8).toFixed(1)),
+    scanBodyHeightMm: Number.isFinite(Number(scanBodyHeightMm)) ? Number(scanBodyHeightMm) : 8.0,
+    scanBodyRotationDeg: Number.isFinite(Number(scanBodyRotationDeg)) ? Number(scanBodyRotationDeg) : 0,
+    crownType: String(crownType || 'molar'),
+    crownHeightMm: Number.isFinite(Number(crownHeightMm)) && Number(crownHeightMm) > 0 ? Number(crownHeightMm) : 8.5,
+    crownWidthMm: Number.isFinite(Number(crownWidthMm)) && Number(crownWidthMm) > 0 ? Number(crownWidthMm) : 9.0,
+    sleeveOffsetMm: Number.isFinite(Number(sleeveOffsetMm)) ? Number(sleeveOffsetMm) : 3.0,
+    sleeveHeightMm: Number.isFinite(Number(sleeveHeightMm)) ? Number(sleeveHeightMm) : 5.0,
+    sleeveInnerDiameterMm: Number.isFinite(Number(sleeveInnerDiameterMm)) && Number(sleeveInnerDiameterMm) > 0 ? Number(sleeveInnerDiameterMm) : Number(Math.min(spec.diameter + 0.5, 5.2).toFixed(1)),
+    sleeveOuterDiameterMm: Number.isFinite(Number(sleeveOuterDiameterMm)) && Number(sleeveOuterDiameterMm) > 0 ? Number(sleeveOuterDiameterMm) : Number(Math.min(spec.diameter + 1.7, 6.4).toFixed(1)),
   };
 }
 
-export function getSharedImplantCatalog2D() {
+export function getSharedImplantCatalog2D(geometryType = 'tapered') {
+  const gt = String(geometryType || 'tapered').toLowerCase();
+  const diametersMm = gt === 'mini'
+    ? MINI_CATALOG_DIAMETERS
+    : gt === 'zygomatic'
+      ? ZYGOMATIC_CATALOG_DIAMETERS
+      : IMPLANT_CATALOG_DIAMETERS;
+  const lengthsMm = gt === 'mini'
+    ? MINI_CATALOG_LENGTHS
+    : gt === 'zygomatic'
+      ? ZYGOMATIC_CATALOG_LENGTHS
+      : IMPLANT_CATALOG_LENGTHS;
   return {
     brands: IMPLANT_BRANDS,
     geometryTypes: IMPLANT_GEOMETRY_TYPES,
-    diametersMm: IMPLANT_CATALOG_DIAMETERS,
-    lengthsMm: IMPLANT_CATALOG_LENGTHS,
+    diametersMm,
+    lengthsMm,
   };
 }
 
@@ -146,30 +202,124 @@ export function computeImplant2DOverlayGeometry(implant2d, calibration = null, o
   }
   const [cx, cy] = implant2d.positionPx;
   const isCalibrated = Boolean(calibration?.isCalibrated && Number.isFinite(calibration?.pxPerMm) && calibration.pxPerMm > 0);
-  const widthPx = mmToImagePx(implant2d.diameterMm, calibration, options);
-  const lengthPx = mmToImagePx(implant2d.lengthMm, calibration, options);
+  const spec = resolveImplantSpec({
+    geometryType: implant2d.geometryType,
+    diameter: implant2d.diameterMm,
+    length: implant2d.lengthMm,
+  });
+  const widthPx = mmToImagePx(spec.diameter, calibration, options);
+  const lengthPx = mmToImagePx(spec.length, calibration, options);
   if (!Number.isFinite(widthPx) || !Number.isFinite(lengthPx)) return null;
 
+  const pxPerMm = lengthPx / Math.max(spec.length, 1e-4);
   const rad = ((Number(implant2d.rotationDeg) || 0) * Math.PI) / 180;
-  // Local +Y points collar -> apex (downward in 2D radiograph image space at 0 deg)
   const axisX = -Math.sin(rad);
   const axisY = Math.cos(rad);
   const rightX = Math.cos(rad);
   const rightY = Math.sin(rad);
 
-  const halfLen = lengthPx / 2;
-  const halfW = widthPx / 2;
-  const apexHalfW = implant2d.geometryType === 'tapered' ? halfW * 0.62 : halfW;
+  const halfLenMm = spec.length / 2;
+  const toWorldPx = (rMm, zFromCollarMm) => {
+    const alongMm = zFromCollarMm - halfLenMm;
+    return [
+      cx + axisX * alongMm * pxPerMm + rightX * rMm * pxPerMm,
+      cy + axisY * alongMm * pxPerMm + rightY * rMm * pxPerMm,
+    ];
+  };
 
-  const collarPx = [cx - axisX * halfLen, cy - axisY * halfLen];
-  const apexPx = [cx + axisX * halfLen, cy + axisY * halfLen];
+  // Sample symmetric left/right contour using 3D evaluateImplantProfileRadiusMm + thread notches
+  const samples = 28;
+  const pitch = Math.max(spec.threadPitch || 0.8, 0.4);
+  const collarH = Math.max(spec.collarHeight || 1.2, 0.5);
+  const rightSide = [];
+  const leftSide = [];
+  for (let i = 0; i <= samples; i += 1) {
+    const zMm = (i / samples) * spec.length;
+    let rMm = evaluateImplantProfileRadiusMm(zMm, spec);
+    // Add crisp thread sawtooth notches along threaded body below collar and above rounded apex
+    if (zMm > collarH && zMm < spec.length - 0.8) {
+      const phase = ((zMm - collarH) / pitch) % 1;
+      const notch = phase < 0.5 ? 0.16 : -0.14;
+      rMm = Math.max(0.25, rMm + notch);
+    }
+    rightSide.push(toWorldPx(rMm, zMm));
+    leftSide.push(toWorldPx(-rMm, zMm));
+  }
+  const outlinePolygonPx = [...rightSide, ...leftSide.reverse()];
 
-  const outlinePolygonPx = [
-    [collarPx[0] - rightX * halfW, collarPx[1] - rightY * halfW],
-    [collarPx[0] + rightX * halfW, collarPx[1] + rightY * halfW],
-    [apexPx[0] + rightX * apexHalfW, apexPx[1] + rightY * apexHalfW],
-    [apexPx[0] - rightX * apexHalfW, apexPx[1] - rightY * apexHalfW],
+  const marginMm = Math.max(0.5, Number(implant2d.safetyMarginMm ?? 1.5));
+  const safeHalfW = (spec.diameter / 2) + marginMm;
+  const safetyEnvelopePolygonPx = [
+    toWorldPx(-safeHalfW, 0),
+    toWorldPx(safeHalfW, 0),
+    toWorldPx(safeHalfW, spec.length + marginMm),
+    toWorldPx(-safeHalfW, spec.length + marginMm),
   ];
+
+  const collarPx = toWorldPx(0, 0);
+  const apexPx = toWorldPx(0, spec.length);
+  const baseR = spec.diameter / 2;
+  const att = implant2d.attachments || {};
+  const attachmentsPx = {};
+
+  if (att.abutment) {
+    const abH = Math.max(2.0, Number(implant2d.abutmentHeightMm) || 5.5);
+    const abCuff = Math.max(0.5, Number(implant2d.abutmentCuffMm) || 2.0);
+    const tiltRad = ((Number(implant2d.abutmentAngleDeg) || 0) * Math.PI) / 180;
+    const tipShift = Math.sin(tiltRad) * abH;
+    const tipZ = -(abCuff + Math.cos(tiltRad) * abH);
+    attachmentsPx.abutment = [
+      toWorldPx(-baseR * 0.82, 0),
+      toWorldPx(baseR * 0.82, 0),
+      toWorldPx(tipShift + baseR * 0.58, tipZ),
+      toWorldPx(tipShift - baseR * 0.58, tipZ),
+    ];
+  }
+  if (att.crown) {
+    const crH = Math.max(4.5, Number(implant2d.crownHeightMm) || 8.5);
+    const crR = Math.max(baseR * 1.1, (Number(implant2d.crownWidthMm) || 9.0) / 2);
+    attachmentsPx.crown = [
+      toWorldPx(-baseR * 0.88, -1.2),
+      toWorldPx(-crR, -(1.2 + crH * 0.52)),
+      toWorldPx(-crR * 0.86, -(1.2 + crH)),
+      toWorldPx(crR * 0.86, -(1.2 + crH)),
+      toWorldPx(crR, -(1.2 + crH * 0.52)),
+      toWorldPx(baseR * 0.88, -1.2),
+    ];
+  }
+  if (att.healing_cap) {
+    const hH = Math.max(1.5, Number(implant2d.healingHeightMm) || 4.0);
+    const hR = Math.max(baseR, (Number(implant2d.healingDiameterMm) || (spec.diameter + 0.8)) / 2);
+    attachmentsPx.healingCap = [
+      toWorldPx(-baseR * 0.96, 0),
+      toWorldPx(baseR * 0.96, 0),
+      toWorldPx(hR, -hH * 0.8),
+      toWorldPx(hR * 0.72, -hH),
+      toWorldPx(-hR * 0.72, -hH),
+      toWorldPx(-hR, -hH * 0.8),
+    ];
+  }
+  if (att.scan_body) {
+    const sbH = Math.max(4.0, Number(implant2d.scanBodyHeightMm) || 8.0);
+    attachmentsPx.scanBody = [
+      toWorldPx(-baseR * 0.88, 0),
+      toWorldPx(baseR * 0.88, 0),
+      toWorldPx(baseR * 0.88, -sbH * 0.8),
+      toWorldPx(baseR * 0.42, -sbH),
+      toWorldPx(-baseR * 0.88, -sbH),
+    ];
+  }
+  if (att.guide_sleeve) {
+    const slOff = Math.max(1.5, Number(implant2d.sleeveOffsetMm) || 3.0);
+    const slH = Math.max(3.0, Number(implant2d.sleeveHeightMm) || 5.0);
+    const outerR = Math.max(baseR + 0.8, (Number(implant2d.sleeveOuterDiameterMm) || (spec.diameter + 1.7)) / 2);
+    attachmentsPx.guideSleeve = [
+      toWorldPx(-outerR, -slOff),
+      toWorldPx(outerR, -slOff),
+      toWorldPx(outerR, -(slOff + slH)),
+      toWorldPx(-outerR, -(slOff + slH)),
+    ];
+  }
 
   return {
     coordinateSpace: COORDINATE_SPACE_IMAGE_2D,
@@ -181,6 +331,8 @@ export function computeImplant2DOverlayGeometry(implant2d, calibration = null, o
     collarPx,
     apexPx,
     outlinePolygonPx,
+    safetyEnvelopePolygonPx,
+    attachmentsPx,
   };
 }
 

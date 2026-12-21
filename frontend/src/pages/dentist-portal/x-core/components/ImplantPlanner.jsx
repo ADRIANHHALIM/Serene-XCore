@@ -21,6 +21,9 @@ import {
     resolveImplantAttachments,
     resolveImplantSpec,
 } from '../utils/implantGeometry.mjs';
+import {
+    NERVE_CANAL_DIAMETER_RANGE_MM,
+} from '../utils/nerveCanalGeometry.mjs';
 
 const POSITION_STEPS_MM = [0.25, 0.5];
 
@@ -65,6 +68,18 @@ const ImplantPlanner = ({
     hasNerveWarnings = false,
     safetyZonesVisible = false,
     onToggleSafetyZones,
+    translucentBone = false,
+    onToggleTranslucentBone,
+    nerveCanals = [],
+    activeNerveCanalId = 'ian_left',
+    nerveTraceCanalId = null,
+    onSelectNerveCanal,
+    onStartTraceNerveCanal,
+    onFinishTraceNerveCanal,
+    onUndoNervePoint,
+    onClearNerveCanal,
+    onToggleNerveCanalVisible,
+    onChangeNerveDiameter,
     dockedRight = false,
     onClose = null,
 }) => {
@@ -76,6 +91,9 @@ const ImplantPlanner = ({
     const selectedSpec = selectedImplant ? resolveImplantSpec(selectedImplant) : null;
     const selectedAttachments = selectedImplant ? resolveImplantAttachments(selectedImplant, selectedSpec) : null;
     const selectedGeometryMeta = selectedSpec ? getImplantGeometryMeta(selectedSpec.geometryType) : null;
+    const activeNerveCanal = nerveCanals.find((c) => c.id === (nerveTraceCanalId || activeNerveCanalId))
+        || nerveCanals[0]
+        || null;
 
     const previewGeometryType = selectedSpec?.geometryType ?? geometryType;
     const dimBounds = getImplantDimensionBounds(previewGeometryType);
@@ -356,6 +374,140 @@ const ImplantPlanner = ({
                 </button>
             </div>
 
+            {typeof onToggleTranslucentBone === 'function' && (
+                <button
+                    type="button"
+                    aria-pressed={translucentBone}
+                    onClick={onToggleTranslucentBone}
+                    className={'mt-1.5 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[10.5px] font-semibold transition focus-visible:outline-2 focus-visible:outline-sky-400 ' + (
+                        translucentBone
+                            ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100'
+                            : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    )}
+                >
+                    <span className="inline-flex items-center gap-1.5">
+                        <AppIcon name={translucentBone ? 'Eye' : 'Layers'} size={12} />
+                        Translucent Bone
+                    </span>
+                    <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] uppercase ${
+                        translucentBone ? 'bg-cyan-400/25 text-cyan-100' : 'bg-slate-800 text-slate-400'
+                    }`}>
+                        {translucentBone ? 'ON' : 'OFF'}
+                    </span>
+                </button>
+            )}
+
+            {/* Mandibular Nerve Canal (IAN) Tracing & Controls */}
+            {nerveCanals.length > 0 && (
+                <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+                    <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-rose-300">
+                            <span className="h-2 w-2 rounded-full bg-[#FF4D6D]" />
+                            Nerve Canal (IAN)
+                        </span>
+                        {nerveTraceCanalId && typeof onFinishTraceNerveCanal === 'function' && (
+                            <button
+                                type="button"
+                                onClick={onFinishTraceNerveCanal}
+                                className="rounded border border-rose-400/60 bg-rose-500/25 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-rose-100 hover:bg-rose-500/40"
+                            >
+                                Finish
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="mt-1.5 grid grid-cols-2 gap-1">
+                        {nerveCanals.slice(0, 2).map((canal) => {
+                            const isTracing = nerveTraceCanalId === canal.id;
+                            const isSelectedCanal = (nerveTraceCanalId || activeNerveCanalId) === canal.id;
+                            return (
+                                <div key={canal.id} className="flex items-stretch gap-0.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            onSelectNerveCanal?.(canal.id);
+                                            if (isTracing) {
+                                                onFinishTraceNerveCanal?.();
+                                            } else {
+                                                onStartTraceNerveCanal?.(canal.id);
+                                            }
+                                        }}
+                                        className={`flex min-w-0 flex-1 items-center justify-between rounded-md border px-1.5 py-1 text-[10px] font-semibold transition focus-visible:outline-2 focus-visible:outline-rose-400 ${
+                                            isTracing
+                                                ? 'border-rose-400 bg-rose-500 text-slate-950'
+                                                : (isSelectedCanal
+                                                    ? 'border-rose-400/60 bg-rose-500/15 text-rose-100'
+                                                    : 'border-slate-700 bg-slate-950/70 text-slate-300 hover:bg-slate-800 hover:text-white')
+                                        }`}
+                                        title={isTracing ? `Stop tracing ${canal.label}` : `Trace ${canal.label} in 3D or MPR`}
+                                    >
+                                        <span className="truncate">{isTracing ? 'Tracing...' : `Trace ${canal.side === 'left' ? 'IAN L' : 'IAN R'}`}</span>
+                                        <span className={`ml-1 font-mono text-[9px] tabular-nums ${isTracing ? 'text-slate-900' : 'text-slate-400'}`}>
+                                            {canal.points.length}
+                                        </span>
+                                    </button>
+                                    {typeof onToggleNerveCanalVisible === 'function' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onToggleNerveCanalVisible(canal.id)}
+                                            aria-label={`Toggle ${canal.label} visibility`}
+                                            title={canal.visible ? `Hide ${canal.label}` : `Show ${canal.label}`}
+                                            className={`flex w-6 shrink-0 items-center justify-center rounded-md border text-[10px] transition ${
+                                                canal.visible
+                                                    ? 'border-slate-700 bg-slate-950/70 text-rose-300 hover:text-white'
+                                                    : 'border-slate-800 bg-slate-950/40 text-slate-600 hover:text-slate-300'
+                                            }`}
+                                        >
+                                            <AppIcon name={canal.visible ? 'Eye' : 'EyeOff'} size={11} />
+                                        </button>
+                                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {activeNerveCanal && (
+                        <div className="mt-2 space-y-1.5 border-t border-slate-800/80 pt-1.5">
+                            <div>
+                                <div className="flex items-center justify-between text-[9.5px] text-slate-400">
+                                    <span>{activeNerveCanal.label} Ø</span>
+                                    <span className="font-mono tabular-nums text-rose-200">
+                                        {Number(activeNerveCanal.diameterMm || 2.5).toFixed(1)} mm
+                                    </span>
+                                </div>
+                                <input
+                                    type="range"
+                                    min={NERVE_CANAL_DIAMETER_RANGE_MM.min}
+                                    max={NERVE_CANAL_DIAMETER_RANGE_MM.max}
+                                    step={NERVE_CANAL_DIAMETER_RANGE_MM.step}
+                                    value={Number(activeNerveCanal.diameterMm || 2.5)}
+                                    onChange={(e) => onChangeNerveDiameter?.(activeNerveCanal.id, Number(e.target.value))}
+                                    className="mt-0.5 h-1.5 w-full cursor-pointer accent-rose-400"
+                                />
+                            </div>
+                            <div className="flex items-center gap-1">
+                                <button
+                                    type="button"
+                                    disabled={activeNerveCanal.points.length === 0}
+                                    onClick={() => onUndoNervePoint?.(activeNerveCanal.id)}
+                                    className="flex-1 rounded border border-slate-700 bg-slate-950/80 px-1.5 py-1 text-[9.5px] font-semibold text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Undo pt
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={activeNerveCanal.points.length === 0}
+                                    onClick={() => onClearNerveCanal?.(activeNerveCanal.id)}
+                                    className="flex-1 rounded border border-slate-700 bg-slate-950/80 px-1.5 py-1 text-[9.5px] font-semibold text-slate-300 transition hover:border-rose-500/50 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                    Clear
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {placements.length > 0 && (
                 <div className="mt-3 border-t border-white/10 pt-2.5">
                     <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-400">
@@ -366,12 +518,17 @@ const ImplantPlanner = ({
                         {placements.map((item, idx) => {
                             const active = selectedImplant?.id === item.id;
                             const clearance = clearancesById?.[item.id];
+                            const nerveDanger = Boolean(clearance?.hasNerveWarning);
                             return (
                                 <div
                                     key={item.id}
-                                    className={`inline-flex items-center rounded-md border text-[10px] font-mono ${active
-                                            ? 'border-sky-400/70 bg-sky-500/20 text-white'
-                                            : 'border-slate-700 bg-slate-900/90 text-slate-300'
+                                    className={`inline-flex items-center rounded-md border text-[10px] font-mono ${nerveDanger
+                                            ? (active
+                                                ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                                                : 'border-rose-500/70 bg-rose-950/60 text-rose-200')
+                                            : (active
+                                                ? 'border-sky-400/70 bg-sky-500/20 text-white'
+                                                : 'border-slate-700 bg-slate-900/90 text-slate-300')
                                         }`}
                                 >
                                     <button
@@ -383,6 +540,11 @@ const ImplantPlanner = ({
                                         <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass(clearance)}`} />
                                         <span>#{idx + 1}</span>
                                         <span className="text-[9px] text-slate-400">{item.diameter}×{item.length}</span>
+                                        {nerveDanger && clearance?.minNerveClearanceMm != null && (
+                                            <span className="rounded bg-rose-500/30 px-1 text-[8.5px] font-bold text-rose-200 tabular-nums">
+                                                ⚠ {clearance.minNerveClearanceMm.toFixed(1)}
+                                            </span>
+                                        )}
                                     </button>
                                     {typeof onDeleteImplant === 'function' && (
                                         <button
@@ -801,14 +963,17 @@ const ImplantPlanner = ({
                         <div className="flex items-center justify-between">
                             <span className="text-slate-400">Nerve canal</span>
                             {selectedClearance?.minNerveClearanceMm != null ? (
-                                <span className={`font-mono font-semibold tabular-nums ${selectedClearance.hasNerveWarning ? 'text-rose-300' : 'text-emerald-300'
+                                <span className={`rounded px-1.5 py-0.5 font-mono font-semibold tabular-nums ${selectedClearance.hasNerveWarning
+                                        ? 'border border-rose-500/60 bg-rose-500/20 text-rose-200'
+                                        : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                                     }`}>
-                                    {selectedClearance.minNerveClearanceMm.toFixed(2)} mm
-                                    {selectedClearance.hasNerveWarning ? ` (<${NERVE_CLEARANCE_WARNING_MM}mm)` : ''}
+                                    {selectedClearance.hasNerveWarning
+                                        ? `⚠ IAN < ${NERVE_CLEARANCE_WARNING_MM.toFixed(1)} mm (${selectedClearance.minNerveClearanceMm.toFixed(1)} mm)`
+                                        : `IAN: ${selectedClearance.minNerveClearanceMm.toFixed(1)} mm`}
                                 </span>
                             ) : (
                                 <span className="text-slate-500">
-                                    {hasNerveOverlay ? 'No canal points' : 'Enable Nerve tool'}
+                                    {hasNerveOverlay ? 'No canal points' : 'Trace IAN Left / Right'}
                                 </span>
                             )}
                         </div>

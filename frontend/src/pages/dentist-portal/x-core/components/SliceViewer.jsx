@@ -103,6 +103,16 @@ import {
     buildVirtualCrownVtkPolyData,
 } from '../utils/implantGeometry.mjs';
 import {
+    NERVE_CANAL_COLOR_RGB,
+    NERVE_CANAL_OPACITY,
+    buildNerveCanalVtkPolyData,
+    createDefaultNerveCanals,
+    normalizeNerveCanals,
+} from '../utils/nerveCanalGeometry.mjs';
+import {
+    evaluateAllImplantsNerveClearance,
+} from '../utils/nerveClearanceMath.mjs';
+import {
     computeClientScalarStats,
     computeSolidOpacityUnitDistance,
     resolveVolumeScalarStats,
@@ -540,6 +550,7 @@ const SliceViewer = ({
         selectedImplantId: null,
         clearancesById: {},
         safetyZonesVisible: false,
+        nerveCanals: [],
     });
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
     const cameraProjectionRafRef = useRef(null);
@@ -604,6 +615,10 @@ const SliceViewer = ({
         () => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`,
         [studyKey, seriesUid],
     );
+    const nerveStorageKey = useMemo(
+        () => `xcore.nerve_canals.${studyKey || 'study'}__${seriesUid || 'default'}`,
+        [studyKey, seriesUid],
+    );
     const viewStateKey = useMemo(
         () => buildViewStateKey(studyKey, seriesUid),
         [studyKey, seriesUid],
@@ -617,10 +632,25 @@ const SliceViewer = ({
             const raw = cachedImplants ? null : localStorage.getItem(implantStorageKey);
             const parsed = cachedImplants || (raw ? JSON.parse(raw) : []);
             const normalized = Array.isArray(parsed) ? parsed.map((item) => normalizeImplant(item)) : [];
+            const rawNerves = nerveStorageKey ? localStorage.getItem(nerveStorageKey) : null;
+            const nerveCanals = rawNerves ? normalizeNerveCanals(JSON.parse(rawNerves)) : createDefaultNerveCanals();
             const bounds = imageData?.getBounds?.() || null;
+            const surfaceNerveMap = evaluateAllImplantsNerveClearance(normalized, nerveCanals).byId;
             const clearancesById = {};
             normalized.forEach((item) => {
-                clearancesById[item.id] = evaluateImplantClinicalClearance(item, normalized, [], bounds);
+                const baseEval = evaluateImplantClinicalClearance(item, normalized, [], bounds);
+                const detail = surfaceNerveMap[item.id] || null;
+                clearancesById[item.id] = detail
+                    ? {
+                        ...baseEval,
+                        minNerveClearanceMm: detail.clearanceMm,
+                        hasNerveWarning: Boolean(detail.isDanger),
+                        nerveClearanceDetail: detail,
+                        severity: (detail.isDanger || baseEval.hasInterImplantWarning)
+                            ? 'danger'
+                            : (baseEval.outOfBounds ? 'warning' : 'safe'),
+                    }
+                    : baseEval;
             });
             const hasSavedSelection = savedViewState && Object.prototype.hasOwnProperty.call(savedViewState, 'selectedImplantId');
             const selectedId = hasSavedSelection
@@ -634,11 +664,12 @@ const SliceViewer = ({
                 safetyZonesVisible: savedViewState && typeof savedViewState.safetyZonesVisible === 'boolean'
                     ? savedViewState.safetyZonesVisible
                     : prev.safetyZonesVisible,
+                nerveCanals,
             }));
         } catch (_) {
-            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false });
+            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false, nerveCanals: [] });
         }
-    }, [imageData, implantStorageKey, viewStateKey]);
+    }, [imageData, implantStorageKey, nerveStorageKey, viewStateKey]);
 
     useEffect(() => {
         let rafId = 0;
@@ -648,12 +679,13 @@ const SliceViewer = ({
             const detail = pendingDetail;
             pendingDetail = null;
             if (!detail) return;
-            setSyncedImplants({
+            setSyncedImplants((prev) => ({
                 implants: Array.isArray(detail.implants) ? detail.implants : [],
                 selectedImplantId: detail.selectedImplantId ?? null,
                 clearancesById: detail.clearancesById || {},
                 safetyZonesVisible: Boolean(detail.safetyZonesVisible),
-            });
+                nerveCanals: Array.isArray(detail.nerveCanals) ? detail.nerveCanals : (prev.nerveCanals || []),
+            }));
         };
         const handleImplantsUpdated = (event) => {
             const detail = event?.detail;
@@ -3266,6 +3298,29 @@ const SliceViewer = ({
             });
         }
 
+        // Render traced 3D Mandibular Nerve Canals (IAN Left / Right) inside Quad View's 3D PREVIEW
+        const nerveCanals = Array.isArray(syncedImplants.nerveCanals) ? syncedImplants.nerveCanals : [];
+        nerveCanals.forEach((canal) => {
+            if (!canal?.visible || !Array.isArray(canal.points) || canal.points.length < 2) return;
+            const polyData = buildNerveCanalVtkPolyData(canal, { radialSegments: 18, samplesPerSegment: 8 });
+            if (!polyData) return;
+            const mapper = vtkMapper.newInstance();
+            mapper.setInputData(polyData);
+            const actor = vtkActor.newInstance();
+            actor.setMapper(mapper);
+            previewActorResources.set(actor, { polyData });
+            const prop = actor.getProperty();
+            prop.setColor(...NERVE_CANAL_COLOR_RGB);
+            prop.setOpacity(NERVE_CANAL_OPACITY);
+            prop.setInterpolationToPhong?.();
+            prop.setAmbient(0.32);
+            prop.setDiffuse(0.68);
+            prop.setSpecular(0.35);
+            prop.setSpecularPower(28);
+            volumeCtx.renderer.addActor(actor);
+            nextActors.push(actor);
+        });
+
         volumeCtx.implantActors = nextActors;
         applySafeCameraClippingRange(volumeCtx.renderer, volumeCtx.imageData, implantBounds);
         volumeCtx.renderWindow.render();
@@ -3738,12 +3793,13 @@ const SliceViewer = ({
         return (
             <div className={`relative overflow-hidden border ${AXIS[axisName].paneBorderClass} bg-black`} style={{ cursor: windowLevelDrag || annotateMode || measurementMode ? 'crosshair' : 'crosshair' }}>
                 <div ref={ref} className="absolute inset-0" />
-                {syncedImplants.implants.length > 0 && imageData && (
+                {(syncedImplants.implants.length > 0 || (syncedImplants.nerveCanals || []).some((c) => c.visible && c.points?.length > 0)) && imageData && (
                     <ImplantSliceOverlay
                         implants={syncedImplants.implants}
                         selectedImplantId={syncedImplants.selectedImplantId}
                         clearancesById={syncedImplants.clearancesById}
                         safetyZonesVisible={syncedImplants.safetyZonesVisible}
+                        nerveCanals={syncedImplants.nerveCanals}
                         axis={axisName}
                         sliceIndex={paneSlice}
                         imageData={imageData}
@@ -4359,12 +4415,13 @@ const SliceViewer = ({
 
                 {!loading && !error && !quadView && (
                     <>
-                        {syncedImplants.implants.length > 0 && imageData && viewerSize.width > 0 && viewerSize.height > 0 && (
+                        {(syncedImplants.implants.length > 0 || (syncedImplants.nerveCanals || []).some((c) => c.visible && c.points?.length > 0)) && imageData && viewerSize.width > 0 && viewerSize.height > 0 && (
                             <ImplantSliceOverlay
                                 implants={syncedImplants.implants}
                                 selectedImplantId={syncedImplants.selectedImplantId}
                                 clearancesById={syncedImplants.clearancesById}
                                 safetyZonesVisible={syncedImplants.safetyZonesVisible}
+                                nerveCanals={syncedImplants.nerveCanals}
                                 axis={axis}
                                 sliceIndex={sliceIndex}
                                 imageData={imageData}

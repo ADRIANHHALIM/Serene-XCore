@@ -74,6 +74,11 @@ const SliceViewerMini = ({
     selectedImplantId = null,
     clearancesById = {},
     safetyZonesVisible = true,
+    nerveCanals = [],
+    nerveTraceCanalId = null,
+    onAppendNervePoint = null,
+    onMoveNerveControlPoint = null,
+    onFinishTraceNerveCanal = null,
 }) => {
     const wrapperRef = useRef(null);
     const containerRef = useRef(null);
@@ -302,16 +307,16 @@ const SliceViewerMini = ({
         }
     }, []);
 
-    const applyClientCrosshair = useCallback(({ clientX, clientY }) => {
+    const clientToSliceWorld = useCallback((clientX, clientY) => {
         const ctx = ctxRef.current;
         const container = containerRef.current;
-        if (!ctx || !container || !imageData || !onCrosshairChangeRef.current) return;
+        if (!ctx || !container || !imageData) return null;
 
         try {
             const rect = container.getBoundingClientRect();
-            if (!rect.width || !rect.height) return;
+            if (!rect.width || !rect.height) return null;
             const view = ctx.grw.getRenderWindow().getViews?.()?.[0] || ctx.grw.getInteractor?.()?.getView?.();
-            if (!view?.displayToWorld || !view?.worldToDisplay) return;
+            if (!view?.displayToWorld || !view?.worldToDisplay) return null;
 
             const viewSize = view.getSize?.() || [rect.width, rect.height];
             const displayX = ((clientX - rect.left) / rect.width) * viewSize[0];
@@ -320,28 +325,32 @@ const SliceViewerMini = ({
             const focalPoint = camera.getFocalPoint();
             const displayFocal = view.worldToDisplay(focalPoint[0], focalPoint[1], focalPoint[2], ctx.renderer);
             const world = toVec3Array(view.displayToWorld(displayX, displayY, displayFocal[2], ctx.renderer));
-            if (!world) return;
+            if (!world) return null;
 
             const volDims = imageData.getDimensions();
             const rawIdx = imageData.worldToIndex(world);
             const clamped = clampVolumeIndexPoint(rawIdx, volDims);
-            if (!clamped) return;
+            if (!clamped) return null;
 
-            // Anchor plane axis to the live crosshair's current slice index (never stale closure)
             const currentWorld = crosshairWorldRef.current;
             const currentIdx = currentWorld ? clampVolumeIndexPoint(imageData.worldToIndex(currentWorld), volDims) : null;
             clamped[axisDef.dimIndex] = currentIdx
                 ? Math.round(currentIdx[axisDef.dimIndex])
                 : sliceIndex;
 
-            const correctedWorld = toVec3Array(imageData.indexToWorld(clamped));
-            if (correctedWorld) {
-                onCrosshairChangeRef.current(correctedWorld);
-            }
+            return toVec3Array(imageData.indexToWorld(clamped));
         } catch (_) {
-            // Ignore transient projection errors during resize
+            return null;
         }
     }, [axisDef.dimIndex, imageData, sliceIndex]);
+
+    const applyClientCrosshair = useCallback(({ clientX, clientY }) => {
+        if (!onCrosshairChangeRef.current) return;
+        const correctedWorld = clientToSliceWorld(clientX, clientY);
+        if (correctedWorld) {
+            onCrosshairChangeRef.current(correctedWorld);
+        }
+    }, [clientToSliceWorld]);
 
     useEffect(() => {
         const coalescer = createRafCoalescer(applyClientCrosshair);
@@ -369,8 +378,24 @@ const SliceViewerMini = ({
             return;
         }
         if (event.button !== 0) return;
+        // Let draggable IAN control-point handles capture their own drag cleanly
+        if (event.target?.closest?.('.cursor-grab')) return;
         event.preventDefault();
         event.stopPropagation();
+
+        if (nerveTraceCanalId && typeof onAppendNervePoint === 'function') {
+            if (event.detail >= 2) {
+                onFinishTraceNerveCanal?.();
+                return;
+            }
+            const worldPt = clientToSliceWorld(event.clientX, event.clientY);
+            if (worldPt) {
+                onAppendNervePoint(nerveTraceCanalId, worldPt);
+                onCrosshairChangeRef.current?.(worldPt);
+            }
+            return;
+        }
+
         setIsPointerDown(true);
         event.currentTarget.setPointerCapture?.(event.pointerId);
         applyClientCrosshair({ clientX: event.clientX, clientY: event.clientY });
@@ -484,6 +509,10 @@ const SliceViewerMini = ({
                 selectedImplantId={selectedImplantId}
                 clearancesById={clearancesById}
                 safetyZonesVisible={safetyZonesVisible}
+                nerveCanals={nerveCanals}
+                nerveTraceCanalId={nerveTraceCanalId}
+                onMoveNerveControlPoint={onMoveNerveControlPoint}
+                clientToSliceWorld={clientToSliceWorld}
                 axis={axis}
                 sliceIndex={sliceIndex}
                 imageData={imageData}

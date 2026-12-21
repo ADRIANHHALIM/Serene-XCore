@@ -62,6 +62,21 @@ import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerC
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
 import ImplantGizmoOverlay from './ImplantGizmoOverlay';
+import NerveClearanceOverlay from './NerveClearanceOverlay';
+import {
+    NERVE_CANAL_COLOR_RGB,
+    NERVE_CANAL_OPACITY,
+    buildNerveCanalMeshKey,
+    buildNerveCanalVtkPolyData,
+    createDefaultNerveCanals,
+    normalizeNerveCanals,
+    sampleNerveCanalCenterline,
+} from '../utils/nerveCanalGeometry.mjs';
+import {
+    computeImplantToNerveCanalClearance,
+    evaluateAllImplantsNerveClearance,
+    scaleOpacityPointsForTranslucentBone,
+} from '../utils/nerveClearanceMath.mjs';
 import {
     DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
     computeImplantEndpoints,
@@ -1431,6 +1446,19 @@ const VolumeViewer3D = ({
     const [implantGizmoMode, setImplantGizmoMode] = useState('translate');
     const [implantGizmoDragging, setImplantGizmoDragging] = useState(false);
     const [implantBodyDragging, setImplantBodyDragging] = useState(false);
+    const [translucentBone, setTranslucentBone] = useState(false);
+    const translucentBoneRef = useRef(false);
+    translucentBoneRef.current = translucentBone;
+    const [nerveCanals, setNerveCanals] = useState(() => createDefaultNerveCanals());
+    const nerveCanalsRef = useRef(nerveCanals);
+    nerveCanalsRef.current = nerveCanals;
+    const [activeNerveCanalId, setActiveNerveCanalId] = useState('ian_left');
+    const [nerveTraceCanalId, setNerveTraceCanalId] = useState(null);
+    const nerveTraceCanalIdRef = useRef(null);
+    nerveTraceCanalIdRef.current = nerveTraceCanalId;
+    const [nerveControlPointDragging, setNerveControlPointDragging] = useState(false);
+    const liveClearanceListenersRef = useRef(new Set());
+    const preSampledNerveCanalsRef = useRef([]);
     const [implantError, setImplantError] = useState(null);
     const [mprSyncEnabled, setMprSyncEnabled] = useState(false);
     useEffect(() => {
@@ -1642,6 +1670,8 @@ const VolumeViewer3D = ({
         [studyKey, seriesUid]
     );
     const implantStorageKey = useMemo(() => `xcore.implants.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const nerveStorageKey = useMemo(() => `xcore.nerve_canals.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
+    const nerveSkipPersistRef = useRef(false);
     const measurementStorageKey = useMemo(() => `xcore.measurements3d.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
     const clipStorageKey = useMemo(() => `xcore.clipPlane.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
     const brushRadiusStorageKey = useMemo(() => `xcore.brushRadius.${studyKey || 'study'}__${seriesUid || 'default'}`, [studyKey, seriesUid]);
@@ -2109,7 +2139,7 @@ const VolumeViewer3D = ({
         return cameraStateApproximatelyMatches(expectedCameraState, currentCameraState);
     }), [currentCameraState, screen3DAnnotations]);
     const hiddenAnnotationCount = Math.max(0, screen3DAnnotations.length - visible3DAnnotations.length);
-    const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || implantGizmoDragging || (annotateMode && annotationTool !== 'select');
+    const viewportInteractionLocked = measureMode3D || polylineMeasureMode || implantPlaceMode || implantGizmoDragging || Boolean(nerveTraceCanalId) || nerveControlPointDragging || (annotateMode && annotationTool !== 'select');
 
     const projectionListenersRef = useRef(new Set());
     const subscribeProjectionSync = useCallback((listener) => {
@@ -2814,7 +2844,12 @@ const VolumeViewer3D = ({
             : base;
 
         const safeColorPoints = sanitizeTransferFunctionPoints(resolved.colorPoints, 4);
-        const safeOpacityPoints = sanitizeTransferFunctionPoints(resolved.opacityPoints, 2);
+        const baseOpacityPoints = sanitizeTransferFunctionPoints(resolved.opacityPoints, 2);
+        const isBonePreset = resolved.presetId !== 'mip' && resolved.presetId !== 'xray';
+        const useTranslucentBone = isBonePreset && Boolean(opts.translucentBone ?? translucentBoneRef.current);
+        const safeOpacityPoints = useTranslucentBone
+            ? scaleOpacityPointsForTranslucentBone(baseOpacityPoints, true)
+            : baseOpacityPoints;
 
         ctfun.removeAllPoints();
         ofun.removeAllPoints();
@@ -4166,6 +4201,7 @@ const VolumeViewer3D = ({
             surfaceOpacity,
             shadingSharpness,
             isInverted: inverted,
+            translucentBone,
         });
         ctx.actor?.setVisibility?.(true);
         applyBoneMaterial(ctx.actor, {
@@ -4176,7 +4212,7 @@ const VolumeViewer3D = ({
         applyOpacityUnitDistance(ctx.actor, ctx.imageData, resolved.unitDistanceMultiplier);
         applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
         ctx.renderWindow?.render?.();
-    }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, hqIdleShadows, preset, inverted, loading, effectiveScalarStats, applyPreset, resolveStaticShadowOverrides]);
+    }, [boneThresholdVtk, surfaceOpacity, shadingSharpness, hqIdleShadows, translucentBone, preset, inverted, loading, effectiveScalarStats, applyPreset, resolveStaticShadowOverrides]);
 
     // When backend scalar_stats arrive asynchronously, auto-recalibrate if user has not overridden threshold
     useEffect(() => {
@@ -6931,7 +6967,152 @@ const VolumeViewer3D = ({
         ctx.renderWindow?.render?.();
     }, [implantSafetyZonesVisible]);
 
-    // ── Implant Clinical Clearance Evaluation (Inter-implant < 3mm, Nerve < 2mm, FOV boundary) ──
+    // ── Pre-sample visible IAN spline centerlines for 60 FPS live drag clearance ──
+    useEffect(() => {
+        preSampledNerveCanalsRef.current = (Array.isArray(nerveCanals) ? nerveCanals : [])
+            .filter((canal) => canal.visible && Array.isArray(canal.points) && canal.points.length >= 2)
+            .map((canal) => ({
+                ...canal,
+                sampledCenterline: sampleNerveCanalCenterline(canal.points, { samplesPerSegment: 8 }),
+            }));
+    }, [nerveCanals]);
+
+    // ── Persist & hydrate traced Mandibular Nerve Canals (IAN Left / Right) per study ──
+    useEffect(() => {
+        if (!nerveStorageKey) return;
+        nerveSkipPersistRef.current = true;
+        try {
+            const stored = localStorage.getItem(nerveStorageKey);
+            const parsed = stored ? JSON.parse(stored) : null;
+            setNerveCanals(normalizeNerveCanals(parsed));
+        } catch (_) {
+            setNerveCanals(createDefaultNerveCanals());
+        }
+    }, [nerveStorageKey]);
+
+    useEffect(() => {
+        if (!nerveStorageKey) return;
+        if (nerveSkipPersistRef.current) {
+            nerveSkipPersistRef.current = false;
+            return;
+        }
+        try {
+            localStorage.setItem(nerveStorageKey, JSON.stringify(nerveCanals));
+        } catch (_) { }
+    }, [nerveCanals, nerveStorageKey]);
+
+    // ── Listen for bidirectional IAN canal edits from MPR panes (LinkedViewer / SliceViewer) ──
+    useEffect(() => {
+        const handleExternalNerveMutation = (event) => {
+            const detail = event?.detail;
+            if (!detail) return;
+            if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
+            if (detail.seriesUid && seriesUid && detail.seriesUid !== seriesUid) return;
+            if (detail.source === 'volume3d') return;
+            if (Array.isArray(detail.nerveCanals)) {
+                setNerveCanals(normalizeNerveCanals(detail.nerveCanals));
+            }
+            if (detail.finishTracing) {
+                setNerveTraceCanalId(null);
+            }
+        };
+        window.addEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
+        return () => window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
+    }, [seriesUid, studyKey]);
+
+    // ── Render watertight 3D IAN Spline Tubes (opacity 0.92 avoids Metal opaque z-cull) ──
+    useEffect(() => {
+        const ctx = vtkContextRef.current;
+        if (!ctx || loading || error) return;
+        const canalActorMap = ctx.nerveCanalActorMap || (ctx.nerveCanalActorMap = new Map());
+        const nextIds = new Set();
+        const removed = [];
+        const added = [];
+
+        (Array.isArray(nerveCanals) ? nerveCanals : []).forEach((canal) => {
+            if (!canal?.visible || !Array.isArray(canal.points) || canal.points.length === 0) {
+                const existing = canalActorMap.get(canal?.id);
+                if (existing) {
+                    removed.push(existing.actor);
+                    canalActorMap.delete(canal.id);
+                }
+                return;
+            }
+            nextIds.add(canal.id);
+            const isSinglePoint = canal.points.length === 1;
+            const meshKey = isSinglePoint
+                ? `pt|${canal.id}|${canal.diameterMm.toFixed(2)}|${canal.points[0].map((v) => v.toFixed(2)).join(',')}`
+                : buildNerveCanalMeshKey(canal);
+
+            const existing = canalActorMap.get(canal.id);
+            if (existing && existing.meshKey === meshKey) {
+                return;
+            }
+            if (existing) {
+                removed.push(existing.actor);
+                canalActorMap.delete(canal.id);
+            }
+
+            let actor = null;
+            if (isSinglePoint) {
+                const sphere = vtkSphereSource.newInstance({
+                    center: canal.points[0],
+                    radius: Math.max(0.75, (canal.diameterMm || 2.5) * 0.5),
+                    thetaResolution: 16,
+                    phiResolution: 12,
+                });
+                const mapper = vtkMapper.newInstance();
+                mapper.setInputConnection(sphere.getOutputPort());
+                actor = vtkActor.newInstance();
+                actor.setMapper(mapper);
+                setOverlayResources(actor, { sphere });
+            } else {
+                const polyData = buildNerveCanalVtkPolyData(canal, { radialSegments: 20, samplesPerSegment: 10 });
+                if (!polyData) return;
+                const mapper = vtkMapper.newInstance();
+                mapper.setInputData(polyData);
+                actor = vtkActor.newInstance();
+                actor.setMapper(mapper);
+                setOverlayResources(actor, { polyData });
+            }
+
+            const prop = actor.getProperty();
+            prop.setColor(...NERVE_CANAL_COLOR_RGB);
+            prop.setOpacity(NERVE_CANAL_OPACITY);
+            prop.setInterpolationToPhong?.();
+            prop.setAmbient(0.32);
+            prop.setDiffuse(0.68);
+            prop.setSpecular(0.35);
+            prop.setSpecularPower(28);
+
+            ctx.renderer.addActor(actor);
+            added.push(actor);
+            canalActorMap.set(canal.id, { actor, meshKey });
+        });
+
+        for (const [id, entry] of canalActorMap.entries()) {
+            if (!nextIds.has(id)) {
+                removed.push(entry.actor);
+                canalActorMap.delete(id);
+            }
+        }
+
+        if (removed.length > 0) {
+            disposeOverlayActors(ctx.renderer, removed);
+            ctx.overlayActors = (ctx.overlayActors || []).filter((a) => !removed.includes(a));
+        }
+        if (added.length > 0) {
+            ctx.overlayActors = [...(ctx.overlayActors || []), ...added];
+        }
+        if (removed.length > 0 || added.length > 0) {
+            ctx.actor?.setVisibility?.(true);
+            applySafeCameraClippingRange(ctx.renderer, ctx.imageData);
+            ctx.renderWindow?.render?.();
+            scheduleProjectionSync();
+        }
+    }, [cacheKey, error, loading, nerveCanals, scheduleProjectionSync]);
+
+    // ── Implant Clinical Clearance Evaluation (Inter-implant < 3mm, Surface-to-Surface IAN < 2mm, FOV boundary) ──
     useEffect(() => {
         if (!implantPlacements || implantPlacements.length === 0) {
             setImplantCollisions([]);
@@ -6941,21 +7122,37 @@ const VolumeViewer3D = ({
             return;
         }
         const bounds = vtkContextRef.current?.imageData?.getBounds?.() || null;
-        const activeNervePoints = showNerveOverlay && Array.isArray(nerveInfo?.centerline)
+        const activeLegacyNervePoints = showNerveOverlay && Array.isArray(nerveInfo?.centerline)
             ? nerveInfo.centerline
             : [];
+        const surfaceNerveMap = evaluateAllImplantsNerveClearance(implantPlacements, nerveCanals).byId;
         const collisions = [];
         const boundaryWarnings = [];
         const nerveWarnings = [];
         const nextClearances = {};
 
         implantPlacements.forEach((placement) => {
-            const evaluation = evaluateImplantClinicalClearance(
+            const baseEval = evaluateImplantClinicalClearance(
                 placement,
                 implantPlacements,
-                activeNervePoints,
+                activeLegacyNervePoints,
                 bounds,
             );
+            const surfaceDetail = surfaceNerveMap[placement.id] || null;
+            let evaluation = baseEval;
+            if (surfaceDetail) {
+                const hasNerveWarning = Boolean(surfaceDetail.isDanger);
+                const severity = (hasNerveWarning || baseEval.hasInterImplantWarning)
+                    ? 'danger'
+                    : (baseEval.outOfBounds ? 'warning' : 'safe');
+                evaluation = {
+                    ...baseEval,
+                    minNerveClearanceMm: surfaceDetail.clearanceMm,
+                    hasNerveWarning,
+                    nerveClearanceDetail: surfaceDetail,
+                    severity,
+                };
+            }
             nextClearances[placement.id] = evaluation;
             if (evaluation.hasInterImplantWarning) collisions.push(placement.id);
             if (evaluation.outOfBounds) boundaryWarnings.push(placement.id);
@@ -6966,7 +7163,7 @@ const VolumeViewer3D = ({
         setImplantCollisions(Array.from(new Set(collisions)));
         setImplantBoundaryWarnings(Array.from(new Set(boundaryWarnings)));
         setImplantNerveWarnings(Array.from(new Set(nerveWarnings)));
-    }, [cacheKey, implantPlacements, loading, nerveInfo, showNerveOverlay]);
+    }, [cacheKey, implantPlacements, loading, nerveCanals, nerveInfo, showNerveOverlay]);
 
     useEffect(() => {
         if (!implantStorageKey) return;
@@ -7022,6 +7219,10 @@ const VolumeViewer3D = ({
             selectedImplantId,
             clearancesById: implantClearancesById,
             safetyZonesVisible: implantSafetyZonesVisible,
+            nerveCanals,
+            activeNerveCanalId,
+            nerveTraceCanalId,
+            translucentBone,
             nerveCenterline: showNerveOverlay && Array.isArray(nerveInfo?.centerline) ? nerveInfo.centerline : [],
         };
         if (typeof onImplantStateChange === 'function') {
@@ -7032,16 +7233,20 @@ const VolumeViewer3D = ({
         }
         persistCurrent3DViewState();
     }, [
+        activeNerveCanalId,
         implantClearancesById,
         implantPlacements,
         implantSafetyZonesVisible,
+        nerveCanals,
         nerveInfo,
+        nerveTraceCanalId,
         onImplantStateChange,
         persistCurrent3DViewState,
         selectedImplantId,
         seriesUid,
         showNerveOverlay,
         studyKey,
+        translucentBone,
     ]);
     const onImplantStateChangeRef = useRef(onImplantStateChange);
     onImplantStateChangeRef.current = onImplantStateChange;
@@ -7767,10 +7972,10 @@ const VolumeViewer3D = ({
 
     useEffect(() => {
         const annotateNeedsSurfacePick = annotateMode && annotationTool !== 'select';
-        if ((measureMode3D || polylineMeasureMode || implantPlaceMode || linkedMode || annotateNeedsSurfacePick) && !loading && !error) {
+        if ((measureMode3D || polylineMeasureMode || implantPlaceMode || Boolean(nerveTraceCanalId) || linkedMode || annotateNeedsSurfacePick) && !loading && !error) {
             ensureSurfacePickActor();
         }
-    }, [annotateMode, annotationTool, ensureSurfacePickActor, error, implantPlaceMode, linkedMode, loading, measureMode3D, polylineMeasureMode]);
+    }, [annotateMode, annotationTool, ensureSurfacePickActor, error, implantPlaceMode, linkedMode, loading, measureMode3D, nerveTraceCanalId, polylineMeasureMode]);
 
     useEffect(() => {
         const ctx = vtkContextRef.current;
@@ -7866,6 +8071,32 @@ const VolumeViewer3D = ({
             safetyRadius: ep.safetyRadius,
             safetyLength: ep.safetyLength,
         }));
+        // Real-time 60 FPS surface-to-surface IAN clearance check (zero vtkPolyData rebuild, zero React re-render)
+        const preSampledCanals = preSampledNerveCanalsRef.current;
+        let nextClearancesMap = implantClearancesByIdRef.current || {};
+        if (preSampledCanals.length > 0) {
+            const liveDetail = computeImplantToNerveCanalClearance(previewPlacement, preSampledCanals);
+            if (liveDetail) {
+                const prevEval = nextClearancesMap[implantId] || {};
+                const nextSeverity = (liveDetail.isDanger || prevEval.hasInterImplantWarning)
+                    ? 'danger'
+                    : (prevEval.outOfBounds ? 'warning' : 'safe');
+                const liveEval = {
+                    ...prevEval,
+                    minNerveClearanceMm: liveDetail.clearanceMm,
+                    hasNerveWarning: liveDetail.isDanger,
+                    nerveClearanceDetail: liveDetail,
+                    severity: nextSeverity,
+                };
+                nextClearancesMap = { ...nextClearancesMap, [implantId]: liveEval };
+                applyImplantActorAppearance(entry.actor, liveEval, true);
+                applyImplantSafetyActorAppearance(entry.safetyActor, liveEval, true, Boolean(implantSafetyZonesVisibleRef.current));
+                liveClearanceListenersRef.current.forEach((listener) => {
+                    try { listener({ implantId, clearance: liveDetail }); } catch (_) { }
+                });
+            }
+        }
+
         renderCoalescerRef.current?.requestRender?.('implant_gizmo_drag');
 
         // Coalesce live MPR overlay updates to 1 RAF without re-rendering VolumeViewer3D.
@@ -7875,8 +8106,12 @@ const VolumeViewer3D = ({
             seriesUid,
             implants: previewList,
             selectedImplantId: implantId,
-            clearancesById: implantClearancesByIdRef.current || {},
+            clearancesById: nextClearancesMap,
             safetyZonesVisible: Boolean(implantSafetyZonesVisibleRef.current),
+            nerveCanals: nerveCanalsRef.current || [],
+            activeNerveCanalId,
+            nerveTraceCanalId: nerveTraceCanalIdRef.current,
+            translucentBone: translucentBoneRef.current,
             nerveCenterline: showNerveOverlay && Array.isArray(nerveInfo?.centerline) ? nerveInfo.centerline : [],
         };
         if (!liveMprBroadcastRafRef.current) {
@@ -7893,7 +8128,15 @@ const VolumeViewer3D = ({
                 }
             });
         }
-    }, [nerveInfo, seriesUid, showNerveOverlay, studyKey]);
+    }, [activeNerveCanalId, applyImplantActorAppearance, applyImplantSafetyActorAppearance, nerveInfo, seriesUid, showNerveOverlay, studyKey]);
+
+    const subscribeLiveClearance = useCallback((listener) => {
+        if (typeof listener !== 'function') return () => { };
+        liveClearanceListenersRef.current.add(listener);
+        return () => {
+            liveClearanceListenersRef.current.delete(listener);
+        };
+    }, []);
 
     const handleImplantGizmoDragStart = useCallback(() => {
         cancelInitialHqPromotion();
@@ -7907,8 +8150,80 @@ const VolumeViewer3D = ({
 
     const handleImplantGizmoDragEnd = useCallback(() => {
         setImplantGizmoDragging(false);
+        liveClearanceListenersRef.current.forEach((listener) => {
+            try { listener(null); } catch (_) { }
+        });
         endAnnotationInteractionQuality();
     }, [endAnnotationInteractionQuality]);
+
+    const handleStartTraceNerveCanal = useCallback((canalId) => {
+        setClippingMode(false);
+        setMeasureMode3D(false);
+        setPolylineMeasureMode(false);
+        setAnnotateMode(false);
+        setImplantPlaceMode(false);
+        setMprSyncEnabled(false);
+        setSelectedImplantId(null);
+        setImplantGizmoDragging(false);
+        setActiveNerveCanalId(canalId);
+        setNerveTraceCanalId(canalId);
+        setNerveCanals((prev) => prev.map((c) => (c.id === canalId ? { ...c, visible: true } : c)));
+    }, []);
+
+    const handleFinishTraceNerveCanal = useCallback(() => {
+        setNerveTraceCanalId(null);
+    }, []);
+
+    const handleAppendNervePoint = useCallback((canalId, worldPoint) => {
+        if (!canalId || !Array.isArray(worldPoint) || worldPoint.length < 3) return;
+        const cleanPt = worldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
+        setNerveCanals((prev) => prev.map((canal) => (
+            canal.id === canalId
+                ? { ...canal, visible: true, points: [...canal.points, cleanPt] }
+                : canal
+        )));
+    }, []);
+
+    const handleMoveNerveControlPoint = useCallback((canalId, pointIndex, nextWorldPoint) => {
+        if (!canalId || !Number.isInteger(pointIndex) || !Array.isArray(nextWorldPoint)) return;
+        const cleanPt = nextWorldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
+        setNerveCanals((prev) => prev.map((canal) => {
+            if (canal.id !== canalId || pointIndex < 0 || pointIndex >= canal.points.length) return canal;
+            const nextPts = [...canal.points];
+            nextPts[pointIndex] = cleanPt;
+            return { ...canal, points: nextPts };
+        }));
+    }, []);
+
+    const handleUndoNervePoint = useCallback((canalId) => {
+        setNerveCanals((prev) => prev.map((canal) => (
+            canal.id === canalId
+                ? { ...canal, points: canal.points.slice(0, -1) }
+                : canal
+        )));
+    }, []);
+
+    const handleClearNerveCanal = useCallback((canalId) => {
+        setNerveCanals((prev) => prev.map((canal) => (
+            canal.id === canalId ? { ...canal, points: [] } : canal
+        )));
+        if (nerveTraceCanalIdRef.current === canalId) {
+            setNerveTraceCanalId(null);
+        }
+    }, []);
+
+    const handleToggleNerveCanalVisible = useCallback((canalId) => {
+        setNerveCanals((prev) => prev.map((canal) => (
+            canal.id === canalId ? { ...canal, visible: !canal.visible } : canal
+        )));
+    }, []);
+
+    const handleChangeNerveDiameter = useCallback((canalId, nextDiameterMm) => {
+        const clamped = Math.max(1.5, Math.min(4.0, Number(nextDiameterMm) || 2.5));
+        setNerveCanals((prev) => prev.map((canal) => (
+            canal.id === canalId ? { ...canal, diameterMm: Number(clamped.toFixed(2)) } : canal
+        )));
+    }, []);
 
     const freeRoamDragRef = useRef(null);
     const freeRoamRafRef = useRef(0);
@@ -8562,7 +8877,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             return;
         }
 
-        if (!measureMode3D && !implantPlaceMode && !polylineMeasureMode) {
+        if (!measureMode3D && !implantPlaceMode && !polylineMeasureMode && !nerveTraceCanalId) {
             if (!annotateMode && !regionCaptureMode && !implantGizmoDragging && implantPlacementsRef.current?.length > 0) {
                 implantClickCandidateRef.current = {
                     pointerId: event.pointerId,
@@ -8577,6 +8892,15 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
         const point = pickWorldPointFromPointer(event);
         if (!point) return;
+
+        if (nerveTraceCanalId) {
+            if (event.detail >= 2) {
+                setNerveTraceCanalId(null);
+            } else {
+                handleAppendNervePoint(nerveTraceCanalId, point);
+            }
+            return;
+        }
 
         if (polylineMeasureMode) {
             if (event.detail >= 2) {
@@ -8655,12 +8979,14 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         beginAnnotationInteractionQuality,
         commitPolyline,
         emitMprCrosshairSync,
+        handleAppendNervePoint,
         implantBrand,
         implantDiameter,
         implantGeometryType,
         implantGizmoDragging,
         implantLength,
         implantPlaceMode,
+        nerveTraceCanalId,
         regionCaptureMode,
         applyMeasurementChange,
         getViewportPointerPoint,
@@ -9155,6 +9481,9 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         setAnnotateMode(next.annotateMode);
         setImplantPlaceMode(next.implantPlaceMode);
         setMprSyncEnabled(next.mprSyncEnabled);
+        if (targetTool !== 'none') {
+            setNerveTraceCanalId(null);
+        }
         if (next.implantPlaceMode) {
             setSelectedImplantId(null);
             setImplantGizmoDragging(false);
@@ -9272,6 +9601,11 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     return;
                 }
             }
+            if (nerveTraceCanalId && (key === 'enter' || key === 'escape')) {
+                event.preventDefault();
+                setNerveTraceCanalId(null);
+                return;
+            }
             if ((measureMode3D || clippingMode || implantPlaceMode || mprSyncEnabled) && key === 'escape') {
                 event.preventDefault();
                 activateExclusiveTool('none');
@@ -9338,7 +9672,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
         document.addEventListener('keydown', handleKeyDown);
         return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [activateExclusiveTool, annotateMode, annotationTool, changePreset, clippingMode, deselectImplant, handleRedo, handleUndo, implantPlaceMode, measureMode3D, mprSyncEnabled, polylineMeasureMode, commitPolyline, preset, resetCamera, selectedImplantId, toggleFullscreen, toggleInvert]);
+    }, [activateExclusiveTool, annotateMode, annotationTool, changePreset, clippingMode, deselectImplant, handleRedo, handleUndo, implantPlaceMode, measureMode3D, mprSyncEnabled, nerveTraceCanalId, polylineMeasureMode, commitPolyline, preset, resetCamera, selectedImplantId, toggleFullscreen, toggleInvert]);
 
     // ═══════════════════════════════════════════════════════════════════
     // Render
@@ -10224,7 +10558,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             ? 'grabbing'
                             : (annotateMode
                                 ? (annotationTool === 'select' ? 'grab' : 'crosshair')
-                                : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : undefined)),
+                                : ((measureMode3D || polylineMeasureMode || implantPlaceMode || nerveTraceCanalId) ? 'crosshair' : undefined)),
                     }}
                 >
                     {/* Dedicated VTK WebGL canvas host so native VTK interactor pointer capture never hijacks overlay UI buttons */}
@@ -10232,7 +10566,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
 
                     <Volume3DInteractionLayer
                         active={!loading && !error && viewportInteractionLocked}
-                        cursor={implantBodyDragging ? 'grabbing' : (annotateMode && annotationTool !== 'select' ? 'crosshair' : ((measureMode3D || polylineMeasureMode || implantPlaceMode) ? 'crosshair' : 'default'))}
+                        cursor={implantBodyDragging ? 'grabbing' : (annotateMode && annotationTool !== 'select' ? 'crosshair' : ((measureMode3D || polylineMeasureMode || implantPlaceMode || nerveTraceCanalId) ? 'crosshair' : 'default'))}
                         onPointerDown={handleViewportPointerDown}
                         onPointerMove={handleViewportPointerMove}
                         onPointerUp={handleViewportPointerUp}
@@ -10241,8 +10575,37 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onClick={handleViewportClick}
                     />
 
+                    {!loading && !error && !webglContextLost && viewerSize.width > 0 && viewerSize.height > 0 && (
+                        <NerveClearanceOverlay
+                            implants={implantPlacements}
+                            selectedImplantId={selectedImplantId}
+                            clearancesById={implantClearancesById}
+                            nerveCanals={nerveCanals}
+                            activeNerveCanalId={activeNerveCanalId}
+                            nerveTraceCanalId={nerveTraceCanalId}
+                            disableControlPointDrag={Boolean(nerveTraceCanalId || implantPlaceMode || measureMode3D || polylineMeasureMode || annotateMode || regionCaptureMode)}
+                            width={viewerSize.width}
+                            height={viewerSize.height}
+                            projectWorldToViewport={projectWorldToViewport}
+                            getCameraPosition={getActiveCameraPosition}
+                            mmPerViewportPx={getMmPerViewportPx(viewerSize)}
+                            subscribeProjectionSync={subscribeProjectionSync}
+                            subscribeLiveClearance={subscribeLiveClearance}
+                            onMoveControlPoint={handleMoveNerveControlPoint}
+                            onControlPointDragStart={() => {
+                                setNerveControlPointDragging(true);
+                                beginAnnotationInteractionQuality();
+                            }}
+                            onControlPointDragEnd={() => {
+                                setNerveControlPointDragging(false);
+                                endAnnotationInteractionQuality();
+                            }}
+                            onFinishTracing={handleFinishTraceNerveCanal}
+                        />
+                    )}
+
                     {!loading && !error && !webglContextLost && selectedImplantForGizmo
-                        && !implantPlaceMode && !implantBodyDragging && !annotateMode && !measureMode3D
+                        && !implantPlaceMode && !implantBodyDragging && !nerveTraceCanalId && !annotateMode && !measureMode3D
                         && !polylineMeasureMode && !regionCaptureMode
                         && viewerSize.width > 0 && viewerSize.height > 0 && (
                         <ImplantGizmoOverlay
@@ -11371,6 +11734,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onClose={() => {
                             setImplantPlannerOpen(false);
                             setImplantPlaceMode(false);
+                            setNerveTraceCanalId(null);
                             syncVolumeRenderState(vtkContextRef.current);
                         }}
                         brand={implantBrand}
@@ -11381,11 +11745,15 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         placements={implantPlacements}
                         selectedImplantId={selectedImplantId}
                         clearancesById={implantClearancesById}
-                        hasNerveOverlay={showNerveOverlay && Boolean(nerveInfo?.centerline?.length)}
+                        hasNerveOverlay={nerveCanals.some((c) => c.visible && c.points.length >= 2) || (showNerveOverlay && Boolean(nerveInfo?.centerline?.length))}
                         hasCollisions={implantCollisions.length > 0}
                         hasBoundaryWarnings={implantBoundaryWarnings.length > 0}
                         hasNerveWarnings={implantNerveWarnings.length > 0}
                         safetyZonesVisible={implantSafetyZonesVisible}
+                        translucentBone={translucentBone}
+                        nerveCanals={nerveCanals}
+                        activeNerveCanalId={activeNerveCanalId}
+                        nerveTraceCanalId={nerveTraceCanalId}
                         placeMode={implantPlaceMode}
                         linkedMode={linkedMode}
                         canFocusInMpr={linkedMode || typeof onSwitchToLinkedMode === 'function'}
@@ -11399,6 +11767,14 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onFocusInMpr={handleFocusImplantInMpr}
                         onExportStl={handleExportImplantStl}
                         onToggleSafetyZones={() => setImplantSafetyZonesVisible((current) => !current)}
+                        onToggleTranslucentBone={() => setTranslucentBone((current) => !current)}
+                        onSelectNerveCanal={setActiveNerveCanalId}
+                        onStartTraceNerveCanal={handleStartTraceNerveCanal}
+                        onFinishTraceNerveCanal={handleFinishTraceNerveCanal}
+                        onUndoNervePoint={handleUndoNervePoint}
+                        onClearNerveCanal={handleClearNerveCanal}
+                        onToggleNerveCanalVisible={handleToggleNerveCanalVisible}
+                        onChangeNerveDiameter={handleChangeNerveDiameter}
                         onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                         onClear={clearImplants}
                     />

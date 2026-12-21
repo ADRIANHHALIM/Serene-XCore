@@ -22,6 +22,9 @@ const LinkedViewer = ({
         selectedImplantId: null,
         clearancesById: {},
         safetyZonesVisible: false,
+        nerveCanals: [],
+        activeNerveCanalId: 'ian_left',
+        nerveTraceCanalId: null,
     });
     const [mprWindowLevel, setMprWindowLevel] = useState({
         center: VIEWER_WL_LIMITS.defaultCenterMpr,
@@ -108,6 +111,52 @@ const LinkedViewer = ({
         }
     }, []);
 
+    const dispatchNerveCanalsMutation = useCallback((updater, { finishTracing = false } = {}) => {
+        setImplantOverlayState((prev) => {
+            const currentCanals = Array.isArray(prev.nerveCanals) ? prev.nerveCanals : [];
+            const nextCanals = typeof updater === 'function' ? updater(currentCanals) : currentCanals;
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('xcore:nerve_canals_mutated', {
+                    detail: {
+                        studyKey,
+                        seriesUid: study?.selectedSeriesUid || '',
+                        source: 'mpr_linked',
+                        nerveCanals: nextCanals,
+                        finishTracing,
+                    },
+                }));
+            }
+            return {
+                ...prev,
+                nerveCanals: nextCanals,
+                nerveTraceCanalId: finishTracing ? null : prev.nerveTraceCanalId,
+            };
+        });
+    }, [study?.selectedSeriesUid, studyKey]);
+
+    const handleAppendNervePoint = useCallback((canalId, worldPt) => {
+        if (!canalId || !Array.isArray(worldPt) || worldPt.length < 3) return;
+        const cleanPt = worldPt.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
+        dispatchNerveCanalsMutation((canals) => canals.map((c) => (
+            c.id === canalId ? { ...c, visible: true, points: [...(c.points || []), cleanPt] } : c
+        )));
+    }, [dispatchNerveCanalsMutation]);
+
+    const handleMoveNerveControlPoint = useCallback((canalId, pointIndex, worldPt) => {
+        if (!canalId || !Number.isInteger(pointIndex) || !Array.isArray(worldPt)) return;
+        const cleanPt = worldPt.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
+        dispatchNerveCanalsMutation((canals) => canals.map((c) => {
+            if (c.id !== canalId || !Array.isArray(c.points) || pointIndex < 0 || pointIndex >= c.points.length) return c;
+            const nextPts = [...c.points];
+            nextPts[pointIndex] = cleanPt;
+            return { ...c, points: nextPts };
+        }));
+    }, [dispatchNerveCanalsMutation]);
+
+    const handleFinishTraceNerveCanal = useCallback(() => {
+        dispatchNerveCanalsMutation((canals) => canals, { finishTracing: true });
+    }, [dispatchNerveCanalsMutation]);
+
     const isComparison = comparisonPaneId !== null;
     const containerClasses = `linked-viewer-container flex h-full flex-col overflow-hidden bg-slate-950 text-slate-100 outline-none ${
         isComparison
@@ -159,6 +208,11 @@ const LinkedViewer = ({
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}
                         safetyZonesVisible={implantOverlayState.safetyZonesVisible}
+                        nerveCanals={implantOverlayState.nerveCanals}
+                        nerveTraceCanalId={implantOverlayState.nerveTraceCanalId}
+                        onAppendNervePoint={handleAppendNervePoint}
+                        onMoveNerveControlPoint={handleMoveNerveControlPoint}
+                        onFinishTraceNerveCanal={handleFinishTraceNerveCanal}
                     />
                     <SliceViewerMini
                         axis="coronal"
@@ -171,6 +225,11 @@ const LinkedViewer = ({
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}
                         safetyZonesVisible={implantOverlayState.safetyZonesVisible}
+                        nerveCanals={implantOverlayState.nerveCanals}
+                        nerveTraceCanalId={implantOverlayState.nerveTraceCanalId}
+                        onAppendNervePoint={handleAppendNervePoint}
+                        onMoveNerveControlPoint={handleMoveNerveControlPoint}
+                        onFinishTraceNerveCanal={handleFinishTraceNerveCanal}
                     />
                     <SliceViewerMini
                         axis="sagittal"
@@ -183,6 +242,11 @@ const LinkedViewer = ({
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}
                         safetyZonesVisible={implantOverlayState.safetyZonesVisible}
+                        nerveCanals={implantOverlayState.nerveCanals}
+                        nerveTraceCanalId={implantOverlayState.nerveTraceCanalId}
+                        onAppendNervePoint={handleAppendNervePoint}
+                        onMoveNerveControlPoint={handleMoveNerveControlPoint}
+                        onFinishTraceNerveCanal={handleFinishTraceNerveCanal}
                     />
                 </div>
             </div>

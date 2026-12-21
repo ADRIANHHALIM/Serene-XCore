@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { projectImplantToSlice } from '../utils/implantMprMath.mjs';
+import { projectNerveCanalToSlice } from '../utils/nerveClearanceMath.mjs';
 
 const toPointsAttr = (pts) => pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
 
@@ -53,6 +54,10 @@ const ImplantSliceOverlay = ({
   selectedImplantId = null,
   clearancesById = {},
   safetyZonesVisible = true,
+  nerveCanals = [],
+  nerveTraceCanalId = null,
+  onMoveNerveControlPoint = null,
+  clientToSliceWorld = null,
   axis,
   sliceIndex,
   imageData,
@@ -158,7 +163,109 @@ const ImplantSliceOverlay = ({
     width,
   ]);
 
-  if (projectedItems.length === 0 || width <= 0 || height <= 0) {
+  const projectedNerves = useMemo(() => {
+    if (
+      !Array.isArray(nerveCanals)
+      || nerveCanals.length === 0
+      || !imageData
+      || typeof projectWorldToScreen !== 'function'
+      || width <= 0
+      || height <= 0
+    ) {
+      return [];
+    }
+
+    const dims = imageData.getDimensions?.();
+    const spacing = imageData.getSpacing?.();
+    const origin = imageData.getOrigin?.();
+    if (!dims || !spacing || !origin) return [];
+
+    const projectList = (worldPts) => {
+      if (!Array.isArray(worldPts) || worldPts.length < 2) return null;
+      const mapped = [];
+      for (const pt of worldPts) {
+        const sp = projectWorldToScreen(pt);
+        if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return null;
+        mapped.push(sp);
+      }
+      return mapped;
+    };
+
+    const items = [];
+    nerveCanals.forEach((canal) => {
+      if (!canal?.visible || !Array.isArray(canal.points) || canal.points.length === 0) return;
+      const proj = projectNerveCanalToSlice(canal, axis, sliceIndex, dims, spacing, origin);
+      if (!proj.intersects) return;
+
+      const crossSections = proj.crossSections
+        .map((cs) => {
+          const poly = projectList(cs.polygonWorld);
+          const center = projectWorldToScreen(cs.centerWorld);
+          if (!poly || !center) return null;
+          return { poly, center };
+        })
+        .filter(Boolean);
+
+      const nearSlicePaths = proj.nearSlicePaths
+        .map((pathPts) => projectList(pathPts))
+        .filter(Boolean);
+
+      const controlPoints = proj.controlPoints
+        .filter((cp) => cp.isNearSlice)
+        .map((cp) => {
+          const sp = projectWorldToScreen(cp.worldPoint);
+          if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return null;
+          return { ...cp, x: sp.x, y: sp.y };
+        })
+        .filter(Boolean);
+
+      if (crossSections.length === 0 && nearSlicePaths.length === 0 && controlPoints.length === 0) return;
+
+      items.push({
+        canalId: proj.canalId,
+        label: proj.label,
+        shortLabel: proj.canalId === 'ian_left' ? 'IAN L' : (proj.canalId === 'ian_right' ? 'IAN R' : 'IAN'),
+        color: proj.color || '#FF4D6D',
+        crossSections,
+        nearSlicePaths,
+        controlPoints,
+      });
+    });
+
+    return items;
+  }, [axis, height, imageData, nerveCanals, projectWorldToScreen, renderNonce, sliceIndex, width]);
+
+  const startDragNervePoint = (event, canalId, pointIndex) => {
+    if (event.button !== 0 || nerveTraceCanalId) return;
+    if (typeof onMoveNerveControlPoint !== 'function' || typeof clientToSliceWorld !== 'function') return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const pointerId = event.pointerId;
+    const onMove = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.preventDefault();
+      const worldPt = clientToSliceWorld(moveEvent.clientX, moveEvent.clientY);
+      if (worldPt) {
+        onMoveNerveControlPoint(canalId, pointIndex, worldPt);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', cleanup, true);
+      window.removeEventListener('blur', cleanup);
+    };
+    const onUp = (upEvent) => {
+      if (upEvent.pointerId === pointerId) cleanup();
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', cleanup, true);
+    window.addEventListener('blur', cleanup);
+  };
+
+  if ((projectedItems.length === 0 && projectedNerves.length === 0) || width <= 0 || height <= 0) {
     return null;
   }
 
@@ -325,9 +432,109 @@ const ImplantSliceOverlay = ({
                 </text>
               </g>
             )}
+            {item.clearance?.hasNerveWarning && item.centerScreen && (
+              <g transform={`translate(${(item.centerScreen.x + 8).toFixed(1)}, ${(item.centerScreen.y + 8).toFixed(1)})`}>
+                <rect
+                  x={-2}
+                  y={-8}
+                  width={62}
+                  height={13}
+                  rx={3}
+                  fill="#7f1d1d"
+                  fillOpacity={0.94}
+                  stroke="#ff4d6d"
+                  strokeWidth={0.9}
+                />
+                <text
+                  x={29}
+                  y={1.5}
+                  textAnchor="middle"
+                  fontSize="8"
+                  fontWeight="700"
+                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                  fill="#fecdd3"
+                >
+                  {`⚠ IAN ${Number(item.clearance.minNerveClearanceMm ?? 0).toFixed(1)}mm`}
+                </text>
+              </g>
+            )}
           </g>
         );
       })}
+
+      {/* Mandibular Nerve Canal (IAN) 2D MPR Cross-Sections, Near-Slice Guides & Draggable Control Points */}
+      {projectedNerves.map((nerve) => (
+        <g key={nerve.canalId}>
+          {nerve.nearSlicePaths.map((pathPts, pIdx) => (
+            <polyline
+              key={`${nerve.canalId}-path-${pIdx}`}
+              points={toPointsAttr(pathPts)}
+              fill="none"
+              stroke={nerve.color}
+              strokeWidth={1.45}
+              strokeDasharray="3 2.5"
+              strokeOpacity={0.68}
+            />
+          ))}
+          {nerve.crossSections.map((cs, csIdx) => (
+            <g key={`${nerve.canalId}-cs-${csIdx}`}>
+              <polygon
+                points={toPointsAttr(cs.poly)}
+                fill="rgba(255, 77, 109, 0.36)"
+                stroke={nerve.color}
+                strokeWidth={1.8}
+              />
+              <circle cx={cs.center.x} cy={cs.center.y} r={1.8} fill="#fff1f2" />
+              {csIdx === 0 && (
+                <g transform={`translate(${(cs.center.x + 7).toFixed(1)}, ${(cs.center.y - 7).toFixed(1)})`}>
+                  <rect
+                    x={-2}
+                    y={-8}
+                    width={30}
+                    height={11}
+                    rx={2.5}
+                    fill="#4c0519"
+                    fillOpacity={0.9}
+                    stroke={nerve.color}
+                    strokeWidth={0.75}
+                  />
+                  <text
+                    x={13}
+                    y={0.5}
+                    textAnchor="middle"
+                    fontSize="7.5"
+                    fontWeight="700"
+                    fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    fill="#ffe4e6"
+                  >
+                    {nerve.shortLabel}
+                  </text>
+                </g>
+              )}
+            </g>
+          ))}
+          {nerve.controlPoints.map((cp) => {
+            const canDrag = !nerveTraceCanalId && typeof onMoveNerveControlPoint === 'function' && typeof clientToSliceWorld === 'function';
+            return (
+              <g
+                key={`${nerve.canalId}-cp-${cp.index}`}
+                className={canDrag ? 'pointer-events-auto cursor-grab' : 'pointer-events-none'}
+                onPointerDown={canDrag ? (e) => startDragNervePoint(e, nerve.canalId, cp.index) : undefined}
+              >
+                {canDrag && <circle cx={cp.x} cy={cp.y} r={8} fill="transparent" />}
+                <circle
+                  cx={cp.x}
+                  cy={cp.y}
+                  r={3.5}
+                  fill={nerve.color}
+                  stroke="#ffffff"
+                  strokeWidth={1.2}
+                />
+              </g>
+            );
+          })}
+        </g>
+      ))}
     </svg>
   );
 };

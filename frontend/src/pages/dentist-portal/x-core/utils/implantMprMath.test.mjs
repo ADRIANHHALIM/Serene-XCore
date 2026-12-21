@@ -14,6 +14,7 @@ import {
   applyMprImplantTranslation,
   applyMprImplantRotation,
   computeImplantFocusWorldPoint,
+  computeImplantAlignedPlaneBasis,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -273,4 +274,16 @@ test('computeImplantFocusWorldPoint resolves collar, center, and apex world coor
   assert.deepEqual(computeImplantFocusWorldPoint(imp, 'collar'), [0, 0, 5]);
   assert.deepEqual(computeImplantFocusWorldPoint(imp, 'center'), [0, 0, 0]);
   assert.deepEqual(computeImplantFocusWorldPoint(imp, 'apex'), [0, 0, -5]);
+});
+
+test('computeImplantAlignedPlaneBasis builds orthonormal cross-section and longitudinal planes for angulated implants', () => {
+  const imp = { position: [5, -10, 15], diameter: 4.1, length: 12, pitchDeg: 20, rollDeg: -15 };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const mode of ['cross_section', 'longitudinal_x', 'longitudinal_y']) {
+    const basis = computeImplantAlignedPlaneBasis(imp, mode);
+    assert.deepEqual(basis.origin, [5, -10, 15]);
+    assert.ok(Math.abs(dot(basis.uAxis, basis.vAxis)) < 1e-6);
+    assert.ok(Math.abs(dot(basis.uAxis, basis.normal)) < 1e-6);
+    assert.ok(Math.abs(dot(basis.vAxis, basis.normal)) < 1e-6);
+  }
 });

@@ -1005,3 +1005,24 @@ export const computeImplantFocusWorldPoint = (implant, target = 'center') => {
   if (mode === 'apex') return ep.apex;
   return ep.center;
 };
+
+export const computeImplantAlignedPlaneBasis = (implant, planeMode = 'longitudinal_x') => {
+  const ep = computeImplantEndpoints(implant);
+  const axis = normalizeVector3(ep.axis, [0, 0, -1]);
+  const ref = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const t1 = normalizeVector3(cross(axis, ref), [1, 0, 0]);
+  const t2 = normalizeVector3(cross(axis, t1), [0, 1, 0]);
+  const mode = String(planeMode || 'longitudinal_x').toLowerCase();
+  if (mode === 'cross_section') {
+    return { origin: ep.center, uAxis: t1, vAxis: t2, normal: axis };
+  }
+  if (mode === 'longitudinal_y') {
+    return { origin: ep.center, uAxis: t2, vAxis: axis, normal: t1 };
+  }
+  return { origin: ep.center, uAxis: t1, vAxis: axis, normal: t2 };
+};

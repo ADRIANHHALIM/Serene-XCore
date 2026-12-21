@@ -14,6 +14,7 @@
 const EPSILON = 1e-9;
 const DEFAULT_MAX_REFINEMENT_MM = 0.025;
 const TARGET_REFINEMENT_MM = 0.005;
+const MAX_REPROJECTION_ERROR_PX = 1;
 const MAX_BISECTION_ITERATIONS = 32;
 
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -592,12 +593,9 @@ export function raycastVolumeSurfaceStrict({
   const maxSteps = (nx + ny + nz) * 4 + 32;
 
   let tCur = tDomainStart;
-  // Strictly require anatomical entering transition from < threshold -> >= threshold.
-  // If ray starts inside tissue (>= threshold) due to crop/clip/near-plane cut, hasBeenBelow
-  // starts false so artificial clip boundaries are NEVER falsely treated as cortical surfaces.
+  // Require empty space at the actual clipped entry. A cut through solid
+  // tissue must not allow picking a second layer farther along the ray.
   let hasBeenBelow = false;
-
-  // Check initial entry scalar at tDomainStart to initialize hasBeenBelow accurately
   {
     const base0 = ((ix - ex0) + (iy - ey0) * nx + (iz - ez0) * nx * ny) * numComponents;
     const c000 = scalarData[base0];
@@ -618,11 +616,11 @@ export function raycastVolumeSurfaceStrict({
         Math.max(0, Math.min(1, startK - iz)),
         c000, c100, c010, c110, c001, c101, c011, c111,
       );
-      if (sEntry < threshold) {
-        hasBeenBelow = true;
-      }
+      hasBeenBelow = Number.isFinite(sEntry) && sEntry < threshold;
     }
   }
+
+  if (!hasBeenBelow) return null;
 
   for (let step = 0; step < maxSteps; step += 1) {
     if (tCur >= tDomainEnd - 1e-12) break;
@@ -771,7 +769,13 @@ export function pickPlanningVolumeSurface({
   clippingPlanes = null,
   maxRefinementMm = DEFAULT_MAX_REFINEMENT_MM,
 }) {
-  const ray = computePointerWorldRay({ clientX, clientY, view, renderer, canvasRect });
+  let ray;
+  try {
+    if (typeof view?.worldToDisplay !== 'function') return null;
+    ray = computePointerWorldRay({ clientX, clientY, view, renderer, canvasRect });
+  } catch {
+    return null; // The active view may have been disposed.
+  }
   if (!ray) return null;
 
   const activeImageData = mapper?.getInputData?.() || imageData;
@@ -793,15 +797,19 @@ export function pickPlanningVolumeSurface({
 
   if (!hit) return null;
 
-  // Verify world hit reprojects cleanly onto active VTK display space
-  let reprojectedDisplay = null;
-  let reprojectionErrorPx = null;
-  if (typeof view?.worldToDisplay === 'function') {
+  let reprojectedDisplay;
+  try {
     const disp = view.worldToDisplay(hit.world[0], hit.world[1], hit.world[2], renderer);
-    if (!isFiniteVec3(disp)) return null;
-    reprojectedDisplay = [Number(disp[0]), Number(disp[1]), Number(disp[2])];
-    reprojectionErrorPx = Math.hypot(reprojectedDisplay[0] - ray.displayX, reprojectedDisplay[1] - ray.displayY);
+    if (!disp || !isFiniteNum(disp[0]) || !isFiniteNum(disp[1]) || !isFiniteNum(disp[2])) return null;
+    reprojectedDisplay = [disp[0], disp[1], disp[2]];
+  } catch {
+    return null;
   }
+  const reprojectionErrorPx = Math.hypot(
+    reprojectedDisplay[0] - ray.displayX,
+    reprojectedDisplay[1] - ray.displayY,
+  );
+  if (!Number.isFinite(reprojectionErrorPx) || reprojectionErrorPx > MAX_REPROJECTION_ERROR_PX) return null;
 
   return {
     ...hit,

@@ -759,3 +759,76 @@ test('32. oblique cell detects interior trilinear cubic peak crossing even when 
   assert.ok(Math.abs(hit.world[1] - expectedCoord) <= 0.005, `Expected y=${expectedCoord}, got ${hit.world[1]}`);
   assert.ok(hit.refinementIntervalMm <= 0.025);
 });
+
+const entryPlane = z => ({ origin: [0, 0, z], normal: [0, 0, 1] });
+const exitPlane = z => ({ origin: [0, 0, z], normal: [0, 0, -1] });
+
+function pickLayers({ invalid = false, ...options } = {}) {
+  const layers = [invalid ? NaN : 0, 1, 1, 0, 0, 1, 1, 0];
+  return raycastVolumeSurfaceStrict({
+    imageData: makeImageData({ extent: [0, 3, 0, 3, 0, 7], fillFn: (i, j, k) => layers[k] }),
+    rayOrigin: [1, 1, -1], rayDirection: [0, 0, 1], tMaxMm: 12, threshold: 0.5,
+    ...options,
+  });
+}
+
+for (const [name, options, expectedZ] of [
+  ['T01 first surface', {}, 0.5],
+  ['T02 crop starts inside solid', { clippingPlanes: [entryPlane(1)] }],
+  ['T03 crop starts at threshold', { clippingPlanes: [entryPlane(0.5)] }],
+  ['T04 crop removes first layer', { clippingPlanes: [entryPlane(3)] }, 4.5],
+  ['T05 reverse ray', { rayOrigin: [1, 1, 8], rayDirection: [0, 0, -1], clippingPlanes: [exitPlane(6)] }],
+  ['T06 oblique ray', { rayDirection: [0.1, 0.1, 1], clippingPlanes: [entryPlane(1.5)] }],
+  ['T07 slab starts in solid', { clippingPlanes: [entryPlane(1), exitPlane(6)] }],
+  ['T08 near plane inside solid', { rayOrigin: [1, 1, 1.5] }],
+  ['T09 nonfinite entry', { invalid: true }],
+  ['T10 unclipped reverse surface', { rayOrigin: [1, 1, 8], rayDirection: [0, 0, -1] }, 6.5],
+]) {
+  test(name, () => {
+    const hit = pickLayers(options);
+    if (expectedZ === undefined) return assert.equal(hit, null);
+    assert.ok(Math.abs(hit.world[2] - expectedZ) <= 0.005);
+    assert.ok(hit.refinementIntervalMm <= 0.005);
+  });
+}
+
+function pickDisplay(project) {
+  const { view, renderer } = makeMockVtkViewAndRenderer({
+    cssWidth: 1052, cssHeight: 448, fbWidth: 1569, fbHeight: 668,
+  });
+  if (project !== undefined) view.worldToDisplay = project;
+  return pickPlanningVolumeSurface({
+    view, renderer, clientX: 526, clientY: 224, threshold: 0.5,
+    imageData: makeImageData({ fillFn: (i, j, k) => k < 12 ? 1 : 0 }),
+  });
+}
+
+for (const [id, dx, dy, accept] of [
+  ['T11', 0, 0, true], ['T12', 0.999, 0, true], ['T13', 1, 0, true],
+  ['T14', 1.01, 0, false], ['T15', 2, 0, false], ['T16', 0.8, 0.8, false],
+]) {
+  test(`${id} physical pixel offset (${dx}, ${dy})`, () => {
+    const hit = pickDisplay(() => [784.5 + dx, 334 + dy, 0.5]);
+    if (!accept) return assert.equal(hit, null);
+    assert.ok(Math.abs(hit.reprojectionErrorPx - dx) < 1e-10);
+    assert.deepEqual(hit.reprojectedDisplay, [784.5 + dx, 334 + dy, 0.5]);
+  });
+}
+
+test('T17 missing projection', () => assert.equal(pickDisplay(null), null));
+test('T18 invalid display coordinates', () => {
+  for (const xyz of [[NaN, 334, 0], [784.5, Infinity, 0], [784.5, 334, -Infinity], [784.5, 334, null]]) {
+    assert.equal(pickDisplay(() => xyz), null);
+  }
+});
+test('T19 disposed view', () => {
+  assert.equal(pickDisplay(() => { throw new Error('disposed'); }), null);
+});
+test('T20 capped framebuffer at DPR 2 uses physical coordinates once', (t) => {
+  globalThis.devicePixelRatio = 2;
+  t.after(() => { delete globalThis.devicePixelRatio; });
+  const hit = pickDisplay();
+  assert.equal(hit.ray.displayX, 784.5);
+  assert.equal(hit.ray.displayY, 334);
+  assert.ok(hit.reprojectionErrorPx <= 1);
+});

@@ -15,6 +15,7 @@ import {
   applyMprImplantRotation,
   computeImplantFocusWorldPoint,
   computeImplantAlignedPlaneBasis,
+  applyMprImplantApexDrag,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -286,4 +287,38 @@ test('computeImplantAlignedPlaneBasis builds orthonormal cross-section and longi
     assert.ok(Math.abs(dot(basis.uAxis, basis.normal)) < 1e-6);
     assert.ok(Math.abs(dot(basis.vAxis, basis.normal)) < 1e-6);
   }
+});
+
+test('collar-fixed rotation keeps collar drift <= 0.001 mm across coronal, sagittal, and apex-drag rotations', () => {
+  const base = { id: 'imp-pivot', position: [10, 20, 30], diameter: 4.1, length: 10, pitchDeg: 0, rollDeg: 0 };
+  const collarBefore = computeImplantEndpoints(base).collar;
+
+  const rotCoronal = applyMprImplantRotation(base, 'coronal', 15);
+  const collarCoronal = computeImplantEndpoints(rotCoronal).collar;
+  const driftCoronal = Math.hypot(
+    collarCoronal[0] - collarBefore[0],
+    collarCoronal[1] - collarBefore[1],
+    collarCoronal[2] - collarBefore[2],
+  );
+  assert.equal(rotCoronal.rollDeg, 15);
+  assert.ok(driftCoronal <= 0.001, `Expected collar drift <= 0.001mm, got ${driftCoronal}`);
+
+  const rotSagittal = applyMprImplantRotation(rotCoronal, 'sagittal', -25);
+  const collarSagittal = computeImplantEndpoints(rotSagittal).collar;
+  const driftSagittal = Math.hypot(
+    collarSagittal[0] - collarBefore[0],
+    collarSagittal[1] - collarBefore[1],
+    collarSagittal[2] - collarBefore[2],
+  );
+  assert.equal(rotSagittal.pitchDeg, -25);
+  assert.ok(driftSagittal <= 0.001, `Expected collar drift <= 0.001mm, got ${driftSagittal}`);
+
+  const apexDragged = applyMprImplantApexDrag(base, [13, 22, 26]);
+  const collarDragged = computeImplantEndpoints(apexDragged).collar;
+  const driftDragged = Math.hypot(
+    collarDragged[0] - collarBefore[0],
+    collarDragged[1] - collarBefore[1],
+    collarDragged[2] - collarBefore[2],
+  );
+  assert.ok(driftDragged <= 0.001, `Expected apex-drag collar drift <= 0.001mm, got ${driftDragged}`);
 });

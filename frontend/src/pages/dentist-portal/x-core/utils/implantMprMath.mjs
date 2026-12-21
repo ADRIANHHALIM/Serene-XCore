@@ -981,21 +981,66 @@ export const applyMprImplantTranslation = (implant, deltaWorld = [0, 0, 0]) => {
 
 export const applyMprImplantRotation = (implant, axisKey, deltaDeg = 0) => {
   const normalized = normalizeImplant(implant);
+  const epBefore = computeImplantEndpoints(normalized);
+  const collarPivot = epBefore.collar;
+  const halfLen = normalized.length / 2;
   const step = Number(deltaDeg) || 0;
   const key = String(axisKey || '').toLowerCase();
+
+  let nextPitch = normalized.pitchDeg || 0;
+  let nextRoll = normalized.rollDeg || 0;
   if (key === 'coronal') {
-    return normalizeImplant({
-      ...normalized,
-      rollDeg: clampValue((normalized.rollDeg || 0) + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG),
-    });
+    nextRoll = clampValue(nextRoll + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG);
+  } else if (key === 'sagittal') {
+    nextPitch = clampValue(nextPitch + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG);
+  } else {
+    return normalized;
   }
-  if (key === 'sagittal') {
-    return normalizeImplant({
-      ...normalized,
-      pitchDeg: clampValue((normalized.pitchDeg || 0) + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG),
-    });
+
+  const nextAxis = implantDirectionFromAngles(nextPitch, nextRoll);
+  const nextCenter = [
+    collarPivot[0] + nextAxis[0] * halfLen,
+    collarPivot[1] + nextAxis[1] * halfLen,
+    collarPivot[2] + nextAxis[2] * halfLen,
+  ];
+  return normalizeImplant({
+    ...normalized,
+    position: nextCenter,
+    pitchDeg: nextPitch,
+    rollDeg: nextRoll,
+    direction: nextAxis,
+  });
+};
+
+export const applyMprImplantApexDrag = (implant, targetApexWorld) => {
+  const normalized = normalizeImplant(implant);
+  if (!Array.isArray(targetApexWorld) || targetApexWorld.length < 3 || !targetApexWorld.every(Number.isFinite)) {
+    return normalized;
   }
-  return normalized;
+  const epBefore = computeImplantEndpoints(normalized);
+  const collarPivot = epBefore.collar;
+  const dx = targetApexWorld[0] - collarPivot[0];
+  const dy = targetApexWorld[1] - collarPivot[1];
+  const dz = targetApexWorld[2] - collarPivot[2];
+  if (Math.hypot(dx, dy, dz) < 1e-4) return normalized;
+
+  const rawAxis = normalizeVector3([dx, dy, dz], epBefore.axis);
+  const derived = implantAnglesFromDirection(rawAxis);
+  const nextPitch = clampValue(derived.pitchDeg, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG);
+  const nextRoll = clampValue(derived.rollDeg, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG);
+  const nextAxis = implantDirectionFromAngles(nextPitch, nextRoll);
+  const halfLen = normalized.length / 2;
+  return normalizeImplant({
+    ...normalized,
+    position: [
+      collarPivot[0] + nextAxis[0] * halfLen,
+      collarPivot[1] + nextAxis[1] * halfLen,
+      collarPivot[2] + nextAxis[2] * halfLen,
+    ],
+    pitchDeg: nextPitch,
+    rollDeg: nextRoll,
+    direction: nextAxis,
+  });
 };
 
 export const computeImplantFocusWorldPoint = (implant, target = 'center') => {

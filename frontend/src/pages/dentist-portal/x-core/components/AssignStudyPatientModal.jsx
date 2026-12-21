@@ -2,6 +2,13 @@ import React, { useEffect, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { authHttp } from '../../../../utils/httpClient';
+import { useAuth } from '../../../../contexts/AuthContext';
+import { isStudentUser } from '../../../../utils/clinicRoles';
+import {
+    assignStudentSupervisor,
+    listStudentSupervisors,
+    listSupervisorDentists,
+} from '../utils/studentApprovalsApi';
 import PatientSearchPicker from '../../components/PatientSearchPicker';
 
 const AssignStudyPatientModal = ({
@@ -9,15 +16,39 @@ const AssignStudyPatientModal = ({
     onClose,
     onAssigned,
 }) => {
+    const { user } = useAuth();
+    const isStudent = isStudentUser(user);
     const [selectedPatient, setSelectedPatient] = useState(null);
+    const [supervisors, setSupervisors] = useState([]);
+    const [selectedSupervisorId, setSelectedSupervisorId] = useState('');
+    const [existingAssignment, setExistingAssignment] = useState(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
 
     useEffect(() => {
         setSelectedPatient(null);
+        setSelectedSupervisorId('');
+        setExistingAssignment(null);
         setSaving(false);
         setError('');
     }, [study?.id]);
+
+    useEffect(() => {
+        if (!isStudent || !study?.id) return undefined;
+        let active = true;
+        Promise.all([listSupervisorDentists(), listStudentSupervisors()])
+            .then(([dentists, assignments]) => {
+                if (!active) return;
+                setSupervisors(dentists || []);
+                const match = (assignments || []).find((a) => a.studyId === study.id);
+                if (match) {
+                    setExistingAssignment(match);
+                    setSelectedSupervisorId(String(match.supervisorDentistId));
+                }
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, [isStudent, study?.id]);
 
     if (!study) return null;
     const hasCurrentPatient = study.patientId !== null && study.patientId !== undefined;
@@ -31,6 +62,13 @@ const AssignStudyPatientModal = ({
                 `/x-core/studies/${study.id}/patient`,
                 { patientId: selectedPatient.id },
             );
+            if (isStudent && selectedSupervisorId) {
+                await assignStudentSupervisor({
+                    supervisorDentistId: Number(selectedSupervisorId),
+                    patientId: selectedPatient.id,
+                    studyId: study.id,
+                });
+            }
             onAssigned?.(data.study);
         } catch (requestError) {
             setError(
@@ -84,6 +122,33 @@ const AssignStudyPatientModal = ({
                             onSelect={setSelectedPatient}
                         />
                     </div>
+
+                    {isStudent && (
+                        <div className="mt-4 rounded-2xl border border-primary/15 bg-canvas/60 p-4">
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-semibold uppercase tracking-wide text-secondary">
+                                    Supervisor / DPJP (Dentist)
+                                </label>
+                                {existingAssignment?.status && (
+                                    <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold uppercase text-amber-300">
+                                        {existingAssignment.status}
+                                    </span>
+                                )}
+                            </div>
+                            <select
+                                value={selectedSupervisorId}
+                                onChange={(e) => setSelectedSupervisorId(e.target.value)}
+                                className="mt-2 w-full rounded-xl border border-primary/15 bg-surface px-3 py-2 text-sm text-primary focus:outline-none focus:ring-1 focus:ring-sky-500"
+                            >
+                                <option value="">Select DPJP Supervisor (optional)</option>
+                                {supervisors.map((doc) => (
+                                    <option key={doc.id} value={String(doc.id)}>
+                                        {doc.fullName}{doc.specialization ? ` — ${doc.specialization}` : ''}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
 
                     {error && (
                         <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">

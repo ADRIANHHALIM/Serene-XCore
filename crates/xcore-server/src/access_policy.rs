@@ -41,6 +41,7 @@ struct StudyAccessRow {
     clinic_id: Option<i64>,
     owner_clinic_id: Option<i64>,
     has_active_share: bool,
+    has_dpjp_assignment: bool,
 }
 
 #[derive(Debug, FromRow)]
@@ -88,7 +89,16 @@ pub async fn require_study_access(
                  WHERE ds.study_id = s.id
                    AND ds.recipient_dentist_id = $2
                    AND ds.revoked_at IS NULL
-               ) AS has_active_share
+               ) AS has_active_share,
+               EXISTS (
+                 SELECT 1
+                 FROM student_supervisor_approvals ssa
+                 WHERE ssa.supervisor_dentist_id = $2
+                   AND (
+                     ssa.study_id = s.id
+                     OR (ssa.student_user_id = s.dentist_id AND ssa.patient_id IS NOT DISTINCT FROM s.patient_id)
+                   )
+               ) AS has_dpjp_assignment
         FROM imaging_studies s
         WHERE s.id = $1
         "#,
@@ -113,6 +123,7 @@ pub async fn require_study_access(
         owner_dentist_id: row.dentist_id,
         study_clinic_ids,
         has_active_dentist_share: row.has_active_share,
+        has_dpjp_assignment: row.has_dpjp_assignment,
     };
 
     let scope = evaluate_study_access(&actor_from_user(user), &facts, action)?;

@@ -73,122 +73,162 @@ export const closestPointsBetweenSegments3D = (a0, a1, b0, b1) => {
   };
 };
 
-/**
- * Computes exact surface-to-surface minimum distance (mm) from an implant fixture
- * (entire body + rounded apex) to all active 3D mandibular nerve canals (IAN).
- *
- * Surface distance = max(0, centerlineDistance - implantRadiusAtPoint - nerveRadius).
- * Also returns the exact world-space nearest points on the implant surface and nerve surface
- * for real-time 3D/HUD dimension lines and `< 2.0 mm` danger alerts.
- */
-export const computeImplantToNerveCanalClearance = (implant, nerveCanals = [], options = {}) => {
-  if (!implant || !Array.isArray(nerveCanals) || nerveCanals.length === 0) {
-    return null;
+// Keep comparisons in mm at full precision. Avoid rounding across either HUD boundary.
+export function formatNerveClearanceMm(mm) {
+  if (mm > 0 && mm < 0.05) return '<0.05';
+  const rounded = mm.toFixed(1);
+  if (mm < NERVE_CLEARANCE_DANGER_MM && Number(rounded) >= NERVE_CLEARANCE_DANGER_MM) {
+    return Number(mm.toFixed(3)) >= NERVE_CLEARANCE_DANGER_MM ? '<2.0' : mm.toFixed(3);
   }
+  return rounded;
+}
 
-  const dangerThresholdMm = Number.isFinite(Number(options.dangerThresholdMm))
-    ? Number(options.dangerThresholdMm)
-    : NERVE_CLEARANCE_DANGER_MM;
+export function prepareClearanceCanals(canals) {
+  return (Array.isArray(canals) ? canals : [])
+    .map(normalizeNerveCanal)
+    .filter(c => c.points.length >= 2)
+    .map(c => ({ ...c, sampledCenterline: sampleNerveCanalCenterline(c.points, { samplesPerSegment: 18 }) }));
+}
 
-  const ep = computeImplantEndpoints(implant);
-  const spec = ep.spec;
-  const collar = ep.collar;
-  const apex = ep.apex;
-  const axis = ep.axis;
-  const lengthMm = Math.max(ep.length, EPSILON);
-  const threadEndFrac = clamp((spec.threadEndZ ?? lengthMm * 0.9) / lengthMm, 0.5, 0.98);
-  const threadEndPt = add3(collar, scale3(axis, lengthMm * threadEndFrac));
+// Split at profile transitions. Include the limiting radius on both sides of
+// shoulders (notably the narrower dome at threadEndZ).
+function profileIntervals(spec) {
+  const { collarHeight, threadStartZ, threadEndZ, length, geometryType } = spec;
+  const bevel = Math.min(0.18, collarHeight * 0.22);
+  const knots = [0, bevel, collarHeight, threadStartZ, threadEndZ, length];
+  // Subdivide the non-linear tulip flare before local minimization.
+  if (geometryType === 'tissue_level') {
+    for (let i = 1; i < 16; i++) knots.push(bevel + (collarHeight - bevel) * i / 16);
+  }
+  knots.sort((a, b) => a - b);
+  const intervals = [];
+  const profile = z => evaluateImplantProfileRadiusMm(z, spec);
+  for (let i = 1; i < knots.length; i++) {
+    const lo = knots[i - 1], hi = knots[i];
+    if (hi <= lo) continue;
+    const radius = z => z === threadEndZ && hi === threadEndZ
+      ? Math.max(profile(z), profile(z - 1e-10)) : profile(z);
+    intervals.push({ lo, hi, radius });
+  }
+  // The production helical crest can extend beyond the smooth taper.
+  // Bound every azimuth with a linear core + full crest, fading at the tip.
+  if (['tapered', 'mini', 'zygomatic'].includes(geometryType)) {
+    const fade = spec.threadPitch * 0.65;
+    const split = Math.max(threadStartZ, threadEndZ - fade);
+    const radius = z => spec.coreRadius + (spec.apexCoreRadius - spec.coreRadius)
+      * ((z - threadStartZ) / (threadEndZ - threadStartZ))
+      + spec.threadDepth * Math.min(1, (threadEndZ - z) / fade);
+    intervals.push({ lo: threadStartZ, hi: split, radius }, { lo: split, hi: threadEndZ, radius });
+  }
+  return intervals.map(part => ({
+    ...part, maxRadius: Math.max(part.radius(part.lo), part.radius(part.hi)),
+  }));
+}
 
-  // Precompute sample rings along collar -> rounded apex so lateral, oblique, and apical clearances
-  // are evaluated against the true outer surface of tapered, cylindrical, tissue-level, mini, and zygomatic fixtures.
-  const axialSamples = [0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.82, threadEndFrac, (threadEndFrac + 1) * 0.5, 1.0];
-
-  const evaluateRingAtFraction = (frac, segA, segB, canal, nerveRadius) => {
-    const zFromCollar = clamp(frac, 0, 1) * lengthMm;
-    const axisPt = add3(collar, scale3(axis, zFromCollar));
-    const implantRadius = zFromCollar >= lengthMm - 1e-4 ? 0 : evaluateImplantProfileRadiusMm(zFromCollar, spec);
-
-    const hit = closestPointsBetweenSegments3D(axisPt, axisPt, segA, segB);
-    const nerveCenter = hit.pointB;
-    const delta = sub3(nerveCenter, axisPt);
-    const axialComp = dot3(delta, axis);
-    const radialVec = sub3(delta, scale3(axis, axialComp));
-    const radialLen = len3(radialVec);
-
-    // Closest point on the implant outer circumference disk at height zFromCollar
-    const radialStep = implantRadius > EPSILON && radialLen > EPSILON
-      ? Math.min(implantRadius, radialLen)
-      : 0;
-    const implantSurfacePoint = radialStep > 0
-      ? add3(axisPt, scale3(radialVec, radialStep / radialLen))
-      : [...axisPt];
-
-    const surfToCenterVec = sub3(nerveCenter, implantSurfacePoint);
-    const surfToCenterDist = len3(surfToCenterVec);
-    const rawSurfaceDistance = surfToCenterDist - nerveRadius;
-    const surfaceDistanceMm = Math.max(0, rawSurfaceDistance);
-
-    const nerveSurfacePoint = surfToCenterDist > EPSILON
-      ? sub3(nerveCenter, scale3(surfToCenterVec, Math.min(nerveRadius, surfToCenterDist) / surfToCenterDist))
-      : [...nerveCenter];
-
-    return {
-      canalId: canal.id,
-      canalLabel: canal.label,
-      clearanceMm: Number(surfaceDistanceMm.toFixed(2)),
-      rawSurfaceDistanceMm: rawSurfaceDistance,
-      centerlineDistanceMm: Number(hit.distance.toFixed(2)),
-      nerveRadiusMm: nerveRadius,
-      implantRadiusMm: Number(implantRadius.toFixed(2)),
-      implantAxisPoint: axisPt,
-      nerveCenterPoint: nerveCenter,
-      implantSurfacePoint,
-      nerveSurfacePoint,
-      isIntersecting: rawSurfaceDistance <= 0,
-      isDanger: surfaceDistanceMm < dangerThresholdMm,
-      severity: surfaceDistanceMm < dangerThresholdMm ? 'danger' : 'safe',
-    };
-  };
-
+// Minimize distance from a canal segment to the union of implant cross-section
+// disks. For fixed z, squared distance to a disk is convex along the segment.
+function closestProfileHit(a, b, collar, axis, intervals, limit) {
+  const offset = sub3(a, collar), direction = sub3(b, a);
+  const z0 = dot3(offset, axis), dz = dot3(direction, axis);
+  const radial = sub3(offset, scale3(axis, z0));
+  const delta = sub3(direction, scale3(axis, dz));
+  const rr = dot3(radial, radial), rd = dot3(radial, delta), dd = dot3(delta, delta);
+  const rho = t => Math.sqrt(Math.max(0, rr + t * (2 * rd + t * dd)));
+  const minR = rho(dd ? clamp(-rd / dd, 0, 1) : 0);
+  const minZ = Math.min(z0, z0 + dz), maxZ = Math.max(z0, z0 + dz);
   let best = null;
-  const consider = (candidate) => {
-    if (!best || candidate.rawSurfaceDistanceMm < best.rawSurfaceDistanceMm) {
-      best = candidate;
+  for (const { lo, hi, radius, maxRadius } of intervals) {
+    const lower = Math.hypot(Math.max(0, minR - maxRadius), Math.max(0, lo - maxZ, minZ - hi));
+    if (lower > limit + 1e-10) continue;
+    function distance(z) {
+      const r = radius(z);
+      function slope(t) {
+        const d = rho(t);
+        return (z0 + t * dz - z) * dz + (d > r ? (1 - r / d) * (rd + t * dd) : 0);
+      }
+      let t = 0;
+      if (slope(0) < 0) {
+        t = 1;
+        if (slope(1) > 0) {
+          let left = 0, right = 1;
+          for (let i = 0; i < 40; i++) {
+            t = (left + right) / 2;
+            if (slope(t) < 0) left = t;
+            else right = t;
+          }
+        }
+      }
+      const d = Math.hypot(z0 + t * dz - z, Math.max(0, rho(t) - r));
+      if (d < limit) {
+        best = { z, r, t, d };
+        limit = d;
+      }
+      return d;
     }
-  };
-
-  for (const rawCanal of nerveCanals) {
-    const canal = normalizeNerveCanal(rawCanal);
-    if (!canal.visible || canal.points.length < 2) continue;
-
-    const nerveRadius = canal.diameterMm * 0.5;
-    const centerline = Array.isArray(rawCanal?.sampledCenterline) && rawCanal.sampledCenterline.length >= 2
-      ? rawCanal.sampledCenterline
-      : sampleNerveCanalCenterline(canal.points, { samplesPerSegment: 8 });
-
-    if (centerline.length < 2) continue;
-
-    for (let i = 0; i < centerline.length - 1; i += 1) {
-      const segA = centerline[i];
-      const segB = centerline[i + 1];
-
-      // Continuous closest fraction along cylindrical/threaded body [collar -> threadEnd]
-      const bodyHit = closestPointsBetweenSegments3D(collar, threadEndPt, segA, segB);
-      consider(evaluateRingAtFraction(bodyHit.s * threadEndFrac, segA, segB, canal, nerveRadius));
-
-      // Evaluate discrete axial rings including collar flare and hemispherical apex tip
-      for (let k = 0; k < axialSamples.length; k += 1) {
-        consider(evaluateRingAtFraction(axialSamples[k], segA, segB, canal, nerveRadius));
+    distance(lo);
+    distance(hi);
+    // Golden-section search on each smooth span, including the elliptical apex.
+    let left = lo, right = hi;
+    const ratio = (Math.sqrt(5) - 1) / 2;
+    let x = right - ratio * (right - left), y = left + ratio * (right - left);
+    let dx = distance(x), dy = distance(y);
+    while (right - left > 1e-10 && limit > 0) {
+      if (dx <= dy) {
+        right = y; y = x; dy = dx;
+        x = right - ratio * (right - left);
+        dx = distance(x);
+      } else {
+        left = x; x = y; dx = dy;
+        y = left + ratio * (right - left);
+        dy = distance(y);
       }
     }
   }
+  if (!best) return null;
+  const { z, r, t, d } = best;
+  const implantAxisPoint = add3(collar, scale3(axis, z));
+  const nerveCenterPoint = add3(a, scale3(direction, t));
+  const v = add3(radial, scale3(delta, t));
+  const implantSurfacePoint = add3(implantAxisPoint, scale3(v, Math.min(1, r / (len3(v) || 1))));
+  return { implantAxisPoint, nerveCenterPoint, implantSurfacePoint, implantRadiusMm: r, d };
+}
 
+export const computeImplantToNerveCanalClearance = (implant, nerveCanals = [], options = {}) => {
+  if (!implant || !Array.isArray(nerveCanals) || !nerveCanals.length) return null;
+  const threshold = Number.isFinite(Number(options.dangerThresholdMm))
+    ? Number(options.dangerThresholdMm) : NERVE_CLEARANCE_DANGER_MM;
+  const { spec, collar, axis } = computeImplantEndpoints(implant);
+  const intervals = profileIntervals(spec);
+  let best = null;
+  for (const [index, raw] of nerveCanals.entries()) {
+    const canal = normalizeNerveCanal(raw, index);
+    if (canal.points.length < 2) continue;
+    const line = Array.isArray(raw.sampledCenterline) && raw.sampledCenterline.length >= 2
+      ? raw.sampledCenterline : sampleNerveCanalCenterline(canal.points, { samplesPerSegment: 18 });
+    const radius = canal.diameterMm / 2;
+    for (let i = 1; i < line.length; i++) {
+      const limit = best ? best.rawSurfaceDistanceMm + radius : Infinity;
+      if (limit <= 0) break;
+      const hit = closestProfileHit(line[i - 1], line[i], collar, axis, intervals, limit);
+      if (!hit) continue;
+      const { d, nerveCenterPoint, implantSurfacePoint, implantAxisPoint, implantRadiusMm } = hit;
+      const rawSurfaceDistanceMm = d - radius;
+      const isDanger = rawSurfaceDistanceMm < threshold;
+      best = {
+        canalId: canal.id, canalLabel: canal.label,
+        rawSurfaceDistanceMm, clearanceMm: Math.max(0, rawSurfaceDistanceMm),
+        centerlineDistanceMm: len3(sub3(nerveCenterPoint, implantAxisPoint)),
+        nerveRadiusMm: radius, implantRadiusMm, implantAxisPoint, nerveCenterPoint, implantSurfacePoint,
+        nerveSurfacePoint: d <= radius ? [...implantSurfacePoint]
+          : add3(nerveCenterPoint, scale3(sub3(implantSurfacePoint, nerveCenterPoint), radius / d)),
+        isIntersecting: rawSurfaceDistanceMm <= 0,
+        isDanger, severity: isDanger ? 'danger' : 'safe',
+      };
+    }
+  }
   return best;
 };
 
-/**
- * Computes live nerve clearance map for all placed implants (fast enough for 60 FPS drag).
- */
 export const evaluateAllImplantsNerveClearance = (implants = [], nerveCanals = [], options = {}) => {
   const byId = {};
   const dangerIds = [];
@@ -196,17 +236,7 @@ export const evaluateAllImplantsNerveClearance = (implants = [], nerveCanals = [
     return { byId, dangerIds };
   }
 
-  // Pre-sample visible canal centerlines once per frame so N implants x M segments stays < 0.1 ms
-  const preSampledCanals = (Array.isArray(nerveCanals) ? nerveCanals : [])
-    .map((c) => {
-      const norm = normalizeNerveCanal(c);
-      if (!norm.visible || norm.points.length < 2) return null;
-      return {
-        ...norm,
-        sampledCenterline: sampleNerveCanalCenterline(norm.points, { samplesPerSegment: 8 }),
-      };
-    })
-    .filter(Boolean);
+  const preSampledCanals = prepareClearanceCanals(nerveCanals);
 
   if (preSampledCanals.length === 0) {
     return { byId, dangerIds };

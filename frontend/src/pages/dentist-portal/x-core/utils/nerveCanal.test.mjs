@@ -1,3 +1,5 @@
+import { buildImplantMeshData, evaluateImplantProfileRadiusMm } from './implantGeometry.mjs';
+import { computeImplantEndpoints } from './implantMprMath.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -7,12 +9,15 @@ import {
   buildNerveCanalMeshKey,
   buildNerveCanalVtkPolyData,
   createDefaultNerveCanals,
+  normalizeNerveCanal,
   normalizeNerveCanals,
   sampleNerveCanalCenterline,
   updateNerveCanalVtkPolyDataInPlace,
 } from './nerveCanalGeometry.mjs';
 import {
   NERVE_CLEARANCE_DANGER_MM,
+  formatNerveClearanceMm,
+  prepareClearanceCanals,
   computeImplantToNerveCanalClearance,
   evaluateAllImplantsNerveClearance,
   projectNerveCanalToSlice,
@@ -240,4 +245,92 @@ test('scaleOpacityPointsForTranslucentBone preserves baseline 100% when OFF and 
   assert.ok(on[3][1] > 0.18 && on[3][1] < 0.30, `Expected translucent cortical opacity, got ${on[3][1]}`);
   // Dense enamel top keeps higher readability than mid-bone
   assert.ok(on[4][1] > on[3][1] * 1.5, 'Dense enamel peak should remain more readable than cortical bone');
+});
+
+const fixture = {
+  id: 'fixture', geometryType: 'cylindrical', diameter: 4, length: 10,
+  position: [0, 0, 0], pitchDeg: 0, rollDeg: 0,
+};
+const transverse = (x, z, id = 'ian_right') => ({
+  id, diameterMm: 2.5, points: [[x, -3, z], [x, 3, z]],
+});
+
+for (const [x, z, intersects] of [[1.9, -7.65, false], [1.3, -5.95, true]]) {
+  test('rounded apex detects ' + (intersects ? 'penetration' : 'previous false-safe'), () => {
+    const result = computeImplantToNerveCanalClearance(fixture, [transverse(x, z)]);
+    assert.equal(result.isDanger, true);
+    assert.equal(result.isIntersecting, intersects);
+    assert.equal(result.clearanceMm, Math.max(0, result.rawSurfaceDistanceMm));
+
+    // Independent dense meridian scan for this transverse geometry.
+    const { spec } = computeImplantEndpoints(fixture);
+    let reference = Infinity;
+    for (let i = 0; i <= 100000; i++) {
+      const depth = i / 10000;
+      const gap = Math.max(0, x - evaluateImplantProfileRadiusMm(depth, spec));
+      reference = Math.min(reference, Math.hypot(gap, z - (5 - depth)) - 1.25);
+    }
+    assert.ok(Math.abs(reference - result.rawSurfaceDistanceMm) < 1e-6);
+
+    // Each actual mesh vertex gives an upper bound on the minimum.
+    const { points } = buildImplantMeshData(fixture, { axis: [0, 0, -1], radialSegments: 32 });
+    let vertexGap = Infinity;
+    for (let i = 0; i < points.length; i += 3) {
+      vertexGap = Math.min(vertexGap, Math.hypot(points[i] - x,
+        Math.max(0, Math.abs(points[i + 1]) - 3), points[i + 2] - z) - 1.25);
+    }
+    assert.ok(vertexGap < (intersects ? 0 : 2));
+    assert.ok(result.rawSurfaceDistanceMm <= vertexGap + 1e-6);
+  });
+}
+
+test('hidden nearest IAN remains active in direct, drag and batch clearance', () => {
+  const near = transverse(4, 0);
+  const far = transverse(8, 0, 'ian_left');
+  const expected = computeImplantToNerveCanalClearance(fixture, [near, far]);
+  const hidden = [{ ...near, visible: false }, far];
+  assert.equal(normalizeNerveCanal(hidden[0]).side, 'right');
+  assert.equal(expected.canalLabel, 'IAN Right');
+  assert.equal(expected.isDanger, true);
+  assert.deepEqual(computeImplantToNerveCanalClearance(fixture, hidden), expected);
+  assert.deepEqual(computeImplantToNerveCanalClearance(fixture, prepareClearanceCanals(hidden)), expected);
+  const batch = evaluateAllImplantsNerveClearance([fixture], hidden);
+  assert.deepEqual(batch.byId.fixture, expected);
+  assert.deepEqual(batch.dangerIds, ['fixture']);
+  assert.equal(computeImplantToNerveCanalClearance(fixture, [{ points: [[0, 0, 0]] }]), null);
+});
+
+test('strict boundary and HUD preserve the difference between 1.999 and 2.000 mm', () => {
+  for (const gap of [1.999, 1.99999, 2, 2.001]) {
+    // Canal control points are stored to 0.001 mm. Shift the fixture for finer offsets.
+    const shifted = { ...fixture, position: [2 - gap, 0, 0] };
+    const result = computeImplantToNerveCanalClearance(shifted, [transverse(5.25, 0)]);
+    assert.ok(Math.abs(result.clearanceMm - gap) < 1e-12);
+    assert.equal(result.isDanger, gap < 2);
+    assert.equal(formatNerveClearanceMm(result.clearanceMm),
+      gap === 1.999 ? '1.999' : gap < 2 ? '<2.0' : '2.0');
+  }
+  const tangent = computeImplantToNerveCanalClearance(fixture, [transverse(0, -6.25)]);
+  assert.equal(tangent.rawSurfaceDistanceMm, 0);
+  assert.equal(tangent.isIntersecting, true);
+});
+
+test('oblique canal near a tapered thread stays within the production mesh upper bound', () => {
+  const tapered = { ...fixture, geometryType: 'tapered' };
+  const canal = { points: [[4.7, -3, -2], [4.4, 3, -4]], diameterMm: 2.5 };
+  const result = computeImplantToNerveCanalClearance(tapered, [canal]);
+  const { points } = buildImplantMeshData(tapered, { axis: [0, 0, -1], radialSegments: 64 });
+  const [a, b] = canal.points;
+  const v = b.map((coord, i) => coord - a[i]);
+  const vv = v.reduce((sum, c) => sum + c * c, 0);
+  let upper = Infinity;
+  for (let i = 0; i < points.length; i += 3) {
+    const w = a.map((coord, j) => points[i + j] - coord);
+    const t = Math.min(1, Math.max(0, w.reduce((sum, c, j) => sum + c * v[j], 0) / vv));
+    upper = Math.min(upper, Math.hypot(...w.map((c, j) => c - t * v[j])) - 1.25);
+  }
+  assert.ok(upper < 2);
+  assert.ok(result.rawSurfaceDistanceMm <= upper + 1e-6);
+  assert.ok(upper - result.rawSurfaceDistanceMm < 0.1);
+  assert.equal(result.isDanger, true);
 });

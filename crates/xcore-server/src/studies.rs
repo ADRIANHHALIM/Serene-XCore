@@ -888,6 +888,7 @@ pub async fn get_study_detail(
         AccessScope::Owner => "owner",
         AccessScope::SharedWithMe => "shared_with_me",
         AccessScope::ClinicReadOnly => "clinic",
+        AccessScope::DpjpReadOnly => "dpjp_read_only",
         AccessScope::PublicToken => "public",
     };
 

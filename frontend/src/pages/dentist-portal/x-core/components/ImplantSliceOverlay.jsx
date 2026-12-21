@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { projectImplantToSlice } from '../utils/implantMprMath.mjs';
-import { projectNerveCanalToSlice } from '../utils/nerveClearanceMath.mjs';
+import { projectNerveCanalToSlice, formatNerveClearanceMm } from '../utils/nerveClearanceMath.mjs';
 
 const toPointsAttr = (pts) => pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
 
@@ -454,7 +454,7 @@ const ImplantSliceOverlay = ({
                   fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                   fill="#fecdd3"
                 >
-                  {`⚠ IAN ${Number(item.clearance.minNerveClearanceMm ?? 0).toFixed(1)}mm`}
+                  {`⚠ IAN ${formatNerveClearanceMm(Number(item.clearance.minNerveClearanceMm ?? 0))}mm`}
                 </text>
               </g>
             )}

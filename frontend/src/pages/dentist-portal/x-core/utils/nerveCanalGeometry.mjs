@@ -77,7 +77,9 @@ export const createDefaultNerveCanals = () => DEFAULT_NERVE_CANAL_TEMPLATES.map(
 }));
 
 export const normalizeNerveCanal = (raw = {}, fallbackIndex = 0) => {
-  const template = DEFAULT_NERVE_CANAL_TEMPLATES[fallbackIndex] || {
+  const template = DEFAULT_NERVE_CANAL_TEMPLATES.find(t => t.id === String(raw?.id).trim())
+    || DEFAULT_NERVE_CANAL_TEMPLATES.find(t => t.side === raw?.side)
+    || DEFAULT_NERVE_CANAL_TEMPLATES[fallbackIndex] || {
     id: `ian_${fallbackIndex + 1}`,
     label: `IAN ${fallbackIndex + 1}`,
     side: fallbackIndex === 0 ? 'left' : (fallbackIndex === 1 ? 'right' : 'custom'),

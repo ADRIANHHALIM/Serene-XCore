@@ -1,0 +1,341 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import SideBar from '../ui/SideBar';
+import Icon from '../../../components/AppIcon';
+import { useAuth } from '../../../contexts/AuthContext';
+import { isDentistUser } from '../../../utils/clinicRoles';
+import {
+  decideStudentApproval,
+  getStudentApprovalDetail,
+  listDpjpApprovals,
+} from './utils/studentApprovalsApi';
+
+const STATUS_TABS = [
+  { id: 'pending', label: 'Pending' },
+  { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' },
+  { id: 'all', label: 'All' },
+];
+
+const statusBadgeClass = (status) => {
+  if (status === 'approved') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+  if (status === 'rejected') return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+  return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+};
+
+const StudentApprovalsPage = () => {
+  const { user } = useAuth();
+  const isDentist = isDentistUser(user);
+
+  const [statusFilter, setStatusFilter] = useState('pending');
+  const [approvals, setApprovals] = useState([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [submittingId, setSubmittingId] = useState(null);
+
+  const loadApprovals = useCallback(async () => {
+    if (!isDentist) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await listDpjpApprovals(statusFilter);
+      setApprovals(data.approvals);
+      setPendingCount(data.pendingCount);
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || 'Failed to load student approvals');
+    } finally {
+      setLoading(false);
+    }
+  }, [isDentist, statusFilter]);
+
+  useEffect(() => {
+    loadApprovals();
+  }, [loadApprovals]);
+
+  const handleOpenDetail = async (approvalId) => {
+    setDetailLoading(true);
+    setError(null);
+    try {
+      const detail = await getStudentApprovalDetail(approvalId);
+      setSelectedDetail(detail);
+      setDecisionNote(detail?.approval?.note || '');
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || 'Failed to load student submission detail');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleDecision = async (approvalId, decision) => {
+    setSubmittingId(approvalId);
+    setError(null);
+    try {
+      await decideStudentApproval(approvalId, decision, decisionNote);
+      await loadApprovals();
+      if (selectedDetail?.approval?.id === approvalId) {
+        const refreshed = await getStudentApprovalDetail(approvalId);
+        setSelectedDetail(refreshed);
+      }
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || 'Failed to submit decision');
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen bg-canvas text-primary">
+      <SideBar />
+      <main className="flex-1 p-6">
+        <div className="mx-auto max-w-6xl space-y-5">
+          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-primary pb-4">
+            <div>
+              <h1 className="text-xl font-semibold text-primary">Student Approval</h1>
+              <p className="text-xs text-secondary">
+                Review student DPJP assignments, inspect series &amp; analysis results in read-only mode, and approve or reject submissions.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                    statusFilter === tab.id
+                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                      : 'border-primary bg-surface-elevated text-secondary hover:text-primary'
+                  }`}
+                >
+                  {tab.label}
+                  {tab.id === 'pending' && pendingCount > 0 ? ` (${pendingCount})` : ''}
+                </button>
+              ))}
+            </div>
+          </header>
+
+          {!isDentist && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
+              Only Dentist (DPJP) accounts can access Student Approval.
+            </div>
+          )}
+
+          {error && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {error}
+            </div>
+          )}
+
+          {isDentist && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <section className="space-y-3 lg:col-span-5">
+                {loading ? (
+                  <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
+                    Loading student submissions...
+                  </div>
+                ) : approvals.length === 0 ? (
+                  <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
+                    No {statusFilter === 'all' ? '' : statusFilter} student submissions found.
+                  </div>
+                ) : (
+                  approvals.map((item) => {
+                    const isSelected = selectedDetail?.approval?.id === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-xl border p-4 transition ${
+                          isSelected
+                            ? 'border-sky-500/60 bg-sky-500/10'
+                            : 'border-primary bg-surface-elevated hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-semibold text-primary">{item.studentName}</div>
+                            <div className="text-[11px] text-secondary">{item.studentEmail}</div>
+                          </div>
+                          <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadgeClass(item.status)}`}>
+                            {item.status}
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 space-y-1 text-xs text-secondary">
+                          {item.patientName && <div>Patient: <span className="text-primary">{item.patientName}</span></div>}
+                          {item.studyDescription && <div>Study: <span className="text-primary">{item.studyDescription}</span></div>}
+                          {item.analysisCaseTitle && <div>Case: <span className="text-primary">{item.analysisCaseTitle}</span></div>}
+                          {item.note && <div className="italic text-slate-400">“{item.note}”</div>}
+                        </div>
+
+                        <div className="mt-3 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(item.id)}
+                            className="rounded-lg border border-primary bg-canvas px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-slate-800"
+                          >
+                            Inspect Read-Only
+                          </button>
+                          {item.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={submittingId === item.id}
+                                onClick={() => handleDecision(item.id, 'approve')}
+                                className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={submittingId === item.id}
+                                onClick={() => handleDecision(item.id, 'reject')}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+
+              <section className="lg:col-span-7">
+                {detailLoading ? (
+                  <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
+                    Loading read-only detail...
+                  </div>
+                ) : !selectedDetail ? (
+                  <div className="rounded-xl border border-dashed border-primary bg-surface-elevated/40 p-8 text-center text-xs text-secondary">
+                    Select a student submission and click <strong>Inspect Read-Only</strong> to view series &amp; analysis details.
+                  </div>
+                ) : (
+                  <div className="space-y-4 rounded-xl border border-primary bg-surface-elevated p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Icon name="Lock" size={14} />
+                        Read-Only · Student Submission
+                      </span>
+                      <span className="font-mono text-[10px] uppercase">
+                        Edit / Save / Delete Disabled for DPJP
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg border border-primary bg-canvas p-3">
+                        <div className="text-[10px] uppercase text-secondary">Student</div>
+                        <div className="mt-0.5 font-semibold text-primary">{selectedDetail.approval.studentName}</div>
+                        <div className="text-[11px] text-secondary">{selectedDetail.approval.studentEmail}</div>
+                      </div>
+                      <div className="rounded-lg border border-primary bg-canvas p-3">
+                        <div className="text-[10px] uppercase text-secondary">Status</div>
+                        <div className="mt-1">
+                          <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadgeClass(selectedDetail.approval.status)}`}>
+                            {selectedDetail.approval.status}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
+                        Studies &amp; Series ({selectedDetail.series?.length || 0})
+                      </h2>
+                      <div className="space-y-2">
+                        {(selectedDetail.series || []).map((ser) => (
+                          <div key={ser.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-primary">
+                                {ser.modality || 'CBCT'} · {ser.seriesDescription || ser.seriesUid}
+                              </span>
+                              <span className="font-mono text-[11px] text-secondary">
+                                {ser.instanceCount} slices
+                              </span>
+                            </div>
+                            {ser.metadata && (
+                              <div className="mt-1 font-mono text-[11px] text-secondary">
+                                {ser.metadata.rows && ser.metadata.columns ? `Dims: ${ser.metadata.columns}×${ser.metadata.rows}` : ''}
+                                {ser.metadata.pixelSpacing ? ` · Spacing: ${JSON.stringify(ser.metadata.pixelSpacing)}` : ''}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                        {(!selectedDetail.series || selectedDetail.series.length === 0) && (
+                          <div className="text-xs text-secondary">No series attached.</div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
+                        Analysis Cases ({selectedDetail.analysisCases?.length || 0})
+                      </h2>
+                      <div className="space-y-2">
+                        {(selectedDetail.analysisCases || []).map((ac) => (
+                          <div key={ac.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-primary">{ac.title}</span>
+                              <span className="font-mono text-[10px] uppercase text-secondary">{ac.status}</span>
+                            </div>
+                            {ac.diagnosisSummary && (
+                              <p className="mt-1 text-secondary">{ac.diagnosisSummary}</p>
+                            )}
+                            {ac.clinicalNotes && (
+                              <p className="mt-1 text-[11px] text-slate-400">{ac.clinicalNotes}</p>
+                            )}
+                          </div>
+                        ))}
+                        {(!selectedDetail.analysisCases || selectedDetail.analysisCases.length === 0) && (
+                          <div className="text-xs text-secondary">No analysis cases recorded yet.</div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-primary pt-3">
+                      <label className="block text-[11px] font-medium text-secondary">DPJP Review Note</label>
+                      <textarea
+                        rows={2}
+                        value={decisionNote}
+                        onChange={(e) => setDecisionNote(e.target.value)}
+                        placeholder="Optional note for the student..."
+                        className="mt-1 w-full rounded-lg border border-primary bg-canvas px-3 py-2 text-xs text-primary focus:outline-none focus:ring-1 focus:ring-sky-500"
+                      />
+                      <div className="mt-2.5 flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={submittingId === selectedDetail.approval.id}
+                          onClick={() => handleDecision(selectedDetail.approval.id, 'approve')}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submittingId === selectedDetail.approval.id}
+                          onClick={() => handleDecision(selectedDetail.approval.id, 'reject')}
+                          className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+};
+
+export default StudentApprovalsPage;

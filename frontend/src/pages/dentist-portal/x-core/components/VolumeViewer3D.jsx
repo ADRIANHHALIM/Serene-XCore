@@ -61,6 +61,7 @@ import SeriesSidebar from './SeriesSidebar';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
+import NerveCanalPanel from './NerveCanalPanel';
 import ImplantGizmoOverlay from './ImplantGizmoOverlay';
 import NerveClearanceOverlay from './NerveClearanceOverlay';
 import {
@@ -70,12 +71,12 @@ import {
     buildNerveCanalVtkPolyData,
     createDefaultNerveCanals,
     normalizeNerveCanals,
-    sampleNerveCanalCenterline,
     updateNerveCanalVtkPolyDataInPlace,
 } from '../utils/nerveCanalGeometry.mjs';
 import {
     computeImplantToNerveCanalClearance,
     evaluateAllImplantsNerveClearance,
+    prepareClearanceCanals,
     scaleOpacityPointsForTranslucentBone,
 } from '../utils/nerveClearanceMath.mjs';
 import {
@@ -1436,6 +1437,7 @@ const VolumeViewer3D = ({
     const [nerveError, setNerveError] = useState(null);
     const [nerveInfo, setNerveInfo] = useState(null);
     const [implantPlannerOpen, setImplantPlannerOpen] = useState(false);
+    const [nervePanelOpen, setNervePanelOpen] = useState(false);
     const [implantPlaceMode, setImplantPlaceMode] = useState(false);
     const [implantDiameter, setImplantDiameter] = useState(4.1);
     const [implantLength, setImplantLength] = useState(10);
@@ -7001,14 +7003,9 @@ const VolumeViewer3D = ({
         ctx.renderWindow?.render?.();
     }, [implantSafetyZonesVisible]);
 
-    // ── Pre-sample visible IAN spline centerlines for 60 FPS live drag clearance ──
+    // ── Pre-sample all IAN spline centerlines for 60 FPS live drag clearance ──
     useEffect(() => {
-        preSampledNerveCanalsRef.current = (Array.isArray(nerveCanals) ? nerveCanals : [])
-            .filter((canal) => canal.visible && Array.isArray(canal.points) && canal.points.length >= 2)
-            .map((canal) => ({
-                ...canal,
-                sampledCenterline: sampleNerveCanalCenterline(canal.points, { samplesPerSegment: 8 }),
-            }));
+        preSampledNerveCanalsRef.current = prepareClearanceCanals(nerveCanals);
     }, [nerveCanals]);
 
     // ── Persist & hydrate traced Mandibular Nerve Canals (IAN Left / Right) per study ──
@@ -8274,9 +8271,7 @@ const VolumeViewer3D = ({
         // Update live clearance badges & implant danger colors imperatively at 60 FPS
         const placements = implantPlacementsRef.current || [];
         if (placements.length > 0) {
-            const liveSampled = draftCanals
-                .filter((c) => c.visible && c.points.length >= 2)
-                .map((c) => ({ ...c, sampledCenterline: sampleNerveCanalCenterline(c.points, { samplesPerSegment: 8, uniformArcLength: false }) }));
+            const liveSampled = prepareClearanceCanals(draftCanals);
             const focusId = selectedImplantId || placements[0]?.id;
             placements.forEach((pl) => {
                 const detail = computeImplantToNerveCanalClearance(pl, liveSampled);
@@ -10184,16 +10179,27 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         </button>
 
                         <button
-                            onClick={handleToggleNerve}
-                            disabled={nerveLoading}
+                            onClick={() => {
+                                setNervePanelOpen((current) => {
+                                    const next = !current;
+                                    if (next) {
+                                        setImplantPlannerOpen(false);
+                                        setImplantPlaceMode(false);
+                                    } else {
+                                        setNerveTraceCanalId(null);
+                                        syncVolumeRenderState(vtkContextRef.current);
+                                    }
+                                    return next;
+                                });
+                            }}
                             className={'flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition ' + (
-                                showNerveOverlay
-                                    ? 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40'
+                                nervePanelOpen || nerveTraceCanalId
+                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                                     : 'bg-slate-800 text-gray-400 hover:text-white hover:bg-slate-700'
                             )}
-                            aria-label="Inferior alveolar nerve canal overlay"
+                            aria-label="Nerve Canal (IAN) tracing panel"
                         >
-                            <AppIcon name={nerveLoading ? 'Loader2' : 'Cable'} size={16} className={nerveLoading ? 'animate-spin' : ''} />
+                            <AppIcon name="Cable" size={16} />
                             <span>Nerve</span>
                         </button>
 
@@ -10202,6 +10208,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                                 setImplantPlannerOpen((current) => {
                                     const next = !current;
                                     if (next) {
+                                        setNervePanelOpen(false);
+                                        setNerveTraceCanalId(null);
                                         if (presetRef.current === 'mip' || presetRef.current === 'xray') {
                                             changePreset('implant');
                                         }
@@ -11911,6 +11919,33 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onChangeNerveDiameter={handleChangeNerveDiameter}
                         onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                         onClear={clearImplants}
+                    />
+                </aside>
+              )}
+              {nervePanelOpen && !implantPlannerOpen && (
+                <aside
+                    data-xcore-ui="true"
+                    aria-label="Nerve Canal Side Panel"
+                    className={`relative z-30 flex h-full shrink-0 flex-col border-l border-slate-800 bg-slate-950 ${linkedMode ? 'w-[300px]' : 'w-[324px]'}`}
+                >
+                    <NerveCanalPanel
+                        onClose={() => {
+                            setNervePanelOpen(false);
+                            setNerveTraceCanalId(null);
+                            syncVolumeRenderState(vtkContextRef.current);
+                        }}
+                        nerveCanals={nerveCanals}
+                        activeNerveCanalId={activeNerveCanalId}
+                        nerveTraceCanalId={nerveTraceCanalId}
+                        translucentBone={translucentBone}
+                        onToggleTranslucentBone={() => setTranslucentBone((current) => !current)}
+                        onSelectNerveCanal={setActiveNerveCanalId}
+                        onStartTraceNerveCanal={handleStartTraceNerveCanal}
+                        onFinishTraceNerveCanal={handleFinishTraceNerveCanal}
+                        onUndoNervePoint={handleUndoNervePoint}
+                        onClearNerveCanal={handleClearNerveCanal}
+                        onToggleNerveCanalVisible={handleToggleNerveCanalVisible}
+                        onChangeNerveDiameter={handleChangeNerveDiameter}
                     />
                 </aside>
               )}

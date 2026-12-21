@@ -11,6 +11,7 @@ pub enum ClinicRole {
     AuthorizedClinicDoctor,
     ClinicAdminXcore,
     Dentist,
+    Student,
 }
 
 impl ClinicRole {
@@ -21,6 +22,7 @@ impl ClinicRole {
             "authorized_clinic_doctor" => Some(Self::AuthorizedClinicDoctor),
             "clinic_admin_xcore" => Some(Self::ClinicAdminXcore),
             "dentist" => Some(Self::Dentist),
+            "student" => Some(Self::Student),
             _ => None,
         }
     }

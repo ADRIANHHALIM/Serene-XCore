@@ -7,6 +7,7 @@ import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
 import XCore from './pages/dentist-portal/x-core';
 import SharedStudyView from './pages/dentist-portal/x-core/SharedStudyView';
+import StudentApprovalsPage from './pages/dentist-portal/x-core/StudentApprovalsPage';
 import { resolveEmbedPermissions } from './utils/auth/embedSession.mjs';
 
 function ProtectedRoute({ children }) {
@@ -88,7 +89,15 @@ export default function App() {
                   </ProtectedRoute>
                 }
               />
-              <Route path="*" element={<Navigate to="/" replace />} />
+              <Route
+              path="/student-approvals"
+              element={
+                <ProtectedRoute>
+                  <StudentApprovalsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
         </AuthProvider>

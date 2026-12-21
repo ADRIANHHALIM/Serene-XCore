@@ -9,6 +9,7 @@ use crate::models::ClinicRole;
 pub enum AccessScope {
     Owner,
     SharedWithMe,
+    DpjpReadOnly,
     ClinicReadOnly,
     PublicToken,
 }
@@ -34,6 +35,7 @@ pub struct StudyAccessFacts {
     pub owner_dentist_id: Option<i64>,
     pub study_clinic_ids: Vec<i64>,
     pub has_active_dentist_share: bool,
+    pub has_dpjp_assignment: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,21 @@ pub fn evaluate_study_access(
         };
     }
 
+    if facts.has_dpjp_assignment {
+        return match action {
+            StudyAction::Read => Ok(AccessScope::DpjpReadOnly),
+            StudyAction::Annotate
+            | StudyAction::Write
+            | StudyAction::ManageShares
+            | StudyAction::Delete => Err(DomainError {
+                code: "dpjp_read_only",
+                status: 403,
+                message: "DPJP access to student studies is read-only".to_string(),
+                details: Vec::new(),
+            }),
+        };
+    }
+
     if let (Some(clinic_id), Some(role)) = (actor.active_clinic_id, actor.active_clinic_role) {
         if role.is_clinic_portal_authorized() && facts.study_clinic_ids.contains(&clinic_id) {
             return match action {
@@ -94,8 +111,31 @@ pub fn evaluate_case_access(
     case_clinic_ids: &[i64],
     write: bool,
 ) -> Result<AccessScope, DomainError> {
+    evaluate_case_access_with_dpjp(actor, case_owner_id, case_clinic_ids, false, write)
+}
+
+pub fn evaluate_case_access_with_dpjp(
+    actor: &ActorContext,
+    case_owner_id: i64,
+    case_clinic_ids: &[i64],
+    has_dpjp_assignment: bool,
+    write: bool,
+) -> Result<AccessScope, DomainError> {
     if actor.user_id == case_owner_id {
         return Ok(AccessScope::Owner);
+    }
+
+    if has_dpjp_assignment {
+        return if !write {
+            Ok(AccessScope::DpjpReadOnly)
+        } else {
+            Err(DomainError {
+                code: "dpjp_read_only",
+                status: 403,
+                message: "DPJP access to student analysis cases is read-only".to_string(),
+                details: Vec::new(),
+            })
+        };
     }
 
     if let (Some(clinic_id), Some(role)) = (actor.active_clinic_id, actor.active_clinic_role) {

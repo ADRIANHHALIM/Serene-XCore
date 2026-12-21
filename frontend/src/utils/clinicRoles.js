@@ -1,7 +1,9 @@
 export const CLINIC_ROLES = {
   OWNER: 'clinic_owner',
   ADMIN: 'clinic_admin',
-  STAFF: 'clinic_staff'
+  STAFF: 'clinic_staff',
+  DENTIST: 'dentist',
+  STUDENT: 'student',
 };
 
 const OWNER_ALIASES = new Set(['clinic_owner', 'owner']);
@@ -42,3 +44,7 @@ export const canViewSummaries = (role) => (
 );
 
 export const canViewAppointments = (role) => Object.values(CLINIC_ROLES).includes(role);
+
+export const isStudentUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.STUDENT);
+
+export const isDentistUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.DENTIST);

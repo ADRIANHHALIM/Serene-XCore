@@ -12,6 +12,7 @@ pub mod imaging;
 pub mod patients;
 pub mod shares;
 pub mod storage_quota;
+pub mod student_approvals;
 pub mod studies;
 pub mod webhooks;
 
@@ -98,6 +99,27 @@ pub fn build_router(state: AppState) -> Router {
             post(studies::upload_study).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
         )
         .route("/api/v1/x-core/studies", get(studies::list_studies))
+        .route(
+            "/api/v1/student-supervisors/dentists",
+            get(student_approvals::list_supervisor_dentists),
+        )
+        .route(
+            "/api/v1/student-supervisors",
+            get(student_approvals::list_student_supervisors)
+                .post(student_approvals::create_student_supervisor),
+        )
+        .route(
+            "/api/v1/student-approvals",
+            get(student_approvals::list_dpjp_approvals),
+        )
+        .route(
+            "/api/v1/student-approvals/{id}/decision",
+            post(student_approvals::decide_student_approval),
+        )
+        .route(
+            "/api/v1/student-approvals/{id}/detail",
+            get(student_approvals::get_student_approval_detail),
+        )
         .route("/api/v1/x-core/clinic/studies", get(shares::get_clinic_studies))
         .route(
             "/api/v1/x-core/studies/{id}",

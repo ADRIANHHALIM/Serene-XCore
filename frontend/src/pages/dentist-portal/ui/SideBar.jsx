@@ -2,6 +2,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
+import { isDentistUser } from '../../../utils/clinicRoles';
+import { listDpjpApprovals } from '../x-core/utils/studentApprovalsApi';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
@@ -10,6 +12,19 @@ const SIDEBAR_COLLAPSED_KEY = 'xcore.sidebar.collapsed';
 const SideBar = () => {
   const navigate = useNavigate();
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
+  const isDentist = isDentistUser(user);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  useEffect(() => {
+    if (!isDentist || isEmbedMode) return undefined;
+    let active = true;
+    listDpjpApprovals('pending')
+      .then((res) => {
+        if (active) setPendingApprovalsCount(res.pendingCount || 0);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [isDentist, isEmbedMode]);
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -171,6 +186,35 @@ const SideBar = () => {
                 </div>
               )}
             </div>
+
+            {isDentist && (
+              <div className="relative group">
+                <button
+                  onClick={() => navigate('/student-approvals')}
+                  className={`w-full flex items-center rounded-lg border border-primary bg-surface hover:bg-surface-hover text-primary transition ${
+                    isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
+                  }`}
+                  title={isCollapsed ? 'Student Approval' : undefined}
+                >
+                  <div className="w-5 h-5 flex items-center justify-center">
+                    <Icon name="ClipboardCheck" size={20} />
+                  </div>
+                  {!isCollapsed && (
+                    <div className="flex-1 flex items-center justify-between text-left">
+                      <div>
+                        <div className="font-medium text-sm">Student Approval</div>
+                        <div className="text-xs text-secondary">DPJP Read-Only Review</div>
+                      </div>
+                      {pendingApprovalsCount > 0 && (
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                          {pendingApprovalsCount}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </button>
+              </div>
+            )}
           </nav>
 
           {/* Footer: Storage Quota, Theme Toggle & Dentist Profile */}

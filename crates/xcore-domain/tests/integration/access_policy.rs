@@ -17,6 +17,7 @@ fn owner_has_full_study_permissions() {
         owner_dentist_id: Some(1),
         study_clinic_ids: vec![],
         has_active_dentist_share: false,
+        has_dpjp_assignment: false,
     };
 
     for action in [
@@ -44,6 +45,7 @@ fn same_clinic_shared_dentist_can_read_and_annotate_but_not_delete_or_share() {
         owner_dentist_id: Some(1),
         study_clinic_ids: vec![10],
         has_active_dentist_share: true,
+        has_dpjp_assignment: false,
     };
 
     assert_eq!(
@@ -74,6 +76,7 @@ fn all_four_clinic_roles_have_read_only_access_in_same_clinic_and_none_cross_cli
         owner_dentist_id: Some(1),
         study_clinic_ids: vec![10],
         has_active_dentist_share: false,
+        has_dpjp_assignment: false,
     };
 
     for role in [

@@ -4,7 +4,7 @@ import {
   computeCameraPlaneDragPosition,
 } from '../utils/implantGizmoMath.mjs';
 import { sampleNerveCanalCenterline } from '../utils/nerveCanalGeometry.mjs';
-import { NERVE_CLEARANCE_DANGER_MM } from '../utils/nerveClearanceMath.mjs';
+import { NERVE_CLEARANCE_DANGER_MM, formatNerveClearanceMm } from '../utils/nerveClearanceMath.mjs';
 
 /**
  * Isolated, zero-parent-rerender 3D HUD overlay for:
@@ -288,8 +288,8 @@ const NerveClearanceOverlay = ({
           const bgFill = line.isDanger ? 'rgba(127, 29, 29, 0.94)' : 'rgba(6, 78, 59, 0.88)';
           const textFill = line.isDanger ? '#fecdd3' : '#a7f3d0';
           const label = line.isDanger
-            ? `⚠ ${line.canalLabel} < ${NERVE_CLEARANCE_DANGER_MM.toFixed(1)} mm (${line.distMm.toFixed(1)} mm)`
-            : `${line.canalLabel}: ${line.distMm.toFixed(1)} mm`;
+            ? `⚠ ${line.canalLabel} < ${NERVE_CLEARANCE_DANGER_MM.toFixed(1)} mm (${formatNerveClearanceMm(line.distMm)} mm)`
+            : `${line.canalLabel}: ${formatNerveClearanceMm(line.distMm)} mm`;
           const pillW = Math.max(88, label.length * 6.3 + 16);
 
           return (

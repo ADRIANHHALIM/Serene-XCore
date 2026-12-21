@@ -473,3 +473,25 @@ export const scaleOpacityPointsForTranslucentBone = (opacityPoints = [], enabled
     return [val, Number(clamp(alpha * factor, 0, 1).toFixed(4))];
   });
 };
+
+export const auditTracedCanalVerification = (canal) => {
+  const pts = Array.isArray(canal?.points) ? canal.points : [];
+  if (pts.length < 2) {
+    return { status: 'untraced', pointCount: pts.length, lengthMm: 0, clearanceReliable: false };
+  }
+  let lengthMm = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    if (Array.isArray(a) && Array.isArray(b)) {
+      lengthMm += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    }
+  }
+  const verified = Boolean(canal?.verified);
+  return {
+    status: verified ? 'verified' : 'traced_unverified',
+    pointCount: pts.length,
+    lengthMm: Number(lengthMm.toFixed(2)),
+    clearanceReliable: lengthMm >= 2.0,
+  };
+};

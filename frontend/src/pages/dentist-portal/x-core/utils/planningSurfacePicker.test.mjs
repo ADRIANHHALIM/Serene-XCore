@@ -832,3 +832,41 @@ test('T20 capped framebuffer at DPR 2 uses physical coordinates once', (t) => {
   assert.equal(hit.ray.displayY, 334);
   assert.ok(hit.reprojectionErrorPx <= 1);
 });
+
+test('mixed ray batch preserves strict entry and records hit and miss timings', (t) => {
+  const imageData = makeImageData({
+    extent: [0, 15, 0, 15, 0, 15],
+    fillFn: (_i, _j, k) => Number((k >= 2 && k <= 3) || (k >= 8 && k <= 9)),
+  });
+  const hitTimes = [];
+  const missTimes = [];
+  for (let i = 0; i < 240; i += 1) {
+    const mode = i % 4;
+    const x = 1 + (i % 13);
+    const y = 1 + (Math.floor(i / 4) % 13);
+    const start = performance.now();
+    const hit = raycastVolumeSurfaceStrict({
+      imageData,
+      rayOrigin: [mode === 3 ? -1 : x, y, -1],
+      rayDirection: [0, 0, 1],
+      tMaxMm: 20,
+      threshold: 0.5,
+      clippingPlanes: mode === 1 ? [entryPlane(5)] : mode === 2 ? [entryPlane(2)] : [],
+    });
+    const duration = performance.now() - start;
+    if (mode >= 2) {
+      assert.equal(hit, null);
+      missTimes.push(duration);
+    } else {
+      assert.ok(hit);
+      assert.ok(Math.abs(hit.world[2] - (mode === 0 ? 1.5 : 7.5)) <= 0.005);
+      assert.ok(hit.refinementIntervalMm <= 0.005);
+      hitTimes.push(duration);
+    }
+  }
+  for (const [label, durations] of [['hit', hitTimes], ['miss', missTimes]]) {
+    durations.sort((a, b) => a - b);
+    const percentile = (fraction) => durations[Math.ceil(durations.length * fraction) - 1];
+    t.diagnostic(`synthetic solver ${label} (${durations.length}) median ${percentile(0.5).toFixed(4)} ms, p95 ${percentile(0.95).toFixed(4)} ms`);
+  }
+});

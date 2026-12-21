@@ -17,9 +17,9 @@ const STATUS_TABS = [
 ];
 
 const statusBadgeClass = (status) => {
-  if (status === 'approved') return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
-  if (status === 'rejected') return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
-  return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+  if (status === 'approved') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40';
+  if (status === 'rejected') return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40';
+  return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40';
 };
 
 const StudentApprovalsPage = () => {
@@ -93,25 +93,25 @@ const StudentApprovalsPage = () => {
   return (
     <div className="flex min-h-screen bg-canvas text-primary">
       <SideBar />
-      <main className="flex-1 p-6">
-        <div className="mx-auto max-w-6xl space-y-5">
-          <header className="flex flex-wrap items-center justify-between gap-4 border-b border-primary pb-4">
+      <main className="flex-1 min-w-0 p-4 md:p-6">
+        <div className="w-full space-y-5">
+          <header className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-primary bg-surface-elevated p-5 shadow-theme-sm">
             <div>
               <h1 className="text-xl font-semibold text-primary">Student Approval</h1>
-              <p className="text-xs text-secondary">
+              <p className="mt-0.5 text-xs text-secondary">
                 Review student DPJP assignments, inspect series &amp; analysis results in read-only mode, and approve or reject submissions.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {STATUS_TABS.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setStatusFilter(tab.id)}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                     statusFilter === tab.id
-                      ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                      : 'border-primary bg-surface-elevated text-secondary hover:text-primary'
+                      ? 'border-accent bg-accent text-white'
+                      : 'border-primary bg-surface text-secondary hover:text-primary'
                   }`}
                 >
                   {tab.label}
@@ -122,13 +122,13 @@ const StudentApprovalsPage = () => {
           </header>
 
           {!isDentist && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200">
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-800 dark:text-amber-200">
               Only Dentist (DPJP) accounts can access Student Approval.
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-200">
               {error}
             </div>
           )}

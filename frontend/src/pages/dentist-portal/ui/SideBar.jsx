@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
 import { isDentistUser } from '../../../utils/clinicRoles';
@@ -11,6 +11,8 @@ const SIDEBAR_COLLAPSED_KEY = 'xcore.sidebar.collapsed';
 
 const SideBar = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isApprovalsRoute = location.pathname.startsWith('/student-approvals');
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
   const isDentist = isDentistUser(user);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
@@ -163,7 +165,7 @@ const SideBar = () => {
               <button
                 type="button"
                 onClick={() => navigate('/')}
-                className={`w-full flex items-center rounded-lg bg-accent text-white ${
+                className={`w-full flex items-center rounded-lg transition ${!isApprovalsRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                   isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
                 }`}
                 title={isCollapsed ? 'X-Core Workspace' : undefined}
@@ -174,7 +176,7 @@ const SideBar = () => {
                 {!isCollapsed && (
                   <div className="flex-1 text-left">
                     <div className="font-medium text-sm">X-Core</div>
-                    <div className="text-xs opacity-75">Clinical Imaging Workspace</div>
+                    <div className={`text-xs ${!isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>Clinical Imaging Workspace</div>
                   </div>
                 )}
               </button>
@@ -191,7 +193,7 @@ const SideBar = () => {
               <div className="relative group">
                 <button
                   onClick={() => navigate('/student-approvals')}
-                  className={`w-full flex items-center rounded-lg border border-primary bg-surface hover:bg-surface-hover text-primary transition ${
+                  className={`w-full flex items-center rounded-lg transition ${isApprovalsRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                     isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
                   }`}
                   title={isCollapsed ? 'Student Approval' : undefined}
@@ -203,10 +205,10 @@ const SideBar = () => {
                     <div className="flex-1 flex items-center justify-between text-left">
                       <div>
                         <div className="font-medium text-sm">Student Approval</div>
-                        <div className="text-xs text-secondary">DPJP Read-Only Review</div>
+                        <div className={`text-xs ${isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>DPJP Read-Only Review</div>
                       </div>
                       {pendingApprovalsCount > 0 && (
-                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${isApprovalsRoute ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'}`}>
                           {pendingApprovalsCount}
                         </span>
                       )}

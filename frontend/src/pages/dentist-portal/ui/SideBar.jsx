@@ -160,7 +160,7 @@ const SideBar = () => {
           </div>
 
           {/* Single-Feature Workspace Indicator */}
-          <nav className="flex-1 px-3 py-4 overflow-y-auto bg-surface-elevated">
+          <nav className="flex-1 p-4 flex flex-col gap-3">
             <div className="relative group">
               <button
                 type="button"

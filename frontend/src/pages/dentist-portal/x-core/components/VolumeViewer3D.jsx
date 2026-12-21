@@ -7048,7 +7048,31 @@ const VolumeViewer3D = ({
             }
         };
         window.addEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
-        return () => window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
+        const handleExternalImplantMprMutation = (event) => {
+            const detail = event?.detail;
+            if (!detail || readOnly) return;
+            if (detail.seriesUid && detail.seriesUid !== seriesUid) return;
+            if (detail.action === 'select' && detail.implantId !== undefined) {
+                setSelectedImplantId(detail.implantId);
+                return;
+            }
+            if (detail.action === 'update' && detail.implant?.id) {
+                const nextNorm = normalizeImplant(detail.implant);
+                setImplantPlacements((current) => current.map((item) => (item.id === nextNorm.id ? nextNorm : item)));
+                setSelectedImplantId(nextNorm.id);
+                return;
+            }
+            if (detail.action === 'place' && detail.implant) {
+                const nextNorm = normalizeImplant(detail.implant);
+                setImplantPlacements((current) => [...current, nextNorm]);
+                setSelectedImplantId(nextNorm.id);
+            }
+        };
+        window.addEventListener('xcore:implant_mpr_mutate', handleExternalImplantMprMutation);
+        return () => {
+            window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
+            window.removeEventListener('xcore:implant_mpr_mutate', handleExternalImplantMprMutation);
+        };
     }, [seriesUid, studyKey]);
 
     // ── Render watertight 3D IAN Spline Tubes (opacity 0.92 avoids Metal opaque z-cull) ──

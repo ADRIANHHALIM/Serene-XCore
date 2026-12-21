@@ -963,3 +963,37 @@ export const evaluateImplantClinicalClearance = (
     severity,
   };
 };
+
+export const applyMprImplantTranslation = (implant, deltaWorld = [0, 0, 0]) => {
+  const normalized = normalizeImplant(implant);
+  const dx = Number(deltaWorld?.[0]) || 0;
+  const dy = Number(deltaWorld?.[1]) || 0;
+  const dz = Number(deltaWorld?.[2]) || 0;
+  return normalizeImplant({
+    ...normalized,
+    position: [
+      normalized.position[0] + dx,
+      normalized.position[1] + dy,
+      normalized.position[2] + dz,
+    ],
+  });
+};
+
+export const applyMprImplantRotation = (implant, axisKey, deltaDeg = 0) => {
+  const normalized = normalizeImplant(implant);
+  const step = Number(deltaDeg) || 0;
+  const key = String(axisKey || '').toLowerCase();
+  if (key === 'coronal') {
+    return normalizeImplant({
+      ...normalized,
+      rollDeg: clampValue((normalized.rollDeg || 0) + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG),
+    });
+  }
+  if (key === 'sagittal') {
+    return normalizeImplant({
+      ...normalized,
+      pitchDeg: clampValue((normalized.pitchDeg || 0) + step, -MAX_IMPLANT_TILT_DEG, MAX_IMPLANT_TILT_DEG),
+    });
+  }
+  return normalized;
+};

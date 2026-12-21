@@ -11,6 +11,8 @@ import {
   implantDirectionFromAngles,
   projectImplantToSlice,
   projectImplantToImageSlice,
+  applyMprImplantTranslation,
+  applyMprImplantRotation,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -251,4 +253,16 @@ test('rotated anisotropic image with nonzero extent defines the section in world
     assert.ok(Math.abs(Math.hypot(vertex[1] - implant.position[1], vertex[2] - implant.position[2]) - 2) < 1e-10);
   }
   assert.equal(projectImplantToImageSlice(implant, 'axial', 27, imageData).bodyIntersects, false);
+});
+
+test('MPR implant translation and rotation helpers update world position and clamp tilt', () => {
+  const base = { id: 'imp-mpr-1', position: [10, 20, 30], diameter: 4.1, length: 10, pitchDeg: 0, rollDeg: 0 };
+  const moved = applyMprImplantTranslation(base, [2.5, -1.5, 4.0]);
+  assert.deepEqual(moved.position, [12.5, 18.5, 34.0]);
+
+  const tiltedCoronal = applyMprImplantRotation(moved, 'coronal', 15);
+  assert.equal(tiltedCoronal.rollDeg, 15);
+
+  const clampedSagittal = applyMprImplantRotation(tiltedCoronal, 'sagittal', 90);
+  assert.equal(clampedSagittal.pitchDeg, 45);
 });

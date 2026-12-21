@@ -1,3 +1,4 @@
+import { canMutatePlanningState } from '../utils/planningPermissions.mjs';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import '@kitware/vtk.js/favicon';
 import '@kitware/vtk.js/Rendering/Profiles/Volume';
@@ -1667,6 +1668,7 @@ const VolumeViewer3D = ({
     // Stable study key & 3D view state key for caching (decoupled from unstable study object identity)
     const studyRef = useRef(study);
     studyRef.current = study;
+    const readOnly = !canMutatePlanningState(study ?? {});
     const studyKey = useMemo(() => study?.folderName || study?.id || '', [study?.folderName, study?.id]);
     const seriesUid = useMemo(() => study?.selectedSeriesUid || '', [study?.selectedSeriesUid]);
     const volumeTier = normalizeVolumeTier(quality || 'high');
@@ -7023,7 +7025,7 @@ const VolumeViewer3D = ({
     }, [nerveStorageKey]);
 
     useEffect(() => {
-        if (!nerveStorageKey) return;
+        if (readOnly || !nerveStorageKey) return;
         if (nerveSkipPersistRef.current) {
             nerveSkipPersistRef.current = false;
             return;
@@ -7031,11 +7033,12 @@ const VolumeViewer3D = ({
         try {
             localStorage.setItem(nerveStorageKey, JSON.stringify(nerveCanals));
         } catch (_) { }
-    }, [nerveCanals, nerveStorageKey]);
+    }, [readOnly, nerveCanals, nerveStorageKey]);
 
     // ── Listen for bidirectional IAN canal edits from MPR panes (LinkedViewer / SliceViewer) ──
     useEffect(() => {
         const handleExternalNerveMutation = (event) => {
+            if (readOnly) return;
             const detail = event?.detail;
             if (!detail) return;
             if (detail.studyKey && studyKey && detail.studyKey !== studyKey) return;
@@ -7074,7 +7077,7 @@ const VolumeViewer3D = ({
             window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
             window.removeEventListener('xcore:implant_mpr_mutate', handleExternalImplantMprMutation);
         };
-    }, [seriesUid, studyKey]);
+    }, [readOnly, seriesUid, studyKey]);
 
     // ── Render watertight 3D IAN Spline Tubes (opacity 0.92 avoids Metal opaque z-cull) ──
     useEffect(() => {
@@ -7259,7 +7262,7 @@ const VolumeViewer3D = ({
     }, [selectedImplantId]);
 
     useEffect(() => {
-        if (!implantStorageKey) return;
+        if (readOnly || !implantStorageKey) return;
         if (implantSkipPersistRef.current) {
             implantSkipPersistRef.current = false;
             return;
@@ -7267,7 +7270,7 @@ const VolumeViewer3D = ({
         try {
             localStorage.setItem(implantStorageKey, JSON.stringify(implantPlacements));
         } catch (_) { }
-    }, [implantPlacements, implantStorageKey]);
+    }, [readOnly, implantPlacements, implantStorageKey]);
 
     useEffect(() => {
         const payload = {
@@ -8046,6 +8049,7 @@ const VolumeViewer3D = ({
     }, [annotateMode, annotationTool, error, loading]);
 
     const clearImplants = useCallback(() => {
+        if (readOnly) return;
         setImplantPlacements([]);
         setSelectedImplantId(null);
         setImplantCollisions([]);
@@ -8053,9 +8057,10 @@ const VolumeViewer3D = ({
         setImplantNerveWarnings([]);
         setImplantClearancesById({});
         setImplantPlaceMode(false);
-    }, []);
+    }, [readOnly]);
 
     const handleUpdateSelectedImplant = useCallback((implantId, patch) => {
+        if (readOnly) return;
         setImplantPlacements((current) => current.map((item) => {
             if (item.id !== implantId) return item;
             const nextPitch = patch.pitchDeg !== undefined ? patch.pitchDeg : (item.pitchDeg ?? 0);
@@ -8070,7 +8075,7 @@ const VolumeViewer3D = ({
                 direction: patch.direction || implantDirectionFromAngles(nextPitch, nextRoll),
             });
         }));
-    }, []);
+    }, [readOnly]);
 
     const selectedImplantForGizmo = useMemo(() => {
         if (!selectedImplantId || !implantPlacements.length) return null;
@@ -8083,6 +8088,7 @@ const VolumeViewer3D = ({
     );
 
     const handleLiveImplantTransform = useCallback((implantId, patch, kind = 'translate') => {
+        if (readOnly) return;
         const ctx = vtkContextRef.current;
         const entry = ctx?.implantActorMap?.get?.(implantId);
         const baseList = implantPlacementsRef.current || [];
@@ -8186,7 +8192,7 @@ const VolumeViewer3D = ({
                 }
             });
         }
-    }, [activeNerveCanalId, applyImplantActorAppearance, applyImplantSafetyActorAppearance, nerveInfo, seriesUid, showNerveOverlay, studyKey]);
+    }, [readOnly, activeNerveCanalId, applyImplantActorAppearance, applyImplantSafetyActorAppearance, nerveInfo, seriesUid, showNerveOverlay, studyKey]);
 
     const subscribeLiveClearance = useCallback((listener) => {
         if (typeof listener !== 'function') return () => { };
@@ -8215,6 +8221,7 @@ const VolumeViewer3D = ({
     }, [endAnnotationInteractionQuality]);
 
     const handleStartTraceNerveCanal = useCallback((canalId) => {
+        if (readOnly) return;
         setClippingMode(false);
         setMeasureMode3D(false);
         setPolylineMeasureMode(false);
@@ -8226,13 +8233,14 @@ const VolumeViewer3D = ({
         setActiveNerveCanalId(canalId);
         setNerveTraceCanalId(canalId);
         setNerveCanals((prev) => prev.map((c) => (c.id === canalId ? { ...c, visible: true } : c)));
-    }, []);
+    }, [readOnly]);
 
     const handleFinishTraceNerveCanal = useCallback(() => {
         setNerveTraceCanalId(null);
     }, []);
 
     const handleAppendNervePoint = useCallback((canalId, worldPoint) => {
+        if (readOnly) return;
         if (!canalId || !Array.isArray(worldPoint) || worldPoint.length < 3) return;
         const ctx = vtkContextRef.current;
         cancelInitialHqPromotion();
@@ -8247,9 +8255,10 @@ const VolumeViewer3D = ({
                 : canal
         )));
         endAnnotationInteractionQuality();
-    }, [beginAnnotationInteractionQuality, cancelInitialHqPromotion, endAnnotationInteractionQuality]);
+    }, [readOnly, beginAnnotationInteractionQuality, cancelInitialHqPromotion, endAnnotationInteractionQuality]);
 
     const handleNerveControlPointDragStart = useCallback(() => {
+        if (readOnly) return;
         cancelInitialHqPromotion();
         const ctx = vtkContextRef.current;
         if (ctx?.actor && annotationInteractionQualityRef.current?.getState?.() === INTERACTION_STATE.IDLE) {
@@ -8261,10 +8270,11 @@ const VolumeViewer3D = ({
         }));
         setNerveControlPointDragging(true);
         beginAnnotationInteractionQuality();
-    }, [beginAnnotationInteractionQuality, cancelInitialHqPromotion]);
+    }, [readOnly, beginAnnotationInteractionQuality, cancelInitialHqPromotion]);
 
     // Zero-React-rerender 60 FPS control-point drag: mutates VTK PolyData in place and updates clearance imperatively
     const handleMoveNerveControlPoint = useCallback((canalId, pointIndex, nextWorldPoint) => {
+        if (readOnly) return;
         if (!canalId || !Number.isInteger(pointIndex) || !Array.isArray(nextWorldPoint)) return;
         const cleanPt = nextWorldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
         const draftCanals = liveNerveCanalsRef.current;
@@ -8322,9 +8332,10 @@ const VolumeViewer3D = ({
         }
 
         renderCoalescerRef.current?.requestRender?.('nerve_control_point_drag');
-    }, [applyImplantActorAppearance, applyImplantSafetyActorAppearance, selectedImplantId]);
+    }, [readOnly, applyImplantActorAppearance, applyImplantSafetyActorAppearance, selectedImplantId]);
 
     const handleNerveControlPointDragEnd = useCallback(() => {
+        if (readOnly) return;
         const committed = liveNerveCanalsRef.current;
         liveNerveCanalsRef.current = null;
         setNerveControlPointDragging(false);
@@ -8335,37 +8346,41 @@ const VolumeViewer3D = ({
             setNerveCanals(committed);
         }
         endAnnotationInteractionQuality();
-    }, [endAnnotationInteractionQuality]);
+    }, [readOnly, endAnnotationInteractionQuality]);
 
     const handleUndoNervePoint = useCallback((canalId) => {
+        if (readOnly) return;
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId
                 ? { ...canal, points: canal.points.slice(0, -1) }
                 : canal
         )));
-    }, []);
+    }, [readOnly]);
 
     const handleClearNerveCanal = useCallback((canalId) => {
+        if (readOnly) return;
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId ? { ...canal, points: [] } : canal
         )));
         if (nerveTraceCanalIdRef.current === canalId) {
             setNerveTraceCanalId(null);
         }
-    }, []);
+    }, [readOnly]);
 
     const handleToggleNerveCanalVisible = useCallback((canalId) => {
+        if (readOnly) return;
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId ? { ...canal, visible: !canal.visible } : canal
         )));
-    }, []);
+    }, [readOnly]);
 
     const handleChangeNerveDiameter = useCallback((canalId, nextDiameterMm) => {
+        if (readOnly) return;
         const clamped = Math.max(1.5, Math.min(4.0, Number(nextDiameterMm) || 2.5));
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId ? { ...canal, diameterMm: Number(clamped.toFixed(2)) } : canal
         )));
-    }, []);
+    }, [readOnly]);
 
     const freeRoamDragRef = useRef(null);
     const freeRoamRafRef = useRef(0);
@@ -8555,8 +8570,9 @@ const VolumeViewer3D = ({
     ]);
 
     const handleDeleteImplant = useCallback((implantId) => {
+        if (readOnly) return;
         setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
-    }, []);
+    }, [readOnly]);
 
     const handleFocusImplantInMpr = useCallback((implant, target = 'center') => {
         const imageData = vtkContextRef.current?.imageData;
@@ -9130,6 +9146,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             return;
         }
     }, [
+        readOnly,
         annotateMode,
         annotationTool,
         beginAnnotationInteractionQuality,

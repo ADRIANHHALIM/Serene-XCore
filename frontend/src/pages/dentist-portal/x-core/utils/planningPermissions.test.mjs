@@ -8,3 +8,7 @@ test('canMutatePlanningState blocks implant and IAN writes in readOnly or read-o
   assert.equal(canMutatePlanningState({ readOnly: false, embedPermissions: { canAnnotate: false } }), false);
   assert.equal(canMutatePlanningState({ readOnly: false, embedPermissions: { canAnnotate: true } }), true);
 });
+
+test('read-only study overrides writable embed permissions', () => {
+  assert.equal(canMutatePlanningState({ readOnly: true, embedPermissions: { canAnnotate: true } }), false);
+});

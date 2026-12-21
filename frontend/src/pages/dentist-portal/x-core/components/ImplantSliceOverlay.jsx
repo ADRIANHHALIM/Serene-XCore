@@ -50,6 +50,8 @@ const getPalette = (clearance, isSelected) => {
 };
 
 const ImplantSliceOverlay = ({
+  onImplantMutation = null,
+  implantPlaceMode = false,
   implants = [],
   selectedImplantId = null,
   clearancesById = {},
@@ -287,10 +289,20 @@ const ImplantSliceOverlay = ({
             )}
             {item.bodyScreen && (
               <polygon
+                data-mpr-implant-handle="true"
                 points={toPointsAttr(item.bodyScreen)}
                 fill={palette.bodyFill}
                 stroke={palette.bodyStroke}
                 strokeWidth={item.isSelected ? 1.9 : 1.35}
+                style={{
+                  pointerEvents: typeof onImplantMutation === 'function' && !implantPlaceMode ? 'auto' : 'none',
+                  cursor: typeof onImplantMutation === 'function' && !implantPlaceMode ? 'pointer' : 'default',
+                }}
+                onPointerDown={(e) => {
+                  if (typeof onImplantMutation !== 'function' || implantPlaceMode) return;
+                  e.stopPropagation();
+                  onImplantMutation('select', item.id);
+                }}
               />
             )}
             {item.specialtyHeadScreen && (

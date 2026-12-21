@@ -380,10 +380,19 @@ const SliceViewerMini = ({
             return;
         }
         if (event.button !== 0) return;
-        // Let draggable IAN control-point handles capture their own drag cleanly
-        if (event.target?.closest?.('.cursor-grab')) return;
+        // Let draggable IAN control-point or implant handles capture their own drag cleanly
+        if (event.target?.closest?.('.cursor-grab') || event.target?.closest?.('[data-mpr-implant-handle="true"]')) return;
         event.preventDefault();
         event.stopPropagation();
+
+        if (implantPlaceMode && typeof onImplantMutation === 'function') {
+            const worldPt = clientToSliceWorld(event.clientX, event.clientY);
+            if (worldPt) {
+                onImplantMutation('place', null, worldPt);
+                onCrosshairChangeRef.current?.(worldPt);
+            }
+            return;
+        }
 
         if (nerveTraceCanalId && typeof onAppendNervePoint === 'function') {
             if (event.detail >= 2) {

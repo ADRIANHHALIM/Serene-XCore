@@ -11,6 +11,22 @@ import { buildAnnotatedImageDataUrl } from '../../ai/components/deepDentalSchema
 import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import AnnotationCanvas from './AnnotationCanvas';
+import RadiographImplant2DOverlay from './RadiographImplant2DOverlay';
+import {
+    canMutateImage2DPlan,
+    createUncalibratedImage2DState,
+    createImage2DImplantRecord,
+    createImage2DNerveLine,
+    getSharedImplantCatalog2D,
+    createImage2DHistory,
+    pushImage2DSnapshot,
+    undoImage2DHistory,
+    redoImage2DHistory,
+    saveImage2DPlanToStorage,
+    loadImage2DPlanFromStorage,
+    buildImage2DExportSummary,
+    UNCALIBRATED_STATUS_LABEL,
+} from '../utils/radiographImplant2d.mjs';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
 import ReportExportModal from './ReportExportModal';
@@ -485,6 +501,98 @@ const ImageViewer2D = ({
     const effectivePixelSpacing = calibrationInfo.mmPerPixel;
     const calibrationMethod = calibrationInfo.method;
     const calibrationNeedsReview = !calibrationInfo.isCalibrated;
+    const is2DPlanReadOnly = !canMutateImage2DPlan({ readOnly: Boolean(study?.readOnly) });
+    const image2dId = `${study?.id || study?.study_id || 'study'}_${seriesUid || 'series'}_${sopInstanceUid || 'img'}`;
+    const implant2dCatalog = useMemo(() => getSharedImplantCatalog2D(), []);
+    const calibration2d = useMemo(() => {
+        if (calibrationInfo.isCalibrated && Number.isFinite(effectivePixelSpacing) && effectivePixelSpacing > 0) {
+            return {
+                calibrationId: calibrationRefLabel || 'manual_2d',
+                imageId: image2dId,
+                coordinateSpace: 'image-2d',
+                isCalibrated: true,
+                mmPerPx: effectivePixelSpacing,
+                pxPerMm: Number((1 / effectivePixelSpacing).toFixed(6)),
+                statusLabel: 'Calibrated',
+            };
+        }
+        return createUncalibratedImage2DState(image2dId);
+    }, [calibrationInfo.isCalibrated, calibrationRefLabel, effectivePixelSpacing, image2dId]);
+
+    const [implant2dBarOpen, setImplant2dBarOpen] = useState(false);
+    const [implant2dPlaceMode, setImplant2dPlaceMode] = useState(false);
+    const [nerve2dTraceMode, setNerve2dTraceMode] = useState(false);
+    const [implant2dDiameter, setImplant2dDiameter] = useState(4.1);
+    const [implant2dLength, setImplant2dLength] = useState(10.0);
+    const [implants2d, setImplants2d] = useState([]);
+    const [nerveLines2d, setNerveLines2d] = useState([]);
+    const [selectedImplant2dId, setSelectedImplant2dId] = useState(null);
+    const [history2d, setHistory2d] = useState(() => createImage2DHistory(image2dId));
+
+    useEffect(() => {
+        const loaded = loadImage2DPlanFromStorage(image2dId);
+        setImplants2d(loaded.implants2d || []);
+        setNerveLines2d(loaded.nerveLines2d || []);
+        setSelectedImplant2dId(null);
+        setHistory2d(createImage2DHistory(image2dId));
+    }, [image2dId]);
+
+    useEffect(() => {
+        if (is2DPlanReadOnly) return;
+        saveImage2DPlanToStorage(image2dId, { implants2d, nerveLines2d });
+    }, [image2dId, implants2d, is2DPlanReadOnly, nerveLines2d]);
+
+    const commit2DPlanChange = useCallback((nextImplants, nextNerves) => {
+        if (is2DPlanReadOnly) return;
+        setHistory2d((h) => pushImage2DSnapshot(h, { implants2d, nerveLines2d }));
+        setImplants2d(nextImplants);
+        setNerveLines2d(nextNerves);
+    }, [implants2d, is2DPlanReadOnly, nerveLines2d]);
+
+    const handleUndo2DPlan = useCallback(() => {
+        if (is2DPlanReadOnly) return;
+        setHistory2d((h) => {
+            const res = undoImage2DHistory(h, { implants2d, nerveLines2d });
+            if (res.changed) {
+                setImplants2d(res.state.implants2d);
+                setNerveLines2d(res.state.nerveLines2d);
+            }
+            return res.history;
+        });
+    }, [implants2d, is2DPlanReadOnly, nerveLines2d]);
+
+    const handleRedo2DPlan = useCallback(() => {
+        if (is2DPlanReadOnly) return;
+        setHistory2d((h) => {
+            const res = redoImage2DHistory(h, { implants2d, nerveLines2d });
+            if (res.changed) {
+                setImplants2d(res.state.implants2d);
+                setNerveLines2d(res.state.nerveLines2d);
+            }
+            return res.history;
+        });
+    }, [implants2d, is2DPlanReadOnly, nerveLines2d]);
+
+    const handleUpdateImplant2D = useCallback((id, updated) => {
+        if (is2DPlanReadOnly) return;
+        setImplants2d((prev) => prev.map((item) => (item.id === id ? updated : item)));
+    }, [is2DPlanReadOnly]);
+
+    const handleExport2DOverlay = useCallback(() => {
+        const summary = buildImage2DExportSummary({
+            imageId: image2dId,
+            calibration: calibration2d,
+            implants2d,
+            nerveLines2d,
+        });
+        const blob = new Blob([JSON.stringify({ summary, calibration: calibration2d, implants2d, nerveLines2d }, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `xcore_2d_implant_plan_${image2dId}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }, [calibration2d, image2dId, implants2d, nerveLines2d]);
     const scaleBar = useMemo(
         () => (calibrationInfo.isCalibrated ? getScaleBar(imageSize.width, imageSize.height, zoom, effectivePixelSpacing) : null),
         [calibrationInfo.isCalibrated, effectivePixelSpacing, imageSize.height, imageSize.width, zoom]
@@ -3326,9 +3434,158 @@ const ImageViewer2D = ({
                                     />
                                 )}
                             </svg>
+                            <RadiographImplant2DOverlay
+                                imageWidth={imageSize.width}
+                                imageHeight={imageSize.height}
+                                calibration={calibration2d}
+                                implants2d={implants2d}
+                                nerveLines2d={nerveLines2d}
+                                selectedImplantId={selectedImplant2dId}
+                                readOnly={is2DPlanReadOnly}
+                                onSelectImplant={setSelectedImplant2dId}
+                                onUpdateImplant={handleUpdateImplant2D}
+                            />
+                            {!is2DPlanReadOnly && (implant2dPlaceMode || nerve2dTraceMode) && (
+                                <div
+                                    className="absolute inset-0 z-30 cursor-crosshair"
+                                    onPointerDown={(e) => {
+                                        e.stopPropagation();
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        if (!rect.width || !rect.height) return;
+                                        const px = ((e.clientX - rect.left) / rect.width) * imageSize.width;
+                                        const py = ((e.clientY - rect.top) / rect.height) * imageSize.height;
+                                        if (implant2dPlaceMode) {
+                                            const nextImp = createImage2DImplantRecord({
+                                                imageId: image2dId,
+                                                positionPx: [px, py],
+                                                diameterMm: implant2dDiameter,
+                                                lengthMm: implant2dLength,
+                                                calibrationId: calibration2d.calibrationId,
+                                                isCalibrated: calibration2d.isCalibrated,
+                                            });
+                                            commit2DPlanChange([...implants2d, nextImp], nerveLines2d);
+                                            setSelectedImplant2dId(nextImp.id);
+                                            setImplant2dPlaceMode(false);
+                                        } else if (nerve2dTraceMode) {
+                                            const activeLine = nerveLines2d[0] || createImage2DNerveLine({ imageId: image2dId, pointsPx: [] });
+                                            const updatedLine = { ...activeLine, pointsPx: [...activeLine.pointsPx, [px, py]] };
+                                            commit2DPlanChange(implants2d, [updatedLine, ...nerveLines2d.slice(1)]);
+                                        }
+                                    }}
+                                />
+                            )}
                         </>
                     )}
                 </div>
+
+                {imageLoaded && (
+                    <div className="pointer-events-none absolute right-3 top-3 z-[75] flex flex-col items-end gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
+                        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-sm">
+                            <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${calibration2d.isCalibrated ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                                {calibration2d.isCalibrated ? `${calibration2d.mmPerPx.toFixed(3)} mm/px` : UNCALIBRATED_STATUS_LABEL}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setImplant2dBarOpen((v) => !v)}
+                                className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${implant2dBarOpen ? 'border-sky-400/60 bg-sky-500/20 text-sky-200' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                            >
+                                2D Implant ({implants2d.length})
+                            </button>
+                        </div>
+                        {implant2dBarOpen && (
+                            <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/92 p-2 text-[11px] text-slate-200 shadow-xl backdrop-blur-sm">
+                                {!is2DPlanReadOnly && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setImplant2dPlaceMode(false);
+                                                setNerve2dTraceMode(false);
+                                                setCalibrationMode((v) => !v);
+                                            }}
+                                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10.5px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                                        >
+                                            Calibrate (2-pt)
+                                        </button>
+                                        <select
+                                            value={implant2dDiameter}
+                                            onChange={(e) => setImplant2dDiameter(Number(e.target.value))}
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10.5px] text-slate-200"
+                                            title="Implant diameter (mm)"
+                                        >
+                                            {implant2dCatalog.diametersMm.map((d) => (
+                                                <option key={d} value={d}>Ø{d}mm</option>
+                                            ))}
+                                        </select>
+                                        <select
+                                            value={implant2dLength}
+                                            onChange={(e) => setImplant2dLength(Number(e.target.value))}
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10.5px] text-slate-200"
+                                            title="Implant length (mm)"
+                                        >
+                                            {implant2dCatalog.lengthsMm.map((l) => (
+                                                <option key={l} value={l}>L{l}mm</option>
+                                            ))}
+                                        </select>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setNerve2dTraceMode(false);
+                                                setImplant2dPlaceMode((v) => !v);
+                                            }}
+                                            className={`rounded border px-2 py-1 text-[10.5px] font-semibold ${implant2dPlaceMode ? 'border-sky-400 bg-sky-500/30 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                                        >
+                                            {implant2dPlaceMode ? 'Click Image...' : 'Place Implant 2D'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setImplant2dPlaceMode(false);
+                                                setNerve2dTraceMode((v) => !v);
+                                            }}
+                                            className={`rounded border px-2 py-1 text-[10.5px] font-semibold ${nerve2dTraceMode ? 'border-rose-400 bg-rose-500/30 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                                        >
+                                            {nerve2dTraceMode ? 'Tracing IAN...' : 'Trace Nerve 2D'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!history2d.past.length}
+                                            onClick={handleUndo2DPlan}
+                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] disabled:opacity-35"
+                                            title="Undo 2D implant/nerve edit"
+                                        >
+                                            Undo
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={!history2d.future.length}
+                                            onClick={handleRedo2DPlan}
+                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] disabled:opacity-35"
+                                            title="Redo 2D implant/nerve edit"
+                                        >
+                                            Redo
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={implants2d.length === 0 && nerveLines2d.length === 0}
+                                            onClick={() => commit2DPlanChange([], [])}
+                                            className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10.5px] text-rose-200 disabled:opacity-35"
+                                        >
+                                            Clear
+                                        </button>
+                                    </>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={handleExport2DOverlay}
+                                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] text-slate-200 hover:bg-slate-800"
+                                >
+                                    Export 2D Overlay
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {/* Floating AI Analyze button — gated behind DeepDental AI feature flag */}
                 {deepDentalAiEnabled && (

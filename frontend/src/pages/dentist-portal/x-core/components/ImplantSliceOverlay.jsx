@@ -1,5 +1,9 @@
 import React, { useMemo } from 'react';
-import { projectImplantToImageSlice } from '../utils/implantMprMath.mjs';
+import {
+  projectImplantToImageSlice,
+  applyMprImplantTranslation,
+  applyMprImplantApexDrag,
+} from '../utils/implantMprMath.mjs';
 import { projectNerveCanalToSlice, formatNerveClearanceMm } from '../utils/nerveClearanceMath.mjs';
 
 const toPointsAttr = (pts) => pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
@@ -262,7 +266,48 @@ const ImplantSliceOverlay = ({
     window.addEventListener('blur', cleanup);
   };
 
-  if ((projectedItems.length === 0 && projectedNerves.length === 0) || width <= 0 || height <= 0) {
+  const startImplantDrag = (e, implant, mode) => {
+    if (typeof onImplantMutation !== 'function' || typeof clientToSliceWorld !== 'function' || implantPlaceMode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onImplantMutation('select', implant.id);
+    const startWorld = clientToSliceWorld(e.clientX, e.clientY);
+    if (!startWorld) return;
+    const pointerId = e.pointerId;
+    const initialSnapshot = implant;
+    const onMove = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      const curWorld = clientToSliceWorld(ev.clientX, ev.clientY);
+      if (!curWorld) return;
+      if (mode === 'translate') {
+        const delta = [curWorld[0] - startWorld[0], curWorld[1] - startWorld[1], curWorld[2] - startWorld[2]];
+        const next = applyMprImplantTranslation(initialSnapshot, delta);
+        onImplantMutation('update', implant.id, next);
+      } else if (mode === 'rotate_apex') {
+        const next = applyMprImplantApexDrag(initialSnapshot, curWorld);
+        onImplantMutation('update', implant.id, next);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('blur', onCancel);
+    };
+    const onUp = (ev) => {
+      if (ev.pointerId === pointerId) cleanup();
+    };
+    const onCancel = () => {
+      onImplantMutation('update', implant.id, initialSnapshot);
+      cleanup();
+    };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('blur', onCancel);
+  };
+
+    if ((projectedItems.length === 0 && projectedNerves.length === 0) || width <= 0 || height <= 0) {
     return null;
   }
 
@@ -296,13 +341,9 @@ const ImplantSliceOverlay = ({
                 strokeWidth={item.isSelected ? 1.9 : 1.35}
                 style={{
                   pointerEvents: typeof onImplantMutation === 'function' && !implantPlaceMode ? 'auto' : 'none',
-                  cursor: typeof onImplantMutation === 'function' && !implantPlaceMode ? 'pointer' : 'default',
+                  cursor: typeof onImplantMutation === 'function' && !implantPlaceMode ? 'grab' : 'default',
                 }}
-                onPointerDown={(e) => {
-                  if (typeof onImplantMutation !== 'function' || implantPlaceMode) return;
-                  e.stopPropagation();
-                  onImplantMutation('select', item.id);
-                }}
+                onPointerDown={(e) => startImplantDrag(e, item.implant, 'translate')}
               />
             )}
             {item.specialtyHeadScreen && (
@@ -394,16 +435,44 @@ const ImplantSliceOverlay = ({
               />
             )}
             {item.axisScreen && item.axisScreen.length === 2 && (
-              <line
-                x1={item.axisScreen[0].x}
-                y1={item.axisScreen[0].y}
-                x2={item.axisScreen[1].x}
-                y2={item.axisScreen[1].y}
-                stroke={palette.axisStroke}
-                strokeWidth={1.1}
-                strokeDasharray="3 2"
-                opacity={0.9}
-              />
+              <>
+                <line
+                  x1={item.axisScreen[0].x}
+                  y1={item.axisScreen[0].y}
+                  x2={item.axisScreen[1].x}
+                  y2={item.axisScreen[1].y}
+                  stroke={palette.axisStroke}
+                  strokeWidth={1.1}
+                  strokeDasharray="3 2"
+                  opacity={0.9}
+                />
+                {item.isSelected && typeof onImplantMutation === 'function' && !implantPlaceMode && (
+                  <>
+                    <circle
+                      cx={item.axisScreen[0].x}
+                      cy={item.axisScreen[0].y}
+                      r={3.2}
+                      fill="#0ea5e9"
+                      stroke="#ffffff"
+                      strokeWidth={1.1}
+                    />
+                    <circle
+                      data-mpr-implant-handle="true"
+                      cx={item.axisScreen[1].x}
+                      cy={item.axisScreen[1].y}
+                      r={5.5}
+                      fill="#38bdf8"
+                      fillOpacity={0.88}
+                      stroke="#ffffff"
+                      strokeWidth={1.4}
+                      style={{ pointerEvents: 'auto', cursor: 'crosshair' }}
+                      onPointerDown={(e) => startImplantDrag(e, item.implant, 'rotate_apex')}
+                    >
+                      <title>Drag apex to angulate around fixed collar</title>
+                    </circle>
+                  </>
+                )}
+              </>
             )}
             {item.mode === 'cross_section' && item.centerScreen && (
               <circle

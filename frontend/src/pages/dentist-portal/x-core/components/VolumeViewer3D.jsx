@@ -79,6 +79,10 @@ import {
     scaleOpacityPointsForTranslucentBone,
 } from '../utils/nerveClearanceMath.mjs';
 import {
+    computeImplantCenterFromCollarHit,
+    pickPlanningVolumeSurface,
+} from '../utils/planningSurfacePicker.mjs';
+import {
     DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
     computeImplantEndpoints,
     computeImplantMprFocusSlices,
@@ -5209,6 +5213,34 @@ const VolumeViewer3D = ({
         }
     }, [getPointerDisplayCoords]);
 
+    const pickPlanningSurfaceFromPointer = useCallback((event) => {
+        const ctx = vtkContextRef.current;
+        const container = containerRef.current;
+        if (!ctx?.renderer || !ctx?.mapper || !container || !event) return null;
+
+        const view = ctx.openGLRenderWindow || ctx.renderWindow?.getViews?.()?.[0] || ctx.interactor?.getView?.();
+        if (!view) return null;
+
+        const glCanvas = view.getCanvas?.() || getPrimaryViewportCanvas(container, ctx);
+        const canvasRect = glCanvas?.getBoundingClientRect?.() || null;
+        if (!canvasRect || canvasRect.width <= 0 || canvasRect.height <= 0) return null;
+
+        const threshold = boneThresholdVtkRef.current;
+        if (!Number.isFinite(threshold)) return null;
+
+        return pickPlanningVolumeSurface({
+            clientX: event.clientX,
+            clientY: event.clientY,
+            view,
+            renderer: ctx.renderer,
+            mapper: ctx.mapper,
+            actor: ctx.actor,
+            imageData: ctx.imageData,
+            threshold,
+            canvasRect,
+        });
+    }, []);
+
     const pickAnnotationWorldPointFromPointer = useCallback((event) => (
         pickWorldPointFromPointer(event) || pickSurfaceWorldPointFromPointer(event)
     ), [pickSurfaceWorldPointFromPointer, pickWorldPointFromPointer]);
@@ -7976,10 +8008,10 @@ const VolumeViewer3D = ({
 
     useEffect(() => {
         const annotateNeedsSurfacePick = annotateMode && annotationTool !== 'select';
-        if ((measureMode3D || polylineMeasureMode || implantPlaceMode || Boolean(nerveTraceCanalId) || linkedMode || annotateNeedsSurfacePick) && !loading && !error) {
+        if ((measureMode3D || polylineMeasureMode || linkedMode || annotateNeedsSurfacePick) && !loading && !error) {
             ensureSurfacePickActor();
         }
-    }, [annotateMode, annotationTool, ensureSurfacePickActor, error, implantPlaceMode, linkedMode, loading, measureMode3D, nerveTraceCanalId, polylineMeasureMode]);
+    }, [annotateMode, annotationTool, ensureSurfacePickActor, error, linkedMode, loading, measureMode3D, polylineMeasureMode]);
 
     useEffect(() => {
         const ctx = vtkContextRef.current;
@@ -8186,7 +8218,7 @@ const VolumeViewer3D = ({
             applyVolumeShadows(ctx.actor);
         }
         beginAnnotationInteractionQuality();
-        const cleanPt = worldPoint.slice(0, 3).map((v) => Number(Number(v).toFixed(3)));
+        const cleanPt = worldPoint.slice(0, 3).map((v) => Number(v));
         setNerveCanals((prev) => prev.map((canal) => (
             canal.id === canalId
                 ? { ...canal, visible: true, points: [...canal.points, cleanPt] }
@@ -8980,44 +9012,39 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         event.preventDefault();
         event.stopPropagation();
 
-        const point = pickWorldPointFromPointer(event);
-        if (!point) return;
-
         if (nerveTraceCanalId) {
             if (event.detail >= 2) {
                 setNerveTraceCanalId(null);
-            } else {
-                handleAppendNervePoint(nerveTraceCanalId, point);
+                return;
             }
-            return;
-        }
-
-        if (polylineMeasureMode) {
-            if (event.detail >= 2) {
-                setPolylineDraft((currentDraft) => {
-                    const newDraft = [...currentDraft, point];
-                    commitPolyline(newDraft);
-                    return [];
-                });
-            } else {
-                setPolylineDraft((currentDraft) => [...currentDraft, point]);
-            }
+            const strictHit = pickPlanningSurfaceFromPointer(event);
+            if (!strictHit) return;
+            handleAppendNervePoint(nerveTraceCanalId, strictHit.world);
             return;
         }
 
         if (implantPlaceMode) {
+            const strictHit = pickPlanningSurfaceFromPointer(event);
+            if (!strictHit) return;
             const spec = resolveImplantSpec({
                 geometryType: implantGeometryType,
                 diameter: Number(implantDiameter),
                 length: Number(implantLength),
                 safetyMarginMm: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
             }, { fallbackGeometryType: implantGeometryType });
+            const axis = implantDirectionFromAngles(0, 0);
+            const anchoredCenter = computeImplantCenterFromCollarHit({
+                hitWorld: strictHit.world,
+                axis,
+                length: spec.length,
+            });
+            if (!anchoredCenter) return;
             const placement = normalizeImplant({
                 id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                position: point.map((value) => Number(value.toFixed(3))),
+                position: anchoredCenter,
                 pitchDeg: 0,
                 rollDeg: 0,
-                direction: implantDirectionFromAngles(0, 0),
+                direction: axis,
                 geometryType: spec.geometryType,
                 diameter: spec.diameter,
                 length: spec.length,
@@ -9033,7 +9060,23 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             setImplantPlaceMode(false);
             setImplantError(null);
             if (linkedMode) {
-                emitMprCrosshairSync(placement.position);
+                emitMprCrosshairSync(strictHit.world);
+            }
+            return;
+        }
+
+        const point = pickWorldPointFromPointer(event);
+        if (!point) return;
+
+        if (polylineMeasureMode) {
+            if (event.detail >= 2) {
+                setPolylineDraft((currentDraft) => {
+                    const newDraft = [...currentDraft, point];
+                    commitPolyline(newDraft);
+                    return [];
+                });
+            } else {
+                setPolylineDraft((currentDraft) => [...currentDraft, point]);
             }
             return;
         }
@@ -9084,6 +9127,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         linkedMode,
         measureMode3D,
         pickAnnotationWorldPointFromPointer,
+        pickPlanningSurfaceFromPointer,
         pickWorldAnnotationIdFromPointer,
         pickSurfaceWorldPointFromPointer,
         pickWorldPointFromPointer,

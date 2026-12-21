@@ -3479,21 +3479,24 @@ const ImageViewer2D = ({
                 </div>
 
                 {imageLoaded && (
-                    <div className="pointer-events-none absolute right-3 top-3 z-[75] flex flex-col items-end gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
-                        <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[11px] text-slate-200 shadow-lg backdrop-blur-sm">
-                            <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${calibration2d.isCalibrated ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
-                                {calibration2d.isCalibrated ? `${calibration2d.mmPerPx.toFixed(3)} mm/px` : UNCALIBRATED_STATUS_LABEL}
-                            </span>
+                    <div
+                        className="absolute left-0 right-0 top-0 z-[72] flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/95 px-3 py-1.5 text-[11px] text-slate-200"
+                        onPointerDown={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center gap-2">
                             <button
                                 type="button"
                                 onClick={() => setImplant2dBarOpen((v) => !v)}
-                                className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${implant2dBarOpen ? 'border-sky-400/60 bg-sky-500/20 text-sky-200' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                                className={`rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition ${implant2dBarOpen ? 'border-sky-500/60 bg-sky-500/15 text-sky-200' : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'}`}
                             >
                                 2D Implant ({implants2d.length})
                             </button>
+                            <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${calibration2d.isCalibrated ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+                                {calibration2d.isCalibrated ? `${calibration2d.mmPerPx.toFixed(3)} mm/px` : UNCALIBRATED_STATUS_LABEL}
+                            </span>
                         </div>
                         {implant2dBarOpen && (
-                            <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/92 p-2 text-[11px] text-slate-200 shadow-xl backdrop-blur-sm">
+                            <div className="flex flex-wrap items-center gap-1.5">
                                 {!is2DPlanReadOnly && (
                                     <>
                                         <button
@@ -3503,14 +3506,14 @@ const ImageViewer2D = ({
                                                 setNerve2dTraceMode(false);
                                                 setCalibrationMode((v) => !v);
                                             }}
-                                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10.5px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-emerald-300 hover:border-emerald-500/50"
                                         >
-                                            Calibrate (2-pt)
+                                            Calibrate 2-pt
                                         </button>
                                         <select
                                             value={implant2dDiameter}
                                             onChange={(e) => setImplant2dDiameter(Number(e.target.value))}
-                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10.5px] text-slate-200"
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-200"
                                             title="Implant diameter (mm)"
                                         >
                                             {implant2dCatalog.diametersMm.map((d) => (
@@ -3520,7 +3523,7 @@ const ImageViewer2D = ({
                                         <select
                                             value={implant2dLength}
                                             onChange={(e) => setImplant2dLength(Number(e.target.value))}
-                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-[10.5px] text-slate-200"
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-200"
                                             title="Implant length (mm)"
                                         >
                                             {implant2dCatalog.lengthsMm.map((l) => (
@@ -3533,9 +3536,9 @@ const ImageViewer2D = ({
                                                 setNerve2dTraceMode(false);
                                                 setImplant2dPlaceMode((v) => !v);
                                             }}
-                                            className={`rounded border px-2 py-1 text-[10.5px] font-semibold ${implant2dPlaceMode ? 'border-sky-400 bg-sky-500/30 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${implant2dPlaceMode ? 'border-sky-400 bg-sky-500/25 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'}`}
                                         >
-                                            {implant2dPlaceMode ? 'Click Image...' : 'Place Implant 2D'}
+                                            {implant2dPlaceMode ? 'Click Image...' : 'Place Implant'}
                                         </button>
                                         <button
                                             type="button"
@@ -3543,33 +3546,33 @@ const ImageViewer2D = ({
                                                 setImplant2dPlaceMode(false);
                                                 setNerve2dTraceMode((v) => !v);
                                             }}
-                                            className={`rounded border px-2 py-1 text-[10.5px] font-semibold ${nerve2dTraceMode ? 'border-rose-400 bg-rose-500/30 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'}`}
+                                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${nerve2dTraceMode ? 'border-rose-400 bg-rose-500/25 text-white' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600'}`}
                                         >
-                                            {nerve2dTraceMode ? 'Tracing IAN...' : 'Trace Nerve 2D'}
+                                            {nerve2dTraceMode ? 'Tracing IAN...' : 'Trace Nerve'}
                                         </button>
                                         <button
                                             type="button"
                                             disabled={!history2d.past.length}
                                             onClick={handleUndo2DPlan}
-                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] disabled:opacity-35"
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] disabled:opacity-35"
                                             title="Undo 2D implant/nerve edit"
                                         >
-                                            Undo
+                                            ↶
                                         </button>
                                         <button
                                             type="button"
                                             disabled={!history2d.future.length}
                                             onClick={handleRedo2DPlan}
-                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] disabled:opacity-35"
+                                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] disabled:opacity-35"
                                             title="Redo 2D implant/nerve edit"
                                         >
-                                            Redo
+                                            ↷
                                         </button>
                                         <button
                                             type="button"
                                             disabled={implants2d.length === 0 && nerveLines2d.length === 0}
                                             onClick={() => commit2DPlanChange([], [])}
-                                            className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10.5px] text-rose-200 disabled:opacity-35"
+                                            className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-rose-300 hover:border-rose-500/50 disabled:opacity-35"
                                         >
                                             Clear
                                         </button>
@@ -3578,9 +3581,9 @@ const ImageViewer2D = ({
                                 <button
                                     type="button"
                                     onClick={handleExport2DOverlay}
-                                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] text-slate-200 hover:bg-slate-800"
+                                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-200 hover:border-slate-600"
                                 >
-                                    Export 2D Overlay
+                                    Export
                                 </button>
                             </div>
                         )}

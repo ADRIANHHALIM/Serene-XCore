@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   computeImplant2DOverlayGeometry,
   computeImage2DNerveClearance,
@@ -20,6 +20,7 @@ const RadiographImplant2DOverlay = ({
   onSelectImplant,
   onUpdateImplant,
 }) => {
+  const [hoveredId, setHoveredId] = useState(null);
   if (!imageWidth || !imageHeight || (implants2d.length === 0 && nerveLines2d.length === 0)) {
     return null;
   }
@@ -105,8 +106,14 @@ const RadiographImplant2DOverlay = ({
         const stroke = clearance.hasWarning ? '#f87171' : (isSelected ? '#38bdf8' : '#cbd5e1');
         const fill = clearance.hasWarning ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.24)';
 
+        const showLabel = isSelected || hoveredId === imp.id || clearance.hasWarning;
+
         return (
-          <g key={imp.id}>
+          <g
+            key={imp.id}
+            onPointerEnter={() => setHoveredId(imp.id)}
+            onPointerLeave={() => setHoveredId((prev) => (prev === imp.id ? null : prev))}
+          >
             <polygon
               points={toPts(geom.outlinePolygonPx)}
               fill={fill}
@@ -136,18 +143,19 @@ const RadiographImplant2DOverlay = ({
                 onPointerDown={(e) => startDrag(e, imp, 'rotate')}
               />
             )}
-            <text
-              x={geom.collarPx[0] + 6}
-              y={geom.collarPx[1] - 6}
-              fill={clearance.hasWarning ? '#fecaca' : '#e0f2fe'}
-              fontSize={Math.max(11, imageWidth * 0.012)}
-              fontFamily="ui-monospace, monospace"
-              fontWeight="700"
-            >
-              #{idx + 1} Ø{imp.diameterMm}×{imp.lengthMm}mm
-              {!geom.isCalibrated ? ` · ${UNCALIBRATED_STATUS_LABEL}` : ''}
-              {clearance.label ? ` · IAN ${clearance.label}` : ''}
-            </text>
+            {showLabel && (
+              <text
+                x={geom.collarPx[0] + 6}
+                y={geom.collarPx[1] - 6}
+                fill={clearance.hasWarning ? '#fecaca' : '#e0f2fe'}
+                fontSize={Math.max(10, imageWidth * 0.011)}
+                fontFamily="ui-monospace, monospace"
+                fontWeight="700"
+              >
+                #{idx + 1} Ø{imp.diameterMm}×{imp.lengthMm}mm
+                {clearance.label ? ` · IAN ${clearance.label}` : ''}
+              </text>
+            )}
           </g>
         );
       })}

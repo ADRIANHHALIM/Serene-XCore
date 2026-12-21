@@ -8562,16 +8562,18 @@ const VolumeViewer3D = ({
     const handleFocusImplantInMpr = useCallback((implant, target = 'center') => {
         const imageData = vtkContextRef.current?.imageData;
         if (!implant || !imageData) return;
+        const focusWorld = computeImplantFocusWorldPoint(implant, target);
         const focus = computeImplantMprFocusSlices(
             implant,
             imageData.getDimensions(),
             imageData.getSpacing(),
             imageData.getOrigin(),
-            'center',
+            target,
         );
-        emitMprCrosshairSync(focus.worldPoint);
+        const targetWorld = focusWorld || focus.worldPoint;
+        emitMprCrosshairSync(targetWorld);
         if (!linkedMode && typeof onSwitchToLinkedMode === 'function') {
-            onSwitchToLinkedMode(focus.worldPoint);
+            onSwitchToLinkedMode(targetWorld);
         }
     }, [emitMprCrosshairSync, linkedMode, onSwitchToLinkedMode]);
 

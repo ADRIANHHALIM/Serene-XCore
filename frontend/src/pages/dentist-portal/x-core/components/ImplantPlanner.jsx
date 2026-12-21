@@ -481,7 +481,7 @@ const ImplantPlanner = ({
                             {canFocusInMpr && typeof onFocusInMpr === 'function' && (
                                 <button
                                     type="button"
-                                    onClick={() => onFocusInMpr(selectedImplant)}
+                                    onClick={() => onFocusInMpr(selectedImplant, 'center')}
                                     className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
                                     title={linkedMode ? 'Center MPR crosshairs on implant' : 'Open Linked 3D + MPR centered on implant'}
                                 >
@@ -491,6 +491,26 @@ const ImplantPlanner = ({
                             )}
                         </div>
                     </div>
+
+                    {canFocusInMpr && typeof onFocusInMpr === 'function' && (
+                        <div className="grid grid-cols-3 gap-1">
+                            {[
+                                { id: 'collar', label: 'Collar' },
+                                { id: 'center', label: 'Center' },
+                                { id: 'apex', label: 'Apex' },
+                            ].map((pt) => (
+                                <button
+                                    key={pt.id}
+                                    type="button"
+                                    onClick={() => onFocusInMpr(selectedImplant, pt.id)}
+                                    className="rounded border border-slate-700/80 bg-slate-900 px-2 py-1 text-[9.5px] font-semibold text-cyan-200 transition hover:border-cyan-400/60 hover:bg-cyan-500/15 hover:text-white"
+                                    title={`Focus MPR crosshairs on implant ${pt.label.toLowerCase()}`}
+                                >
+                                    Focus {pt.label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
 
                     {/* Fine Position (ΔX, ΔY, ΔZ mm) */}
                     <div>

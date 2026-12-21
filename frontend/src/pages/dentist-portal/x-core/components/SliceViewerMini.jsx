@@ -70,6 +70,8 @@ const SliceViewerMini = ({
     onCrosshairChange,
     windowLevel = null,
     onWindowLevelChange = null,
+    onImplantMutation = null,
+    implantPlaceMode = false,
     implants = [],
     selectedImplantId = null,
     clearancesById = {},
@@ -505,6 +507,8 @@ const SliceViewerMini = ({
         >
             <div ref={containerRef} className="h-full w-full" />
             <ImplantSliceOverlay
+                onImplantMutation={onImplantMutation}
+                implantPlaceMode={implantPlaceMode}
                 implants={implants}
                 selectedImplantId={selectedImplantId}
                 clearancesById={clearancesById}

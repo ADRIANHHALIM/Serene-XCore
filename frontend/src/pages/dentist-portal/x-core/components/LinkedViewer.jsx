@@ -16,7 +16,11 @@ const LinkedViewer = ({
     isFullscreen = false,
     comparisonPaneId = null,
 }) => {
+    const planningRef = useRef(null);
     const [sharedImageData, setSharedImageData] = useState(null);
+    const mutateImplant = useCallback((action, id, value) => {
+        if (!study?.readOnly) planningRef.current?.mutate(sharedImageData, action, id, value);
+    }, [sharedImageData, study?.readOnly]);
     const [crosshairWorld, setCrosshairWorld] = useState(initialCrosshairWorld);
     const [implantOverlayState, setImplantOverlayState] = useState({
         implants: [],
@@ -190,6 +194,7 @@ const LinkedViewer = ({
             <div className="grid min-h-0 flex-1 grid-cols-[2fr_1fr] gap-1 p-1">
                 <div className="min-h-0">
                     <VolumeViewer3D
+                        planningRef={planningRef}
                         study={study}
                         onBack={undefined}
                         onSwitchSeries={onSwitchSeries}
@@ -207,6 +212,8 @@ const LinkedViewer = ({
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        onImplantMutation={readOnly ? null : mutateImplant}
+                        implantPlaceMode={implantOverlayState.implantPlaceMode}
                         implants={implantOverlayState.implants}
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}
@@ -224,6 +231,8 @@ const LinkedViewer = ({
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        onImplantMutation={readOnly ? null : mutateImplant}
+                        implantPlaceMode={implantOverlayState.implantPlaceMode}
                         implants={implantOverlayState.implants}
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}
@@ -241,6 +250,8 @@ const LinkedViewer = ({
                         onCrosshairChange={handleCrosshairChange}
                         windowLevel={mprWindowLevel}
                         onWindowLevelChange={setMprWindowLevel}
+                        onImplantMutation={readOnly ? null : mutateImplant}
+                        implantPlaceMode={implantOverlayState.implantPlaceMode}
                         implants={implantOverlayState.implants}
                         selectedImplantId={implantOverlayState.selectedImplantId}
                         clearancesById={implantOverlayState.clearancesById}

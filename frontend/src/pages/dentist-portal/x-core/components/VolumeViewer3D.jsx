@@ -1,3 +1,4 @@
+import { insideImage } from '../utils/mprPlanning.mjs';
 import { canMutatePlanningState } from '../utils/planningPermissions.mjs';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import '@kitware/vtk.js/favicon';
@@ -1240,6 +1241,7 @@ const VolumeViewer3D = ({
     onVolumeLoaded = null,
     onSurfaceClick = null,
     onImplantStateChange = null,
+    planningRef = null,
     onOpenCapture = null,
     restoreCameraProvenance = null,
     linkedMode = false,
@@ -7052,31 +7054,7 @@ const VolumeViewer3D = ({
             }
         };
         window.addEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
-        const handleExternalImplantMprMutation = (event) => {
-            const detail = event?.detail;
-            if (!detail || readOnly) return;
-            if (detail.seriesUid && detail.seriesUid !== seriesUid) return;
-            if (detail.action === 'select' && detail.implantId !== undefined) {
-                setSelectedImplantId(detail.implantId);
-                return;
-            }
-            if (detail.action === 'update' && detail.implant?.id) {
-                const nextNorm = normalizeImplant(detail.implant);
-                setImplantPlacements((current) => current.map((item) => (item.id === nextNorm.id ? nextNorm : item)));
-                setSelectedImplantId(nextNorm.id);
-                return;
-            }
-            if (detail.action === 'place' && detail.implant) {
-                const nextNorm = normalizeImplant(detail.implant);
-                setImplantPlacements((current) => [...current, nextNorm]);
-                setSelectedImplantId(nextNorm.id);
-            }
-        };
-        window.addEventListener('xcore:implant_mpr_mutate', handleExternalImplantMprMutation);
-        return () => {
-            window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
-            window.removeEventListener('xcore:implant_mpr_mutate', handleExternalImplantMprMutation);
-        };
+        return () => window.removeEventListener('xcore:nerve_canals_mutated', handleExternalNerveMutation);
     }, [readOnly, seriesUid, studyKey]);
 
     // ── Render watertight 3D IAN Spline Tubes (opacity 0.92 avoids Metal opaque z-cull) ──
@@ -7277,6 +7255,7 @@ const VolumeViewer3D = ({
             studyKey,
             seriesUid,
             implants: implantPlacements,
+            implantPlaceMode,
             selectedImplantId,
             clearancesById: implantClearancesById,
             safetyZonesVisible: implantSafetyZonesVisible,
@@ -7294,6 +7273,7 @@ const VolumeViewer3D = ({
         }
         persistCurrent3DViewState();
     }, [
+        implantPlaceMode,
         activeNerveCanalId,
         implantClearancesById,
         implantPlacements,
@@ -8966,6 +8946,64 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         setPolylineDraft([]);
     }, [applyMeasurementChange]);
 
+    const placeAtCollar = useCallback((collar) => {
+        if (readOnly || !implantPlaceMode || !insideImage(vtkContextRef.current?.imageData, collar)) return;
+        if (!(Number(implantLength) > 0 && Number(implantDiameter) > 0)) return;
+        const spec = resolveImplantSpec({
+            geometryType: implantGeometryType,
+            diameter: Number(implantDiameter),
+            length: Number(implantLength),
+            safetyMarginMm: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
+        }, { fallbackGeometryType: implantGeometryType });
+        const axis = implantDirectionFromAngles(0, 0);
+        const anchoredCenter = computeImplantCenterFromCollarHit({
+            hitWorld: collar,
+            axis,
+            length: spec.length,
+        });
+        if (!anchoredCenter) return;
+        const placement = normalizeImplant({
+            id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            position: anchoredCenter,
+            pitchDeg: 0,
+            rollDeg: 0,
+            direction: axis,
+            geometryType: spec.geometryType,
+            diameter: spec.diameter,
+            length: spec.length,
+            threadPitch: spec.threadPitch,
+            collarHeight: spec.collarHeight,
+            safetyMargin: spec.safetyMarginMm,
+            safetyMarginMm: spec.safetyMarginMm,
+            brand: implantBrand,
+            createdAt: new Date().toISOString(),
+        });
+        setImplantPlacements((current) => [...current, placement]);
+        setSelectedImplantId(placement.id);
+        setImplantPlaceMode(false);
+        setImplantError(null);
+        if (linkedMode) {
+            emitMprCrosshairSync(collar);
+        }
+    }, [readOnly, implantPlaceMode, implantLength, implantDiameter, implantGeometryType, implantBrand, linkedMode, emitMprCrosshairSync]);
+
+    React.useImperativeHandle(planningRef, () => ({
+        mutate(image, action, id, value) {
+            if (readOnly || !image || image !== vtkContextRef.current?.imageData || loading || error) return;
+            if (action === 'place') {
+                placeAtCollar(value);
+                return;
+            }
+            if (!implantPlacements.some(item => item.id === id)) return;
+            if (action === 'select') setSelectedImplantId(id);
+            if (action === 'update' && insideImage(image, value?.position)) {
+                handleUpdateSelectedImplant(id, {
+                    position: value.position, pitchDeg: value.pitchDeg, rollDeg: value.rollDeg,
+                });
+            }
+        },
+    }));
+
     const handleViewportPointerDown = useCallback((event) => {
         if (isViewportUiEvent(event)) return;
         if (event.button !== 0) return;
@@ -9065,42 +9103,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             if (readOnly) return;
             const strictHit = pickPlanningSurfaceFromPointer(event);
             if (!strictHit) return;
-            const spec = resolveImplantSpec({
-                geometryType: implantGeometryType,
-                diameter: Number(implantDiameter),
-                length: Number(implantLength),
-                safetyMarginMm: DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
-            }, { fallbackGeometryType: implantGeometryType });
-            const axis = implantDirectionFromAngles(0, 0);
-            const anchoredCenter = computeImplantCenterFromCollarHit({
-                hitWorld: strictHit.world,
-                axis,
-                length: spec.length,
-            });
-            if (!anchoredCenter) return;
-            const placement = normalizeImplant({
-                id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                position: anchoredCenter,
-                pitchDeg: 0,
-                rollDeg: 0,
-                direction: axis,
-                geometryType: spec.geometryType,
-                diameter: spec.diameter,
-                length: spec.length,
-                threadPitch: spec.threadPitch,
-                collarHeight: spec.collarHeight,
-                safetyMargin: spec.safetyMarginMm,
-                safetyMarginMm: spec.safetyMarginMm,
-                brand: implantBrand,
-                createdAt: new Date().toISOString(),
-            });
-            setImplantPlacements((current) => [...current, placement]);
-            setSelectedImplantId(placement.id);
-            setImplantPlaceMode(false);
-            setImplantError(null);
-            if (linkedMode) {
-                emitMprCrosshairSync(strictHit.world);
-            }
+            placeAtCollar(strictHit.world);
             return;
         }
 
@@ -9147,6 +9150,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         }
     }, [
         readOnly,
+        placeAtCollar,
         annotateMode,
         annotationTool,
         beginAnnotationInteractionQuality,

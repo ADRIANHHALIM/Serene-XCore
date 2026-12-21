@@ -9033,6 +9033,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         event.stopPropagation();
 
         if (nerveTraceCanalId) {
+            if (readOnly) return;
             if (event.detail >= 2) {
                 setNerveTraceCanalId(null);
                 return;
@@ -9045,6 +9046,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
         }
 
         if (implantPlaceMode) {
+            if (readOnly) return;
             const strictHit = pickPlanningSurfaceFromPointer(event);
             if (!strictHit) return;
             const spec = resolveImplantSpec({

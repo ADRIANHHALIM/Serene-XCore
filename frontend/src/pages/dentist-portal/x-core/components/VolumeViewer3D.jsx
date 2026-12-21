@@ -8347,6 +8347,11 @@ const VolumeViewer3D = ({
         }
     }, [readOnly]);
 
+    const handleToggleNerveCanalVerified = useCallback((canalId) => {
+        if (readOnly) return;
+        setNerveCanals((current) => current.map((c) => (c.id === canalId ? { ...c, verified: !c.verified } : c)));
+    }, [readOnly]);
+
     const handleToggleNerveCanalVisible = useCallback((canalId) => {
         if (readOnly) return;
         setNerveCanals((prev) => prev.map((canal) => (
@@ -11965,6 +11970,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onClearNerveCanal={handleClearNerveCanal}
                         onToggleNerveCanalVisible={handleToggleNerveCanalVisible}
                         onChangeNerveDiameter={handleChangeNerveDiameter}
+                        onToggleNerveCanalVerified={handleToggleNerveCanalVerified}
+                        readOnly={readOnly}
                         onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
                         onClear={clearImplants}
                     />

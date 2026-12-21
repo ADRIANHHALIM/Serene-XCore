@@ -476,22 +476,29 @@ export const scaleOpacityPointsForTranslucentBone = (opacityPoints = [], enabled
 
 export const auditTracedCanalVerification = (canal) => {
   const pts = Array.isArray(canal?.points) ? canal.points : [];
-  if (pts.length < 2) {
-    return { status: 'untraced', pointCount: pts.length, lengthMm: 0, clearanceReliable: false };
+  if (pts.length === 0) {
+    return { status: 'UNKNOWN', pointCount: 0, lengthMm: 0, clearanceReliable: false };
+  }
+  const hasInvalidPoint = pts.some(
+    (p) => !Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2]),
+  );
+  if (pts.length < 2 || hasInvalidPoint) {
+    return { status: 'INVALID', pointCount: pts.length, lengthMm: 0, clearanceReliable: false };
   }
   let lengthMm = 0;
   for (let i = 1; i < pts.length; i += 1) {
     const a = pts[i - 1];
     const b = pts[i];
-    if (Array.isArray(a) && Array.isArray(b)) {
-      lengthMm += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    }
+    lengthMm += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  if (!Number.isFinite(lengthMm) || lengthMm < 1.0) {
+    return { status: 'INVALID', pointCount: pts.length, lengthMm: Number((lengthMm || 0).toFixed(2)), clearanceReliable: false };
   }
   const verified = Boolean(canal?.verified);
   return {
-    status: verified ? 'verified' : 'traced_unverified',
+    status: verified ? 'VERIFIED' : 'UNVERIFIED',
     pointCount: pts.length,
     lengthMm: Number(lengthMm.toFixed(2)),
-    clearanceReliable: lengthMm >= 2.0,
+    clearanceReliable: verified,
   };
 };

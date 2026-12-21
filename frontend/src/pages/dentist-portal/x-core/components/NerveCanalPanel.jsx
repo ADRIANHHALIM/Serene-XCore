@@ -1,6 +1,7 @@
 import React from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import { NERVE_CANAL_DIAMETER_RANGE_MM } from '../utils/nerveCanalGeometry.mjs';
+import { auditTracedCanalVerification } from '../utils/nerveClearanceMath.mjs';
 
 const NerveCanalPanel = ({
     onClose,
@@ -16,10 +17,13 @@ const NerveCanalPanel = ({
     onClearNerveCanal,
     onToggleNerveCanalVisible,
     onChangeNerveDiameter,
+    onToggleNerveCanalVerified,
+    readOnly = false,
 }) => {
     const activeNerveCanal = nerveCanals.find((c) => c.id === (nerveTraceCanalId || activeNerveCanalId))
         || nerveCanals[0]
         || null;
+    const activeAudit = activeNerveCanal ? auditTracedCanalVerification(activeNerveCanal) : null;
 
     return (
         <div className="flex h-full w-full flex-col overflow-y-auto px-3 py-3 text-xs text-slate-200">
@@ -127,6 +131,32 @@ const NerveCanalPanel = ({
 
                 {activeNerveCanal && (
                     <div className="mt-2.5 space-y-2 border-t border-slate-800/80 pt-2">
+                        <div className="flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/70 px-2 py-1">
+                            <span className="text-[9.5px] uppercase tracking-wide text-slate-400">Verification</span>
+                            <div className="flex items-center gap-1.5">
+                                <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+                                    activeAudit?.status === 'VERIFIED'
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : activeAudit?.status === 'INVALID'
+                                            ? 'bg-rose-500/20 text-rose-300'
+                                            : activeAudit?.status === 'UNVERIFIED'
+                                                ? 'bg-amber-500/20 text-amber-300'
+                                                : 'bg-slate-800 text-slate-400'
+                                }`}>
+                                    {activeAudit?.status || 'UNKNOWN'}
+                                </span>
+                                {typeof onToggleNerveCanalVerified === 'function' && !readOnly && (
+                                    <button
+                                        type="button"
+                                        disabled={activeAudit?.status === 'UNKNOWN' || activeAudit?.status === 'INVALID'}
+                                        onClick={() => onToggleNerveCanalVerified(activeNerveCanal.id)}
+                                        className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[9px] font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                                    >
+                                        {activeNerveCanal.verified ? 'Unverify' : 'Verify'}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
                         <div>
                             <div className="flex items-center justify-between text-[10px] text-slate-400">
                                 <span>{activeNerveCanal.label} Ø</span>

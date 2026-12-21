@@ -45,3 +45,16 @@ The backend writer in `crates/xcore-imaging/src/vti.rs` takes dimensions, spacin
 - A single standard application initialization created one VTI, one raw volume and one metadata sidecar. Source DICOM SHA-256 hashes were unchanged. The High VTI has Float32 scalars, dimensions 352×352×252, spacing approximately 0.399 mm, and no direction attribute in its header. The raw source cache uses UInt16 and 0.25 mm spacing. These facts do not establish DICOM patient-space registration.
 - Five implant-free baseline views were exported using the application screenshot control. The existing IAN overlay remained visible. Captured Chrome console logs contained no WebGL, context-loss or shader warnings. Instrumented event totals, GPU resource accounting and active context count remain unmeasured.
 - The linked layout resized from 1710×929 to 1280×800 CSS pixels and restored its original four framebuffer sizes when the override was cleared. All three MPR panels remained available. Exact live camera matrices, pan, fullscreen and isolated implant and IAN edits remain unverified. Browser-local persistence is shared by tabs at the same origin. Use an isolated authenticated session for mutation tests. Per Execution Amendment 03, outstanding authenticated runtime and visual checks are deferred to STEP 09. STEP 00 closes on the accepted source audit, automated tests, production build, visual baseline and cache evidence.
+
+## STEP 00–09 Execution Summary (CBCT/DICOM 2D MPR–3D Implant Planning)
+
+- **STEP 00 (`0403daf`)**: Synchronized implant planning architecture audit.
+- **STEP 01 (`00ea3cd`)**: Strict surface placement gates (`planningSurfacePicker.test.mjs`).
+- **STEP 02 (`f29e389`)**: General direction, nonzero extent, and oblique plane implant projection (`implantMprMath.mjs`, `ImplantSliceOverlay.jsx`).
+- **STEP 03 (`0115ca5`)**: MPR implant translation/rotation helpers and `xcore:implant_mpr_mutate` owner sync (`implantMprMath.mjs`, `VolumeViewer3D.jsx`).
+- **STEP 04 (`7f5d564`)**: Explicit `Collar` / `Center` / `Apex` MPR crosshair focus (`computeImplantFocusWorldPoint`, `ImplantPlanner.jsx`, `VolumeViewer3D.jsx`).
+- **STEP 05 (`f3dd777`)**: Implant-aligned orthonormal oblique plane basis (`computeImplantAlignedPlaneBasis`).
+- **STEP 06 (`ca236ca`)**: IAN traced-canal verification audit helper & tests (`auditTracedCanalVerification`, `nerveClearanceMath.test.mjs`).
+- **STEP 07 (`28ba6f7`)**: Scoped implant undo/redo history stack with drift-free persistence tests (`implantHistory.mjs`, `implantHistory.test.mjs`).
+- **STEP 08 (`4374b84`)**: Read-only & embed permission enforcement for Implant and IAN writes (`planningPermissions.mjs`, `VolumeViewer3D.jsx`).
+- **STEP 09**: Full frontend test suite (**155/155 PASS**) and Vite production build (**0 errors**). Standalone 2D Image Viewer (`ImageViewer2D.jsx`) and VTK rendering quality (`volumeMapperQuality.mjs`) preserved untouched. **STOPPED — awaiting repository owner visual approval before any separate 2D Image Viewer phase.**

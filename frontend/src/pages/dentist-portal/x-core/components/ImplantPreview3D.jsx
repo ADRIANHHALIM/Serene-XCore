@@ -68,13 +68,13 @@ const PART_STYLES = Object.freeze({
     doubleSided: true,
   },
   crown: {
-    baseRgb: [232, 240, 236],
-    ambient: 0.34,
-    diffuse: 0.54,
-    specular: 0.28,
-    shininess: 14,
-    alpha: 0.34,
-    doubleSided: true,
+    baseRgb: [242, 238, 226],
+    ambient: 0.30,
+    diffuse: 0.62,
+    specular: 0.44,
+    shininess: 28,
+    alpha: 0.52,
+    doubleSided: false,
   },
 });
 
@@ -212,7 +212,7 @@ const ImplantPreview3D = React.memo(({
     if (specConfig.attachments.crownEnabled) {
       parts.push({
         kind: 'crown',
-        mesh: buildVirtualCrownMeshData(specConfig.raw, { radialSegments: 22 }),
+        mesh: buildVirtualCrownMeshData(specConfig.raw, { radialSegments: 32 }),
       });
     }
 
@@ -395,7 +395,7 @@ const ImplantPreview3D = React.memo(({
           fill: style.alpha < 0.99
             ? `rgba(${r},${g},${b},${style.alpha.toFixed(2)})`
             : `rgb(${r},${g},${b})`,
-          stroke: style.alpha < 0.99 ? `rgba(${r},${g},${b},0.16)` : `rgb(${r},${g},${b})`,
+          stroke: style.alpha < 0.99 ? `rgba(${r},${g},${b},0.08)` : `rgb(${r},${g},${b})`,
         });
       }
     }

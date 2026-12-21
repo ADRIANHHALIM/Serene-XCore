@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  CROWN_TYPE_IDS,
   IMPLANT_CATALOG_DIAMETERS,
   IMPLANT_CATALOG_LENGTHS,
   IMPLANT_GEOMETRY_IDS,
   buildImplantMeshData,
   buildImplantVtkPolyData,
+  buildVirtualCrownMeshData,
+  buildVirtualCrownVtkPolyData,
   evaluateImplantProfileRadiusMm,
   exportImplantToStlBinary,
   resolveImplantSpec,
@@ -198,4 +201,85 @@ test('MPR slice projection stays synchronized with single-source implant geometr
   const taperedCollar = projectImplantToSlice(taperedImplant, 'axial', 134, dims, spacing, origin);
   const taperedApex = projectImplantToSlice(taperedImplant, 'axial', 118, dims, spacing, origin);
   assert.ok(taperedCollar.rxMm > taperedApex.rxMm + 0.2, 'Tapered MPR axial slice must narrow toward apex');
+});
+
+test('all 4 anatomical Virtual Crowns build closed watertight meshes with smooth normals and distinct tooth morphology', () => {
+  const volumes = {};
+  const spans = {};
+
+  for (const crownType of CROWN_TYPE_IDS) {
+    const implant = {
+      geometryType: 'tapered',
+      diameter: 4.1,
+      length: 10.0,
+      crownEnabled: true,
+      crownType,
+    };
+    const mesh = buildVirtualCrownMeshData(implant, { radialSegments: 40 });
+    const vertexCount = mesh.points.length / 3;
+    const triangleCount = mesh.polys.length / 4;
+    assertClosedManifold({ ...mesh, vertexCount, triangleCount }, `crown:${crownType}`);
+
+    // Outward winding check via signed volume > 0
+    let signedVol6 = 0;
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < mesh.points.length; i += 3) {
+      minX = Math.min(minX, mesh.points[i]); maxX = Math.max(maxX, mesh.points[i]);
+      minY = Math.min(minY, mesh.points[i + 1]); maxY = Math.max(maxY, mesh.points[i + 1]);
+      minZ = Math.min(minZ, mesh.points[i + 2]); maxZ = Math.max(maxZ, mesh.points[i + 2]);
+    }
+    for (let p = 0; p < mesh.polys.length; p += 4) {
+      const i0 = mesh.polys[p + 1] * 3;
+      const i1 = mesh.polys[p + 2] * 3;
+      const i2 = mesh.polys[p + 3] * 3;
+      const x0 = mesh.points[i0], y0 = mesh.points[i0 + 1], z0 = mesh.points[i0 + 2];
+      const x1 = mesh.points[i1], y1 = mesh.points[i1 + 1], z1 = mesh.points[i1 + 2];
+      const x2 = mesh.points[i2], y2 = mesh.points[i2 + 1], z2 = mesh.points[i2 + 2];
+      signedVol6 += x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
+    }
+    const vol = signedVol6 / 6;
+    assert.ok(vol > 150, `${crownType}: expected positive outward volume > 150mm^3, got ${vol.toFixed(1)}`);
+    volumes[crownType] = vol;
+    spans[crownType] = { md: maxX - minX, bl: maxY - minY, h: maxZ - minZ, minZ, maxZ };
+
+    // Smooth vertex normals attached on VTK PolyData
+    const polyData = buildVirtualCrownVtkPolyData(implant, { radialSegments: 40 });
+    const normals = polyData.getPointData().getNormals();
+    assert.ok(normals, `${crownType}: smooth vertex normals must be attached`);
+    assert.equal(normals.getNumberOfTuples(), vertexCount);
+    const nData = normals.getData();
+    const nLen0 = Math.hypot(nData[0], nData[1], nData[2]);
+    assert.ok(Math.abs(nLen0 - 1) < 1e-3, `${crownType}: vertex normals must be unit-length`);
+  }
+
+  // Premolar is wider bucco-lingually than mesio-distally
+  assert.ok(spans.premolar.bl > spans.premolar.md * 1.1, 'Premolar must be wider bucco-lingually than mesio-distally');
+  // Molar is the largest occlusal crown volume
+  assert.ok(volumes.molar > volumes.premolar * 1.3, 'Molar must have larger volume than premolar');
+
+  // Incisor forms a thin chisel blade near incisal edge while staying broad mesio-distally
+  const incisorMesh = buildVirtualCrownMeshData({ geometryType: 'tapered', diameter: 4.1, length: 10.0, crownEnabled: true, crownType: 'incisor' }, { radialSegments: 40 });
+  let incTopMinX = Infinity, incTopMaxX = -Infinity, incTopMinY = Infinity, incTopMaxY = -Infinity;
+  const incTopCutoffZ = spans.incisor.minZ + 1.0; // Coronal is -Z, so minZ is incisal tip
+  for (let i = 0; i < incisorMesh.points.length; i += 3) {
+    if (incisorMesh.points[i + 2] <= incTopCutoffZ) {
+      incTopMinX = Math.min(incTopMinX, incisorMesh.points[i]);
+      incTopMaxX = Math.max(incTopMaxX, incisorMesh.points[i]);
+      incTopMinY = Math.min(incTopMinY, incisorMesh.points[i + 1]);
+      incTopMaxY = Math.max(incTopMaxY, incisorMesh.points[i + 1]);
+    }
+  }
+  assert.ok((incTopMaxY - incTopMinY) < spans.incisor.bl * 0.42, 'Incisor incisal blade must thin sharply labio-lingually');
+  assert.ok((incTopMaxX - incTopMinX) > spans.incisor.md * 0.72, 'Incisor incisal edge must remain wide mesio-distally');
+
+  // Molar & Premolar occlusal fossa/groove sits lower than cusp peaks (note coronal is -Z, so lower height = larger Z)
+  for (const posterior of ['premolar', 'molar']) {
+    const mesh = buildVirtualCrownMeshData({ geometryType: 'tapered', diameter: 4.1, length: 10.0, crownEnabled: true, crownType: posterior }, { radialSegments: 40 });
+    const centerCapZ = mesh.points[mesh.points.length - 1]; // capEnd is final vertex in appendLoftedRings
+    const highestCuspZ = spans[posterior].minZ;
+    const fossaDepthMm = centerCapZ - highestCuspZ;
+    assert.ok(fossaDepthMm > 0.9, `${posterior}: central fossa/groove depth (${fossaDepthMm.toFixed(2)}mm) must sit clearly below cusp tips`);
+  }
 });

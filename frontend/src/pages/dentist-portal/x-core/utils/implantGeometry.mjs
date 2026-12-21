@@ -1,6 +1,7 @@
 import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData.js';
 import vtkPoints from '@kitware/vtk.js/Common/Core/Points.js';
 import vtkCellArray from '@kitware/vtk.js/Common/Core/CellArray.js';
+import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray.js';
 
 export const IMPLANT_GEOMETRY_TYPES = Object.freeze([
   {
@@ -88,10 +89,10 @@ export const getImplantDimensionBounds = (geometryType) => {
 };
 
 export const CROWN_TYPE_CATALOG = Object.freeze([
-  { id: 'incisor', label: 'Incisor', heightMm: 10.0, widthMm: 8.5, depthRatio: 0.58 },
-  { id: 'canine', label: 'Canine', heightMm: 10.5, widthMm: 7.6, depthRatio: 0.80 },
-  { id: 'premolar', label: 'Premolar', heightMm: 8.2, widthMm: 7.2, depthRatio: 1.15 },
-  { id: 'molar', label: 'Molar', heightMm: 7.5, widthMm: 10.5, depthRatio: 0.94 },
+  { id: 'incisor', label: 'Incisor', heightMm: 10.2, widthMm: 8.5, depthRatio: 0.76 },
+  { id: 'canine', label: 'Canine', heightMm: 10.6, widthMm: 7.6, depthRatio: 0.90 },
+  { id: 'premolar', label: 'Premolar', heightMm: 8.4, widthMm: 7.2, depthRatio: 1.24 },
+  { id: 'molar', label: 'Molar', heightMm: 7.8, widthMm: 10.6, depthRatio: 0.96 },
 ]);
 export const CROWN_TYPE_IDS = Object.freeze(CROWN_TYPE_CATALOG.map((item) => item.id));
 
@@ -1002,13 +1003,62 @@ export const buildImplantSafetyUserMatrix = ({
   ]);
 };
 
-const packPolyDataFromIndexed = (pointsArray, polysArray) => {
+const computeSmoothVertexNormals = (pointsArray, polysArray) => {
+  const normals = new Float32Array(pointsArray.length);
+  for (let p = 0; p < polysArray.length; p += 4) {
+    const i0 = polysArray[p + 1] * 3;
+    const i1 = polysArray[p + 2] * 3;
+    const i2 = polysArray[p + 3] * 3;
+
+    const ax = pointsArray[i1] - pointsArray[i0];
+    const ay = pointsArray[i1 + 1] - pointsArray[i0 + 1];
+    const az = pointsArray[i1 + 2] - pointsArray[i0 + 2];
+    const bx = pointsArray[i2] - pointsArray[i0];
+    const by = pointsArray[i2 + 1] - pointsArray[i0 + 1];
+    const bz = pointsArray[i2 + 2] - pointsArray[i0 + 2];
+
+    // Area-weighted face normal
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+
+    normals[i0] += nx;
+    normals[i0 + 1] += ny;
+    normals[i0 + 2] += nz;
+    normals[i1] += nx;
+    normals[i1 + 1] += ny;
+    normals[i1 + 2] += nz;
+    normals[i2] += nx;
+    normals[i2 + 1] += ny;
+    normals[i2 + 2] += nz;
+  }
+
+  for (let i = 0; i < normals.length; i += 3) {
+    const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+    if (len > EPSILON) {
+      normals[i] /= len;
+      normals[i + 1] /= len;
+      normals[i + 2] /= len;
+    } else {
+      normals[i + 2] = 1;
+    }
+  }
+  return normals;
+};
+
+const packPolyDataFromIndexed = (pointsArray, polysArray, { smoothNormals = false } = {}) => {
   const polyData = vtkPolyData.newInstance();
   const vtkPts = vtkPoints.newInstance();
   vtkPts.setData(pointsArray, 3);
   polyData.setPoints(vtkPts);
   const vtkPolys = vtkCellArray.newInstance({ values: polysArray });
   polyData.setPolys(vtkPolys);
+  if (smoothNormals) {
+    const normals = computeSmoothVertexNormals(pointsArray, polysArray);
+    polyData.getPointData().setNormals(
+      vtkDataArray.newInstance({ name: 'Normals', values: normals, numberOfComponents: 3 }),
+    );
+  }
   return polyData;
 };
 
@@ -1164,90 +1214,380 @@ export const buildAbutmentVtkPolyData = (implant = {}, options = {}) => {
   return packPolyDataFromIndexed(points, polys);
 };
 
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / Math.max(e1 - e0, EPSILON), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+const gauss1 = (x, c, s) => {
+  const d = (x - c) / Math.max(s, EPSILON);
+  return Math.exp(-0.5 * d * d);
+};
+
+const gauss2 = (x, y, cx, cy, sx, sy) => {
+  const dx = (x - cx) / Math.max(sx, EPSILON);
+  const dy = (y - cy) / Math.max(sy, EPSILON);
+  return Math.exp(-0.5 * (dx * dx + dy * dy));
+};
+
+const superellipseScale = (ca, sa, p) => {
+  const sum = Math.pow(Math.abs(ca), p) + Math.pow(Math.abs(sa), p);
+  return sum > EPSILON ? Math.pow(sum, -1 / p) : 1.0;
+};
+
 /**
- * Builds raw localSpace Virtual Crown mesh data ({ points, polys }) for VTK and Canvas 2D preview.
+ * Right-handed crown anatomical frame where:
+ * - cw = coronal (+height) along crownAxisLocal
+ * - cv = labial/buccal (+Y in localSpace so ImplantPreview3D presents the labial/buccal face forward)
+ * - cu = mesio-distal (-1 = mesial, +1 = distal), cu × cv = cw
+ */
+const buildCrownAnatomicalBasis = (crownAxisLocal) => {
+  const cw = normalizeVec3(crownAxisLocal, [0, 0, -1]);
+  const cvRef = Math.abs(cw[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const cu = normalizeVec3(crossVec3(cvRef, cw), [-1, 0, 0]);
+  const cv = normalizeVec3(crossVec3(cw, cu), [0, 1, 0]);
+  return { u: cu, v: cv, w: cw };
+};
+
+/**
+ * Evaluates anatomical occlusal/incisal height (in mm) over normalized crown top coordinates
+ * (xn in [-1, 1] mesio-distal, yn in [-1, 1] bucco-lingual) for each dental tooth morphology.
+ */
+const evaluateCrownOcclusalHeightMm = (crownType, xn, yn, height) => {
+  if (crownType === 'incisor') {
+    // Wide, gently rounded chisel incisal edge: crisp mesio-incisal angle (xn < 0),
+    // smoothly rounded disto-incisal corner (xn > 0), and smooth convex dome across the thin blade
+    const distalCornerDrop = smoothstep(0.56, 1.0, xn) * 0.055 * height;
+    const mesialCornerEase = smoothstep(0.82, 1.0, -xn) * 0.014 * height;
+    const bladeProfile = Math.sqrt(Math.max(0, 1.0 - clamp(yn * yn * 0.92, 0, 0.98)));
+    const lingualSlope = yn < 0 ? -0.015 * height * (-yn) : 0;
+    return height * 0.945 + 0.055 * height * bladeProfile + lingualSlope - distalCornerDrop - mesialCornerEase;
+  }
+
+  if (crownType === 'canine') {
+    // Smooth pentagonal canine cusp peak slightly mesial (-0.06) and slightly labial (+0.08),
+    // shorter mesial slope, longer steeper distal slope, zero hard cap seam
+    const dx = xn + 0.06;
+    const slopeScale = dx < 0 ? 0.16 : 0.24;
+    const cuspSlope = slopeScale * Math.pow(Math.abs(dx), 1.32) * height;
+    const blCurve = 0.085 * Math.pow(Math.abs(yn - 0.08), 1.6) * height;
+    const peakDome = 0.045 * height * gauss2(xn, yn, -0.06, 0.08, 0.42, 0.42);
+    return height * 0.955 + peakDome - cuspSlope - blCurve;
+  }
+
+  if (crownType === 'premolar') {
+    // Classic maxillary bicuspid: taller buccal cusp (yn ~ +0.64), slightly shorter palatal cusp (yn ~ -0.60),
+    // crisp triangular ridges, smooth mesio-distal central groove, and raised mesial/distal marginal ridges
+    const baseTable = height * 0.805;
+    const buccalCusp = 0.215 * height * gauss2(xn, yn, 0.0, 0.64, 0.46, 0.34);
+    const palatalCusp = 0.150 * height * gauss2(xn, yn, -0.05, -0.60, 0.44, 0.34);
+    const buccalTriRidge = 0.048 * height * gauss2(xn, yn, 0.0, 0.28, 0.22, 0.26);
+    const palatalTriRidge = 0.036 * height * gauss2(xn, yn, -0.04, -0.28, 0.22, 0.25);
+    const marginalRidges = 0.066 * height * (
+      gauss2(xn, yn, -0.84, -0.02, 0.20, 0.54)
+      + gauss2(xn, yn, 0.84, -0.02, 0.20, 0.54)
+    );
+    const centralGroove = 0.145 * height * gauss1(yn, -0.03, 0.22) * gauss1(xn, 0.0, 0.66);
+    const mesialPit = 0.038 * height * gauss2(xn, yn, -0.54, -0.03, 0.18, 0.18);
+    const distalPit = 0.038 * height * gauss2(xn, yn, 0.54, -0.03, 0.18, 0.18);
+    // Gentle outer rim shoulder roll-off so axial wall blends seamlessly over the cusp ridges
+    const r2 = xn * xn + yn * yn;
+    const shoulderRoll = smoothstep(0.76, 1.06, r2) * 0.055 * height;
+    return baseTable + buccalCusp + palatalCusp + buccalTriRidge + palatalTriRidge + marginalRidges - centralGroove - mesialPit - distalPit - shoulderRoll;
+  }
+
+  // Molar: 4 sculpted anatomical cusps (MB, DB, ML, DL), triangular ridges, central fossa,
+  // cruciform (central + buccal + lingual) developmental grooves, and mesial/distal marginal ridges
+  const baseTable = height * 0.81;
+  const mbCusp = 0.215 * height * gauss2(xn, yn, -0.54, 0.54, 0.36, 0.36);
+  const dbCusp = 0.185 * height * gauss2(xn, yn, 0.54, 0.52, 0.35, 0.35);
+  const mlCusp = 0.205 * height * gauss2(xn, yn, -0.52, -0.54, 0.36, 0.36);
+  const dlCusp = 0.170 * height * gauss2(xn, yn, 0.52, -0.52, 0.34, 0.35);
+  const marginalRidges = 0.062 * height * (
+    gauss2(xn, yn, -0.86, 0.0, 0.19, 0.46)
+    + gauss2(xn, yn, 0.86, 0.0, 0.19, 0.46)
+  );
+  const centralFossa = 0.165 * height * gauss2(xn, yn, 0.0, 0.0, 0.36, 0.36);
+  const mdGroove = 0.095 * height * gauss1(yn, 0.0, 0.16) * gauss1(xn, 0.0, 0.76);
+  const blGroove = 0.090 * height * gauss1(xn, 0.03, 0.16) * gauss1(yn, 0.0, 0.88);
+  const mesialFossa = 0.036 * height * gauss2(xn, yn, -0.62, 0.0, 0.17, 0.17);
+  const distalFossa = 0.036 * height * gauss2(xn, yn, 0.62, 0.0, 0.17, 0.17);
+  // Smooth outer shoulder roll-off into the axial enamel walls (eliminates hard rim crease)
+  const r2 = xn * xn + yn * yn;
+  const shoulderRoll = smoothstep(0.84, 1.18, r2) * 0.052 * height;
+  return baseTable + mbCusp + dbCusp + mlCusp + dlCusp + marginalRidges - centralFossa - mdGroove - blGroove - mesialFossa - distalFossa - shoulderRoll;
+};
+
+/**
+ * Evaluates a single axial cross-section point (lx, ly) and normalized (xn, yn) for a Virtual Crown
+ * at fractional axial height f in [0, 1] and azimuth angle a in [0, 2*PI).
+ */
+const evaluateCrownAxialPoint = (crownType, f, a, { halfW, halfD, neckR }) => {
+  const ca = Math.cos(a);
+  const sa = Math.sin(a);
+  // Smooth S-curve emergence from circular implant collar into anatomical tooth outline
+  const emergence = smoothstep(0.0, 0.34, f);
+  const shapeBlend = smoothstep(0.08, 0.44, f);
+
+  if (crownType === 'incisor') {
+    // Broad rectangular-trapezoidal crown with organic palatal cingulum (f~0.28)
+    // and scooped concave lingual fossa (f~0.48..1.0) tapering smoothly into a ~1.05mm chisel blade
+    const pExp = 2.0 + 0.72 * shapeBlend;
+    const sq = superellipseScale(ca, sa, pExp);
+    const widthProfile = f < 0.72
+      ? (0.64 + 0.36 * Math.sin((f / 0.72) * Math.PI * 0.5))
+      : (1.0 - 0.065 * Math.pow((f - 0.72) / 0.28, 1.5));
+    const distalTaper = ca > 0 ? 1.0 - 0.055 * smoothstep(0.74, 1.0, f) * ca : 1.0;
+    const targetHalfW = halfW * widthProfile * distalTaper;
+    const rx = (neckR + (targetHalfW - neckR) * emergence) * (1 + (sq - 1) * shapeBlend * 0.84);
+
+    // Labial contour (+sa): graceful convex cervical-to-incisal arc rolling smoothly into the incisal edge
+    const labialFull = halfD * (0.58 + 0.42 * Math.sin(Math.min(1, f / 0.42) * Math.PI * 0.5))
+      * (1.0 - 0.38 * Math.pow(f, 1.85) - 0.16 * smoothstep(0.84, 1.0, f));
+    // Lingual contour (-sa): smooth broad cingulum then concave scoop thinning into the incisal blade
+    const cingulum = 0.16 * halfD * gauss1(f, 0.28, 0.19) * gauss1(ca, 0.0, 0.70);
+    const bladeThinning = 1.0 - 0.80 * smoothstep(0.28, 1.0, f);
+    const lingualBase = halfD * (0.56 + 0.34 * Math.sin(Math.min(1, f / 0.36) * Math.PI * 0.5)) * bladeThinning + cingulum;
+
+    let ry = neckR + ((sa >= 0 ? labialFull : lingualBase) - neckR) * emergence;
+    ry *= (1 + (sq - 1) * shapeBlend * 0.58);
+
+    let lx = rx * ca;
+    let ly = ry * sa;
+
+    // Subtle labial developmental lobes (3 vertical lobes separated by 2 shallow depressions)
+    if (sa > 0) {
+      const lobeEnv = smoothstep(0.28, 0.62, f) * (1.0 - 0.45 * smoothstep(0.86, 1.0, f)) * sa;
+      const grooveDip = 0.044 * halfD * (gauss1(ca, -0.36, 0.15) + gauss1(ca, 0.36, 0.15));
+      ly -= grooveDip * lobeEnv;
+    }
+
+    // Concave lingual fossa flanked by mesial & distal marginal ridges
+    if (sa < 0) {
+      const fossaEnv = smoothstep(0.40, 0.76, f) * (-sa);
+      const centerFossa = gauss1(ca, 0.0, 0.52);
+      const marginalRidge = gauss1(Math.abs(ca), 0.84, 0.16);
+      ly += (0.24 * halfD * centerFossa - 0.07 * halfD * marginalRidge) * fossaEnv;
+    }
+
+    // Gentle labial inclination toward the incisal edge (true anatomical side chisel)
+    const labialShift = 0.20 * halfD * smoothstep(0.36, 1.0, f);
+    ly += labialShift;
+
+    return {
+      lx,
+      ly,
+      xn: clamp(lx / Math.max(halfW, EPSILON), -1, 1),
+      yn: clamp((ly - labialShift) / Math.max(halfD * 0.26, EPSILON), -1, 1),
+    };
+  }
+
+  if (crownType === 'canine') {
+    // Sleek pentagonal spearhead labial outline + strong central labial ridge + organic lingual cingulum
+    const pExp = 2.0 + 0.36 * shapeBlend;
+    const sq = superellipseScale(ca, sa, pExp);
+    const contactPeakF = ca < 0 ? 0.62 : 0.54;
+    const widthProfile = f < contactPeakF
+      ? (0.64 + 0.36 * Math.sin((f / contactPeakF) * Math.PI * 0.5))
+      : (1.0 - 0.62 * Math.pow((f - contactPeakF) / Math.max(1 - contactPeakF, 0.1), 1.38));
+    const targetHalfW = halfW * widthProfile;
+    const rx = (neckR + (targetHalfW - neckR) * emergence) * (1 + (sq - 1) * shapeBlend * 0.48);
+
+    const blBulge = f < 0.38
+      ? (0.62 + 0.38 * Math.sin((f / 0.38) * Math.PI * 0.5))
+      : (1.0 - 0.74 * Math.pow((f - 0.38) / 0.62, 1.62));
+    const cingulum = sa < 0 ? 0.14 * halfD * gauss1(f, 0.27, 0.18) * gauss1(ca, 0.0, 0.68) : 0;
+    const targetHalfD = halfD * blBulge + cingulum;
+    const ry = (neckR + (targetHalfD - neckR) * emergence) * (1 + (sq - 1) * shapeBlend * 0.40);
+
+    let lx = rx * ca;
+    let ly = ry * sa;
+
+    // Shift cusp peak slightly mesial (-0.06 * halfW) and slightly labial (+0.09 * halfD)
+    const tipEnv = smoothstep(0.45, 1.0, f);
+    lx -= 0.06 * halfW * tipEnv;
+
+    // Prominent vertical labial ridge tapering smoothly into the cusp peak
+    if (sa > 0) {
+      const ridgeEnv = smoothstep(0.18, 0.55, f) * (1.0 - 0.48 * smoothstep(0.80, 1.0, f)) * sa;
+      ly += 0.14 * halfD * gauss1(ca, -0.04, 0.38) * ridgeEnv;
+    } else {
+      // Lingual ridge flanked by mesial & distal lingual fossae
+      const fossaEnv = smoothstep(0.42, 0.78, f) * (1.0 - 0.35 * smoothstep(0.86, 1.0, f)) * (-sa);
+      const dualFossae = gauss1(ca, -0.44, 0.22) + gauss1(ca, 0.44, 0.22);
+      const lingualRidge = gauss1(ca, -0.02, 0.22);
+      ly += (0.12 * halfD * dualFossae - 0.055 * halfD * lingualRidge) * fossaEnv;
+    }
+
+    const labialShift = 0.09 * halfD * tipEnv;
+    ly += labialShift;
+
+    return {
+      lx,
+      ly,
+      xn: clamp(lx / Math.max(halfW * 0.78, EPSILON), -1, 1),
+      yn: clamp((ly - labialShift) / Math.max(halfD * 0.60, EPSILON), -1, 1),
+    };
+  }
+
+  if (crownType === 'premolar') {
+    // Ovoid-hexagonal bicuspid with smooth bell-shaped emergence, palatal convergence, and rolled occlusal shoulder
+    const pExp = 2.0 + 0.52 * shapeBlend;
+    const sq = superellipseScale(ca, sa, pExp);
+    const equatorF = 0.48;
+    const bulge = f < equatorF
+      ? Math.sin((f / equatorF) * Math.PI * 0.5)
+      : (1.0 - 0.15 * Math.pow((f - equatorF) / (1 - equatorF), 1.45) - 0.055 * smoothstep(0.84, 1.0, f));
+    const palatalTaper = sa < 0 ? 1.0 - 0.13 * (-sa) * shapeBlend : 1.0;
+    const rx = (neckR + (halfW * palatalTaper - neckR) * bulge) * (1 + (sq - 1) * shapeBlend * 0.62);
+    const ry = (neckR + (halfD - neckR) * bulge) * (1 + (sq - 1) * shapeBlend * 0.55);
+
+    let lx = rx * ca;
+    let ly = ry * sa;
+
+    if (sa > 0) {
+      ly += 0.06 * halfD * gauss1(ca, 0.0, 0.36) * smoothstep(0.22, 0.72, f) * sa;
+    }
+
+    return {
+      lx,
+      ly,
+      xn: clamp(lx / Math.max(halfW * 0.84, EPSILON), -1, 1),
+      yn: clamp(ly / Math.max(halfD * 0.84, EPSILON), -1, 1),
+    };
+  }
+
+  // Molar: broad rounded-rectangular squircle with buccal & lingual developmental grooves
+  // and rolled occlusal shoulder into the 4 cusps
+  const pExp = 2.0 + 1.08 * shapeBlend;
+  const sq = superellipseScale(ca, sa, pExp);
+  const equatorF = 0.46;
+  const bulge = f < equatorF
+    ? Math.sin((f / equatorF) * Math.PI * 0.5)
+    : (1.0 - 0.145 * Math.pow((f - equatorF) / (1 - equatorF), 1.45) - 0.055 * smoothstep(0.84, 1.0, f));
+  const distalTaper = 1.0 - 0.045 * Math.max(0, ca) * shapeBlend;
+  const lingualTaper = 1.0 - 0.04 * Math.max(0, -sa) * shapeBlend;
+  const rx = (neckR + (halfW * distalTaper * lingualTaper - neckR) * bulge) * (1 + (sq - 1) * shapeBlend * 0.70);
+  const ry = (neckR + (halfD * distalTaper - neckR) * bulge) * (1 + (sq - 1) * shapeBlend * 0.70);
+
+  let lx = rx * ca;
+  let ly = ry * sa;
+
+  // Vertical buccal and lingual developmental grooves indenting mid-axial walls between mesial & distal cusps
+  const grooveEnv = smoothstep(0.32, 0.86, f) * Math.abs(sa);
+  const grooveDepth = 0.072 * halfD * gauss1(ca, 0.03, 0.16) * grooveEnv;
+  ly -= Math.sign(sa) * grooveDepth;
+
+  return {
+    lx,
+    ly,
+    xn: clamp(lx / Math.max(halfW * 0.84, EPSILON), -1, 1),
+    yn: clamp(ly / Math.max(halfD * 0.84, EPSILON), -1, 1),
+  };
+};
+
+/**
+ * Builds raw localSpace anatomical Virtual Crown mesh data ({ points, polys }) for VTK and Canvas 2D preview.
+ * Uses multi-ring axial contouring + concentric occlusal/incisal heightfield rings so every tooth category
+ * (`incisor`, `canine`, `premolar`, `molar`) forms a closed, watertight manifold with true dental anatomy.
  */
 export const buildVirtualCrownMeshData = (implant = {}, options = {}) => {
   const frame = computeAttachmentLocalFrames(implant);
   const { spec, attachments, crownBaseLocal, crownAxisLocal } = frame;
-  const nTheta = clamp(Math.floor(Number(options.radialSegments) || 32), 20, 48);
-  const { u: cu, v: cv, w: cw } = buildOrthonormalBasis(crownAxisLocal, 0);
+  const nTheta = clamp(Math.floor(Number(options.radialSegments) || 40), 24, 64);
+  const { u: cu, v: cv, w: cw } = buildCrownAnatomicalBasis(crownAxisLocal);
 
   const halfW = attachments.crownWidthMm * 0.5;
   const halfD = attachments.crownDepthMm * 0.5;
   const height = attachments.crownHeightMm;
-  const neckR = Math.min(halfW * 0.62, spec.platformRadius * 1.12);
+  const neckR = Math.min(halfW * 0.58, halfD * 0.62, spec.platformRadius * 1.12);
   const crownType = attachments.crownType;
+  const geomParams = { halfW, halfD, neckR };
 
+  const toLocalPoint = (lx, ly, localH) => [
+    crownBaseLocal[0] + cu[0] * lx + cv[0] * ly + cw[0] * localH,
+    crownBaseLocal[1] + cu[1] * lx + cv[1] * ly + cw[1] * localH,
+    crownBaseLocal[2] + cu[2] * lx + cv[2] * ly + cw[2] * localH,
+  ];
+
+  // 1. Axial wall rings (cervical margin f=0 -> occlusal/incisal shoulder f=1)
+  const axialFractions = [0.0, 0.04, 0.10, 0.18, 0.27, 0.37, 0.47, 0.57, 0.66, 0.74, 0.81, 0.87, 0.92, 0.96, 0.985, 1.0];
   const rings = [];
-  const axialSteps = 12;
-  for (let i = 0; i <= axialSteps; i += 1) {
-    const f = i / axialSteps; // 0 = cervical margin, 1 = occlusal / incisal surface
-    const bulge = f < 0.55
-      ? Math.sin((f / 0.55) * Math.PI * 0.5)
-      : 1.0 - 0.14 * Math.pow((f - 0.55) / 0.45, 1.5);
+  const rimProfile = new Array(nTheta);
+
+  for (let t = 0; t < nTheta; t += 1) {
+    const a = (t / nTheta) * TWO_PI;
+    const rim = evaluateCrownAxialPoint(crownType, 1.0, a, geomParams);
+    const rimH = evaluateCrownOcclusalHeightMm(crownType, rim.xn, rim.yn, height);
+    rimProfile[t] = { ...rim, rimH };
+  }
+
+  for (let r = 0; r < axialFractions.length; r += 1) {
+    const f = axialFractions[r];
+    const rimWeight = smoothstep(0.54, 1.0, f);
     const ring = [];
     for (let t = 0; t < nTheta; t += 1) {
       const a = (t / nTheta) * TWO_PI;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
-
-      let rx = neckR + (halfW - neckR) * bulge;
-      let ry = neckR + (halfD - neckR) * bulge;
-      let localH = f * height;
-
-      if (crownType === 'incisor') {
-        ry *= (1.0 - 0.58 * Math.pow(f, 1.6));
-        const sq = 1.0 + 0.06 * Math.cos(4 * a);
-        rx *= sq;
-        if (f > 0.85) {
-          localH += (f - 0.85) * 0.8 * Math.abs(ca);
-        }
-      } else if (crownType === 'canine') {
-        const tipTaper = f > 0.65 ? 1.0 - 0.45 * ((f - 0.65) / 0.35) : 1.0;
-        rx *= tipTaper;
-        ry *= tipTaper * (1.0 - 0.25 * Math.pow(f, 2));
-        if (f > 0.72) {
-          localH += ((f - 0.72) / 0.28) * 1.1 * (1.0 - 0.5 * Math.abs(ca));
-        }
-      } else if (crownType === 'premolar') {
-        const oval = 1.0 + 0.05 * Math.cos(4 * a);
-        rx *= oval;
-        ry *= oval;
-        if (f > 0.75) {
-          const occlusalWeight = (f - 0.75) / 0.25;
-          localH += occlusalWeight * (0.75 * Math.abs(sa) - 0.35 * (1 - Math.abs(sa)));
-        }
-      } else {
-        const sq = 1.0 + 0.09 * Math.cos(4 * a);
-        rx *= sq;
-        ry *= sq;
-        if (f > 0.75) {
-          const occlusalWeight = (f - 0.75) / 0.25;
-          const fourCusp = Math.abs(Math.sin(2 * a));
-          localH += occlusalWeight * (0.85 * fourCusp - 0.35);
-        }
-      }
-
-      const lx = rx * ca;
-      const ly = ry * sa;
-      ring.push([
-        crownBaseLocal[0] + cu[0] * lx + cv[0] * ly + cw[0] * localH,
-        crownBaseLocal[1] + cu[1] * lx + cv[1] * ly + cw[1] * localH,
-        crownBaseLocal[2] + cu[2] * lx + cv[2] * ly + cw[2] * localH,
-      ]);
+      const pt = r === axialFractions.length - 1
+        ? rimProfile[t]
+        : evaluateCrownAxialPoint(crownType, f, a, geomParams);
+      const targetRimH = rimProfile[t].rimH;
+      const localH = f * (height + (targetRimH - height) * rimWeight);
+      ring.push(toLocalPoint(pt.lx, pt.ly, localH));
     }
     rings.push(ring);
   }
 
-  const topCapOffset = crownType === 'canine'
-    ? height + 0.9
-    : (crownType === 'incisor' ? height : height - 0.55);
-  const topCap = [
-    crownBaseLocal[0] + cw[0] * topCapOffset,
-    crownBaseLocal[1] + cw[1] * topCapOffset,
-    crownBaseLocal[2] + cw[2] * topCapOffset,
-  ];
+  // 2. Concentric occlusal / incisal table rings (s = 0.95 -> 0.08) with fine shoulder fillet rings
+  const topCenterX = crownType === 'canine' ? -0.06 * halfW : 0;
+  const topCenterY = crownType === 'incisor'
+    ? 0.20 * halfD
+    : (crownType === 'canine' ? 0.09 * halfD : 0);
+  const topRadii = [0.95, 0.88, 0.78, 0.65, 0.50, 0.34, 0.19, 0.08];
+
+  for (let k = 0; k < topRadii.length; k += 1) {
+    const s = topRadii[k];
+    const ring = [];
+    for (let t = 0; t < nTheta; t += 1) {
+      const rim = rimProfile[t];
+      // For incisors, keep wide mesio-distal incisal blade crisp while rounding labio-lingually
+      const sx = crownType === 'incisor' ? Math.pow(s, 0.52) : s;
+      const sy = s;
+      const lx = topCenterX + (rim.lx - topCenterX) * sx;
+      const ly = topCenterY + (rim.ly - topCenterY) * sy;
+      const xn = rim.xn * sx;
+      const yn = rim.yn * sy;
+      const localH = evaluateCrownOcclusalHeightMm(crownType, xn, yn, height);
+      ring.push(toLocalPoint(lx, ly, localH));
+    }
+    rings.push(ring);
+  }
+
+  // Smooth the shoulder transition band (last 3 axial rings -> first 3 occlusal rings) via 2 gentle
+  // axial-neighbor averaging passes so the enamel curves continuously over every cusp & incisal ridge
+  // with zero hard crease line while preserving the sharp cervical seat and cusp/fossa relief.
+  const shoulderIdx = axialFractions.length - 1;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const copy = rings.map((ring) => ring.map((p) => [p[0], p[1], p[2]]));
+    for (let r = shoulderIdx - 2; r <= shoulderIdx + 2; r += 1) {
+      const prevRing = copy[r - 1];
+      const curRing = copy[r];
+      const nextRing = copy[r + 1];
+      const wCenter = r === shoulderIdx ? 0.44 : 0.60;
+      const wSide = (1 - wCenter) * 0.5;
+      for (let t = 0; t < nTheta; t += 1) {
+        rings[r][t] = [
+          curRing[t][0] * wCenter + (prevRing[t][0] + nextRing[t][0]) * wSide,
+          curRing[t][1] * wCenter + (prevRing[t][1] + nextRing[t][1]) * wSide,
+          curRing[t][2] * wCenter + (prevRing[t][2] + nextRing[t][2]) * wSide,
+        ];
+      }
+    }
+  }
+
+  // Center cap at occlusal central fossa / canine cusp peak / incisal midpoint
+  const centerH = evaluateCrownOcclusalHeightMm(crownType, 0, 0, height);
+  const topCap = toLocalPoint(topCenterX, topCenterY, centerH);
 
   const pts = [];
   const tris = [];
@@ -1257,11 +1597,11 @@ export const buildVirtualCrownMeshData = (implant = {}, options = {}) => {
 
 /**
  * Builds localSpace anatomically-shaped Virtual Crown VTK PolyData (incisor/canine/premolar/molar)
- * seated directly above the abutment / fixture platform.
+ * with smooth area-weighted vertex normals seated directly above the abutment / fixture platform.
  */
 export const buildVirtualCrownVtkPolyData = (implant = {}, options = {}) => {
   const { points, polys } = buildVirtualCrownMeshData(implant, options);
-  return packPolyDataFromIndexed(points, polys);
+  return packPolyDataFromIndexed(points, polys, { smoothNormals: true });
 };
 
 /**

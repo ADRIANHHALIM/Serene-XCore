@@ -6805,7 +6805,7 @@ const VolumeViewer3D = ({
     }, []);
 
     const createVirtualCrownActor = useCallback((placement, userMatrix, isSelected = false) => {
-        const polyData = buildVirtualCrownVtkPolyData(placement, { radialSegments: 32 });
+        const polyData = buildVirtualCrownVtkPolyData(placement, { radialSegments: 48 });
         const mapper = vtkMapper.newInstance();
         mapper.setInputData(polyData);
         const actor = vtkActor.newInstance();
@@ -6814,15 +6814,16 @@ const VolumeViewer3D = ({
         setOverlayResources(actor, { polyData });
         const property = actor.getProperty();
         if (isSelected) {
-            property.setColor(0.84, 0.95, 0.98);
+            property.setColor(0.86, 0.95, 0.98);
         } else {
-            property.setColor(0.95, 0.93, 0.86);
+            property.setColor(0.96, 0.94, 0.88);
         }
-        property.setOpacity(0.38);
-        property.setAmbient(0.35);
-        property.setDiffuse(0.60);
-        property.setSpecular(0.45);
-        property.setSpecularPower(36);
+        property.setInterpolationToPhong?.();
+        property.setOpacity(0.46);
+        property.setAmbient(0.30);
+        property.setDiffuse(0.64);
+        property.setSpecular(0.55);
+        property.setSpecularPower(48);
         return actor;
     }, []);
 

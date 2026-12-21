@@ -13,6 +13,7 @@ import {
   projectImplantToImageSlice,
   applyMprImplantTranslation,
   applyMprImplantRotation,
+  computeImplantFocusWorldPoint,
 } from './implantMprMath.mjs';
 
 const DIMS = [256, 256, 256];
@@ -265,4 +266,11 @@ test('MPR implant translation and rotation helpers update world position and cla
 
   const clampedSagittal = applyMprImplantRotation(tiltedCoronal, 'sagittal', 90);
   assert.equal(clampedSagittal.pitchDeg, 45);
+});
+
+test('computeImplantFocusWorldPoint resolves collar, center, and apex world coordinates', () => {
+  const imp = { position: [0, 0, 0], diameter: 4.1, length: 10, pitchDeg: 0, rollDeg: 0 };
+  assert.deepEqual(computeImplantFocusWorldPoint(imp, 'collar'), [0, 0, 5]);
+  assert.deepEqual(computeImplantFocusWorldPoint(imp, 'center'), [0, 0, 0]);
+  assert.deepEqual(computeImplantFocusWorldPoint(imp, 'apex'), [0, 0, -5]);
 });

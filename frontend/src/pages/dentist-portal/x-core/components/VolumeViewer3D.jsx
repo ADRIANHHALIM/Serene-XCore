@@ -86,6 +86,7 @@ import {
 import {
     DEFAULT_IMPLANT_SAFETY_MARGIN_MM,
     computeImplantEndpoints,
+    computeImplantFocusWorldPoint,
     computeImplantMprFocusSlices,
     evaluateImplantClinicalClearance,
     implantDirectionFromAngles,
@@ -8557,7 +8558,7 @@ const VolumeViewer3D = ({
         setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
     }, []);
 
-    const handleFocusImplantInMpr = useCallback((implant) => {
+    const handleFocusImplantInMpr = useCallback((implant, target = 'center') => {
         const imageData = vtkContextRef.current?.imageData;
         if (!implant || !imageData) return;
         const focus = computeImplantMprFocusSlices(

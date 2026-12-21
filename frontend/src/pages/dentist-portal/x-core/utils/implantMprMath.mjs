@@ -997,3 +997,11 @@ export const applyMprImplantRotation = (implant, axisKey, deltaDeg = 0) => {
   }
   return normalized;
 };
+
+export const computeImplantFocusWorldPoint = (implant, target = 'center') => {
+  const ep = computeImplantEndpoints(implant);
+  const mode = String(target || 'center').toLowerCase();
+  if (mode === 'collar') return ep.collar;
+  if (mode === 'apex') return ep.apex;
+  return ep.center;
+};

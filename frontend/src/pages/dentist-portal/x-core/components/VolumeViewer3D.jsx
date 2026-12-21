@@ -1,4 +1,12 @@
 import { insideImage } from '../utils/mprPlanning.mjs';
+import {
+    createImplantHistory,
+    pushImplantSnapshot,
+    undoImplantHistory,
+    redoImplantHistory,
+    canUndoImplant,
+    canRedoImplant,
+} from '../utils/implantHistory.mjs';
 import { canMutatePlanningState } from '../utils/planningPermissions.mjs';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import '@kitware/vtk.js/favicon';
@@ -1448,6 +1456,7 @@ const VolumeViewer3D = ({
     const [implantBrand, setImplantBrand] = useState('Straumann');
     const [implantGeometryType, setImplantGeometryType] = useState(DEFAULT_IMPLANT_GEOMETRY_TYPE);
     const [implantPlacements, setImplantPlacements] = useState([]);
+    const [implantHistory, setImplantHistory] = useState(() => createImplantHistory('default'));
     const [selectedImplantId, setSelectedImplantId] = useState(null);
     const [implantCollisions, setImplantCollisions] = useState([]);
     const [implantBoundaryWarnings, setImplantBoundaryWarnings] = useState([]);
@@ -7206,6 +7215,7 @@ const VolumeViewer3D = ({
 
     useEffect(() => {
         if (!implantStorageKey) return;
+        setImplantHistory(createImplantHistory(implantStorageKey));
         implantSkipPersistRef.current = true;
         try {
             const stored = localStorage.getItem(implantStorageKey);
@@ -7216,7 +7226,10 @@ const VolumeViewer3D = ({
             setImplantPlacements(normalized);
             setSelectedImplantId(normalized[0]?.id ?? null);
         } catch (_) {
-            setImplantPlacements([]);
+            setImplantPlacements((current) => {
+            if (current.length > 0) setImplantHistory((h) => pushImplantSnapshot(h, current));
+            return [];
+        });
             setSelectedImplantId(null);
         }
     }, [implantStorageKey]);
@@ -8028,7 +8041,31 @@ const VolumeViewer3D = ({
         ctx.renderWindow.render();
     }, [annotateMode, annotationTool, error, loading]);
 
-    const clearImplants = useCallback(() => {
+    const handleUndoImplant = useCallback(() => {
+        if (readOnly) return;
+        setImplantHistory((currentHistory) => {
+            const res = undoImplantHistory(currentHistory, implantPlacementsRef.current);
+            if (res.changed) {
+                setImplantPlacements(res.placements);
+                setSelectedImplantId((prev) => (res.placements.some((i) => i.id === prev) ? prev : (res.placements[res.placements.length - 1]?.id ?? null)));
+            }
+            return res.history;
+        });
+    }, [readOnly]);
+
+    const handleRedoImplant = useCallback(() => {
+        if (readOnly) return;
+        setImplantHistory((currentHistory) => {
+            const res = redoImplantHistory(currentHistory, implantPlacementsRef.current);
+            if (res.changed) {
+                setImplantPlacements(res.placements);
+                setSelectedImplantId((prev) => (res.placements.some((i) => i.id === prev) ? prev : (res.placements[res.placements.length - 1]?.id ?? null)));
+            }
+            return res.history;
+        });
+    }, [readOnly]);
+
+        const clearImplants = useCallback(() => {
         if (readOnly) return;
         setImplantPlacements([]);
         setSelectedImplantId(null);
@@ -8041,7 +8078,9 @@ const VolumeViewer3D = ({
 
     const handleUpdateSelectedImplant = useCallback((implantId, patch) => {
         if (readOnly) return;
-        setImplantPlacements((current) => current.map((item) => {
+        setImplantPlacements((current) => {
+            setImplantHistory((h) => pushImplantSnapshot(h, current));
+            return current.map((item) => {
             if (item.id !== implantId) return item;
             const nextPitch = patch.pitchDeg !== undefined ? patch.pitchDeg : (item.pitchDeg ?? 0);
             const nextRoll = patch.rollDeg !== undefined ? patch.rollDeg : (item.rollDeg ?? 0);
@@ -8054,7 +8093,8 @@ const VolumeViewer3D = ({
                 yawDeg: Number(Number(nextYaw).toFixed(1)),
                 direction: patch.direction || implantDirectionFromAngles(nextPitch, nextRoll),
             });
-        }));
+        });
+        });
     }, [readOnly]);
 
     const selectedImplantForGizmo = useMemo(() => {
@@ -8556,7 +8596,10 @@ const VolumeViewer3D = ({
 
     const handleDeleteImplant = useCallback((implantId) => {
         if (readOnly) return;
-        setImplantPlacements((current) => current.filter((item) => item.id !== implantId));
+        setImplantPlacements((current) => {
+            setImplantHistory((h) => pushImplantSnapshot(h, current));
+            return current.filter((item) => item.id !== implantId);
+        });
     }, [readOnly]);
 
     const handleFocusImplantInMpr = useCallback((implant, target = 'center') => {
@@ -8985,7 +9028,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
             brand: implantBrand,
             createdAt: new Date().toISOString(),
         });
-        setImplantPlacements((current) => [...current, placement]);
+        setImplantPlacements((current) => {
+            setImplantHistory((h) => pushImplantSnapshot(h, current));
+            return [...current, placement];
+        });
         setSelectedImplantId(placement.id);
         setImplantPlaceMode(false);
         setImplantError(null);
@@ -11975,6 +12021,10 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         onToggleNerveCanalVerified={handleToggleNerveCanalVerified}
                         readOnly={readOnly}
                         onTogglePlaceMode={() => activateExclusiveTool('implantPlace')}
+                        canUndo={canUndoImplant(implantHistory)}
+                        canRedo={canRedoImplant(implantHistory)}
+                        onUndo={handleUndoImplant}
+                        onRedo={handleRedoImplant}
                         onClear={clearImplants}
                     />
                 </aside>

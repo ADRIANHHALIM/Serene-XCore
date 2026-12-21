@@ -193,17 +193,43 @@ const ImplantPlanner = ({
                         {placementCount}
                     </span>
                 </div>
-                {typeof onClose === 'function' && (
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        aria-label="Close Implant Plan panel"
-                        title="Close Implant Plan"
-                        className="flex h-6 w-6 items-center justify-center rounded border border-slate-800 bg-slate-900 text-slate-400 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
-                    >
-                        <AppIcon name="X" size={13} />
-                    </button>
-                )}
+                <div className="flex items-center gap-1">
+                    {typeof onUndo === 'function' && (
+                        <button
+                            type="button"
+                            disabled={!canUndo}
+                            onClick={onUndo}
+                            aria-label="Undo implant edit"
+                            title="Undo implant edit"
+                            className="flex h-6 w-6 items-center justify-center rounded border border-slate-800 bg-slate-900 text-xs text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                        >
+                            ↶
+                        </button>
+                    )}
+                    {typeof onRedo === 'function' && (
+                        <button
+                            type="button"
+                            disabled={!canRedo}
+                            onClick={onRedo}
+                            aria-label="Redo implant edit"
+                            title="Redo implant edit"
+                            className="flex h-6 w-6 items-center justify-center rounded border border-slate-800 bg-slate-900 text-xs text-slate-300 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+                        >
+                            ↷
+                        </button>
+                    )}
+                    {typeof onClose === 'function' && (
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            aria-label="Close Implant Plan panel"
+                            title="Close Implant Plan"
+                            className="flex h-6 w-6 items-center justify-center rounded border border-slate-800 bg-slate-900 text-slate-400 transition hover:border-slate-700 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400"
+                        >
+                            <AppIcon name="X" size={13} />
+                        </button>
+                    )}
+                </div>
             </div>
 
             {/* Pinned Live 3D Preview (Zero-WebGL Canvas 2D — never re-renders on world XYZ drag) */}

@@ -58,3 +58,16 @@ The backend writer in `crates/xcore-imaging/src/vti.rs` takes dimensions, spacin
 - **STEP 07 (`28ba6f7`)**: Scoped implant undo/redo history stack with drift-free persistence tests (`implantHistory.mjs`, `implantHistory.test.mjs`).
 - **STEP 08 (`4374b84`)**: Read-only & embed permission enforcement for Implant and IAN writes (`planningPermissions.mjs`, `VolumeViewer3D.jsx`).
 - **STEP 09**: Full frontend test suite (**155/155 PASS**) and Vite production build (**0 errors**). Standalone 2D Image Viewer (`ImageViewer2D.jsx`) and VTK rendering quality (`volumeMapperQuality.mjs`) preserved untouched. **STOPPED — awaiting repository owner visual approval before any separate 2D Image Viewer phase.**
+
+## Corrective Audit Remediation (FIX 01–10)
+
+- **FIX 01 (`1ba079c`)**: Resolved `readOnly` binding in `VolumeViewer3D.jsx` & `LinkedViewer.jsx` via `canMutatePlanningState(study ?? {})`.
+- **FIX 02 (`ddbf891`)**: Wired complete MPR → owner mutation route (`VolumeViewer3D` `planningRef.current.mutate` ↔ `LinkedViewer` ↔ `SliceViewerMini` ↔ `ImplantSliceOverlay`) with `insideImage` validation.
+- **FIX 03 (`1b3ec6d`)**: Fixed collar-fixed rotation in `applyMprImplantRotation` & `applyMprImplantApexDrag` (`C_new = P_collar + (L/2) * a_new`), verified `<= 0.001 mm` collar drift.
+- **FIX 04 (`1650793`)**: Enforced strict `UNKNOWN` / `INVALID` / `UNVERIFIED` / `VERIFIED` canal verification status (`clearanceReliable` only true when explicitly `VERIFIED`) and wired `auditTracedCanalVerification` + `Verify` toggle into `NerveCanalPanel.jsx` and `VolumeViewer3D.jsx`.
+- **FIX 05 (`f654ed7`)**: Enabled direct implant placement (`SliceViewerMini.jsx`) and selection (`ImplantSliceOverlay.jsx`) from MPR slices.
+- **FIX 06 (`614030c`)**: Added interactive MPR implant body drag (`applyMprImplantTranslation`), collar pivot dot, and draggable apex rotation handle (`applyMprImplantApexDrag`) with `pointercancel` restore in `ImplantSliceOverlay.jsx`.
+- **FIX 07 (`30d802c`)**: Wired `Focus Collar` / `Focus Center` / `Focus Apex` buttons in `ImplantPlanner.jsx` and `computeImplantFocusWorldPoint(implant, target)` in `VolumeViewer3D.jsx`.
+- **FIX 08 (`dc8bc61`)**: Implemented live CPU trilinear oblique reslicer (`sampleObliqueSlicePlane`) and `ImplantAlignedMprView.jsx` (Longitudinal 1, Longitudinal 2, Transverse with Collar→Apex slider) toggled in `LinkedViewer.jsx`.
+- **FIX 09 (`d74599e`)**: Integrated scoped `implantHistory` Undo/Redo stack into `VolumeViewer3D.jsx` and Undo/Redo controls in `ImplantPlanner.jsx`.
+- **FIX 10**: Verified all 26 frontend `*.test.mjs` suites (**100% PASS**), Vite production build (**0 errors**), and live production wiring of every planning helper. **STOPPED — awaiting repository owner visual verification on `RSGM_P0966` before any standalone 2D Image Viewer phase.**

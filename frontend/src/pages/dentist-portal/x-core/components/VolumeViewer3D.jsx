@@ -256,7 +256,7 @@ const WL_DEFAULTS = {
     bone: { center: 0.40, width: 0.60 },
     soft: { center: 0.28, width: 0.25 },
     mip: { center: 0.46, width: 0.42 },
-    xray: { center: 0.45, width: 0.90 },
+    xray: { center: 0.50, width: 0.50 },
     sinus: { center: 0.35, width: 0.80 },
     density: { center: 0.45, width: 0.90 },
 };

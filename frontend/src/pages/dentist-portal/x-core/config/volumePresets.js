@@ -839,40 +839,100 @@ export function resolvePresetTransferFunction(presetId, scalarStats = null, over
       break;
     }
 
-    case 'mip':
-    case 'xray': {
-      const defaultCenter = normalizedId === 'mip' ? boneVtk + boneEnamelDelta * 0.25 : a.softMidVtk + (boneVtk - a.softMidVtk) * 0.5;
-      const defaultWidth = normalizedId === 'mip' ? Math.max(boneEnamelDelta * 1.6, a.rangeSpan * 0.35) : Math.max(a.rangeSpan * 0.75, 0.25);
+    case 'mip': {
+      const defaultCenter = boneVtk + boneEnamelDelta * 0.25;
+      const defaultWidth = Math.max(boneEnamelDelta * 1.6, a.rangeSpan * 0.35);
       const center = Number.isFinite(Number(overrides.wCenter)) ? Number(overrides.wCenter) : defaultCenter;
       const width = Math.max(Number.isFinite(Number(overrides.wWidth)) ? Number(overrides.wWidth) : defaultWidth, a.rangeSpan * 0.02);
       const low = center - width * 0.5;
-      const gamma = normalizedId === 'xray' ? 0.82 : 0.72;
+      const gamma = 0.72;
       const isInverted = Boolean(overrides.isInverted);
       const fracStops = [0.0, 0.12, 0.22, 0.32, 0.42, 0.54, 0.68, 0.84, 1.0];
       colorPoints = fracStops.map((f) => {
         const val = a.dMin + f * a.rangeSpan;
         let level = clamp((val - low) / width, 0, 1);
         level = Math.pow(level, gamma);
-        if (normalizedId === 'mip' && val < preCliff) level = 0;
+        if (val < preCliff) level = 0;
         if (isInverted) level = 1 - level;
         return [val, level, level, level];
       });
-      opacityPoints = normalizedId === 'mip'
-        ? [
-          [a.lo, 0.0],
-          [Math.max(a.dMin, preCliff - a.rangeSpan * 0.06), 0.0],
-          [boneVtk, 0.55],
-          [enamelVtk, 1.0],
-          [a.hi, 1.0],
-        ]
-        : [
-          [a.lo, 0.0],
-          [a.airVtk, 0.0],
-          [a.softMidVtk, 0.006],
-          [boneVtk, 0.022],
-          [enamelVtk, 0.048],
-          [a.hi, 0.06],
-        ];
+      opacityPoints = [
+        [a.lo, 0.0],
+        [Math.max(a.dMin, preCliff - a.rangeSpan * 0.06), 0.0],
+        [boneVtk, 0.55],
+        [enamelVtk, 1.0],
+        [a.hi, 1.0],
+      ];
+      baseMaterial = {
+        shade: false,
+        computeNormalFromOpacity: false,
+        useGradientOpacity: false,
+        ambient: 1.0,
+        diffuse: 0.0,
+        specular: 0.0,
+        specularPower: 1.0,
+        volumetricScatteringBlending: 0.0,
+        globalIlluminationReach: 0.0,
+        anisotropy: 0.0,
+        localAmbientOcclusion: false,
+      };
+      break;
+    }
+
+    case 'xray': {
+      // Auto-calibrated clinical DRR (Digitally Reconstructed Radiograph):
+      // Anchors directly to the patient's CBCT soft-tissue -> bone -> enamel histogram
+      // so clicking X-Ray immediately produces crisp diagnostic contrast with zero manual W/L tweaking.
+      const xrayFloor = a.softMidVtk + (boneVtk - a.softMidVtk) * 0.20;
+      const xrayCeil = Math.min(a.hi, enamelVtk + Math.max(boneEnamelDelta * 0.12, a.rangeSpan * 0.03));
+      const autoCenter = (xrayFloor + xrayCeil) * 0.5;
+      const autoWidth = Math.max(xrayCeil - xrayFloor, a.rangeSpan * 0.22);
+
+      // Brightness (wCenter, default 0.50) & Contrast (wWidth, default 0.50) act as intuitive
+      // fine-tune offsets around the auto-calibrated anatomical window.
+      const brightnessNorm = Number.isFinite(Number(overrides.wCenter)) ? clamp(Number(overrides.wCenter), 0, 1) : 0.50;
+      const contrastNorm = Number.isFinite(Number(overrides.wWidth)) ? clamp(Number(overrides.wWidth), 0.05, 1) : 0.50;
+      const effectiveWidth = Math.max(autoWidth * Math.pow(2, (0.50 - contrastNorm) * 1.6), a.rangeSpan * 0.06);
+      const effectiveCenter = autoCenter - (brightnessNorm - 0.50) * autoWidth * 0.85;
+      const low = effectiveCenter - effectiveWidth * 0.5;
+      const gamma = 0.72;
+      const isInverted = Boolean(overrides.isInverted);
+
+      const anatomicalStops = [
+        a.lo,
+        a.airVtk,
+        a.softMidVtk,
+        xrayFloor,
+        thinBoneVtk,
+        boneVtk,
+        boneVtk + boneEnamelDelta * 0.45,
+        enamelVtk,
+        xrayCeil,
+        a.hi,
+      ];
+      const uniqueStops = [];
+      for (const s of anatomicalStops) {
+        if (uniqueStops.length === 0 || s > uniqueStops[uniqueStops.length - 1] + 1e-6) {
+          uniqueStops.push(s);
+        }
+      }
+      colorPoints = uniqueStops.map((val) => {
+        let level = val <= a.softMidVtk ? 0 : clamp((val - low) / effectiveWidth, 0, 1);
+        level = Math.pow(level, gamma);
+        if (isInverted) level = 1 - level;
+        return [val, level, level, level];
+      });
+
+      const opacityGain = 0.85 + brightnessNorm * 0.35;
+      opacityPoints = [
+        [a.lo, 0.0],
+        [a.airVtk, 0.0],
+        [a.softMidVtk, 0.0018],
+        [thinBoneVtk, Math.min(0.20, 0.018 * opacityGain)],
+        [boneVtk, Math.min(0.24, 0.048 * opacityGain)],
+        [enamelVtk, Math.min(0.32, 0.112 * opacityGain)],
+        [a.hi, Math.min(0.38, 0.155 * opacityGain)],
+      ];
       baseMaterial = {
         shade: false,
         computeNormalFromOpacity: false,

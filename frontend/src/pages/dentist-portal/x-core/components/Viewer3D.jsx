@@ -6,9 +6,13 @@ import ImageViewer2D from './ImageViewer2D';
 import SliceViewer from './SliceViewer';
 import SeriesSidebar from './SeriesSidebar';
 import LinkedViewer from './LinkedViewer';
+import AnalysisWorkspace from '../workspace/AnalysisWorkspace';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
+
+// Temporary switch while the new workspace is being completed: open the app with ?ws=1.
+const NEW_WORKSPACE = new URLSearchParams(window.location.search).has('ws');
 
 const isStudySeries3D = (studyObj) => {
     const seriesType = studyObj?.selectedSeriesType;
@@ -235,6 +239,7 @@ const Viewer3D = ({
         setViewMode(nextIs3D ? '3d' : '2d');
     }, [activeStudy]);
 
+    const isComparisonPane = comparisonPaneId !== null;
     const renderActiveViewer = () => {
         const seriesType = activeStudy?.selectedSeriesType;
         const is3D = isStudySeries3D(activeStudy);
@@ -318,6 +323,10 @@ const Viewer3D = ({
             );
         }
 
+        if (NEW_WORKSPACE && !isComparisonPane) {
+            return <AnalysisWorkspace study={activeStudy} onBack={onBack} />;
+        }
+
         if (viewMode === '3d') {
             return (
                 <VolumeViewer3D
@@ -386,13 +395,12 @@ const Viewer3D = ({
         );
     };
 
-    const isComparison = comparisonPaneId !== null;
 
     return (
         <div
             ref={parentWrapperRef}
             className={`h-full w-full bg-slate-950 transition-all duration-300 ${
-                isComparison
+                isComparisonPane
                     ? 'rounded-none border-none shadow-none'
                     : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
             }`}

@@ -1,7 +1,3 @@
-/* src/index.css (atau global.css) */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -135,8 +131,6 @@
 
   body {
     @apply bg-background text-foreground transition-colors duration-300;
-    font-family: 'Inter', sans-serif;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
   /* Ensure all major elements respect theme */
@@ -144,18 +138,16 @@
     @apply bg-background text-foreground;
   }
 
-  /* Ensure cards and surfaces work in both themes */
-  .card, .surface, [class*="card"], [class*="surface"] {
+  /* Exact names only: a substring match also restyled unrelated utilities. */
+  .card, .surface {
     @apply bg-card text-card-foreground border-border;
   }
 
   h1, h2, h3, h4, h5, h6 {
-    font-family: 'Inter', sans-serif;
+    /* No colour here: headings follow their container, so they stay readable on dark panels. */
     font-weight: 600;
-    @apply text-foreground;
   }
 
-  .font-mono { font-family: 'JetBrains Mono', monospace; }
 
   /* Modal overlay pattern: allows conditional centering based on content height */
   .modal-overlay-wrapper {

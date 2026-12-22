@@ -54,6 +54,8 @@ export default function usePersistentAnnotations({
   const scopeRef = useRef(scope);
   const knownIdsRef = useRef(new Set());
   const skipNextSaveRef = useRef(false);
+  const [adoptedRevision, setAdoptedRevision] = useState(0);
+  const savedVersionRef = useRef(0);
   const flushRef = useRef(() => Promise.resolve(null));
   const saveQueueRef = useRef(Promise.resolve());
   const changeVersionRef = useRef(0);
@@ -120,6 +122,14 @@ export default function usePersistentAnnotations({
     setAnnotations(nextAnnotations);
     onHydrateClinicalRecords?.(nextClinicalRecords);
   }, [isClinicalRecord, onHydrateClinicalRecords, setAnnotations]);
+
+  // Marks state coming from the server so the commit that shows it does not save it back.
+  // The mark must end with that commit: if the adopted state equals what was already
+  // shown, no save effect runs, and a mark left behind would swallow the next real edit.
+  const markAdoptedFromServer = useCallback(() => {
+    skipNextSaveRef.current = true;
+    setAdoptedRevision((value) => value + 1);
+  }, []);
 
   const readDraftBackup = useCallback(() => {
     if (!draftStorageKey || typeof window === 'undefined') return null;
@@ -298,7 +308,7 @@ export default function usePersistentAnnotations({
           writeLocalCache(savedAnnotations, []);
         }
         if (isLatestSave && Array.isArray(payload?.annotations)) {
-          skipNextSaveRef.current = true;
+          markAdoptedFromServer();
           const savedById = new Map(payload.annotations
             .filter((annotation) => !isClinicalRecord?.(annotation))
             .map((annotation) => [annotation.id, annotation]));
@@ -322,7 +332,7 @@ export default function usePersistentAnnotations({
     });
     saveQueueRef.current = queuedSave;
     return queuedSave;
-  }, [buildSaveSnapshot, canSaveToApi, cancelScheduledLocalWrite, clearDraftBackup, enabled, isClinicalRecord, seriesUid, setAnnotations, studyId, viewerType, writeDraftBackup, writeLocalCache]);
+  }, [buildSaveSnapshot, canSaveToApi, cancelScheduledLocalWrite, clearDraftBackup, enabled, isClinicalRecord, markAdoptedFromServer, seriesUid, setAnnotations, studyId, viewerType, writeDraftBackup, writeLocalCache]);
 
   useEffect(() => {
     scopeRef.current = scope || {};
@@ -361,7 +371,7 @@ export default function usePersistentAnnotations({
         seriesUid,
         viewerType,
       }));
-      skipNextSaveRef.current = true;
+      markAdoptedFromServer();
       hydratePersistedItems(localAnnotations);
       knownIdsRef.current = new Set(localAnnotations.map((annotation) => annotation.id).filter(Boolean));
       hydratedRef.current = true;
@@ -404,7 +414,7 @@ export default function usePersistentAnnotations({
           }))
           : null;
         const hydratedAnnotations = draftAnnotations || serverAnnotations;
-        skipNextSaveRef.current = !draftAnnotations;
+        if (!draftAnnotations) markAdoptedFromServer();
         hydratePersistedItems(hydratedAnnotations);
         knownIdsRef.current = new Set((serverAnnotations.length ? serverAnnotations : hydratedAnnotations).map((annotation) => annotation.id).filter(Boolean));
         writeLocalCache(serverAnnotations, []);
@@ -426,7 +436,7 @@ export default function usePersistentAnnotations({
     return () => {
       cancelled = true;
     };
-  }, [enabled, hydratePersistedItems, loadKey, readDraftBackup, readLocalCache, seriesUid, studyId, viewerType]);
+  }, [enabled, hydratePersistedItems, loadKey, markAdoptedFromServer, readDraftBackup, readLocalCache, seriesUid, studyId, viewerType]);
 
   useEffect(() => {
     if (!enabled || !seriesUid || !viewerType || !hydratedRef.current) return undefined;
@@ -458,10 +468,18 @@ export default function usePersistentAnnotations({
     };
   }, [annotationHash, buildSaveSnapshot, canSaveToApi, enabled, flushPendingSave, scheduleLocalSnapshotWrite, seriesUid, viewerType]);
 
+  // Declared after the save effect, so it runs last in the commit that adopted server state.
+  useEffect(() => {
+    skipNextSaveRef.current = false;
+    savedVersionRef.current = changeVersionRef.current;
+  }, [adoptedRevision]);
+
   useEffect(() => {
     if (!enabled) return undefined;
 
     const flushForTermination = () => {
+      // Closing a study that was only looked at must not write to it.
+      if (changeVersionRef.current === savedVersionRef.current) return;
       flushRef.current({ keepalive: true, silent: true }).catch(() => {});
     };
     const handleVisibilityChange = () => {

@@ -82,7 +82,8 @@ pub fn read_prefix_transparent(path: &Path, max_bytes: usize) -> Result<Vec<u8>,
         let take_head = n.min(max_bytes);
         out.extend_from_slice(&magic[..take_head]);
         if max_bytes > take_head {
-            file.take((max_bytes - take_head) as u64).read_to_end(&mut out)?;
+            file.take((max_bytes - take_head) as u64)
+                .read_to_end(&mut out)?;
         }
         Ok(out)
     }

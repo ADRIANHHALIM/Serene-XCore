@@ -194,9 +194,11 @@ async fn db_policy_resolver_enforces_owner_share_clinic_and_public_tokens() {
             .scope,
         AccessScope::Owner
     );
-    assert!(require_patient_access(&pool, &outsider_user, patient_id, false)
-        .await
-        .is_err());
+    assert!(
+        require_patient_access(&pool, &outsider_user, patient_id, false)
+            .await
+            .is_err()
+    );
 
     // Public share token valid vs expired
     let valid_token = format!("tok-valid-{tag}");

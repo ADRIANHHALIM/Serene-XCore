@@ -39,7 +39,9 @@ pub struct ValidatedRender {
     pub validation: PixelValidationMetrics,
 }
 
-fn parse_data_url(data_url: &str) -> Result<(ImageFormat, &'static str, &'static str, Vec<u8>), ReportError> {
+fn parse_data_url(
+    data_url: &str,
+) -> Result<(ImageFormat, &'static str, &'static str, Vec<u8>), ReportError> {
     let trimmed = data_url.trim();
     let rest = trimmed.strip_prefix("data:image/").ok_or_else(|| {
         ReportError::bad_request(
@@ -215,7 +217,9 @@ pub fn decode_and_validate_data_url(data_url: &str) -> Result<ValidatedRender, R
         ));
     }
 
-    let sample = img.resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, FilterType::Triangle).to_luma8();
+    let sample = img
+        .resize_exact(SAMPLE_EDGE, SAMPLE_EDGE, FilterType::Triangle)
+        .to_luma8();
     let sample_w = sample.width();
     let sample_h = sample.height();
     let raw = sample.as_raw();

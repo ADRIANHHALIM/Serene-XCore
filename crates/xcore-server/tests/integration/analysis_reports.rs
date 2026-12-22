@@ -64,7 +64,10 @@ fn synthetic_png_data_url(seed: u32) -> String {
     });
     let mut cursor = Cursor::new(Vec::new());
     img.write_to(&mut cursor, ImageFormat::Png).unwrap();
-    format!("data:image/png;base64,{}", STANDARD.encode(cursor.into_inner()))
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(cursor.into_inner())
+    )
 }
 
 #[tokio::test]
@@ -223,7 +226,10 @@ async fn preflight_staleness_and_immutable_pdf_versioning_lifecycle() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "created={created}");
     let case_id = created["case"]["id"].as_str().unwrap().to_string();
-    let item_id = created["case"]["items"][0]["id"].as_str().unwrap().to_string();
+    let item_id = created["case"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // 1. Preflight is MISSING before render upload, and generate report returns 409
     let (st, pre) = send_json(
@@ -309,13 +315,21 @@ async fn preflight_staleness_and_immutable_pdf_versioning_lifecycle() {
 
     let req = Request::builder()
         .method(Method::GET)
-        .uri(format!("/api/v1/x-core/analysis-cases/{case_id}/reports/{v1_id}/pdf"))
-        .header(header::AUTHORIZATION, format!("Bearer {clinic_owner_token}"))
+        .uri(format!(
+            "/api/v1/x-core/analysis-cases/{case_id}/reports/{v1_id}/pdf"
+        ))
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {clinic_owner_token}"),
+        )
         .body(Body::empty())
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "application/pdf");
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
     assert_eq!(
         resp.headers().get(header::ETAG).unwrap().to_str().unwrap(),
         format!("\"{v1_checksum}\"")
@@ -431,13 +445,20 @@ async fn preflight_staleness_and_immutable_pdf_versioning_lifecycle() {
     // Re-download v1 and verify bytes are byte-for-byte identical to original v1
     let req_v1_again = Request::builder()
         .method(Method::GET)
-        .uri(format!("/api/v1/x-core/analysis-cases/{case_id}/reports/{v1_id}/pdf"))
+        .uri(format!(
+            "/api/v1/x-core/analysis-cases/{case_id}/reports/{v1_id}/pdf"
+        ))
         .header(header::AUTHORIZATION, format!("Bearer {dr_token}"))
         .body(Body::empty())
         .unwrap();
     let resp_v1_again = app.clone().oneshot(req_v1_again).await.unwrap();
     assert_eq!(resp_v1_again.status(), StatusCode::OK);
-    let v1_again_bytes = resp_v1_again.into_body().collect().await.unwrap().to_bytes();
+    let v1_again_bytes = resp_v1_again
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
     assert_eq!(v1_again_bytes, v1_pdf_bytes);
 
     let _ = std::fs::remove_dir_all(&temp_storage);

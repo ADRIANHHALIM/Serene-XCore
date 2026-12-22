@@ -111,7 +111,11 @@ async fn patient_crud_tenant_isolation_and_mrn_uniqueness() {
         })),
     )
     .await;
-    assert_eq!(create_status, StatusCode::CREATED, "create failed: {created}");
+    assert_eq!(
+        create_status,
+        StatusCode::CREATED,
+        "create failed: {created}"
+    );
     let patient_id = created["id"].as_i64().unwrap();
     assert_eq!(created["external_patient_ref"], "ext-budi-001");
 

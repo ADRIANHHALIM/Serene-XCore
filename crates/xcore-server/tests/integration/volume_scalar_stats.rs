@@ -48,7 +48,15 @@ async fn call(
     };
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    (status, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+    (
+        status,
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
 }
 
 fn write_ct_slice(path: &Path, series_uid: &str, idx: i32, raw_u16: u16) {
@@ -101,7 +109,12 @@ async fn metadata_exposes_scalar_stats_after_conversion_and_backfills_legacy_cac
     fs::create_dir_all(&study_dir).unwrap();
     let series_uid = "1.2.826.0.1.3680043.8.498.77";
     for (idx, raw) in [0u16, 0, 1040, 1500].into_iter().enumerate() {
-        write_ct_slice(&study_dir.join(format!("s{idx}.dcm")), series_uid, idx as i32 + 1, raw);
+        write_ct_slice(
+            &study_dir.join(format!("s{idx}.dcm")),
+            series_uid,
+            idx as i32 + 1,
+            raw,
+        );
     }
 
     let app = build_router(AppState::new(
@@ -185,7 +198,10 @@ async fn metadata_exposes_scalar_stats_after_conversion_and_backfills_legacy_cac
     let backfilled: Value = serde_json::from_slice(&body).unwrap();
     assert!(backfilled["scalar_stats"]["suggested_bone_threshold"].is_number());
     let persisted: Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
-    assert!(persisted["scalar_stats"].is_object(), "fallback must be persisted");
+    assert!(
+        persisted["scalar_stats"].is_object(),
+        "fallback must be persisted"
+    );
 
     fs::remove_dir_all(storage_root).ok();
 }

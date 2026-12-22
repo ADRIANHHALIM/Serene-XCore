@@ -78,7 +78,10 @@ fn synthetic_png_data_url(seed: u32) -> String {
     });
     let mut cursor = Cursor::new(Vec::new());
     img.write_to(&mut cursor, ImageFormat::Png).unwrap();
-    format!("data:image/png;base64,{}", STANDARD.encode(cursor.into_inner()))
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(cursor.into_inner())
+    )
 }
 
 #[tokio::test]
@@ -120,7 +123,10 @@ async fn webhook_outbox_dispatches_signed_report_event_and_retries_on_500() {
                 },
             ),
         )
-        .route("/fail", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route(
+            "/fail",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
         .with_state(captured.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -267,7 +273,10 @@ async fn webhook_outbox_dispatches_signed_report_event_and_retries_on_500() {
     .await;
     assert_eq!(st, StatusCode::CREATED);
     let case_id = case_res["case"]["id"].as_str().unwrap().to_string();
-    let item_id = case_res["case"]["items"][0]["id"].as_str().unwrap().to_string();
+    let item_id = case_res["case"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let (st, _) = send_json(
         &app,
@@ -301,7 +310,10 @@ async fn webhook_outbox_dispatches_signed_report_event_and_retries_on_500() {
     // Dispatch due outbox events using reqwest without proxy
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let dispatched = dispatch_due_batch(&pool, &client, 50).await.unwrap();
-    assert!(dispatched >= 3, "expected >=3 outbox rows dispatched, got {dispatched}");
+    assert!(
+        dispatched >= 3,
+        "expected >=3 outbox rows dispatched, got {dispatched}"
+    );
 
     // Verify captured OK deliveries & HMAC-SHA256 signatures
     let received = captured.lock().await.clone();
@@ -338,7 +350,9 @@ async fn webhook_outbox_dispatches_signed_report_event_and_retries_on_500() {
     assert_eq!(st, StatusCode::OK);
     let ok_deliveries = ok_logs["deliveries"].as_array().unwrap();
     assert_eq!(ok_deliveries.len(), 2);
-    assert!(ok_deliveries.iter().all(|d| d["status"] == "delivered" && d["last_http_status"] == 200));
+    assert!(ok_deliveries
+        .iter()
+        .all(|d| d["status"] == "delivered" && d["last_http_status"] == 200));
 
     let (st, fail_logs) = send_json(
         &app,

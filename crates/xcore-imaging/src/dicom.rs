@@ -389,14 +389,8 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
 
 fn sort_dicom_files_deterministically(files: &mut [ParsedDicomFile]) {
     files.sort_by(|a, b| {
-        let z_a = a
-            .image_position_patient
-            .map(|p| p[2])
-            .or(a.slice_location);
-        let z_b = b
-            .image_position_patient
-            .map(|p| p[2])
-            .or(b.slice_location);
+        let z_a = a.image_position_patient.map(|p| p[2]).or(a.slice_location);
+        let z_b = b.image_position_patient.map(|p| p[2]).or(b.slice_location);
 
         match (z_a, z_b) {
             (Some(za), Some(zb)) if (za - zb).abs() > 1e-6 => za.total_cmp(&zb),
@@ -527,7 +521,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
 
         let raw_desc = first.series_description.clone().unwrap_or_default();
         let proto = first.protocol_name.as_deref().unwrap_or("");
-        let dental_modality = detect_dental_modality(&first.modality, &raw_desc, proto, total_frames);
+        let dental_modality =
+            detect_dental_modality(&first.modality, &raw_desc, proto, total_frames);
         let desc = if !raw_desc.is_empty() {
             raw_desc
         } else if classification == SeriesClassification::ThreeD {

@@ -241,7 +241,8 @@ impl MmapVolume {
 
         let width_f = wl.width.max(1e-4);
         let low = wl.center - width_f * 0.5;
-        let map_u8 = |val: f32| -> u8 { (((val - low) / width_f).clamp(0.0, 1.0) * 255.0).round() as u8 };
+        let map_u8 =
+            |val: f32| -> u8 { (((val - low) / width_f).clamp(0.0, 1.0) * 255.0).round() as u8 };
 
         match axis {
             SliceAxis::Axial => {
@@ -417,7 +418,8 @@ impl MmapVolume {
         };
         let voxel_vol_ml =
             (self.meta.spacing[0] * self.meta.spacing[1] * self.meta.spacing[2]) / 1000.0;
-        let vol_ml = |count: u64| -> f64 { ((count as f64 * voxel_vol_ml) * 1000.0).round() / 1000.0 };
+        let vol_ml =
+            |count: u64| -> f64 { ((count as f64 * voxel_vol_ml) * 1000.0).round() / 1000.0 };
 
         let round2 = |v: f64| (v * 100.0).round() / 100.0;
         let dx_mm = (x1 - x0) as f64 * self.meta.spacing[0];
@@ -492,21 +494,22 @@ impl MmapVolume {
     }
 }
 
-fn parse_first_dicom_float(obj: &dicom_object::DefaultDicomObject, tag: dicom_core::Tag) -> Option<f32> {
+fn parse_first_dicom_float(
+    obj: &dicom_object::DefaultDicomObject,
+    tag: dicom_core::Tag,
+) -> Option<f32> {
     obj.element(tag)
         .ok()
         .and_then(|e| {
-            e.to_float64()
-                .ok()
-                .or_else(|| {
-                    e.to_str()
-                        .ok()?
-                        .split('\\')
-                        .next()?
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                })
+            e.to_float64().ok().or_else(|| {
+                e.to_str()
+                    .ok()?
+                    .split('\\')
+                    .next()?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
         })
         .filter(|v| v.is_finite())
         .map(|v| v as f32)

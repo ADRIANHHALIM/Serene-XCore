@@ -172,7 +172,10 @@ fn is_os_junk_relative_path(raw: &str) -> bool {
     if segments.is_empty() {
         return false;
     }
-    if segments.iter().any(|seg| seg.eq_ignore_ascii_case("__MACOSX")) {
+    if segments
+        .iter()
+        .any(|seg| seg.eq_ignore_ascii_case("__MACOSX"))
+    {
         return true;
     }
     let filename = segments.last().copied().unwrap_or_default();
@@ -336,13 +339,13 @@ async fn hydrate_study_responses(
                 })
             });
             let owner_dentist = row.dentist_id.and_then(|did| {
-                row.owner_name.zip(row.owner_email).map(|(name, email)| {
-                    StudyOwnerSummary {
+                row.owner_name
+                    .zip(row.owner_email)
+                    .map(|(name, email)| StudyOwnerSummary {
                         id: did,
                         name,
                         email,
-                    }
-                })
+                    })
             });
             let series = series_by_study.remove(&row.id).unwrap_or_default();
 
@@ -395,11 +398,9 @@ pub async fn upload_study(
     let mut uploaded_paths: Vec<PathBuf> = Vec::new();
 
     let stream_result: Result<(), ApiError> = async {
-        while let Some(mut field) = multipart
-            .next_field()
-            .await
-            .map_err(|e| ApiError::bad_request("invalid_multipart", format!("Multipart error: {e}")))?
-        {
+        while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+            ApiError::bad_request("invalid_multipart", format!("Multipart error: {e}"))
+        })? {
             let field_name = field.name().unwrap_or_default().to_string();
             match field_name.as_str() {
                 "originalFolderName" | "original_folder_name" => {
@@ -490,34 +491,31 @@ pub async fn upload_study(
     }
 
     // Apply transparent lossless Zstd compression in parallel across eligible raw medical files
-    let (compressed_file_count, total_bytes) =
-        match tokio::task::spawn_blocking(move || {
-            let outcomes: Result<Vec<_>, _> = uploaded_paths
-                .par_iter()
-                .map(|p| compress_file_in_place_lossless(p))
-                .collect();
-            outcomes.map(|list| {
-                let compressed_cnt = list.iter().filter(|o| o.compressed).count();
-                let stored: i64 = list.iter().map(|o| o.stored_bytes as i64).sum();
-                (compressed_cnt, stored)
-            })
+    let (compressed_file_count, total_bytes) = match tokio::task::spawn_blocking(move || {
+        let outcomes: Result<Vec<_>, _> = uploaded_paths
+            .par_iter()
+            .map(|p| compress_file_in_place_lossless(p))
+            .collect();
+        outcomes.map(|list| {
+            let compressed_cnt = list.iter().filter(|o| o.compressed).count();
+            let stored: i64 = list.iter().map(|o| o.stored_bytes as i64).sum();
+            (compressed_cnt, stored)
         })
-        .await
-        {
-            Ok(Ok(res)) => res,
-            Ok(Err(e)) => {
-                guard.rollback_now().await;
-                return Err(ApiError::internal(format!(
-                    "Lossless compression failed: {e}"
-                )));
-            }
-            Err(e) => {
-                guard.rollback_now().await;
-                return Err(ApiError::internal(format!(
-                    "Compression task failed: {e}"
-                )));
-            }
-        };
+    })
+    .await
+    {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
+            guard.rollback_now().await;
+            return Err(ApiError::internal(format!(
+                "Lossless compression failed: {e}"
+            )));
+        }
+        Err(e) => {
+            guard.rollback_now().await;
+            return Err(ApiError::internal(format!("Compression task failed: {e}")));
+        }
+    };
 
     // Reserve quota atomically based on actual stored bytes on disk; guard removes files if rejected
     if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
@@ -909,7 +907,11 @@ pub async fn get_study_detail(
                 let safe_uid = safe_series_uid(&s.series_uid);
                 let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists();
                 let status = if s.classification == SeriesClassification::ThreeD {
-                    if has_vti { "ready" } else { "pending" }
+                    if has_vti {
+                        "ready"
+                    } else {
+                        "pending"
+                    }
                 } else {
                     "ready"
                 };
@@ -1176,7 +1178,10 @@ pub async fn update_series_calibration(
     };
 
     let calibrations_value = Value::Object(calibrations);
-    meta_obj.insert("manual_calibrations".to_string(), calibrations_value.clone());
+    meta_obj.insert(
+        "manual_calibrations".to_string(),
+        calibrations_value.clone(),
+    );
     let updated_meta = Value::Object(meta_obj);
 
     sqlx::query("UPDATE imaging_studies SET metadata = $1, updated_at = NOW() WHERE id = $2")

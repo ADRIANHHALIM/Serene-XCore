@@ -305,7 +305,11 @@ pub async fn stream_slice(
         let vol = MmapVolume::open(&meta_path)?;
         let jpeg = vol.render_slice_jpeg(axis, idx_usize, wl)?;
         touch_volume_cache_files(&touch_dir, touch_uid.as_deref());
-        Ok::<_, xcore_imaging::error::ImagingError>((jpeg, vol.meta.spacing[0], vol.meta.spacing[2]))
+        Ok::<_, xcore_imaging::error::ImagingError>((
+            jpeg,
+            vol.meta.spacing[0],
+            vol.meta.spacing[2],
+        ))
     })
     .await
     .map_err(|e| ApiError::internal(format!("Slice task failed: {e}")))?
@@ -334,7 +338,10 @@ pub async fn stream_slice(
     Ok((StatusCode::OK, headers, jpeg_bytes).into_response())
 }
 
-fn find_existing_volume_meta(study_dir: &Path, requested_series_uid: Option<&str>) -> Option<PathBuf> {
+fn find_existing_volume_meta(
+    study_dir: &Path,
+    requested_series_uid: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(uid) = requested_series_uid {
         let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
         if meta_path.exists() {
@@ -659,9 +666,7 @@ pub async fn get_study_gallery(
                 || study_dir.join("volume.vti").exists();
             let series_type = s.classification.series_type_label();
             let thumbnail_url = match s.classification {
-                SeriesClassification::TwoD => {
-                    Some(format!("/image/{study_key}/{}", s.series_uid))
-                }
+                SeriesClassification::TwoD => Some(format!("/image/{study_key}/{}", s.series_uid)),
                 SeriesClassification::ThreeD => {
                     Some(format!("/thumbnail/{study_key}/{}", s.series_uid))
                 }
@@ -805,7 +810,10 @@ fn compute_file_etag(len: u64, modified: Option<std::time::SystemTime>) -> Strin
 }
 
 fn if_none_match_matches(req_headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(raw) = req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     let clean_target = etag.trim_start_matches("W/");
@@ -1048,7 +1056,10 @@ pub async fn get_2d_image(
                 .find(|i| i.sop_instance_uid.as_deref() == Some(sop.as_str()))
                 .or_else(|| series.instances.first())
         } else if let Some(idx) = idx_filter {
-            series.instances.get(idx).or_else(|| series.instances.first())
+            series
+                .instances
+                .get(idx)
+                .or_else(|| series.instances.first())
         } else {
             series.instances.first()
         }
@@ -1056,8 +1067,7 @@ pub async fn get_2d_image(
             xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
         })?;
 
-        let frame_idx = frame_override
-            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let frame_idx = frame_override.or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
         let png = render_2d_instance_png_with_options(
             &instance.file_path,
             frame_idx,

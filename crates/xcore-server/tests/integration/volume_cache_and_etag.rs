@@ -53,7 +53,13 @@ async fn send(
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -108,7 +114,12 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
 
     let ct_series = "1.2.826.0.1.3680043.8.498.91";
     for (idx, raw) in [0u16, 1000, 1800].into_iter().enumerate() {
-        write_ct_slice(&study_dir.join(format!("s{idx}.dcm")), ct_series, idx as i32 + 1, raw);
+        write_ct_slice(
+            &study_dir.join(format!("s{idx}.dcm")),
+            ct_series,
+            idx as i32 + 1,
+            raw,
+        );
     }
     // Mixed study also includes a 2D static image
     fs::write(study_dir.join("pano.png"), b"\x89PNG\r\n\x1a\nplaceholder").unwrap();
@@ -196,7 +207,8 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
 
     // 2. First GET /volume converts on-demand and returns ETag + Cache-Control
     let vol_uri = format!("/volume/{study_id}?series_uid={ct_series}&quality=standard");
-    let (status1, headers1, bytes1) = send(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
+    let (status1, headers1, bytes1) =
+        send(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
     assert_eq!(status1, StatusCode::OK);
     let etag = headers1
         .get(header::ETAG)
@@ -205,7 +217,11 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
         .unwrap()
         .to_string();
     assert_eq!(
-        headers1.get(header::CACHE_CONTROL).unwrap().to_str().unwrap(),
+        headers1
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "private, max-age=3600"
     );
     assert!(!bytes1.is_empty());
@@ -217,11 +233,15 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     let mtime_first = fs::metadata(&vti_path).unwrap().modified().unwrap();
 
     // 3. Second GET hits disk cache without re-converting (mtime unchanged)
-    let (status2, headers2, bytes2) = send(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
+    let (status2, headers2, bytes2) =
+        send(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
     assert_eq!(status2, StatusCode::OK);
     assert_eq!(headers2.get(header::ETAG).unwrap().to_str().unwrap(), etag);
     assert_eq!(bytes2.len(), bytes1.len());
-    assert_eq!(fs::metadata(&vti_path).unwrap().modified().unwrap(), mtime_first);
+    assert_eq!(
+        fs::metadata(&vti_path).unwrap().modified().unwrap(),
+        mtime_first
+    );
 
     // 4. If-None-Match -> 304 Not Modified with empty body
     let (status_304, _, bytes_304) = send(
@@ -242,7 +262,11 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     assert_eq!(status_head, StatusCode::OK);
     assert!(bytes_head.is_empty());
     assert_eq!(
-        headers_head.get(header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+        headers_head
+            .get(header::CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         bytes1.len().to_string()
     );
 
@@ -260,7 +284,11 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     assert_eq!(bytes_206.len(), 32);
     assert_eq!(&bytes_206[..], &bytes1[..32]);
     assert_eq!(
-        headers_206.get(header::CONTENT_RANGE).unwrap().to_str().unwrap(),
+        headers_206
+            .get(header::CONTENT_RANGE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         format!("bytes 0-31/{}", bytes1.len())
     );
 
@@ -275,7 +303,10 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     )
     .await;
     assert_eq!(del_status, StatusCode::OK);
-    assert!(!study_dir.exists(), "study directory and all caches must be completely removed");
+    assert!(
+        !study_dir.exists(),
+        "study directory and all caches must be completely removed"
+    );
 
     fs::remove_dir_all(storage_root).ok();
 }
@@ -358,10 +389,7 @@ fn volume_cache_cap_defaults_to_256mb_and_respects_overrides() {
     use xcore_server::config::{volume_cache_max_bytes_for, DEFAULT_VOLUME_CACHE_MAX_MB};
 
     assert_eq!(DEFAULT_VOLUME_CACHE_MAX_MB, 256);
-    assert_eq!(
-        volume_cache_max_bytes_for(None),
-        Some(256 * 1024 * 1024)
-    );
+    assert_eq!(volume_cache_max_bytes_for(None), Some(256 * 1024 * 1024));
     assert_eq!(
         volume_cache_max_bytes_for(Some("")),
         Some(256 * 1024 * 1024)
@@ -455,7 +483,9 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
     );
     assert_eq!(payload1["study"]["metadata"]["compressedFileCount"], 3);
     assert_eq!(
-        payload1["study"]["metadata"]["rawSizeInBytes"].as_u64().unwrap() as usize,
+        payload1["study"]["metadata"]["rawSizeInBytes"]
+            .as_u64()
+            .unwrap() as usize,
         raw_total_s1
     );
 
@@ -615,14 +645,14 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
     let s1_meta = study1_dir.join(format!("volume_{safe_uid1}.meta.json"));
     assert!(s1_vti.is_file() && s1_raw.is_file() && s1_meta.is_file());
 
-    let freed = xcore_imaging::vti::enforce_volume_cache_budget(
-        &storage_root,
-        1024,
-        Some(&study2_dir),
-    );
+    let freed =
+        xcore_imaging::vti::enforce_volume_cache_budget(&storage_root, 1024, Some(&study2_dir));
     assert!(freed > 0);
     assert!(!s1_vti.exists() && !s1_raw.exists() && !s1_meta.exists());
-    assert!(study1_dir.join("s1.dcm").is_file(), "Zstd DICOM source must survive LRU eviction");
+    assert!(
+        study1_dir.join("s1.dcm").is_file(),
+        "Zstd DICOM source must survive LRU eviction"
+    );
 
     // Re-opening Study 1 after eviction transparently regenerates from Zstd DICOMs
     let (regen_slice_status, _, regen_slice_bytes) = send(

@@ -92,10 +92,13 @@ pub fn read_jm_volume_header(
         return Err(ImagingError::Morita("Not a J. Morita volume".to_string()));
     }
 
-    let xml_start = find_subsequence(&header_bytes, b"<?xml", 0)
-        .ok_or_else(|| ImagingError::Morita("J. Morita volume XML header is incomplete".to_string()))?;
-    let xml_close = find_subsequence(&header_bytes, b"</JmVolume>", xml_start)
-        .ok_or_else(|| ImagingError::Morita("J. Morita volume XML header is incomplete".to_string()))?;
+    let xml_start = find_subsequence(&header_bytes, b"<?xml", 0).ok_or_else(|| {
+        ImagingError::Morita("J. Morita volume XML header is incomplete".to_string())
+    })?;
+    let xml_close =
+        find_subsequence(&header_bytes, b"</JmVolume>", xml_start).ok_or_else(|| {
+            ImagingError::Morita("J. Morita volume XML header is incomplete".to_string())
+        })?;
     let xml_end = xml_close + b"</JmVolume>".len();
     let xml_str = String::from_utf8_lossy(&header_bytes[xml_start..xml_end]);
 
@@ -248,7 +251,12 @@ pub fn load_jm_volume_normalized(
     requested_spacing: Option<[f64; 3]>,
 ) -> Result<(Vec<f32>, [usize; 3], [f64; 3], [f64; 3]), ImagingError> {
     let loaded = load_jm_volume_calibrated(header, requested_spacing)?;
-    Ok((loaded.normalized, loaded.dims, loaded.spacing, loaded.origin))
+    Ok((
+        loaded.normalized,
+        loaded.dims,
+        loaded.spacing,
+        loaded.origin,
+    ))
 }
 
 pub struct CalibratedMoritaVolume {

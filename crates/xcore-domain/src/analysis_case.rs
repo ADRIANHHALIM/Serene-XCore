@@ -5,9 +5,7 @@ use uuid::Uuid;
 
 use crate::error::DomainError;
 use crate::fdi::{normalize_tooth_numbers, validate_tooth_numbers};
-use crate::models::{
-    RadiographType, SourceInstanceKey, SourceKind, StructuredFinding, ViewerType,
-};
+use crate::models::{RadiographType, SourceInstanceKey, SourceKind, StructuredFinding, ViewerType};
 
 pub const MAX_CASE_ITEMS: usize = 50;
 pub const MAX_STRUCTURED_FINDINGS: usize = 100;
@@ -279,7 +277,8 @@ pub fn validate_case_items(items: &[CaseItemInput]) -> Result<Vec<ValidatedCaseI
             errors.push("series_uid is required".to_string());
         }
 
-        let tooth_numbers = match validate_tooth_numbers(item.radiograph_type, &item.tooth_numbers) {
+        let tooth_numbers = match validate_tooth_numbers(item.radiograph_type, &item.tooth_numbers)
+        {
             Ok(teeth) => teeth,
             Err(mut tooth_errors) => {
                 errors.append(&mut tooth_errors);
@@ -338,7 +337,11 @@ pub fn validate_case_items(items: &[CaseItemInput]) -> Result<Vec<ValidatedCaseI
                 "display_order values must be unique",
             ));
         }
-        if !seen_instance_keys.insert((item.study_id, series_uid.clone(), source_instance_key.clone())) {
+        if !seen_instance_keys.insert((
+            item.study_id,
+            series_uid.clone(),
+            source_instance_key.clone(),
+        )) {
             return Err(DomainError::bad_request(
                 "duplicate_source_instance_key",
                 "Every image instance in a case must be distinct",

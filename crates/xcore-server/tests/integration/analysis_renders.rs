@@ -186,7 +186,10 @@ async fn canonical_render_upload_validation_and_fetch_roundtrip() {
     let black = ImageBuffer::from_pixel(300, 300, Luma([0u8]));
     let mut black_buf = Cursor::new(Vec::new());
     black.write_to(&mut black_buf, ImageFormat::Png).unwrap();
-    let black_url = format!("data:image/png;base64,{}", STANDARD.encode(black_buf.into_inner()));
+    let black_url = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(black_buf.into_inner())
+    );
 
     let (status, err_body) = send_json(
         &app,
@@ -206,7 +209,10 @@ async fn canonical_render_upload_validation_and_fetch_roundtrip() {
     // 2. Read-only clinic owner cannot upload render (403)
     let annotated_bytes = synthetic_png_bytes(1);
     let clean_bytes = synthetic_png_bytes(2);
-    let annotated_url = format!("data:image/png;base64,{}", STANDARD.encode(&annotated_bytes));
+    let annotated_url = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(&annotated_bytes)
+    );
     let clean_url = format!("data:image/png;base64,{}", STANDARD.encode(&clean_bytes));
 
     let (status, _) = send_json(
@@ -265,7 +271,10 @@ async fn canonical_render_upload_validation_and_fetch_roundtrip() {
             .uri(format!(
                 "/api/v1/x-core/analysis-cases/{case_id}/items/{item_id}/renders/{render_id}"
             ))
-            .header(header::AUTHORIZATION, format!("Bearer {clinic_owner_token}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {clinic_owner_token}"),
+            )
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();

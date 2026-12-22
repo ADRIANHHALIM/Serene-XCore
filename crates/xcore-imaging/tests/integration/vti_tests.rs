@@ -84,8 +84,16 @@ fn write_ct_slice(path: &Path, series_uid: &str, idx: i32, raw_u16_value: u16) {
         VR::DS,
         PrimitiveValue::from("-1000.0"),
     ));
-    obj.put(DataElement::new(tags::ROWS, VR::US, PrimitiveValue::from(4u16)));
-    obj.put(DataElement::new(tags::COLUMNS, VR::US, PrimitiveValue::from(4u16)));
+    obj.put(DataElement::new(
+        tags::ROWS,
+        VR::US,
+        PrimitiveValue::from(4u16),
+    ));
+    obj.put(DataElement::new(
+        tags::COLUMNS,
+        VR::US,
+        PrimitiveValue::from(4u16),
+    ));
     obj.put(DataElement::new(
         tags::BITS_ALLOCATED,
         VR::US,
@@ -243,8 +251,13 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     fs::write(&orphan_tmp, b"partial").unwrap();
 
     let scanned = scan_study_directory(tmp.path()).unwrap();
-    let first = convert_series_to_vti(tmp.path(), &scanned.series[0], QualityPreset::Standard, |_, _| {})
-        .unwrap();
+    let first = convert_series_to_vti(
+        tmp.path(),
+        &scanned.series[0],
+        QualityPreset::Standard,
+        |_, _| {},
+    )
+    .unwrap();
 
     // Canonical .raw uses 2 bytes/voxel (u16) instead of 4 bytes/voxel (f32)
     let raw_len = fs::metadata(&first.raw_path).unwrap().len();
@@ -252,7 +265,8 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     assert!(!stale_vti.exists(), "stale tier vti must be pruned");
     assert!(!orphan_tmp.exists(), "orphan tmp must be pruned");
 
-    let meta: VolumeCacheMeta = serde_json::from_slice(&fs::read(&first.meta_path).unwrap()).unwrap();
+    let meta: VolumeCacheMeta =
+        serde_json::from_slice(&fs::read(&first.meta_path).unwrap()).unwrap();
     assert_eq!(meta.raw_dtype.as_deref(), Some(RAW_DTYPE_U16));
     assert_eq!(meta.vti_quality.as_deref(), Some("standard"));
 
@@ -269,10 +283,18 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
 
     // Switching to High reuses the canonical .raw (same mtime/length) and updates vti_quality
     let raw_mtime_before = fs::metadata(&first.raw_path).unwrap().modified().unwrap();
-    let second = convert_series_to_vti(tmp.path(), &scanned.series[0], QualityPreset::High, |_, _| {})
-        .unwrap();
+    let second = convert_series_to_vti(
+        tmp.path(),
+        &scanned.series[0],
+        QualityPreset::High,
+        |_, _| {},
+    )
+    .unwrap();
     let raw_mtime_after = fs::metadata(&second.raw_path).unwrap().modified().unwrap();
-    assert_eq!(raw_mtime_before, raw_mtime_after, "canonical .raw should be reused without rewrite");
+    assert_eq!(
+        raw_mtime_before, raw_mtime_after,
+        "canonical .raw should be reused without rewrite"
+    );
     assert!(find_cached_vti_for_quality(tmp.path(), uid, QualityPreset::High).is_some());
     assert_eq!(prune_stale_series_vti_caches(tmp.path(), &safe), 0);
 }
@@ -301,10 +323,22 @@ fn volume_cache_budget_evicts_oldest_derived_caches_without_touching_dicom() {
     // Budget smaller than combined derived caches forces eviction of old_study only
     let freed = enforce_volume_cache_budget(root.path(), 7000, Some(&active_study));
     assert!(freed > 0);
-    assert!(!old_study.join("volume_s1.vti").exists(), "old derived vti evicted");
-    assert!(!old_study.join("volume_s1.raw").exists(), "old derived raw evicted");
-    assert!(old_dicom.exists(), "original DICOM in evicted study must be preserved");
-    assert!(active_study.join("volume_s2.vti").exists(), "active study cache protected");
+    assert!(
+        !old_study.join("volume_s1.vti").exists(),
+        "old derived vti evicted"
+    );
+    assert!(
+        !old_study.join("volume_s1.raw").exists(),
+        "old derived raw evicted"
+    );
+    assert!(
+        old_dicom.exists(),
+        "original DICOM in evicted study must be preserved"
+    );
+    assert!(
+        active_study.join("volume_s2.vti").exists(),
+        "active study cache protected"
+    );
     assert!(active_dicom.exists(), "active study DICOM preserved");
 }
 
@@ -414,7 +448,9 @@ fn vti_binary_trailer_survives_vtkjs_suffix_regex_when_last_zlib_byte_is_newline
     let mut trigger_voxels: Option<Vec<f32>> = None;
     for seed in 0u32..4096 {
         let voxels: Vec<f32> = (0..n)
-            .map(|i| ((i as u32).wrapping_mul(2654435761).wrapping_add(seed) & 0xffff) as f32 / 65535.0)
+            .map(|i| {
+                ((i as u32).wrapping_mul(2654435761).wrapping_add(seed) & 0xffff) as f32 / 65535.0
+            })
             .collect();
         let mut raw = Vec::with_capacity(n * 4);
         for &v in &voxels {
@@ -428,7 +464,8 @@ fn vti_binary_trailer_survives_vtkjs_suffix_regex_when_last_zlib_byte_is_newline
             break;
         }
     }
-    let voxels = trigger_voxels.expect("must find deterministic payload whose zlib stream ends in 0x0a");
+    let voxels =
+        trigger_voxels.expect("must find deterministic payload whose zlib stream ends in 0x0a");
 
     let tmp = TempDir::new("vti-newline-adler");
     let vti_path = tmp.path().join("edge.vti");
@@ -503,7 +540,11 @@ fn bilateral_filter_smooths_flat_sandpaper_noise_while_preserving_sharp_bone_edg
     for z in 0..nz {
         for y in 0..ny {
             for x in 10..nx {
-                let sign = if (x + y + z) % 2 == 0 { 0.015f32 } else { -0.015f32 };
+                let sign = if (x + y + z) % 2 == 0 {
+                    0.015f32
+                } else {
+                    -0.015f32
+                };
                 vol[x + nx * (y + ny * z)] = 0.65 + sign;
             }
         }
@@ -513,7 +554,11 @@ fn bilateral_filter_smooths_flat_sandpaper_noise_while_preserving_sharp_bone_edg
     let mid_row = 10 * nx * ny + 10 * nx;
 
     // Sharp anatomical boundary between air (x=9) and bone (x=10) must NOT bleed across the step!
-    assert_eq!(denoised[mid_row + 9], 0.0, "air next to cortical edge must stay 0.0");
+    assert_eq!(
+        denoised[mid_row + 9],
+        0.0,
+        "air next to cortical edge must stay 0.0"
+    );
     assert!(
         (denoised[mid_row + 10] - 0.65).abs() < 0.02,
         "cortical edge voxel must stay crisp (~0.65), got {}",
@@ -590,16 +635,28 @@ fn fov_rim_trim_and_connected_components_preserve_maxilla_mandible_and_remove_de
     }
 
     let trimmed = trim_fov_cylinder_rim(&mut vol, dims, 3);
-    assert!(trimmed > 0, "circular FOV rim ring-artifact must be trimmed");
+    assert!(
+        trimmed > 0,
+        "circular FOV rim ring-artifact must be trimmed"
+    );
     // Rim artifact voxel at (x=37, y=20, z=12) must now be 0.0
     assert_eq!(vol[37 + nx * (20 + ny * 12)], 0.0);
 
     let (removed_comps, removed_voxels) = remove_floating_debris_3d(&mut vol, dims, 0.38);
-    assert!(removed_comps >= 1 && removed_voxels >= 8, "floating debris must be removed");
+    assert!(
+        removed_comps >= 1 && removed_voxels >= 8,
+        "floating debris must be removed"
+    );
 
     // Debris voxel must be zeroed
     assert_eq!(vol[18 + nx * (8 + ny * 10)], 0.0);
     // BOTH maxilla and mandible must remain completely intact!
-    assert!((vol[20 + nx * (20 + ny * 17)] - 0.72).abs() < 1e-5, "maxilla must be preserved");
-    assert!((vol[20 + nx * (20 + ny * 5)] - 0.72).abs() < 1e-5, "mandible must be preserved");
+    assert!(
+        (vol[20 + nx * (20 + ny * 17)] - 0.72).abs() < 1e-5,
+        "maxilla must be preserved"
+    );
+    assert!(
+        (vol[20 + nx * (20 + ny * 5)] - 0.72).abs() < 1e-5,
+        "mandible must be preserved"
+    );
 }

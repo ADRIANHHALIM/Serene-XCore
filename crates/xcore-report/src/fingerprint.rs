@@ -22,10 +22,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn stable_json_value(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> = map
-                .iter()
-                .map(|(k, v)| (k, stable_json_value(v)))
-                .collect();
+            let sorted: BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, stable_json_value(v))).collect();
             let mut out = Map::with_capacity(sorted.len());
             for (k, v) in sorted {
                 out.insert(k.clone(), v);
@@ -158,8 +156,9 @@ pub fn resolve_render_freshness(
             return RenderFreshness {
                 status: ReportPreflightStatus::Legacy,
                 ready: false,
-                message: "Citra laporan masih menggunakan format render lama dan perlu di-render ulang."
-                    .to_string(),
+                message:
+                    "Citra laporan masih menggunakan format render lama dan perlu di-render ulang."
+                        .to_string(),
                 current_fingerprint,
                 annotated_fingerprint: None,
                 issues: Vec::new(),
@@ -179,8 +178,9 @@ pub fn resolve_render_freshness(
         return RenderFreshness {
             status: ReportPreflightStatus::Stale,
             ready: false,
-            message: "Anotasi atau temuan berubah setelah render terakhir. Render ulang diperlukan."
-                .to_string(),
+            message:
+                "Anotasi atau temuan berubah setelah render terakhir. Render ulang diperlukan."
+                    .to_string(),
             current_fingerprint,
             annotated_fingerprint: Some(annotated_fp.to_string()),
             issues: Vec::new(),

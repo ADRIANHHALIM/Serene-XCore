@@ -93,8 +93,14 @@ pub fn build_router(state: AppState) -> Router {
                 .patch(patients::update_patient)
                 .delete(patients::delete_patient),
         )
-        .route("/api/v1/storage/quota", get(storage_quota::get_storage_quota))
-        .route("/api/v1/x-core/storage", get(storage_quota::get_storage_quota))
+        .route(
+            "/api/v1/storage/quota",
+            get(storage_quota::get_storage_quota),
+        )
+        .route(
+            "/api/v1/x-core/storage",
+            get(storage_quota::get_storage_quota),
+        )
         .route(
             "/api/v1/x-core/upload",
             post(studies::upload_study).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
@@ -125,7 +131,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/student-approvals/{id}/detail",
             get(student_approvals::get_student_approval_detail),
         )
-        .route("/api/v1/x-core/clinic/studies", get(shares::get_clinic_studies))
+        .route(
+            "/api/v1/x-core/clinic/studies",
+            get(shares::get_clinic_studies),
+        )
         .route(
             "/api/v1/x-core/studies/{id}",
             get(studies::get_study_detail).delete(studies::delete_study),
@@ -144,10 +153,7 @@ pub fn build_router(state: AppState) -> Router {
                 .post(captures::create_study_capture)
                 .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
-        .route(
-            "/api/v1/x-core/captures",
-            get(captures::list_all_captures),
-        )
+        .route("/api/v1/x-core/captures", get(captures::list_all_captures))
         .route(
             "/api/v1/x-core/captures/{capture_id}",
             get(captures::get_capture_detail)
@@ -182,7 +188,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/x-core/studies/{id}/shares/public/{share_id}",
             axum::routing::delete(shares::revoke_public_share),
         )
-        .route("/api/v1/x-core/share/{token}", get(shares::get_public_shared_study))
+        .route(
+            "/api/v1/x-core/share/{token}",
+            get(shares::get_public_shared_study),
+        )
         .route(
             "/api/v1/x-core/share/{token}/validate",
             get(shares::validate_public_share),
@@ -296,10 +305,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/x-core/volume/{study_id}",
             get(imaging::get_volume_vti),
         )
-        .route(
-            "/image/{study_id}/{series_uid}",
-            get(imaging::get_2d_image),
-        )
+        .route("/image/{study_id}/{series_uid}", get(imaging::get_2d_image))
         .route(
             "/api/v1/x-core/image/{study_id}/{series_uid}",
             get(imaging::get_2d_image),
@@ -332,7 +338,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/webhooks/{id}/deliveries",
             get(webhooks::list_webhook_deliveries),
         )
-        .route("/ws/conversion-status", get(conversion::ws_conversion_status))
+        .route(
+            "/ws/conversion-status",
+            get(conversion::ws_conversion_status),
+        )
         .route("/api/{*rest}", axum::routing::any(api_not_found));
 
     if let Some(dist_dir) = frontend_dist_dir {
@@ -395,11 +404,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
         .allow_credentials(true)
 }
 

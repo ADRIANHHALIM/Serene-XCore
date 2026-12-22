@@ -84,7 +84,10 @@ async fn annotations_instance_isolation_snapshots_review_and_readonly_enforcemen
     let clinic_id = clinic_owner_reg["memberships"][0]["clinic_id"]
         .as_i64()
         .unwrap();
-    let clinic_owner_token = clinic_owner_reg["accessToken"].as_str().unwrap().to_string();
+    let clinic_owner_token = clinic_owner_reg["accessToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Register dentist owner and attach to same clinic
     let (_, dentist_reg) = send_json(

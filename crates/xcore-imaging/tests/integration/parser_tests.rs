@@ -120,8 +120,16 @@ fn write_synthetic_dicom(
 
     if with_pixels {
         let frames = num_frames.unwrap_or(1) as usize;
-        obj.put(DataElement::new(tags::ROWS, VR::US, PrimitiveValue::from(4u16)));
-        obj.put(DataElement::new(tags::COLUMNS, VR::US, PrimitiveValue::from(4u16)));
+        obj.put(DataElement::new(
+            tags::ROWS,
+            VR::US,
+            PrimitiveValue::from(4u16),
+        ));
+        obj.put(DataElement::new(
+            tags::COLUMNS,
+            VR::US,
+            PrimitiveValue::from(4u16),
+        ));
         obj.put(DataElement::new(
             tags::BITS_ALLOCATED,
             VR::US,
@@ -364,7 +372,10 @@ fn morita_volume_discovery_normalization_and_photo_proc_parity() {
 
     let scanned = scan_study_directory(tmp.path()).unwrap();
     assert_eq!(scanned.series.len(), 1);
-    assert_eq!(scanned.series[0].classification, SeriesClassification::ThreeD);
+    assert_eq!(
+        scanned.series[0].classification,
+        SeriesClassification::ThreeD
+    );
 }
 
 #[test]

@@ -69,7 +69,13 @@ async fn get_bytes(
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -240,7 +246,10 @@ fn assert_non_blank_png(bytes: &[u8], expected_dims: Option<(u32, u32)>) {
     let pixels: Vec<f64> = img.pixels().map(|p| p[0] as f64).collect();
     let mean = pixels.iter().sum::<f64>() / pixels.len() as f64;
     let var = pixels.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / pixels.len() as f64;
-    assert!(var > 50.0, "PNG render must have non-zero variance (got {var})");
+    assert!(
+        var > 50.0,
+        "PNG render must have non-zero variance (got {var})"
+    );
 }
 
 #[tokio::test]

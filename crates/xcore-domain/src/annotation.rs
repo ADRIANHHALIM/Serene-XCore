@@ -24,13 +24,7 @@ const FINDING_TYPES: &[&str] = &[
 ];
 const SEVERITIES: &[&str] = &["S1", "S2", "S3"];
 const SURFACES: &[&str] = &[
-    "mesial",
-    "distal",
-    "occlusal",
-    "buccal",
-    "lingual",
-    "cervical",
-    "root",
+    "mesial", "distal", "occlusal", "buccal", "lingual", "cervical", "root",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,10 +167,14 @@ pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> Valid
             .as_deref()
             .is_some_and(|axis| SLICE_AXES.contains(&axis))
         {
-            errors.push("slice_axis must be axial, coronal, or sagittal for slice annotations".to_string());
+            errors.push(
+                "slice_axis must be axial, coronal, or sagittal for slice annotations".to_string(),
+            );
         }
         if !annotation.slice_index.is_some_and(|idx| idx >= 0) {
-            errors.push("slice_index must be a non-negative integer for slice annotations".to_string());
+            errors.push(
+                "slice_index must be a non-negative integer for slice annotations".to_string(),
+            );
         }
 
         if let Some(meta) = annotation.metadata.as_object() {

@@ -475,7 +475,9 @@ pub async fn revoke_case_share(
 
     tx.commit().await?;
 
-    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
+    Ok(Json(
+        json!({ "revoked": true, "recipientDentistId": recipient_id }),
+    ))
 }
 
 pub async fn list_dentist_shares(
@@ -532,7 +534,9 @@ pub async fn revoke_dentist_share(
         ));
     }
 
-    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
+    Ok(Json(
+        json!({ "revoked": true, "recipientDentistId": recipient_id }),
+    ))
 }
 
 pub async fn create_public_share(
@@ -610,13 +614,12 @@ pub async fn revoke_public_share(
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
 
-    let deleted: Option<i64> = sqlx::query_scalar(
-        "DELETE FROM study_shares WHERE id = $1 AND study_id = $2 RETURNING id",
-    )
-    .bind(share_id)
-    .bind(study_id)
-    .fetch_optional(pool)
-    .await?;
+    let deleted: Option<i64> =
+        sqlx::query_scalar("DELETE FROM study_shares WHERE id = $1 AND study_id = $2 RETURNING id")
+            .bind(share_id)
+            .bind(study_id)
+            .fetch_optional(pool)
+            .await?;
 
     if deleted.is_none() {
         return Err(ApiError::not_found(

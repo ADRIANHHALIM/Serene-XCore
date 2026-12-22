@@ -199,7 +199,10 @@ pub async fn get_study_annotations(
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::Read).await?;
 
-    let viewer_type = query.viewer_type.as_deref().map(|s| s.trim().to_lowercase());
+    let viewer_type = query
+        .viewer_type
+        .as_deref()
+        .map(|s| s.trim().to_lowercase());
     let legacy_key = query
         .series_uid
         .as_deref()
@@ -562,8 +565,14 @@ pub async fn review_study_annotations(
     } else if let (Some(series_uid), Some(viewer_type)) =
         (body.series_uid.as_deref(), body.viewer_type.as_deref())
     {
-        load_scoped_annotations(pool, study_id, series_uid, &viewer_type.to_lowercase(), None)
-            .await?
+        load_scoped_annotations(
+            pool,
+            study_id,
+            series_uid,
+            &viewer_type.to_lowercase(),
+            None,
+        )
+        .await?
     } else {
         return Err(ApiError::bad_request(
             "review_target_required",
@@ -672,9 +681,7 @@ pub async fn create_annotation_snapshot(
 
     let mut serialized_annotations = Vec::with_capacity(body.annotations.len());
     for item in body.annotations {
-        let id = item
-            .id
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let id = item.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let viewer_type = item
             .viewer_type
             .unwrap_or_else(|| "2d".to_string())

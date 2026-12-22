@@ -153,7 +153,14 @@ async fn csp_frame_ancestors_and_embed_token_scope_readonly_and_expiry() {
     let embed_token = embed_res["embed_token"].as_str().unwrap().to_string();
 
     // 4. Embed token works on GET /auth/me and exposes embed_scope
-    let (status, _, me) = send_json(&app, Method::GET, "/api/v1/auth/me", Some(&embed_token), None).await;
+    let (status, _, me) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&embed_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(me["embed_scope"]["readonly"], true);
     assert_eq!(me["embed_scope"]["study_id"], study_id);
@@ -208,7 +215,13 @@ async fn csp_frame_ancestors_and_embed_token_scope_readonly_and_expiry() {
         -120,
     )
     .unwrap();
-    let (status, _, _) =
-        send_json(&app, Method::GET, "/api/v1/auth/me", Some(&expired_token), None).await;
+    let (status, _, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&expired_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -119,7 +119,10 @@ fn sample_case_item(order: i32, sop: &str) -> CaseItemInput {
 
 #[test]
 fn case_item_validation_enforces_limits_uniqueness_and_findings() {
-    assert_eq!(validate_case_items(&[]).unwrap_err().code, "case_items_required");
+    assert_eq!(
+        validate_case_items(&[]).unwrap_err().code,
+        "case_items_required"
+    );
 
     let too_many: Vec<_> = (0..=(MAX_CASE_ITEMS as i32))
         .map(|i| sample_case_item(i, &format!("sop-{i}")))
@@ -141,8 +144,8 @@ fn case_item_validation_enforces_limits_uniqueness_and_findings() {
         "duplicate_source_instance_key"
     );
 
-    let valid = validate_case_items(&[sample_case_item(1, "sop-b"), sample_case_item(0, "sop-a")])
-        .unwrap();
+    let valid =
+        validate_case_items(&[sample_case_item(1, "sop-b"), sample_case_item(0, "sop-a")]).unwrap();
     assert_eq!(valid[0].display_order, 0);
     assert_eq!(valid[1].display_order, 1);
 }
@@ -181,7 +184,9 @@ fn structured_findings_validation_and_annotation_link_checks() {
     let mut dup_marker = f1.clone();
     dup_marker.id = Uuid::new_v4().to_string();
     assert_eq!(
-        normalize_structured_findings(&[f1, dup_marker]).unwrap_err().code,
+        normalize_structured_findings(&[f1, dup_marker])
+            .unwrap_err()
+            .code,
         "duplicate_finding_marker"
     );
 

@@ -100,7 +100,9 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
         Method::POST,
         "/api/v1/auth/register",
         None,
-        Some(json!({ "email": owner_email, "password": "Password123!", "full_name": "Dr. Capture" })),
+        Some(
+            json!({ "email": owner_email, "password": "Password123!", "full_name": "Dr. Capture" }),
+        ),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
@@ -163,12 +165,18 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
         .method(Method::POST)
         .uri(format!("/api/v1/x-core/studies/{study_id}/captures"))
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
-        .body(Body::from(build_capture_multipart(boundary, &payload1, &png_bytes)))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(build_capture_multipart(
+            boundary, &payload1, &png_bytes,
+        )))
         .unwrap();
     let resp1 = app.clone().oneshot(req1).await.unwrap();
     assert_eq!(resp1.status(), StatusCode::CREATED);
-    let body1: Value = serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body1: Value =
+        serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body1["deduplicated"], false);
     assert_eq!(body1["capture"]["mime_type"], "image/webp");
     assert_eq!(body1["capture"]["width_px"], 320);
@@ -178,9 +186,19 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
     let cap1_sha = body1["capture"]["sha256"].as_str().unwrap().to_string();
     let cap1_bytes = body1["capture"]["byte_size"].as_i64().unwrap();
     assert!(cap1_bytes > 0);
-    assert!(body1["case"]["id"].as_str().is_some(), "atomic 1-capture-1-case must create case");
+    assert!(
+        body1["case"]["id"].as_str().is_some(),
+        "atomic 1-capture-1-case must create case"
+    );
 
-    let (_, quota_after_1) = send_json(&app, Method::GET, "/api/v1/storage/quota", Some(&token), None).await;
+    let (_, quota_after_1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
     assert_eq!(quota_after_1["usage"].as_i64().unwrap(), cap1_bytes);
 
     // 2. Upload identical image -> deduplicated: true, 0 extra quota bytes
@@ -196,15 +214,28 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
         .method(Method::POST)
         .uri(format!("/api/v1/x-core/studies/{study_id}/captures"))
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
-        .body(Body::from(build_capture_multipart(boundary, &payload2, &png_bytes)))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(build_capture_multipart(
+            boundary, &payload2, &png_bytes,
+        )))
         .unwrap();
     let resp2 = app.clone().oneshot(req2).await.unwrap();
     assert_eq!(resp2.status(), StatusCode::CREATED);
-    let body2: Value = serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body2: Value =
+        serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body2["deduplicated"], true);
     let cap2_id = body2["capture"]["id"].as_str().unwrap().to_string();
-    let (_, quota_after_2) = send_json(&app, Method::GET, "/api/v1/storage/quota", Some(&token), None).await;
+    let (_, quota_after_2) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
     assert_eq!(quota_after_2["usage"].as_i64().unwrap(), cap1_bytes);
 
     // 3. GET /captures/{id}/image returns 200 image/webp + ETag, then 304 on If-None-Match
@@ -221,8 +252,17 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
         .await
         .unwrap();
     assert_eq!(img_resp.status(), StatusCode::OK);
-    assert_eq!(img_resp.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
-    let etag = img_resp.headers().get(header::ETAG).unwrap().to_str().unwrap().to_string();
+    assert_eq!(
+        img_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/webp"
+    );
+    let etag = img_resp
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     assert_eq!(etag, format!("\"{cap1_sha}\""));
 
     let img_304 = app
@@ -305,7 +345,14 @@ async fn derived_captures_webp_dedup_etag_304_atomic_case_and_embed_readonly() {
     assert_eq!(d2_json["blob_deleted"], true);
     assert_eq!(d2_json["remaining_refs"], 0);
 
-    let (_, quota_after_del) = send_json(&app, Method::GET, "/api/v1/storage/quota", Some(&token), None).await;
+    let (_, quota_after_del) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/storage/quota",
+        Some(&token),
+        None,
+    )
+    .await;
     assert_eq!(quota_after_del["usage"].as_i64().unwrap(), 0);
 
     let _ = fs::remove_dir_all(storage_root);

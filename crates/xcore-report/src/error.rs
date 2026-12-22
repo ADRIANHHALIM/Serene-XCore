@@ -33,7 +33,11 @@ impl ReportError {
         }
     }
 
-    pub fn conflict(code: &'static str, message: impl Into<String>, details: Option<Value>) -> Self {
+    pub fn conflict(
+        code: &'static str,
+        message: impl Into<String>,
+        details: Option<Value>,
+    ) -> Self {
         Self {
             status: 409,
             code,

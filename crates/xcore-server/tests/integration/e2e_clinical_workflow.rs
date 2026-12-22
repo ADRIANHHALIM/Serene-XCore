@@ -73,7 +73,13 @@ async fn send_req(
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -106,7 +112,8 @@ fn build_synthetic_cbct_slice_bytes(series_uid: &str, slice_idx: i32, dim: u16) 
     let mut pixels = Vec::with_capacity((dim as usize) * (dim as usize) * 2);
     for y in 0..dim {
         for x in 0..dim {
-            let val: u16 = if x >= dim / 3 && x < (dim * 2) / 3 && y >= dim / 3 && y < (dim * 2) / 3 {
+            let val: u16 = if x >= dim / 3 && x < (dim * 2) / 3 && y >= dim / 3 && y < (dim * 2) / 3
+            {
                 2500 // 1500 HU (D1 cortical)
             } else if x >= dim / 5 && x < (dim * 4) / 5 && y >= dim / 5 && y < (dim * 4) / 5 {
                 1600 // 600 HU (D3/D2 bone)
@@ -344,10 +351,9 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
         .unwrap();
     let upload_resp = app.clone().oneshot(upload_req).await.unwrap();
     assert_eq!(upload_resp.status(), StatusCode::OK);
-    let upload_json: Value = serde_json::from_slice(
-        &upload_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let upload_json: Value =
+        serde_json::from_slice(&upload_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     let study_id = upload_json["id"].as_i64().unwrap();
     let folder_name = upload_json["folderName"].as_str().unwrap().to_string();
     let study_dir = storage_root.join(&folder_name);
@@ -360,11 +366,21 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     );
     for slice_name in ["s1.dcm", "s2.dcm", "s3.dcm", "s4.dcm"] {
         assert!(
-            xcore_imaging::storage_io::is_zstd_bytes(&fs::read(study_dir.join(slice_name)).unwrap()),
+            xcore_imaging::storage_io::is_zstd_bytes(
+                &fs::read(study_dir.join(slice_name)).unwrap()
+            ),
             "{slice_name} must be Zstd-compressed on disk"
         );
     }
-    let (q_st, _, q_bytes) = send_req(&app, Method::GET, "/api/v1/x-core/storage", Some(&token), &[], None).await;
+    let (q_st, _, q_bytes) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/x-core/storage",
+        Some(&token),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(q_st, StatusCode::OK);
     let quota_json: Value = serde_json::from_slice(&q_bytes).unwrap();
     assert_eq!(quota_json["usage"].as_i64().unwrap() as usize, stored_size);
@@ -422,7 +438,9 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     assert_eq!(st, StatusCode::OK);
     let gal_json: Value = serde_json::from_slice(&gal_bytes).unwrap();
     let series_list = gal_json["series"].as_array().unwrap();
-    assert!(series_list.iter().any(|s| s["series_uid"] == cbct_uid && s["classification"] == "3D"));
+    assert!(series_list
+        .iter()
+        .any(|s| s["series_uid"] == cbct_uid && s["classification"] == "3D"));
     let two_d_uid = series_list
         .iter()
         .find(|s| s["classification"] == "2D")
@@ -432,7 +450,8 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
         .to_string();
 
     let vol_uri = format!("/volume/{study_id}?series_uid={cbct_uid}&quality=standard");
-    let (st, vol_headers, vol_bytes) = send_req(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
+    let (st, vol_headers, vol_bytes) =
+        send_req(&app, Method::GET, &vol_uri, Some(&token), &[], None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(!vol_bytes.is_empty());
     let etag = vol_headers
@@ -464,7 +483,10 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     .await;
     assert_eq!(st, StatusCode::OK);
     let meta_json: Value = serde_json::from_slice(&meta_bytes).unwrap();
-    assert!(meta_json["scalar_stats"].is_object(), "metadata must expose scalar_stats");
+    assert!(
+        meta_json["scalar_stats"].is_object(),
+        "metadata must expose scalar_stats"
+    );
     assert_eq!(meta_json["scalar_stats"]["is_true_hu"], true);
 
     let (st, stream_headers, stream_bytes) = send_req(
@@ -477,7 +499,10 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(stream_headers.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+    assert_eq!(
+        stream_headers.get(header::CONTENT_TYPE).unwrap(),
+        "image/jpeg"
+    );
     assert_eq!(&stream_bytes[0..2], &[0xFF, 0xD8]);
 
     let (st, _, roi_bytes) = send_req(
@@ -554,7 +579,10 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     assert_eq!(st, StatusCode::CREATED);
     let case_json: Value = serde_json::from_slice(&case_bytes).unwrap();
     let case_id = case_json["case"]["id"].as_str().unwrap().to_string();
-    let item_id = case_json["case"]["items"][0]["id"].as_str().unwrap().to_string();
+    let item_id = case_json["case"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let clean_url = format!(
         "data:image/png;base64,{}",
@@ -627,7 +655,10 @@ async fn e2e_clinical_workflow_zstd_mpr_roi_annotations_pdf_webhooks_and_embed_s
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(pdf_headers.get(header::CONTENT_TYPE).unwrap(), "application/pdf");
+    assert_eq!(
+        pdf_headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
     assert!(pdf_bytes.starts_with(b"%PDF-"));
     assert!(pdf_bytes.windows(5).any(|w| w == b"%%EOF"));
     let computed_sha = hex::encode(Sha256::digest(&pdf_bytes));

@@ -16,9 +16,7 @@ async fn sqlx_migrator_runs_cleanly_when_database_url_is_set() {
         .await
         .expect("failed to connect to test database");
 
-    run_migrations(&pool)
-        .await
-        .expect("sqlx migrations failed");
+    run_migrations(&pool).await.expect("sqlx migrations failed");
 
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'xcore_%'",
@@ -27,5 +25,8 @@ async fn sqlx_migrator_runs_cleanly_when_database_url_is_set() {
     .await
     .expect("failed to query information_schema");
 
-    assert!(count >= 11, "expected at least 11 xcore_* tables, got {count}");
+    assert!(
+        count >= 11,
+        "expected at least 11 xcore_* tables, got {count}"
+    );
 }

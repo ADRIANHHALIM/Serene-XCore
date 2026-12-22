@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
 use crate::morita::load_jm_volume_calibrated;
-use crate::scalar_stats::{compute_scalar_stats, compute_scalar_stats_chunks, ScalarStatsContext, VolumeScalarStats};
+use crate::scalar_stats::{
+    compute_scalar_stats, compute_scalar_stats_chunks, ScalarStatsContext, VolumeScalarStats,
+};
 use crate::types::SeriesInfo;
 
 pub const HU_MIN: f32 = -1000.0;
@@ -88,7 +90,12 @@ impl QualityPreset {
     }
 
     pub fn from_str_opt(raw: Option<&str>) -> Self {
-        match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        match raw
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "fast" | "eco" => Self::Fast,
             "high" => Self::High,
             "native" | "ultra" => Self::Native,
@@ -128,7 +135,13 @@ pub struct ConvertedVolume {
 pub fn safe_series_uid(series_uid: &str) -> String {
     series_uid
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(50)
         .collect()
 }
@@ -212,9 +225,9 @@ pub fn decode_dicom_frame(
     let pixel_el = obj
         .element(tags::PIXEL_DATA)
         .map_err(|_| ImagingError::Dicom("Missing PixelData tag".to_string()))?;
-    let raw_bytes = pixel_el
-        .to_bytes()
-        .map_err(|e| ImagingError::Dicom(format!("PixelData cannot be decoded as raw bytes: {e}")))?;
+    let raw_bytes = pixel_el.to_bytes().map_err(|e| {
+        ImagingError::Dicom(format!("PixelData cannot be decoded as raw bytes: {e}"))
+    })?;
 
     let samples_per_frame = (rows as usize) * (cols as usize) * (samples_per_pixel as usize);
     let bytes_per_sample = match bits_allocated {
@@ -427,9 +440,9 @@ fn parse_xml_attr(xml: &str, attr_name: &str) -> Result<String, ImagingError> {
         .find(&needle)
         .ok_or_else(|| ImagingError::InvalidInput(format!("Missing VTI attribute {attr_name}")))?
         + needle.len();
-    let end = xml[start..]
-        .find('"')
-        .ok_or_else(|| ImagingError::InvalidInput(format!("Unterminated VTI attribute {attr_name}")))?;
+    let end = xml[start..].find('"').ok_or_else(|| {
+        ImagingError::InvalidInput(format!("Unterminated VTI attribute {attr_name}"))
+    })?;
     Ok(xml[start..start + end].to_string())
 }
 
@@ -449,7 +462,9 @@ pub fn read_vti_zlib(
         .filter_map(|s| s.parse::<usize>().ok())
         .collect();
     if extent_vals.len() != 6 {
-        return Err(ImagingError::InvalidInput("Invalid WholeExtent".to_string()));
+        return Err(ImagingError::InvalidInput(
+            "Invalid WholeExtent".to_string(),
+        ));
     }
     let dims = [
         extent_vals[1] - extent_vals[0] + 1,
@@ -474,7 +489,9 @@ pub fn read_vti_zlib(
     let underscore_pos = bytes[marker_pos..]
         .iter()
         .position(|&b| b == b'_')
-        .ok_or_else(|| ImagingError::InvalidInput("Missing raw underscore delimiter".to_string()))?
+        .ok_or_else(|| {
+            ImagingError::InvalidInput("Missing raw underscore delimiter".to_string())
+        })?
         + marker_pos
         + 1;
 
@@ -938,7 +955,8 @@ pub fn resample_x_fastest_box(
                 && req_sp[axis] > spacing[axis] * 1.05
             {
                 let phys_extent = spacing[axis] * (dims[axis].saturating_sub(1)) as f64;
-                let desired = ((phys_extent / req_sp[axis]).round() as usize + 1).clamp(16, dims[axis]);
+                let desired =
+                    ((phys_extent / req_sp[axis]).round() as usize + 1).clamp(16, dims[axis]);
                 target_dims[axis] = desired;
             }
         }
@@ -949,8 +967,8 @@ pub fn resample_x_fastest_box(
         if current_max > cap {
             let ratio = cap as f64 / current_max as f64;
             for axis in 0..3 {
-                target_dims[axis] = ((target_dims[axis] as f64 * ratio).round() as usize)
-                    .clamp(16, dims[axis]);
+                target_dims[axis] =
+                    ((target_dims[axis] as f64 * ratio).round() as usize).clamp(16, dims[axis]);
             }
         }
     }
@@ -1056,11 +1074,7 @@ pub struct VtiCleanupReport {
 /// Fast 3x3x3 edge-preserving 3D bilateral filter (parallelized with `rayon`) applied strictly
 /// to the 3D `.vti` rendering volume. Attenuates CBCT quantum sandpaper noise on flat cortical
 /// bone while keeping high-gradient enamel margins, interproximal gaps, and mental foramen sharp.
-pub fn bilateral_denoise_3d_vti(
-    voxels: &[f32],
-    dims: [usize; 3],
-    sigma_range: f32,
-) -> Vec<f32> {
+pub fn bilateral_denoise_3d_vti(voxels: &[f32], dims: [usize; 3], sigma_range: f32) -> Vec<f32> {
     let [nx, ny, nz] = dims;
     if nx < 3 || ny < 3 || nz < 3 || voxels.len() != nx * ny * nz {
         return voxels.to_vec();
@@ -1094,11 +1108,7 @@ pub fn bilateral_denoise_3d_vti(
             let z_prev = z.saturating_sub(1) * plane_len;
             let z_curr = z * plane_len;
             let z_next = (z + 1).min(nz - 1) * plane_len;
-            let z_planes = [
-                (z_prev, 1usize),
-                (z_curr, 0usize),
-                (z_next, 1usize),
-            ];
+            let z_planes = [(z_prev, 1usize), (z_curr, 0usize), (z_next, 1usize)];
             let spatial_by_d2 = [1.0f32, w_face, w_edge, w_corner];
 
             for y in 0..ny {
@@ -1132,7 +1142,8 @@ pub fn bilateral_denoise_3d_vti(
                                     continue;
                                 }
                                 let lut_idx = (diff * diff_scale) as usize;
-                                let w = spatial_by_d2[d2_zy + dx2] * range_lut[lut_idx.min(LUT_LEN - 1)];
+                                let w = spatial_by_d2[d2_zy + dx2]
+                                    * range_lut[lut_idx.min(LUT_LEN - 1)];
                                 sum += nv * w;
                                 w_sum += w;
                             }
@@ -1151,11 +1162,7 @@ pub fn bilateral_denoise_3d_vti(
 /// Trims 2-3 voxels of ragged CBCT ring-artifact fringe strictly along the outer boundary
 /// where a circular scanner FOV cylinder meets exterior padding (`<= 0.01`). Never erodes
 /// interior air cavities (sinus, airway) or central anatomical structures.
-pub fn trim_fov_cylinder_rim(
-    voxels: &mut [f32],
-    dims: [usize; 3],
-    erosion_voxels: usize,
-) -> usize {
+pub fn trim_fov_cylinder_rim(voxels: &mut [f32], dims: [usize; 3], erosion_voxels: usize) -> usize {
     let [nx, ny, nz] = dims;
     if erosion_voxels == 0 || nx < 16 || ny < 16 || nz == 0 || voxels.len() != nx * ny * nz {
         return 0;
@@ -1474,80 +1481,89 @@ where
 {
     on_progress("loading", 10);
 
-    let (voxels_x_fastest, dims, spacing, origin, scalar_stats) = if let Some(ref morita_header) =
-        series.morita_volume
-    {
-        let loaded = load_jm_volume_calibrated(morita_header, quality.requested_spacing())?;
-        let (vol_xyz, dims, spacing, origin) =
-            (loaded.normalized, loaded.dims, loaded.spacing, loaded.origin);
-        let stats = compute_scalar_stats(
-            &loaded.native_samples,
-            ScalarStatsContext {
-                spacing,
-                dicom_window_center: None,
-                dicom_window_width: None,
-                norm_low: loaded.native_low,
-                norm_high: loaded.native_high,
-            },
-        );
-        // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
-        let [nx, ny, nz] = dims;
-        let mut x_fastest = vec![0.0f32; nx * ny * nz];
-        for x in 0..nx {
-            for y in 0..ny {
-                for z in 0..nz {
-                    let src_idx = (x * ny + y) * nz + z;
-                    let dst_idx = x + nx * (y + ny * z);
-                    x_fastest[dst_idx] = vol_xyz[src_idx];
+    let (voxels_x_fastest, dims, spacing, origin, scalar_stats) =
+        if let Some(ref morita_header) = series.morita_volume {
+            let loaded = load_jm_volume_calibrated(morita_header, quality.requested_spacing())?;
+            let (vol_xyz, dims, spacing, origin) = (
+                loaded.normalized,
+                loaded.dims,
+                loaded.spacing,
+                loaded.origin,
+            );
+            let stats = compute_scalar_stats(
+                &loaded.native_samples,
+                ScalarStatsContext {
+                    spacing,
+                    dicom_window_center: None,
+                    dicom_window_width: None,
+                    norm_low: loaded.native_low,
+                    norm_high: loaded.native_high,
+                },
+            );
+            // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
+            let [nx, ny, nz] = dims;
+            let mut x_fastest = vec![0.0f32; nx * ny * nz];
+            for x in 0..nx {
+                for y in 0..ny {
+                    for z in 0..nz {
+                        let src_idx = (x * ny + y) * nz + z;
+                        let dst_idx = x + nx * (y + ny * z);
+                        x_fastest[dst_idx] = vol_xyz[src_idx];
+                    }
                 }
             }
-        }
-        (x_fastest, dims, spacing, origin, stats)
-    } else {
-        if series.instances.is_empty() {
-            return Err(ImagingError::InvalidInput(
-                "Series has no DICOM instances to convert".to_string(),
-            ));
-        }
-
-        let slices: Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> = series
-            .instances
-            .par_iter()
-            .map(|inst| read_dicom_slice_hu(&inst.file_path))
-            .collect();
-        let slices = slices?;
-
-        let (_, nx, ny) = slices[0];
-        let nz = slices.len();
-        let mut x_fastest = vec![0.0f32; nx * ny * nz];
-
-        for (z, (slice_hu, cols, rows)) in slices.iter().enumerate() {
-            if *cols != nx || *rows != ny {
+            (x_fastest, dims, spacing, origin, stats)
+        } else {
+            if series.instances.is_empty() {
                 return Err(ImagingError::InvalidInput(
-                    "Inconsistent DICOM slice dimensions within 3D series".to_string(),
+                    "Series has no DICOM instances to convert".to_string(),
                 ));
             }
-            let z_offset = z * nx * ny;
-            for (xy_idx, &hu) in slice_hu.iter().enumerate() {
-                x_fastest[z_offset + xy_idx] = hu_to_normalized(hu);
+
+            let slices: Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> = series
+                .instances
+                .par_iter()
+                .map(|inst| read_dicom_slice_hu(&inst.file_path))
+                .collect();
+            let slices = slices?;
+
+            let (_, nx, ny) = slices[0];
+            let nz = slices.len();
+            let mut x_fastest = vec![0.0f32; nx * ny * nz];
+
+            for (z, (slice_hu, cols, rows)) in slices.iter().enumerate() {
+                if *cols != nx || *rows != ny {
+                    return Err(ImagingError::InvalidInput(
+                        "Inconsistent DICOM slice dimensions within 3D series".to_string(),
+                    ));
+                }
+                let z_offset = z * nx * ny;
+                for (xy_idx, &hu) in slice_hu.iter().enumerate() {
+                    x_fastest[z_offset + xy_idx] = hu_to_normalized(hu);
+                }
             }
-        }
 
-        let (window_center, window_width) = read_first_window(&series.instances[0].file_path);
-        let chunks: Vec<&[f32]> = slices.iter().map(|(hu, _, _)| hu.as_slice()).collect();
-        let stats = compute_scalar_stats_chunks(
-            &chunks,
-            ScalarStatsContext {
-                spacing: series.spacing,
-                dicom_window_center: window_center,
-                dicom_window_width: window_width,
-                norm_low: HU_MIN as f64,
-                norm_high: HU_MAX as f64,
-            },
-        );
+            let (window_center, window_width) = read_first_window(&series.instances[0].file_path);
+            let chunks: Vec<&[f32]> = slices.iter().map(|(hu, _, _)| hu.as_slice()).collect();
+            let stats = compute_scalar_stats_chunks(
+                &chunks,
+                ScalarStatsContext {
+                    spacing: series.spacing,
+                    dicom_window_center: window_center,
+                    dicom_window_width: window_width,
+                    norm_low: HU_MIN as f64,
+                    norm_high: HU_MAX as f64,
+                },
+            );
 
-        (x_fastest, [nx, ny, nz], series.spacing, series.origin, stats)
-    };
+            (
+                x_fastest,
+                [nx, ny, nz],
+                series.spacing,
+                series.origin,
+                stats,
+            )
+        };
 
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);

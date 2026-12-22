@@ -32,11 +32,7 @@ impl DomainError {
         }
     }
 
-    pub fn conflict(
-        code: &'static str,
-        message: impl Into<String>,
-        details: Vec<String>,
-    ) -> Self {
+    pub fn conflict(code: &'static str, message: impl Into<String>, details: Vec<String>) -> Self {
         Self {
             code,
             status: 409,

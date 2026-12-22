@@ -1,0 +1,206 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { applyLut } from '../volume/windowing.mjs';
+import { POINTS_NEEDED } from '../state/measurements.mjs';
+import { clampZoom } from '../state/workspaceState.mjs';
+import Marks from './Marks';
+
+const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'default' };
+export const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+/**
+ * Every grey picture in the workspace: axial, coronal, sagittal, panoramic, jaw section
+ * and implant-aligned plane. A `surface` says what is shown and how pixels relate to the
+ * patient; gestures, tools and drawing are the same everywhere, so nothing has to be
+ * learned twice.
+ *
+ *   surface.image    { width, height, data }   stored grey values
+ *   surface.pixel    [mm, mm]                  size of one image pixel
+ *   surface.toWorld(x, y)                      image millimetres from its centre to patient
+ *   surface.project(point) -> [x, y, off]      the inverse, `off` = millimetres off the plane
+ *   surface.refuses(tool)                      reason a tool does not work here, or null
+ *
+ * `view` is { zoom, x, y }: the image position, in millimetres, at the middle of the pane.
+ */
+export default function ImagePane({
+  id, surface, view, onView, scale, state, dispatch, lut, readOnly, spaceHeld, hover, label,
+  onAim, onStep, onEnlarge, onMenu, underlay = null, children = null, className = '',
+}) {
+  const { tool, draft } = state;
+  const { image, pixel } = surface;
+  const paneRef = useRef(null);
+  const canvasRef = useRef(null);
+  const bufferRef = useRef(null);
+  const dragRef = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [pointer, setPointer] = useState(null);
+
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
+    observer.observe(paneRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  const perMm = scale * view.zoom;
+  const [halfX, halfY] = [((image.width - 1) / 2) * pixel[0], ((image.height - 1) / 2) * pixel[1]];
+  const toScreen = useMemo(() => (point) => {
+    const [x, y, off] = surface.project(point);
+    return [(size.width / 2) + ((x - view.x) * perMm), (size.height / 2) + ((y - view.y) * perMm), off];
+  }, [perMm, size, surface, view.x, view.y]);
+  const toMm = (x, y) => [((x - (size.width / 2)) / perMm) + view.x, ((y - (size.height / 2)) / perMm) + view.y];
+  const inside = ([x, y]) => Math.abs(x) <= halfX + (pixel[0] / 2) && Math.abs(y) <= halfY + (pixel[1] / 2);
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !size.width || !size.height) return;
+    if (bufferRef.current?.width !== image.width || bufferRef.current?.height !== image.height) {
+      bufferRef.current = document.createElement('canvas');
+      bufferRef.current.width = image.width;
+      bufferRef.current.height = image.height;
+    }
+    const pixels = new ImageData(image.width, image.height);
+    applyLut(image.data, lut, new Uint32Array(pixels.data.buffer));
+    bufferRef.current.getContext('2d').putImageData(pixels, 0, 0);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(size.width * dpr);
+    canvas.height = Math.round(size.height * dpr);
+    const context = canvas.getContext('2d');
+    context.scale(dpr, dpr);
+    const [sx, sy] = [pixel[0] * perMm, pixel[1] * perMm];
+    context.imageSmoothingEnabled = sx < 6; // show real voxels once they are large
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(
+      bufferRef.current,
+      (size.width / 2) + ((-halfX - (pixel[0] / 2) - view.x) * perMm),
+      (size.height / 2) + ((-halfY - (pixel[1] / 2) - view.y) * perMm),
+      image.width * sx,
+      image.height * sy,
+    );
+  }, [halfX, halfY, image, lut, perMm, pixel, size, view.x, view.y]);
+
+  const local = (event) => {
+    const rect = paneRef.current.getBoundingClientRect();
+    return [event.clientX - rect.left, event.clientY - rect.top];
+  };
+
+  // React attaches wheel listeners as passive; zooming needs preventDefault.
+  const wheelRef = useRef(null);
+  wheelRef.current = (event) => {
+    event.preventDefault();
+    if (!event.ctrlKey && !event.metaKey) { onStep?.((event.deltaY < 0 ? 1 : -1) * (event.shiftKey ? 5 : 1)); return; }
+    const [x, y] = toMm(...local(event));
+    const zoom = clampZoom(view.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15));
+    const keep = view.zoom / zoom;
+    onView({ zoom, x: x + ((view.x - x) * keep), y: y + ((view.y - y) * keep) });
+  };
+  useEffect(() => {
+    const element = paneRef.current;
+    const listener = (event) => wheelRef.current(event);
+    element.addEventListener('wheel', listener, { passive: false });
+    return () => element.removeEventListener('wheel', listener);
+  }, []);
+
+  const refusal = POINTS_NEEDED[tool] || tool === 'nerve' || tool === 'arch' ? surface.refuses?.(tool) : null;
+
+  const onPointerDown = (event) => {
+    if (event.target.closest?.('button, input')) return;
+    const [x, y] = local(event);
+    const mm = toMm(x, y);
+    paneRef.current.focus({ preventScroll: true });
+    let mode = tool;
+    if (event.button === 2) mode = 'window';
+    else if (event.button === 1 || spaceHeld) mode = 'pan';
+    else if (event.button !== 0) return;
+    const begin = (drag) => { event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x, y, mm, view, surface, window: state.window, ...drag }; };
+
+    const { object: hitId, handle } = event.target.dataset || {};
+    const mayGrab = mode === 'select' || (mode === 'nerve' && handle !== undefined) || (mode === 'arch' && handle !== undefined);
+    if (mayGrab && hitId) {
+      dispatch({ type: 'select', id: hitId });
+      const object = state.objects.find((item) => item.id === hitId);
+      const movable = handle !== undefined || object?.kind === 'implant';
+      if (!movable || readOnly || object?.locked) return;
+      dispatch({ type: 'dragStart', id: hitId });
+      begin({ mode: 'object', id: hitId, handle: handle === undefined ? null : Number(handle) });
+      return;
+    }
+    if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch') {
+      if (!inside(mm) || refusal) return;
+      const point = surface.toWorld(...mm);
+      if (mode === 'nerve') dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() });
+      else if (mode === 'arch') dispatch({ type: 'archPoint', point });
+      else dispatch({ type: 'draftPoint', surfaceId: id, planeId: surface.planeId, point, id: newId() });
+      return;
+    }
+    if (mode === 'select') {
+      dispatch({ type: 'select', id: null });
+      if (!inside(mm)) return;
+      onAim?.(surface.toWorld(...mm), { again: event.detail > 1 });
+    }
+    begin({ mode });
+  };
+
+  const onPointerMove = (event) => {
+    const [x, y] = local(event);
+    const mm = toMm(x, y);
+    const drag = dragRef.current;
+    if (!drag) {
+      setPointer(draft?.surfaceId === id ? [x, y] : null);
+      hover.set(inside(mm) ? { value: surface.valueAt(...mm), refusal } : { outside: true, refusal });
+      return;
+    }
+    const [dx, dy] = [x - drag.x, y - drag.y];
+    drag.moved = drag.moved || Math.hypot(dx, dy) > 4;
+    // Positions come from the picture the drag began on; aiming may replace it underneath.
+    if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
+    else if (drag.mode === 'pan') onView({ ...drag.view, x: drag.view.x - (dx / perMm), y: drag.view.y - (dy / perMm) });
+    else if (drag.mode === 'zoom') onView({ ...drag.view, zoom: clampZoom(drag.view.zoom * Math.exp(-dy / 200)) });
+    else if (drag.mode === 'window' && drag.moved) {
+      const range = state.volume.valueRange[1] - state.volume.valueRange[0];
+      dispatch({ type: 'window', patch: { width: Math.max(range / 500, drag.window.width + ((dx / 600) * range)), center: drag.window.center + ((dy / 600) * range) } });
+    } else if (drag.mode === 'object') {
+      const [from, to] = [drag.surface.toWorld(...drag.mm), drag.surface.toWorld(...mm)];
+      dispatch({ type: 'dragPoint', id: drag.id, pointIndex: drag.handle, delta: to.map((value, axis) => value - from[axis]), checked: Boolean(surface.confirmsDepth) });
+    }
+  };
+
+  const endDrag = (event) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag?.mode === 'object') dispatch({ type: 'dragEnd' });
+    if (drag?.mode === 'window' && !drag.moved && event.type === 'pointerup') onMenu?.({ x: event.clientX, y: event.clientY, point: inside(drag.mm) ? surface.toWorld(...drag.mm) : null, surface, surfaceId: id });
+  };
+
+  const onKeyDown = (event) => {
+    const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[event.key];
+    if (!step || event.target !== event.currentTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onStep?.(step);
+  };
+
+  return (
+    <section
+      ref={paneRef}
+      className={`ws-pane ${className}`}
+      data-surface={id}
+      tabIndex={0}
+      aria-label={label}
+      style={{ cursor: spaceHeld ? 'grab' : (refusal && 'not-allowed') || CURSOR[tool] || 'crosshair' }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onPointerLeave={() => { setPointer(null); hover.set(null); }}
+      onDoubleClick={(event) => { if (tool === 'select' && !event.target.closest('button, input') && !event.target.dataset?.object) onEnlarge?.(); }}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={onKeyDown}
+    >
+      <canvas ref={canvasRef} />
+      <svg className="ws-overlay" aria-hidden="true">
+        {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
+        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm} pointer={pointer} readOnly={readOnly} />}
+      </svg>
+      {typeof children === 'function' ? children({ perMm, size, toScreen }) : children}
+    </section>
+  );
+}

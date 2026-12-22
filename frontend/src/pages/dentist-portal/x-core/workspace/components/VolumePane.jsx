@@ -1,18 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import '@kitware/vtk.js/Rendering/Profiles/Volume';
 import vtkGenericRenderWindow from '@kitware/vtk.js/Rendering/Misc/GenericRenderWindow';
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
 import vtkDataArray from '@kitware/vtk.js/Common/Core/DataArray';
 import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
+import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor';
+import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
+import vtkCylinderSource from '@kitware/vtk.js/Filters/Sources/CylinderSource';
 import vtkLight from '@kitware/vtk.js/Rendering/Core/Light';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
 import { resolvePresetTransferFunction } from '../../config/volumePresets';
 import { computeSolidOpacityUnitDistance } from '../../utils/volumeScalarStats.mjs';
-import { STORED_MAX } from '../volume/sourceVolume.mjs';
+import { buildNerveCanalVtkPolyData } from '../../utils/nerveCanalGeometry.mjs';
+import { assessImplant } from '../state/plan.mjs';
+import { STORED_MAX, worldToIndex } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
-import { PaneHead, PaneTools } from './SlicePane';
+import { PaneHead, PaneTools } from './Panes';
 
 const MAX_RENDER_VOXELS = 32e6;
 const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -55,6 +60,9 @@ function applyPreset(actor, image, volume) {
   const opacity = vtkPiecewiseFunction.newInstance();
   tf.colorPoints.forEach((point) => colour.addRGBPoint(...point));
   tf.opacityPoints.forEach((point) => opacity.addPoint(...point));
+  // A haze that keeps the outline of teeth and cortex while showing what lies inside.
+  const haze = vtkPiecewiseFunction.newInstance();
+  tf.opacityPoints.forEach(([value, alpha, ...rest]) => haze.addPoint(value, alpha * 0.045, ...rest));
   const property = actor.getProperty();
   property.setRGBTransferFunction(0, colour);
   property.setScalarOpacity(0, opacity);
@@ -65,6 +73,7 @@ function applyPreset(actor, image, volume) {
   property.setDiffuse(tf.material?.diffuse ?? 0.72);
   property.setSpecular(tf.material?.specular ?? 0.2);
   property.setSpecularPower(tf.material?.specularPower ?? 24);
+  return { opacity, haze };
 }
 
 const cross = (a, b) => [(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])];
@@ -105,7 +114,33 @@ function followCameraWithLights(renderer) {
   return camera.onModified(place);
 }
 
-export default function VolumePane({ state, dispatch }) {
+const WAX = [0.97, 0.83, 0.22];
+const WARN = [1, 0.57, 0.4];
+const METAL = [0.86, 0.88, 0.9];
+
+/** Implants and canals as solids. Rebuilt when the plan changes; there are only a few. */
+function planActors(objects, toScene, failing) {
+  return objects.map((object) => {
+    const mapper = vtkMapper.newInstance();
+    const actor = vtkActor.newInstance();
+    if (object.kind === 'implant') {
+      const [a, b] = object.points.map(toScene);
+      const direction = b.map((value, axis) => value - a[axis]);
+      const source = vtkCylinderSource.newInstance({ radius: object.diameter / 2, height: object.length, resolution: 40, center: a.map((value, axis) => (value + b[axis]) / 2), direction });
+      mapper.setInputConnection(source.getOutputPort());
+      actor.getProperty().setColor(...(failing.has(object.id) ? WARN : METAL));
+    } else {
+      mapper.setInputData(buildNerveCanalVtkPolyData({ ...object, diameterMm: object.diameter, points: object.points.map(toScene) }));
+      actor.getProperty().setColor(...WAX);
+    }
+    mapper.setScalarVisibility(false);
+    actor.setMapper(mapper);
+    actor.getProperty().setAmbient(0.35);
+    return actor;
+  });
+}
+
+export default function VolumePane({ state, dispatch, snapshotRef }) {
   const { volume } = state;
   const hostRef = useRef(null);
   const sceneRef = useRef(null);
@@ -126,7 +161,7 @@ export default function VolumePane({ state, dispatch }) {
       mapper.setMaximumSamplesPerRay(2000);
       const actor = vtkVolume.newInstance();
       actor.setMapper(mapper);
-      applyPreset(actor, image, volume);
+      const densities = applyPreset(actor, image, volume);
       const renderer = window3d.getRenderer();
       renderer.addVolume(actor);
       const lightsFollow = followCameraWithLights(renderer);
@@ -151,7 +186,10 @@ export default function VolumePane({ state, dispatch }) {
         renderer.resetCameraClippingRange();
         window3d.getRenderWindow().render();
       };
-      scene = { window3d, look, lightsFollow, parts: [actor, mapper, image] };
+      // Volume millimetres to scene position: the scene turns the scan by its recorded orientation.
+      const stride = image.getSpacing()[0] / volume.spacing[0];
+      const toScene = (point) => Array.from(image.indexToWorld(worldToIndex(volume, point).map((value) => value / stride)));
+      scene = { window3d, look, lightsFollow, toScene, plan: [], property: actor.getProperty(), densities, parts: [actor, mapper, image] };
       sceneRef.current = scene;
       window3d.resize();
       look(VIEWS.front);
@@ -166,6 +204,7 @@ export default function VolumePane({ state, dispatch }) {
       sceneRef.current = null;
       if (scene) {
         scene.lightsFollow.unsubscribe();
+        scene.plan.forEach((actor) => actor.delete());
         scene.window3d.getRenderer().removeAllViewProps();
         scene.parts.forEach((part) => part.delete());
         scene.window3d.setContainer(null);
@@ -173,6 +212,40 @@ export default function VolumePane({ state, dispatch }) {
       }
     };
   }, [volume]);
+
+  const planned = useMemo(() => state.objects.filter((o) => (o.kind === 'implant' || (o.kind === 'nerve' && o.points.length > 1)) && !state.hiddenIds.includes(o.id)), [state.objects, state.hiddenIds]);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const seeThrough = state.seeThrough ?? planned.length > 0;
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene || state.dragging) return;
+    const renderer = scene.window3d.getRenderer();
+    scene.plan.forEach((actor) => { renderer.removeActor(actor); actor.delete(); });
+    const failing = new Set(planned.filter((o) => o.kind === 'implant' && assessImplant(stateRef.current, o).verdict === 'fail').map(({ id }) => id));
+    scene.plan = planActors(planned, scene.toScene, failing);
+    scene.plan.forEach((actor) => renderer.addActor(actor));
+    scene.property.setScalarOpacity(0, seeThrough ? scene.densities.haze : scene.densities.opacity);
+    scene.window3d.getRenderWindow().render();
+  }, [planned, seeThrough, state.dragging, volume]);
+
+  useEffect(() => {
+    if (!snapshotRef) return undefined;
+    snapshotRef.current = () => {
+      const scene = sceneRef.current;
+      const source = hostRef.current?.querySelector('canvas');
+      if (!scene || !source) return null;
+      scene.window3d.getRenderWindow().render(); // the drawing buffer is only valid right after this
+      const canvas = document.createElement('canvas');
+      const shrink = Math.min(1, 560 / source.width);
+      canvas.width = Math.round(source.width * shrink);
+      canvas.height = Math.round(source.height * shrink);
+      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.72);
+    };
+    return () => { snapshotRef.current = null; };
+  }, [snapshotRef]);
 
   return (
     <section className="ws-pane is-volume" aria-label={t.planes.volume}>
@@ -184,6 +257,7 @@ export default function VolumePane({ state, dispatch }) {
         {!failed && Object.entries(VIEWS).map(([id, view]) => (
           <button key={id} type="button" className="ws-btn" onClick={() => sceneRef.current?.look(view)}>{(!volume.orientationKnown && view.unsure) || view.label}</button>
         ))}
+        {!failed && planned.length > 0 && <button type="button" className="ws-btn" aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>{t.seeThrough}</button>}
       </div>
     </section>
   );

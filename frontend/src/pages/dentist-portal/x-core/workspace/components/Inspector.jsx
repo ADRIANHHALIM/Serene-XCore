@@ -1,54 +1,112 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import Glyph from './Glyph';
 import WindowControl from './WindowControl';
-import { measure } from '../state/measurements.mjs';
-import { worldToIndex } from '../volume/sourceVolume.mjs';
+import { isTextual, measure } from '../state/measurements.mjs';
+import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
+import { openMatters } from '../state/guidance.mjs';
+import { archPosition, crosshairWorld } from '../state/workspaceState.mjs';
 import { formatMeasurement, formatNumber, t } from '../strings.id.mjs';
 
 const SLAB_MAX_MM = 30;
 const copy = t.inspector;
-const displayName = (object, index) => object.label || `${t.kinds[object.kind]} ${index + 1}`;
+const ORDER = ['implant', 'nerve', 'arch', 'distance', 'angle', 'probe', 'arrow', 'text', 'keyview'];
 
-/** One column, no tabs: what was measured, how the image is shown, what was scanned. */
-export default function Inspector({ state, dispatch, lut, readOnly, startMeasuring }) {
+/** What people call an object: their own words first, then what it is and where. */
+export function nameOf(object, objects) {
+  if (object.kind === 'implant') return object.tooth ? `${t.kinds.implant} ${object.tooth}` : `${t.kinds.implant} ${1 + objects.filter((o) => o.kind === 'implant').indexOf(object)}`;
+  if (object.kind === 'nerve') return `${t.kinds.nerve} ${t.sides[object.side]}`;
+  if (object.kind === 'arch') return t.kinds.arch;
+  return object.label || `${t.kinds[object.kind]} ${1 + objects.filter((o) => o.kind === object.kind).indexOf(object)}`;
+}
+
+export function valueOf(object, volume) {
+  if (object.kind === 'implant') return t.implantSize(object.diameter, object.length);
+  if (object.kind === 'nerve') return copy.nervePoints(object.points.length);
+  if (object.kind === 'arch' || object.kind === 'keyview' || isTextual(object.kind)) return '';
+  return formatMeasurement(measure(object, volume));
+}
+
+/** One column: what still needs a look, what the case holds, how the image is shown. */
+export default function Inspector({ state, dispatch, lut, readOnly, canPlan, run }) {
+  const { layout } = state;
   return (
     <aside className="ws-inspector" aria-label={copy.label}>
-      <Objects state={state} dispatch={dispatch} readOnly={readOnly} startMeasuring={startMeasuring} />
+      <Matters state={state} dispatch={dispatch} readOnly={readOnly} run={run} />
+      <Contents state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} />
       <Window state={state} dispatch={dispatch} lut={lut} />
-      <Slab slab={state.slab} dispatch={dispatch} />
+      {layout === 'arch' && <ArchSettings state={state} dispatch={dispatch} />}
+      {(layout === 'mpr' || layout === 'implant') && <Slab slab={state.slab} dispatch={dispatch} />}
       <Scan volume={state.volume} />
     </aside>
   );
 }
 
-function Objects({ state, dispatch, readOnly, startMeasuring }) {
+/** Settles an open matter: every entry leads straight to the place where it can be done. */
+export function settle(matter, action, { dispatch, run }) {
+  if (action === 'acceptArch') dispatch({ type: 'acceptArch' });
+  else if (action === 'editArch') run('arch');
+  else if (action === 'traceNerve') { dispatch({ type: 'focus', id: matter.implant.id }); dispatch({ type: 'layout', layout: 'arch' }); run('nerve'); }
+  else dispatch({ type: 'focus', id: matter.about });
+}
+
+export const matterText = (matter, objects) => t.matters[matter.text]({ ...matter, name: matter.implant ? nameOf(matter.implant, objects) : '' });
+
+function Matters({ state, dispatch, readOnly, run }) {
+  const matters = useMemo(() => openMatters(state), [state]);
+  if (!matters.length || readOnly) return null;
+  return (
+    <section className="ws-group ws-matters">
+      <h2>{copy.matters}<span>{matters.length}</span></h2>
+      <ul>
+        {matters.map((matter) => (
+          <li key={matter.id} className={matter.tone === 'fail' ? 'is-fail' : ''}>
+            <Glyph of={matter.tone === 'fail' ? 'warn' : 'open'} size={16} />
+            <p>
+              {matterText(matter, state.objects)}{' '}
+              {[...matter.actions, ...(matter.id === 'arch' ? ['editArch'] : [])].map((action) => (
+                <button key={action} type="button" className="ws-link" onClick={() => settle(matter, action, { dispatch, run })}>{t.settle[action]}</button>
+              ))}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Contents({ state, dispatch, readOnly, canPlan, run }) {
   const { objects, hiddenIds, selectedId, volume } = state;
+  const listed = useMemo(() => [...objects].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), [objects]);
   return (
     <section className="ws-group">
-      <h2>{copy.objects}{objects.length > 0 && <span>{objects.length}</span>}</h2>
+      <h2>{copy.contents}{objects.length > 0 && <span>{objects.length}</span>}</h2>
       {objects.length === 0 && (
         <p className="ws-note">
           {copy.empty}
-          {!readOnly && <> <button type="button" className="ws-link" onClick={startMeasuring}>{copy.emptyAction}</button></>}
+          {!readOnly && [['distance', t.commands.distance[0]], ['implant', t.commands.implant[0]]].filter(([id]) => id !== 'implant' || canPlan).map(([id, label]) => (
+            <React.Fragment key={id}> <button type="button" className="ws-link" onClick={() => run(id)}>{label}</button></React.Fragment>
+          ))}
         </p>
       )}
       <ul className="ws-list">
-        {objects.map((object, index) => {
+        {listed.map((object) => {
           const hidden = hiddenIds.includes(object.id);
           const selected = object.id === selectedId;
-          const name = displayName(object, index);
+          const name = nameOf(object, objects);
           return (
             <li key={object.id} className={`${selected ? 'is-selected' : ''}${hidden ? ' is-hidden' : ''}`}>
               <div className="ws-row">
-                <button type="button" className="ws-row-main" title={copy.goTo} aria-expanded={selected} onClick={() => dispatch({ type: 'focus', id: object.id, index: worldToIndex(volume, object.points[0]) })}>
-                  <Glyph of={object.kind} size={16} /><span>{name}</span><output>{formatMeasurement(measure(object, volume))}</output>
+                <button type="button" className="ws-row-main" title={copy.goTo} aria-expanded={selected} onClick={() => dispatch({ type: 'focus', id: object.id })}>
+                  <Glyph of={object.kind} size={16} /><span>{name}</span><output>{valueOf(object, volume)}</output>
                 </button>
                 {object.locked && <Glyph of="lock" size={14} />}
-                <button type="button" className="ws-btn is-icon is-quiet" aria-pressed={hidden} aria-label={`${hidden ? copy.show : copy.hide}: ${name}`} title={hidden ? copy.show : copy.hide} onClick={() => dispatch({ type: 'toggleHidden', id: object.id })}>
-                  <Glyph of={hidden ? 'eyeOff' : 'eye'} size={16} />
-                </button>
+                {object.kind !== 'keyview' && object.kind !== 'arch' && (
+                  <button type="button" className="ws-btn is-icon is-quiet" aria-pressed={hidden} aria-label={`${hidden ? copy.show : copy.hide}: ${name}`} title={hidden ? copy.show : copy.hide} onClick={() => dispatch({ type: 'toggleHidden', id: object.id })}>
+                    <Glyph of={hidden ? 'eyeOff' : 'eye'} size={16} />
+                  </button>
+                )}
               </div>
-              {selected && <ObjectDetail object={object} dispatch={dispatch} readOnly={readOnly} />}
+              {selected && <Detail object={object} state={state} dispatch={dispatch} readOnly={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)} />}
             </li>
           );
         })}
@@ -57,19 +115,99 @@ function Objects({ state, dispatch, readOnly, startMeasuring }) {
   );
 }
 
-function ObjectDetail({ object, dispatch, readOnly }) {
-  const { id, locked } = object;
+function Detail({ object, state, dispatch, readOnly }) {
+  const { id, locked, kind } = object;
+  const fixed = readOnly || locked;
+  const inputRef = useRef(null);
+  // A note without words is not finished: the caret waits where the words go.
+  useEffect(() => { if (isTextual(kind) && !object.label && !fixed) inputRef.current?.focus(); }, [fixed, id, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  const update = (patch) => dispatch({ type: 'update', id, patch });
+  const plane = t.planes[object.planeId];
   return (
     <div className="ws-detail">
-      <p className="ws-note">{copy.onPlane(t.planes[object.planeId])}</p>
-      <input type="text" className="ws-line-input" aria-label={copy.note} value={object.label} placeholder={copy.notePlaceholder} disabled={readOnly || locked} maxLength={120} onChange={(event) => dispatch({ type: 'update', id, patch: { label: event.target.value } })} />
+      {plane && ['distance', 'angle', 'probe'].includes(kind) && <p className="ws-note">{copy.onPlane(plane)}</p>}
+      {kind === 'implant' && <ImplantDetail implant={object} state={state} dispatch={dispatch} fixed={fixed} update={update} />}
+      {kind === 'nerve' && <NerveDetail nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
+      {kind !== 'arch' && (
+        <input ref={inputRef} type="text" className="ws-line-input" aria-label={copy.note} value={object.label} placeholder={copy.notePlaceholder[kind] || copy.notePlaceholder.default} disabled={fixed} maxLength={160} onChange={(event) => update({ label: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+      )}
       {!readOnly && (
         <div className="ws-choices">
-          <button type="button" className="ws-btn" aria-pressed={locked} title={copy.lockHint} onClick={() => dispatch({ type: 'update', id, patch: { locked: !locked } })}>{locked ? copy.unlock : copy.lock}</button>
+          {kind === 'implant' && state.layout !== 'implant' && <button type="button" className="ws-btn" onClick={() => dispatch({ type: 'layout', layout: 'implant' })}>{copy.align}</button>}
+          <button type="button" className="ws-btn" aria-pressed={locked} title={copy.lockHint} onClick={() => update({ locked: !locked })}>{locked ? copy.unlock : copy.lock}</button>
           <button type="button" className="ws-btn" disabled={locked} onClick={() => dispatch({ type: 'delete', id })}>{copy.remove}</button>
         </div>
       )}
     </div>
+  );
+}
+
+function ImplantDetail({ implant, state, fixed, update }) {
+  const { checks, jaw } = useMemo(() => assessImplant(state, implant), [implant, state]);
+  return (
+    <>
+      <div className="ws-sizes">
+        <label className="ws-number">{copy.tooth}<input type="text" inputMode="numeric" maxLength={2} value={implant.tooth} disabled={fixed} onChange={(event) => update({ tooth: event.target.value.replace(/[^1-8]/g, '') })} /></label>
+        <Stepper label={copy.diameter} sizes={DIAMETERS} value={implant.diameter} digits={Number.isInteger(Math.round(implant.diameter * 1000) / 100) ? 1 : 2} disabled={fixed} onChange={(diameter) => update({ diameter })} />
+        <Stepper label={copy.length} sizes={LENGTHS} value={implant.length} digits={Number.isInteger(implant.length) ? 0 : 1} disabled={fixed} onChange={(length) => update({ length })} />
+      </div>
+      <dl className="ws-checks">
+        {checks.filter(({ id }) => id !== 'bone').map(({ id, verdict, value }) => (
+          <div key={id} className={`is-${verdict}`}>
+            <dt><Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} />{t.checks[id]}</dt>
+            <dd>{value !== null && verdict !== 'open' ? `${formatNumber(value, 1)} mm` : t.verdicts[verdict]}<small>{id === 'edge' ? '' : t.limit(id === 'nerve' ? state.limits.nerveMm : state.limits.implantMm)}</small></dd>
+          </div>
+        ))}
+      </dl>
+      <label className="ws-check"><input type="checkbox" checked={Boolean(implant.boneChecked)} disabled={fixed} onChange={(event) => update({ boneChecked: event.target.checked })} />{jaw === 'upper' ? copy.sinusChecked : copy.boneChecked}</label>
+    </>
+  );
+}
+
+function Stepper({ label, sizes, value, digits, disabled, onChange }) {
+  const smaller = sizes.filter((size) => size < value - 0.01).at(-1);
+  const larger = sizes.find((size) => size > value + 0.01);
+  return (
+    <div className="ws-stepper" role="group" aria-label={label}>
+      <span>{label}</span>
+      <button type="button" className="ws-btn" aria-label={`${label}: ${copy.smaller}`} disabled={disabled || smaller === undefined} onClick={() => onChange(smaller)}>−</button>
+      <output>{formatNumber(value, digits)}</output>
+      <button type="button" className="ws-btn" aria-label={`${label}: ${copy.larger}`} disabled={disabled || larger === undefined} onClick={() => onChange(larger)}>+</button>
+    </div>
+  );
+}
+
+/** The unchecked point in front of the person, or else the next one. */
+function NerveDetail({ nerve, state, dispatch, fixed }) {
+  const here = crosshairWorld(state);
+  const { unchecked, points } = nerve;
+  if (!unchecked.length || fixed || points.length < 2) return null;
+  const gap = (n) => Math.hypot(...points[n].map((value, axis) => value - here[axis]));
+  const current = [...unchecked].sort((a, b) => gap(a) - gap(b))[0];
+  const confirm = () => {
+    dispatch({ type: 'nerveChecked', id: nerve.id, pointIndex: current });
+    const next = unchecked.filter((n) => n !== current).sort((a, b) => a - b)[0];
+    if (next !== undefined) dispatch({ type: 'focus', id: nerve.id, pointIndex: next });
+  };
+  return <p className="ws-note">{copy.nerveOpen(current + 1, points.length)} <button type="button" className="ws-link" onClick={confirm}>{copy.nerveRight}</button></p>;
+}
+
+function ArchSettings({ state, dispatch }) {
+  const { pano, sections } = state;
+  if (!archPosition(state)) return null;
+  const row = (label, value, min, max, step, onChange) => (
+    <label className="ws-slider-row">
+      <span>{label}</span><output>{formatNumber(value, step % 1 ? 1 : 0)} mm</output>
+      <input type="range" className="ws-scale-input" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+    </label>
+  );
+  return (
+    <section className="ws-group">
+      <h2>{t.commands.layoutArch[0]}</h2>
+      {row(copy.pano, pano.thicknessMm, 1, 30, 1, (thicknessMm) => dispatch({ type: 'pano', patch: { thicknessMm } }))}
+      {row(copy.sectionGap, sections.gapMm, 0.5, 5, 0.5, (gapMm) => dispatch({ type: 'sections', patch: { gapMm } }))}
+      {row(copy.sectionThickness, sections.thicknessMm, 0.5, 5, 0.5, (thicknessMm) => dispatch({ type: 'sections', patch: { thicknessMm } }))}
+    </section>
   );
 }
 

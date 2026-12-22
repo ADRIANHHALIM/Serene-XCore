@@ -3,6 +3,9 @@ import Glyph from './Glyph';
 import { COMMANDS, formatKey, getCommand, isAvailable, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { hiddenCount } from '../state/workspaceState.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
+import { toothSitesOf } from '../state/workspaceState.mjs';
+import { newId } from './ImagePane';
+import { nameOf as objectName, valueOf } from './Inspector';
 import { formatNumber, t } from '../strings.id.mjs';
 
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
@@ -28,25 +31,29 @@ export function TopBar({ study, state, run, save, readOnly, onBack }) {
       <Identity study={study} onBack={onBack} />
       <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
         {LAYOUT_COMMANDS.map((command) => (
-          <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} className="ws-btn is-icon" aria-label={nameOf(command.id)} title={`${nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} /></button>
+          <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} />{nameOf(command.id)}</button>
         ))}
       </div>
       <div className="ws-top-end">
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
-            {save.status === 'failed' && <Glyph of="warn" size={16} />}
+            {['failed', 'conflict'].includes(save.status) && <Glyph of="warn" size={16} />}
             {t.save[save.status]}
             {save.status === 'failed' && <button type="button" className="ws-link" onClick={save.retry}>{t.save.retry}</button>}
+            {save.status === 'conflict' && <button type="button" className="ws-link" onClick={save.reload}>{t.save.reload}</button>}
           </span>
         )}
-        <button type="button" className="ws-btn" onClick={() => run(getCommand('palette'))}><Glyph of="palette" size={16} />{nameOf('palette')}<Key of={getCommand('palette').key} /></button>
+        <button type="button" className="ws-btn" title={t.commands.report[1]} onClick={() => run('report')}><Glyph of="report" size={16} />{nameOf('report')}</button>
+        <button type="button" className="ws-btn" onClick={() => run('palette')}><Glyph of="palette" size={16} />{nameOf('palette')}<Key of={getCommand('palette').key} /></button>
       </div>
     </header>
   );
 }
 
+const PLAN_TOOLS = ['nerve', 'implant'];
+
 /** Every tool is on show with its name: nothing to unfold, nothing to guess. */
-export function ToolRail({ state, run, readOnly }) {
+export function ToolRail({ state, run, readOnly, canPlan }) {
   const item = (id, { pressed, disabled = false } = {}) => {
     const command = getCommand(id);
     const [name, hint] = t.commands[id];
@@ -60,13 +67,14 @@ export function ToolRail({ state, run, readOnly }) {
     );
   };
   const groups = TOOL_GROUPS
-    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly })) }))
+    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly }) && (canPlan || !PLAN_TOOLS.includes(tool))) }))
     .filter(({ tools }) => tools.length > 0);
   return (
     <nav className="ws-rail" aria-label={t.rail}>
       {groups.map(({ id, tools }) => (
         <div key={id} role="group" aria-label={t.groups[id]}>{tools.map((tool) => item(tool, { pressed: state.tool === tool }))}</div>
       ))}
+      {!readOnly && <div role="group" aria-label={nameOf('capture')}>{item('capture')}</div>}
       <div className="ws-rail-end">
         {item('keepTool', { pressed: state.keepTool })}
         {item('crosshairVisible', { pressed: state.crosshairVisible })}
@@ -90,14 +98,18 @@ export function createHoverStore() {
 }
 
 /** Reads as one sentence about now: what the tool expects, what needs care, what is under the cursor. */
-export function StatusBar({ state, dispatch, hover }) {
+export function StatusBar({ state, dispatch, hover, message }) {
   const { volume, tool, draft, keepTool, window: win, slab } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
-  const needed = POINTS_NEEDED[tool] ? POINTS_NEEDED[tool] - (draft?.points.length || 0) : 0;
+  const drawn = draft?.points.length || 0;
+  const needed = POINTS_NEEDED[tool] ? POINTS_NEEDED[tool] - drawn : 0;
+  const hint = t.status.hints[tool]?.[drawn] || (needed > 0 && t.status.pointsLeft(needed));
   return (
     <footer className="ws-status">
-      <span><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{needed > 0 && `: ${t.status.pointsLeft(needed)}`}</span>
+      {reading?.refusal
+        ? <span className="is-warn"><Glyph of="warn" size={16} />{reading.refusal}</span>
+        : <span role="status"><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>}</span>}
       {!volume.orientationKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.orientationUnknown}</span>}
       {!volume.uniformSliceSpacing && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.unevenSlices}</span>}
       {hidden > 0 && (
@@ -108,9 +120,53 @@ export function StatusBar({ state, dispatch, hover }) {
       <span className="ws-status-end">
         {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.inspector.slabMean.toLowerCase()}</span>}
         <span>W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
-        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : `${volume.scalarStats?.is_true_hu ? t.inspector.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
+        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.inspector.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
     </footer>
+  );
+}
+
+/** What can start at this very spot. Opened with a right click that does not move. */
+export function PlaceMenu({ menu, run, state, dispatch, canPlan, readOnly, onClose }) {
+  const ref = useRef(null);
+  const [at, setAt] = useState({ left: menu.x, top: menu.y });
+  useEffect(() => {
+    const { width, height } = ref.current.getBoundingClientRect();
+    setAt({ left: Math.min(menu.x, window.innerWidth - width - 8), top: Math.min(menu.y, window.innerHeight - height - 8) });
+    ref.current.querySelector('button')?.focus();
+    const close = (event) => { if (!ref.current?.contains(event.target)) onClose(); };
+    window.addEventListener('pointerdown', close, true);
+    return () => window.removeEventListener('pointerdown', close, true);
+  }, [menu, onClose]);
+
+  const { point, surface, surfaceId } = menu;
+  const begin = (tool) => () => {
+    dispatch({ type: 'tool', tool, stay: true });
+    dispatch({ type: 'draftPoint', surfaceId, planeId: surface.planeId, point, id: newId() });
+  };
+  const works = (tool) => point && !readOnly && !surface.refuses?.(tool);
+  const items = [
+    point && ['aim', () => dispatch({ type: 'lookAt', point })],
+    works('distance') && ['distance', begin('distance')],
+    works('text') && ['text', begin('text')],
+    canPlan && works('nerve') && ['nerve', () => { dispatch({ type: 'tool', tool: 'nerve', stay: true }); dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() }); }],
+    canPlan && works('implant') && ['implant', begin('implant')],
+    !readOnly && ['capture', () => run('capture')],
+    ['reset', () => run('resetViews')],
+  ].filter(Boolean);
+  const onKeyDown = (event) => {
+    event.stopPropagation();
+    if (event.key === 'Escape') onClose();
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const buttons = [...ref.current.querySelectorAll('button')];
+    buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
+  };
+  return (
+    <div ref={ref} className="ws-menu" role="menu" style={at} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()} data-tool={state.tool}>
+      {items.map(([id, action]) => <button key={id} type="button" role="menuitem" className="ws-btn" onClick={() => { onClose(); action(); }}><Glyph of={{ aim: 'crosshairVisible', reset: 'resetViews' }[id] || id} size={16} />{t.menu[id]}</button>)}
+    </div>
   );
 }
 
@@ -132,23 +188,35 @@ function Dialog({ label, onClose, children }) {
   );
 }
 
-export function CommandPalette({ run, readOnly, onClose }) {
+/** One box for everything that can be gone to: a tooth, something drawn, or a command. */
+export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClose }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const listRef = useRef(null);
   const matches = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return COMMANDS.filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly }))
-      .filter(({ id }) => words.every((word) => t.commands[id].join(' ').toLowerCase().includes(word)));
-  }, [query, readOnly]);
+    const fits = (text) => words.every((word) => text.toLowerCase().includes(word));
+    const teeth = words.some((word) => /^[1-4][1-8]?$/.test(word))
+      ? ['upper', 'lower'].flatMap((jaw) => toothSitesOf(state, jaw).filter(({ tooth }) => fits(tooth)).map(({ tooth, s }) => ({
+        id: `tooth-${tooth}`, glyph: 'tooth', name: t.palette.tooth(tooth),
+        go: () => { if (!['arch', 'implant'].includes(state.layout)) dispatch({ type: 'layout', layout: 'arch' }); dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s, keepDepth: false }); },
+      })))
+      : [];
+    const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
+    const commands = COMMANDS
+      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
+      .filter(({ id }) => fits(t.commands[id].join(' ')))
+      .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
+    return [...teeth, ...things, ...commands];
+  }, [canPlan, dispatch, query, readOnly, run, state]);
   const current = matches[Math.min(active, matches.length - 1)];
 
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [active, query]);
 
-  const choose = (command) => {
-    if (!command) return;
+  const choose = (match) => {
+    if (!match) return;
     onClose();
-    run(command);
+    match.go();
   };
   const onKeyDown = (event) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -167,9 +235,9 @@ export function CommandPalette({ run, readOnly, onClose }) {
         <input type="search" autoFocus role="combobox" aria-expanded="true" aria-controls="ws-commands" aria-activedescendant={current ? `ws-command-${current.id}` : undefined} aria-label={t.palette.placeholder} placeholder={t.palette.placeholder} value={query} onChange={(event) => { setQuery(event.target.value); setActive(0); }} onKeyDown={onKeyDown} />
       </div>
       <ul id="ws-commands" role="listbox" aria-label={nameOf('palette')} className="ws-options" ref={listRef}>
-        {matches.map((command) => (
-          <li key={command.id} id={`ws-command-${command.id}`} role="option" aria-selected={command === current} onClick={() => choose(command)}>
-            <Glyph of={command.id} size={18} />{nameOf(command.id)}<Key of={command.key} />
+        {matches.map((match) => (
+          <li key={match.id} id={`ws-command-${match.id}`} role="option" aria-selected={match === current} onClick={() => choose(match)}>
+            <Glyph of={match.glyph} size={18} />{match.name}{match.keys ? <Key of={match.keys} /> : <span className="ws-key">{match.detail}</span>}
           </li>
         ))}
         {matches.length === 0 && <li aria-disabled="true" role="option" aria-selected="false">{t.palette.empty}</li>}
@@ -179,7 +247,7 @@ export function CommandPalette({ run, readOnly, onClose }) {
 }
 
 export function ShortcutHelp({ onClose }) {
-  const ready = COMMANDS.filter((command) => command.ready);
+  const ready = COMMANDS;
   const section = (title, commands) => (
     <>
       <h3>{title}</h3>

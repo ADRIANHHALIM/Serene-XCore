@@ -1,49 +1,94 @@
-import { clampIndex } from '../volume/sourceVolume.mjs';
+import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.mjs';
 import { stepSlice } from '../volume/planes.mjs';
+import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
 import { POINTS_NEEDED } from './measurements.mjs';
+import {
+  activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, resizeImplant, toothAt, toothSites,
+} from './plan.mjs';
 
 /**
- * One reducer for the whole workspace. There is exactly one active tool, one crosshair
- * and one list of objects, so panes cannot disagree about mode or position.
+ * One reducer for the whole workspace. There is one active tool, one position in the
+ * patient and one list of objects. Every picture follows that position, so choosing a
+ * tooth, a measurement or a nerve point moves all of them together.
  */
 
 export const LAYOUTS = Object.freeze({
   mpr: ['axial', 'volume', 'coronal', 'sagittal'],
-  axial: ['axial'],
-  coronal: ['coronal'],
-  sagittal: ['sagittal'],
+  arch: ['axial', 'pano', 'volume', 'sections'],
+  implant: ['axial', 'pano', 'across', 'along'],
   volume: ['volume'],
 });
 
-const HISTORY_LIMIT = 50;
+// Tools that need a picture the current layout may not show bring that layout with them.
+const NEEDS_ARCH_VIEW = new Set(['arch', 'nerve', 'implant']);
+
+const HISTORY_LIMIT = 80;
 const RESTING_TOOL = 'select';
 const ZOOM_RANGE = [0.5, 20];
+const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
-/** One view for all planes: a zoom and the voxel at the middle of every pane. */
-const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
+const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
+const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST });
 
-export function createWorkspaceState({ volume, presets, prefs = {} }) {
-  const centre = volume.dimensions.map((size) => Math.floor(size / 2));
-  return {
+const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+
+/** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
+export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, proposal = null }) {
+  const state = {
     volume,
     presets,
+    proposal,
     layout: LAYOUTS[prefs.layout] ? prefs.layout : 'mpr',
+    splits: prefs.splits && typeof prefs.splits === 'object' ? prefs.splits : {},
     maximized: null,
     tool: RESTING_TOOL,
     keepTool: false,
-    crosshair: centre,
+    crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
+    pano: { thicknessMm: 12, mode: 'mean' },
+    sections: { gapMm: 1, thicknessMm: 1 },
     view: wholeScan(volume),
+    frames: freshFrames(),
+    seeThrough: null, // null: solid until there is a plan inside the bone to look at
+    jaw: 'lower',
+    limits: LIMITS,
+    nextImplant: { diameter: DEFAULT_DIAMETER },
     objects: [],
     hiddenIds: [],
     selectedId: null,
     draft: null,
+    drag: null,
+    dragging: false,
     past: [],
     future: [],
     inspectorOpen: prefs.inspectorOpen !== false,
+  };
+  return resume ? applyLook(state, resume) : state;
+}
+
+/** The part of the state that describes how things are looked at, not what was made. */
+export const lookOf = ({ layout, maximized, crosshair, window, slab, pano, sections, view, frames, jaw }) => ({
+  layout, maximized, crosshair, window, slab, pano, sections, view, frames, jaw,
+});
+
+export function applyLook(state, look) {
+  const good = (value, test) => (value && test(value) ? value : null);
+  const frame = (value) => value && [value.zoom, value.x, value.y].every(Number.isFinite);
+  return {
+    ...state,
+    layout: LAYOUTS[look.layout] ? look.layout : state.layout,
+    maximized: LAYOUTS[look.layout]?.includes(look.maximized) ? look.maximized : null,
+    crosshair: isTriple(look.crosshair) ? clampIndex(state.volume, look.crosshair) : state.crosshair,
+    window: good(look.window, ({ width, center }) => width > 0 && Number.isFinite(center)) || state.window,
+    slab: good(look.slab, ({ thicknessMm }) => thicknessMm >= 0) || state.slab,
+    pano: good(look.pano, ({ thicknessMm }) => thicknessMm > 0) || state.pano,
+    sections: good(look.sections, ({ gapMm, thicknessMm }) => gapMm > 0 && thicknessMm > 0) || state.sections,
+    view: good(look.view, ({ zoom, centre }) => zoom > 0 && isTriple(centre)) || state.view,
+    frames: good(look.frames, ({ pano, sections, aligned }) => [pano, sections, aligned].every(frame)) || state.frames,
+    jaw: look.jaw === 'upper' ? 'upper' : 'lower',
   };
 }
 
@@ -54,17 +99,105 @@ const withObjects = (state, objects) => ({
   future: [],
 });
 
-const editable = (state, id) => {
-  const object = state.objects.find((item) => item.id === id);
-  return object && !object.locked ? object : null;
-};
-
+const find = (state, id) => state.objects.find((item) => item.id === id);
+const editable = (state, id) => { const object = find(state, id); return object && !object.locked ? object : null; };
 const keepSelection = (state, objects) => (objects.some((o) => o.id === state.selectedId) ? state.selectedId : null);
+const afterDrawing = (state) => (state.keepTool ? state.tool : RESTING_TOOL);
+const plus = (a, b) => a.map((value, axis) => value + b[axis]);
+
+export const crosshairWorld = (state) => indexToWorld(state.volume, state.crosshair);
+
+/** Position along the arch of the point everything is looking at. */
+export function archPosition(state) {
+  const arch = activeArch(state);
+  return arch ? arch.locate(toFlat(state.volume, crosshairWorld(state))) : null;
+}
+
+/** Moves the shared point along the arch, keeping its height and its depth in the jaw. */
+function moveAlongArch(state, s, { keepDepth = true } = {}) {
+  const arch = activeArch(state);
+  if (!arch) return state;
+  const flat = toFlat(state.volume, crosshairWorld(state));
+  const { outside } = arch.locate(flat);
+  const { point, outward } = arch.at(Math.max(0, Math.min(arch.length, s)));
+  const depth = keepDepth && Math.abs(outside) < 12 ? outside : 0;
+  return lookAt(state, fromFlat(state.volume, [point[0] + (outward[0] * depth), point[1] + (outward[1] * depth), flat[2]]));
+}
+
+/** Jaw layouts start on the jaw: a point far off the arch has no section worth showing. */
+function intoJaw(state) {
+  const position = archPosition(state);
+  const elsewhere = !['arch', 'implant'].includes(state.layout) || !position || Math.abs(position.outside) < 12;
+  return elsewhere ? state : moveAlongArch(state, activeArch(state).frontS, { keepDepth: false });
+}
+
+/** Puts the shared point somewhere; panes that are zoomed in follow so it stays in view. */
+function lookAt(state, world) {
+  const crosshair = clampIndex(state.volume, worldToIndex(state.volume, world));
+  const next = { ...state, crosshair, view: state.view.zoom > 1 ? { ...state.view, centre: crosshair } : state.view };
+  const arch = activeArch(next);
+  if (!arch) return next;
+  const flat = toFlat(state.volume, indexToWorld(state.volume, crosshair));
+  const y = (flatHeight(state.volume) / 2) - flat[2];
+  const { pano, sections } = state.frames;
+  return {
+    ...next,
+    frames: {
+      ...state.frames,
+      pano: pano.zoom > 1 ? { ...pano, x: arch.locate(flat).s - (arch.length / 2), y } : pano,
+      sections: sections.zoom > 1 ? { ...sections, y } : sections,
+    },
+  };
+}
+
+const half = (state, point) => (toFlat(state.volume, point)[0] < ((state.volume.planes.axial.width - 1) * state.volume.planes.axial.uSpacing) / 2 ? 'right' : 'left');
+
+/** A canal belongs to one side; clicking on the other side starts, or continues, that one. */
+function addNervePoint(state, { point, checked, id }) {
+  const side = half(state, point);
+  const nerve = state.objects.find((o) => o.kind === 'nerve' && half(state, o.points[0]) === side);
+  if (nerve?.locked) return state;
+  if (!nerve) {
+    const made = { id, kind: 'nerve', planeId: null, side: state.volume.orientationKnown ? side : 'unknown', points: [point], diameter: NERVE_DIAMETER, unchecked: checked ? [] : [0], label: '', locked: false };
+    return { ...withObjects(state, [...state.objects, made]), selectedId: id };
+  }
+  const at = insertAlongArch(state, nerve.points, point);
+  const unchecked = nerve.unchecked.map((n) => (n >= at ? n + 1 : n)).concat(checked ? [] : [at]);
+  const next = { ...nerve, points: [...nerve.points.slice(0, at), point, ...nerve.points.slice(at)], unchecked };
+  return { ...withObjects(state, state.objects.map((o) => (o === nerve ? next : o))), selectedId: nerve.id };
+}
+
+/** The proposal becomes a real object the moment a person accepts or corrects it. */
+function ownArch(state) {
+  if (archObject(state) || !state.proposal) return state;
+  return withObjects(state, [...state.objects, { id: 'arch', kind: 'arch', planeId: 'axial', points: state.proposal, label: '', locked: false, midline: null }]);
+}
+
+export const toothSitesOf = (state, jaw = state.jaw) => toothSites(state.volume, activeArch(state), jaw, archObject(state)?.midline ?? null);
+
+export function toothOfPoint(state, point, jaw = state.jaw) {
+  const arch = activeArch(state);
+  return arch ? toothAt(toothSitesOf(state, jaw), arch.locate(toFlat(state.volume, point)).s) : '';
+}
+
+function dragged(state, object, { pointIndex, delta, checked }) {
+  const { points } = state.drag;
+  if (object.kind === 'implant' && pointIndex !== null) {
+    const [collar, apex] = points.map((point, i) => (i === pointIndex ? plus(point, delta) : point));
+    const next = implantFrom(collar, apex, object);
+    return next ? { ...object, points: next.points } : object;
+  }
+  const next = { ...object, points: points.map((point, i) => (pointIndex === null || i === pointIndex ? plus(point, delta) : point)) };
+  return object.kind === 'nerve' && checked ? { ...next, unchecked: object.unchecked.filter((n) => n !== pointIndex) } : next;
+}
 
 export function workspaceReducer(state, action) {
   switch (action.type) {
-    case 'tool':
-      return { ...state, tool: action.tool, draft: null };
+    case 'tool': {
+      const elsewhere = !action.stay && NEEDS_ARCH_VIEW.has(action.tool) && !['arch', 'implant'].includes(state.layout);
+      const next = { ...state, tool: action.tool, draft: null };
+      return elsewhere ? intoJaw({ ...next, layout: 'arch', maximized: null }) : next;
+    }
     case 'keepTool':
       return { ...state, keepTool: action.value ?? !state.keepTool };
     case 'cancel': {
@@ -75,12 +208,16 @@ export function workspaceReducer(state, action) {
       return state.maximized ? { ...state, maximized: null } : state;
     }
     case 'layout':
-      return { ...state, layout: action.layout, maximized: null };
+      return intoJaw({ ...state, layout: action.layout, maximized: null });
+    case 'split':
+      return { ...state, splits: { ...state.splits, [state.layout]: action.split } };
     case 'maximize':
       return { ...state, maximized: state.maximized === action.pane ? null : action.pane };
 
     case 'crosshair':
       return { ...state, crosshair: clampIndex(state.volume, action.index) };
+    case 'lookAt':
+      return lookAt(state, action.point);
     case 'crosshairVisible':
       return { ...state, crosshairVisible: !state.crosshairVisible };
     case 'scroll': {
@@ -89,6 +226,14 @@ export function workspaceReducer(state, action) {
       crosshair[plane.n.axis] = stepSlice(plane, crosshair[plane.n.axis], action.step);
       return { ...state, crosshair };
     }
+    case 'archTo':
+      return moveAlongArch(state, action.s, { keepDepth: action.keepDepth });
+    case 'archStep': {
+      const position = archPosition(state);
+      return position ? moveAlongArch(state, position.s + action.mm) : state;
+    }
+    case 'jaw':
+      return { ...state, jaw: action.jaw };
     case 'window':
       return { ...state, window: { ...state.window, ...action.patch, preset: action.patch.preset ?? null } };
     case 'windowPreset':
@@ -99,6 +244,12 @@ export function workspaceReducer(state, action) {
       return { ...state, window: { ...state.window, invert: !state.window.invert } };
     case 'slab':
       return { ...state, slab: { ...state.slab, ...action.patch } };
+    case 'pano':
+      return { ...state, pano: { ...state.pano, ...action.patch } };
+    case 'sections':
+      return { ...state, sections: { ...state.sections, ...action.patch } };
+    case 'seeThrough':
+      return { ...state, seeThrough: action.value ?? !(state.seeThrough ?? state.objects.some((o) => o.kind === 'implant' || o.kind === 'nerve')) };
     case 'view':
       return {
         ...state,
@@ -107,50 +258,95 @@ export function workspaceReducer(state, action) {
           centre: clampIndex(state.volume, action.centre ?? state.view.centre),
         },
       };
+    case 'frame':
+      return { ...state, frames: { ...state.frames, [action.frame]: action.view } };
     case 'resetViews':
       return {
         ...state,
         view: wholeScan(state.volume),
+        frames: freshFrames(),
+        splits: { ...state.splits, [state.layout]: undefined },
+        maximized: null,
         window: { ...state.presets.auto, preset: 'auto', invert: false },
         slab: { thicknessMm: 0, mode: 'mean' },
       };
+    case 'look':
+      return { ...applyLook(state, action.look), selectedId: action.id ?? state.selectedId };
 
     case 'draftPoint': {
-      const base = state.draft && state.draft.planeId === action.planeId && state.draft.kind === state.tool
+      const base = state.draft && state.draft.surfaceId === action.surfaceId && state.draft.planeId === action.planeId && state.draft.kind === state.tool
         ? state.draft
-        : { kind: state.tool, planeId: action.planeId, points: [] };
+        : { kind: state.tool, surfaceId: action.surfaceId, planeId: action.planeId, points: [] };
       const points = [...base.points, action.point];
       if (points.length < POINTS_NEEDED[state.tool]) return { ...state, draft: { ...base, points } };
       const object = { id: action.id, kind: base.kind, planeId: base.planeId, points, label: '', locked: false };
-      return {
-        ...withObjects(state, [...state.objects, object]),
-        draft: null,
-        selectedId: object.id,
-        tool: state.keepTool ? state.tool : RESTING_TOOL,
-      };
+      if (base.kind === 'implant') {
+        const placed = implantFrom(points[0], points[1], state.nextImplant);
+        if (!placed) return state;
+        Object.assign(object, placed, { boneChecked: false });
+        const jaw = jawOf(state.volume, object);
+        object.tooth = toothOfPoint(state, object.points[0], jaw);
+        return { ...withObjects(state, [...state.objects, object]), jaw, draft: null, selectedId: object.id, tool: afterDrawing(state) };
+      }
+      return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, tool: afterDrawing(state) };
     }
+    case 'nervePoint': {
+      const next = addNervePoint(state, action);
+      return next === state ? state : lookAt(next, action.point);
+    }
+    case 'nerveChecked': {
+      const nerve = editable(state, action.id);
+      if (!nerve) return state;
+      const unchecked = nerve.unchecked.filter((n) => n !== action.pointIndex);
+      return withObjects(state, state.objects.map((o) => (o === nerve ? { ...nerve, unchecked } : o)));
+    }
+    case 'acceptArch':
+      return ownArch(state);
+    case 'archPoint': {
+      const next = ownArch(state);
+      const own = archObject(next);
+      if (!own || own.locked) return state;
+      const at = insertAlongArch(next, own.points, action.point);
+      const points = [...own.points.slice(0, at), action.point, ...own.points.slice(at)];
+      return { ...withObjects(state, next.objects.map((o) => (o === own ? { ...own, points } : o))), selectedId: 'arch' };
+    }
+    case 'midline': {
+      const next = ownArch(state);
+      return { ...next, past: [...state.past, state.objects].slice(-HISTORY_LIMIT), future: [], objects: next.objects.map((o) => (o.kind === 'arch' ? { ...o, midline: action.s } : o)) };
+    }
+
     case 'select':
       return { ...state, selectedId: action.id };
-    case 'update':
-      return editable(state, action.id) || 'locked' in action.patch
-        ? withObjects(state, state.objects.map((o) => (o.id === action.id ? { ...o, ...action.patch } : o)))
-        : state;
-    case 'dragStart':
-      return editable(state, action.id) ? withObjects(state, state.objects) : state;
-    case 'dragPoint':
-      // Continues the entry opened by `dragStart`, so one drag is one undo step.
-      return editable(state, action.id)
-        ? {
-          ...state,
-          objects: state.objects.map((o) => (o.id === action.id
-            ? { ...o, points: o.points.map((p, i) => (i === action.pointIndex ? action.point : p)) }
-            : o)),
-        }
-        : state;
+    case 'update': {
+      const object = find(state, action.id);
+      if (!object || (object.locked && !('locked' in action.patch))) return state;
+      const resizes = object.kind === 'implant' && ('diameter' in action.patch || 'length' in action.patch);
+      const next = resizes ? resizeImplant(object, action.patch) : { ...object, ...action.patch };
+      return {
+        ...withObjects(state, state.objects.map((o) => (o === object ? next : o))),
+        nextImplant: 'diameter' in action.patch ? { diameter: action.patch.diameter } : state.nextImplant,
+      };
+    }
+    case 'dragStart': {
+      const base = action.id === 'arch' ? ownArch(state) : state;
+      const object = editable(base, action.id);
+      return object ? { ...base, dragging: true, drag: { id: action.id, points: object.points, began: base !== state } } : state;
+    }
+    case 'dragPoint': {
+      // The first movement opens one history entry; the rest of the drag continues it.
+      const object = editable(state, action.id);
+      if (!object || state.drag?.id !== action.id) return state;
+      const objects = state.objects.map((o) => (o === object ? dragged(state, object, action) : o));
+      return state.drag.began ? { ...state, objects } : { ...withObjects(state, objects), drag: { ...state.drag, began: true } };
+    }
+    case 'dragEnd':
+      return state.dragging ? { ...state, dragging: false } : state;
     case 'delete':
       return editable(state, action.id)
         ? { ...withObjects(state, state.objects.filter((o) => o.id !== action.id)), selectedId: null }
         : state;
+    case 'add':
+      return withObjects(state, [...state.objects, action.object]);
     case 'toggleHidden':
       return {
         ...state,
@@ -161,20 +357,17 @@ export function workspaceReducer(state, action) {
     case 'showAll':
       return { ...state, hiddenIds: [] };
     case 'focus': {
-      const object = state.objects.find((o) => o.id === action.id);
-      if (!object) return state;
-      const crosshair = clampIndex(state.volume, action.index);
-      // When zoomed in, the object may be outside the panes: bring it to the middle.
-      return { ...state, selectedId: object.id, crosshair, view: state.view.zoom > 1 ? { ...state.view, centre: crosshair } : state.view };
+      const object = find(state, action.id);
+      return object ? focusOn(state, object, action.pointIndex) : state;
     }
-    case 'hydrate':
-      return { ...state, objects: action.objects, past: [], future: [], selectedId: null, draft: null };
+    case 'hydrate': {
+      const kept = state.objects.filter((o) => !action.kinds.includes(o.kind));
+      return { ...state, objects: [...kept, ...action.objects], past: [], future: [], selectedId: null, draft: null };
+    }
     case 'undo': {
       if (!state.past.length) return state;
       const objects = state.past[state.past.length - 1];
-      return {
-        ...state, objects, past: state.past.slice(0, -1), future: [state.objects, ...state.future], selectedId: keepSelection(state, objects),
-      };
+      return { ...state, objects, past: state.past.slice(0, -1), future: [state.objects, ...state.future], selectedId: keepSelection(state, objects) };
     }
     case 'redo': {
       if (!state.future.length) return state;
@@ -187,6 +380,23 @@ export function workspaceReducer(state, action) {
     default:
       return state;
   }
+}
+
+const middleOf = (points) => points[0].map((_, axis) => points.reduce((sum, point) => sum + point[axis], 0) / points.length);
+
+/** Goes to an object, in a layout that can show it. The current layout stays if it can. */
+function focusOn(state, object, pointIndex = null) {
+  const chosen = { ...state, selectedId: object.id };
+  if (object.kind === 'keyview') return object.look ? { ...applyLook(chosen, object.look), selectedId: object.id } : lookAt(chosen, object.points[0]);
+  const within = (...layouts) => (layouts.includes(state.layout) ? { maximized: null } : { layout: layouts[0], maximized: null });
+  if (object.kind === 'arch') return { ...chosen, ...within('arch', 'implant') };
+  if (object.kind === 'implant') return { ...lookAt(chosen, middleOf(object.points)), ...within('implant', 'arch'), jaw: jawOf(state.volume, object) };
+  if (object.kind === 'nerve') {
+    const at = pointIndex ?? object.unchecked[0] ?? Math.floor(object.points.length / 2);
+    return { ...lookAt(chosen, object.points[at]), ...within('arch') };
+  }
+  const home = { sections: ['arch'], across: ['implant'], along: ['implant'], axial: ['mpr', 'arch', 'implant'] }[object.planeId] || ['mpr'];
+  return { ...lookAt(chosen, object.planeId === 'sections' ? middleOf(object.points) : object.points[0]), ...within(...home) };
 }
 
 export const visiblePanes = (state) => (state.maximized ? [state.maximized] : LAYOUTS[state.layout]);

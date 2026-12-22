@@ -1,25 +1,30 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
 import { buildWindowLut, buildWindowPresets } from './volume/windowing.mjs';
-import { createWorkspaceState, visiblePanes, workspaceReducer } from './state/workspaceState.mjs';
-import { fromMeasurementRecord, toMeasurementRecord } from './state/measurements.mjs';
+import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from './state/workspaceState.mjs';
+import { fromRecord, toRecord } from './state/measurements.mjs';
+import { fromFlat, proposeArch } from './volume/arch.mjs';
+import useStoredPlan from './useStoredPlan';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
 import { formatNumber, t } from './strings.id.mjs';
-import { arrangePanes } from './volume/arrange.mjs';
 import Glyph from './components/Glyph';
-import SlicePane from './components/SlicePane';
-import VolumePane from './components/VolumePane';
+import { newId } from './components/ImagePane';
+import Report from './components/Report';
+import Stage from './components/Stage';
 import Inspector from './components/Inspector';
-import { CommandPalette, createHoverStore, Identity, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
+import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
 import '@fontsource/b612/latin-400.css';
 import '@fontsource/b612/latin-700.css';
 import './workspace.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
-const readPrefs = () => {
-  try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; }
+const readStored = (key) => {
+  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+};
+const store = (key, value) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode or full: only convenience is lost */ }
 };
 const toMegabytes = (bytes) => formatNumber(bytes / 1048576, 0);
 
@@ -54,29 +59,78 @@ export default function AnalysisWorkspace({ study, onBack }) {
 }
 
 function LoadedWorkspace({ study, volume, onBack }) {
-  const readOnly = Boolean(study.readOnly);
+  const studyReadOnly = Boolean(study.readOnly);
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
-  const [state, dispatch] = useReducer(workspaceReducer, null, () => createWorkspaceState({ volume, presets, prefs: readPrefs() }));
+  const resumeKey = `xcore.workspace.look.${study.id}.${volume.seriesUid}`;
+  const [resume] = useState(() => readStored(resumeKey));
+  const [state, dispatch] = useReducer(workspaceReducer, null, () => createWorkspaceState({
+    volume,
+    presets,
+    prefs: readStored(PREFS_KEY) || {},
+    resume,
+    proposal: proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
+  }));
   const [dialog, setDialog] = useState(null);
+  const [menu, setMenu] = useState(null);
+  const [message, setMessage] = useState(resume ? t.status.resumed : null);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const snapshotRef = useRef(null);
   const hover = useMemo(createHoverStore, []);
   const lut = useMemo(() => buildWindowLut(volume, state.window), [state.window, volume]);
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
-  const save = useStoredObjects({ study, volume, objects: state.objects, dispatch });
+  const notes = useStoredObjects({ study, volume, objects: state.objects, dispatch });
+  const plan = useStoredPlan({ study, seriesUid: volume.seriesUid, objects: state.objects, dragging: state.dragging, dispatch });
+  const readOnly = studyReadOnly;
+  const canPlan = !studyReadOnly && !plan.readOnly;
+  const save = useMemo(() => {
+    const parts = [notes.status, { unread: 'failed', loading: 'idle' }[plan.phase] || plan.phase];
+    return {
+      status: ['conflict', 'failed', 'saving', 'saved'].find((status) => parts.includes(status)) || 'idle',
+      retry: () => { if (notes.status === 'failed') notes.retry(); if (['failed', 'unread'].includes(plan.phase)) plan.retry(); },
+      reload: plan.reload,
+    };
+  }, [notes, plan]);
 
   useEffect(() => {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ layout: state.layout, inspectorOpen: state.inspectorOpen }));
-  }, [state.inspectorOpen, state.layout]);
+    store(PREFS_KEY, { layout: state.layout, inspectorOpen: state.inspectorOpen, splits: state.splits });
+  }, [state.inspectorOpen, state.layout, state.splits]);
 
-  const run = useCallback((command) => {
+  // Work is interrupted all day: the same scan reopens exactly where it was left.
+  const look = lookOf(state);
+  const lookText = JSON.stringify(look);
+  useEffect(() => {
+    const timer = setTimeout(() => store(resumeKey, JSON.parse(lookText)), 300);
+    return () => clearTimeout(timer);
+  }, [lookText, resumeKey]);
+
+  useEffect(() => {
+    if (!message) return undefined;
+    const timer = setTimeout(() => setMessage(null), 6000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  const run = useCallback((given) => {
+    const command = typeof given === 'string' ? getCommand(given) : given;
     if (command.kind === 'tool') dispatch({ type: 'tool', tool: command.id });
     else if (command.kind === 'action') dispatch(command.action);
-    else setDialog(command.id);
+    else if (command.id === 'capture') {
+      const now = stateRef.current;
+      dispatch({
+        type: 'add',
+        object: {
+          id: newId(), kind: 'keyview', planeId: null, points: [crosshairWorld(now)], label: '', locked: false,
+          look: { ...lookOf(now), splits: now.splits, volumeImage: snapshotRef.current?.() || null },
+        },
+      });
+      setMessage(t.status.captured);
+    } else setDialog(command.id);
   }, []);
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (event.defaultPrevented || document.querySelector('dialog[open], .ws-report, .ws-menu')) return;
       const editing = isEditableEventTarget(event.target);
       if (event.key === 'Escape') {
         if (editing) event.target.blur();
@@ -94,7 +148,7 @@ function LoadedWorkspace({ study, volume, onBack }) {
         return;
       }
       const command = commandForEvent(event, { readOnly });
-      if (command) {
+      if (command && (canPlan || !['nerve', 'implant'].includes(command.id))) {
         event.preventDefault();
         run(command);
       }
@@ -109,38 +163,28 @@ function LoadedWorkspace({ study, volume, onBack }) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', release);
     };
-  }, [readOnly, run]);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  }, [canPlan, readOnly, run]);
 
-  const stageRef = useRef(null);
-  const [stage, setStage] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setStage({ width, height }));
-    observer.observe(stageRef.current);
-    return () => observer.disconnect();
-  }, []);
-
-  const panes = visiblePanes(state);
-  const arrangement = arrangePanes(volume.planes, panes, stage);
-  const toTracks = (sizes) => (sizes ? sizes.map((size) => `${Math.max(0, size)}px`).join(' ') : 'minmax(0, 1fr)');
-  const tracks = { gridTemplateColumns: toTracks(arrangement.columns), gridTemplateRows: toTracks(arrangement.rows) };
+  const closeDialog = useCallback(() => setDialog(null), []);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const shared = { state, dispatch, run, readOnly, canPlan };
   return (
     <div className="ws">
       <TopBar study={study} state={state} run={run} save={save} readOnly={readOnly} onBack={onBack} />
-      <ToolRail state={state} run={run} readOnly={readOnly} />
-      <main ref={stageRef} className="ws-stage" style={tracks}>
-        {panes.map((pane) => (pane === 'volume'
-          ? <VolumePane key={pane} state={state} dispatch={dispatch} />
-          : <SlicePane key={pane} planeId={pane} state={state} dispatch={dispatch} lut={lut} fitScale={arrangement.scale} readOnly={readOnly} spaceHeld={spaceHeld} onHover={hover.set} />))}
-      </main>
-      {state.inspectorOpen && <Inspector state={state} dispatch={dispatch} lut={lut} readOnly={readOnly} startMeasuring={() => run(getCommand('distance'))} />}
-      <StatusBar state={state} dispatch={dispatch} hover={hover} />
-      {dialog === 'palette' && <CommandPalette run={run} readOnly={readOnly} onClose={() => setDialog(null)} />}
-      {dialog === 'help' && <ShortcutHelp onClose={() => setDialog(null)} />}
+      <ToolRail {...shared} />
+      <Stage {...shared} lut={lut} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
+      {state.inspectorOpen && <Inspector {...shared} lut={lut} />}
+      <StatusBar state={state} dispatch={dispatch} hover={hover} message={message} />
+      {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
+      {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
+      {dialog === 'help' && <ShortcutHelp onClose={closeDialog} />}
+      {dialog === 'report' && <Report study={study} state={state} onClose={closeDialog} />}
     </div>
   );
 }
+
+const NOTE_KINDS = ['distance', 'angle', 'probe', 'arrow', 'text', 'arch', 'keyview'];
+const everyRecord = () => true;
 
 /**
  * Keeps workspace objects and the study's stored annotations in step. Records this
@@ -152,16 +196,16 @@ function useStoredObjects({ study, volume, objects, dispatch }) {
   const hydratedObjects = useRef(null);
 
   const onHydrate = useCallback((records) => {
-    const pairs = records.map((record) => [record, fromMeasurementRecord(record)]);
-    const restored = pairs.map(([, object]) => object).filter((object) => object && volume.planes[object.planeId]);
+    const pairs = records.map((record) => [record, fromRecord(record)]);
+    const restored = pairs.map(([, object]) => object).filter(Boolean);
     const restoredIds = new Set(restored.map((object) => object.id));
     setCarried(pairs.filter(([, object]) => !object || !restoredIds.has(object.id)).map(([record]) => record));
     hydratedObjects.current = restored;
-    dispatch({ type: 'hydrate', objects: restored });
+    dispatch({ type: 'hydrate', kinds: NOTE_KINDS, objects: restored });
   }, [dispatch, volume]);
 
   const clinicalRecords = useMemo(
-    () => [...carried, ...objects.map((object) => toMeasurementRecord(object, volume))],
+    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => toRecord(object, volume))],
     [carried, objects, volume],
   );
   const persistence = usePersistentAnnotations({
@@ -172,6 +216,7 @@ function useStoredObjects({ study, volume, objects, dispatch }) {
     setAnnotations,
     clinicalRecords,
     onHydrateClinicalRecords: onHydrate,
+    isClinicalRecord: everyRecord,
     enabled: true,
   });
 

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
-import { fromMeasurementRecord, isOnSlice, measure, toMeasurementRecord } from './measurements.mjs';
-import { createWorkspaceState, hiddenCount, visiblePanes, workspaceReducer } from './workspaceState.mjs';
+import { fromRecord, measure, toRecord } from './measurements.mjs';
+import { archPosition, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
 import { COMMANDS, commandForEvent, formatKey, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 import { toWireAnnotation } from '../../utils/wireFormat.mjs';
@@ -19,7 +20,7 @@ const volume = createSourceVolume({
 
 const start = () => createWorkspaceState({ volume, presets: buildWindowPresets(volume) });
 const run = (state, ...actions) => actions.reduce(workspaceReducer, state);
-const point = (point_, id = 'x') => ({ type: 'draftPoint', planeId: 'axial', point: point_, id });
+const point = (point_, id = 'x') => ({ type: 'draftPoint', surfaceId: 'axial', planeId: 'axial', point: point_, id });
 const drawDistance = (state, id = 'm1') => run(state, { type: 'tool', tool: 'distance' }, point([0, 0, 5]), point([3, 4, 5], id));
 
 test('jarak dan sudut dihitung dalam milimeter, bukan voxel', () => {
@@ -51,7 +52,7 @@ test('Esc membatalkan satu lapis setiap kali', () => {
 
 test('titik di bidang lain memulai ukuran baru, tidak menyambung antarbidang', () => {
   const state = run(start(), { type: 'tool', tool: 'distance' }, point([0, 0, 0]),
-    { type: 'draftPoint', planeId: 'coronal', point: [1, 1, 1], id: 'y' });
+    { type: 'draftPoint', surfaceId: 'coronal', planeId: 'coronal', point: [1, 1, 1], id: 'y' });
   assert.equal(state.objects.length, 0);
   assert.equal(state.draft.planeId, 'coronal');
 });
@@ -59,8 +60,8 @@ test('titik di bidang lain memulai ukuran baru, tidak menyambung antarbidang', (
 test('satu seretan adalah satu langkah urungkan', () => {
   let state = drawDistance(start());
   state = run(state, { type: 'dragStart', id: 'm1' },
-    { type: 'dragPoint', id: 'm1', pointIndex: 1, point: [6, 8, 5] },
-    { type: 'dragPoint', id: 'm1', pointIndex: 1, point: [9, 12, 5] });
+    { type: 'dragPoint', id: 'm1', pointIndex: 1, delta: [3, 4, 0] },
+    { type: 'dragPoint', id: 'm1', pointIndex: 1, delta: [6, 8, 0] });
   assert.equal(measure(state.objects[0]).value, 15);
   state = run(state, { type: 'undo' });
   assert.equal(measure(state.objects[0]).value, 5);
@@ -71,7 +72,7 @@ test('satu seretan adalah satu langkah urungkan', () => {
 test('objek terkunci tidak bisa diseret, diubah, atau dihapus', () => {
   let state = run(drawDistance(start()), { type: 'update', id: 'm1', patch: { locked: true } });
   const before = state.objects;
-  state = run(state, { type: 'dragStart', id: 'm1' }, { type: 'dragPoint', id: 'm1', pointIndex: 0, point: [9, 9, 9] },
+  state = run(state, { type: 'dragStart', id: 'm1' }, { type: 'dragPoint', id: 'm1', pointIndex: 0, delta: [9, 9, 9] },
     { type: 'update', id: 'm1', patch: { label: 'ubah' } }, { type: 'delete', id: 'm1' });
   assert.equal(state.objects, before);
   state = run(state, { type: 'update', id: 'm1', patch: { locked: false } }, { type: 'delete', id: 'm1' });
@@ -96,21 +97,17 @@ test('ukuran bertahan utuh lewat format simpan server', () => {
   const objects = [
     { id: 'a', kind: 'distance', planeId: 'axial', points: [[-9, -19, 7], [-6, -15, 7]], label: 'tinggi tulang', locked: true, reviewStatus: 'draft' },
     { id: 'b', kind: 'angle', planeId: 'sagittal', points: [[1, 2, 3], [4, 5, 6], [7, 8, 1]], label: '', locked: false, reviewStatus: 'draft' },
+    { id: 'd', kind: 'arrow', planeId: 'sections', points: [[-9, -19, 7], [-8, -18, 9]], label: 'lesi', locked: false, reviewStatus: 'draft' },
+    { id: 'arch', kind: 'arch', planeId: 'axial', points: [[-9, -19, 7], [-8, -18, 7], [-7, -17, 7], [-6, -19, 7]], label: '', locked: false, reviewStatus: 'draft', midline: 31.5 },
+    { id: 'k', kind: 'keyview', planeId: null, points: [[-9, -19, 7]], label: '', locked: false, reviewStatus: 'draft', look: { layout: 'arch' } },
     { id: 'c', kind: 'probe', planeId: 'coronal', points: [[-9, -19, 7]], label: '', locked: false, reviewStatus: 'draft' },
   ];
   objects.forEach((object) => {
-    const wire = JSON.parse(JSON.stringify(toWireAnnotation(toMeasurementRecord(object, volume))));
-    assert.deepEqual(fromMeasurementRecord(wire), object);
+    const wire = JSON.parse(JSON.stringify(toWireAnnotation(toRecord(object, volume))));
+    assert.deepEqual(fromRecord(wire), object);
   });
-  assert.equal(toMeasurementRecord(objects[0], volume).slice_index, 4, '(7 - 5) / 0,5');
-  assert.equal(fromMeasurementRecord({ metadata: { measurement_kind: 'distance_slice' }, coordinates: {} }), null);
-});
-
-test('objek hanya tampil di irisannya sendiri', () => {
-  const object = { kind: 'distance', planeId: 'axial', points: [[0, 0, 7], [1, 1, 7]] };
-  assert.equal(isOnSlice(object, volume, volume.planes.axial, 4), true);
-  assert.equal(isOnSlice(object, volume, volume.planes.axial, 5), false);
-  assert.equal(isOnSlice(object, volume, volume.planes.coronal, 4), false);
+  assert.equal(toRecord(objects[0], volume).slice_index, 4, '(7 - 5) / 0,5');
+  assert.equal(fromRecord({ metadata: { measurement_kind: 'distance_slice' }, coordinates: {} }), null);
 });
 
 test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () => {
@@ -124,16 +121,90 @@ test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () 
   assert.equal(commandForEvent({ key: 'd' }, {}).id, 'distance');
   assert.equal(commandForEvent({ key: 'd' }, { readOnly: true }), null);
   assert.equal(commandForEvent({ key: 'Z', ctrlKey: true, shiftKey: true }, {}).id, 'redo');
-  assert.equal(commandForEvent({ key: 'n' }, {}), null, 'alat yang belum ada tidak punya pintasan');
   assert.equal(formatKey('mod+shift+z'), 'Ctrl+Shift+Z');
 });
 
 test('memilih ukuran saat diperbesar membawa semua bidang ke sana', () => {
-  const far = [18, 2, 15];
-  let state = run(drawDistance(start()), { type: 'focus', id: 'm1', index: far });
-  assert.notDeepEqual(state.view.centre, far, 'tanpa zoom, tampilan tidak melompat');
-  state = run(state, { type: 'view', zoom: 4 }, { type: 'focus', id: 'm1', index: far });
-  assert.deepEqual(state.view.centre, far);
+  const made = drawDistance(start());
+  const target = [19, 19, 0]; // titik pertama (0, 0, 5) ada di luar volume dan dijepit ke tepinya
+  assert.notDeepEqual(run(made, { type: 'focus', id: 'm1' }).view.centre, target, 'tanpa zoom, tampilan tidak melompat');
+  const state = run(made, { type: 'view', zoom: 4 }, { type: 'focus', id: 'm1' });
+  assert.deepEqual(state.crosshair, target);
+  assert.deepEqual(state.view.centre, target);
   assert.equal(run(state, { type: 'view', zoom: 900 }).view.zoom, 20);
   assert.equal(run(state, { type: 'resetViews' }).view.zoom, 1);
+});
+
+/* ---- alur rencana pada rahang sintetis ---- */
+
+const jaw = createSourceVolume({ seriesUid: 'r', dimensions: [160, 160, 80], spacing: [0.5, 0.5, 0.5], origin: [0, 0, 0], direction: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], valueRange: [0, 4000] }, new Uint16Array(160 * 160 * 80).fill(9000));
+const proposal = Array.from({ length: 9 }, (_, i) => { const a = ((-90 + (i * 22.5)) * Math.PI) / 180; return [40 + (Math.sin(a) * 25), 40 - (Math.cos(a) * 28), 0]; });
+const open = (extra) => createWorkspaceState({ volume: jaw, presets: buildWindowPresets(jaw), proposal, ...extra });
+
+test('memilih alat rencana membawa tata letak yang diperlukan, alat lain tidak memindahkan apa pun', () => {
+  assert.equal(run(open(), { type: 'tool', tool: 'nerve' }).layout, 'arch');
+  assert.equal(run(open(), { type: 'tool', tool: 'distance' }).layout, 'mpr');
+  assert.equal(run(open(), { type: 'layout', layout: 'implant' }, { type: 'tool', tool: 'implant' }).layout, 'implant');
+});
+
+test('usulan kurva tidak menjadi data sebelum diterima atau diubah', () => {
+  const seen = run(open(), { type: 'layout', layout: 'arch' }, { type: 'archTo', s: 20 });
+  assert.equal(seen.objects.length, 0);
+  assert.equal(run(seen, { type: 'acceptArch' }).objects[0].kind, 'arch');
+  const corrected = run(seen, { type: 'dragStart', id: 'arch' }, { type: 'dragPoint', id: 'arch', pointIndex: 4, delta: [0, 2, 0] }, { type: 'dragEnd' });
+  assert.equal(corrected.objects[0].points[4][1], proposal[4][1] + 2);
+  assert.equal(run(corrected, { type: 'undo' }).objects.length, 0, 'satu langkah mengembalikan semuanya');
+});
+
+test('satu titik bersama: bergerak di lengkung memindahkan garis bidik ke kurva', () => {
+  const state = run(open(), { type: 'archTo', s: 30, keepDepth: false });
+  assert.ok(Math.abs(archPosition(state).s - 30) < 0.05);
+  assert.ok(Math.abs(archPosition(run(state, { type: 'archStep', mm: 1 })).s - 31) < 0.05);
+});
+
+test('dua klik menaruh implan dengan panjang yang ada, nomor regio, dan rahang yang benar', () => {
+  const state = run(open(), { type: 'tool', tool: 'implant' },
+    { type: 'draftPoint', surfaceId: 'section0', planeId: 'sections', point: [16, 34, 30], id: 'i' },
+    { type: 'draftPoint', surfaceId: 'section0', planeId: 'sections', point: [16, 34, 19.7], id: 'i' });
+  const [implant] = state.objects;
+  assert.equal(implant.length, 10);
+  assert.match(implant.tooth, /^4[1-8]$/);
+  assert.equal(state.tool, 'select');
+  const dragged = run(state, { type: 'dragStart', id: 'i' }, { type: 'dragPoint', id: 'i', pointIndex: 1, delta: [4, 0, 0] });
+  const [a, b] = dragged.objects[0].points;
+  assert.deepEqual(a, [16, 34, 30], 'leher diam saat ujung diputar');
+  assert.ok(Math.abs(Math.hypot(...b.map((value, axis) => value - a[axis])) - 10) < 1e-9);
+});
+
+test('saraf kanan dan kiri terpisah sendiri, titik baru di panoramik menunggu dicek', () => {
+  const add = (p, checked) => ({ type: 'nervePoint', point: p, checked, id: `n${p.join()}` });
+  let state = run(open(), { type: 'tool', tool: 'nerve' }, add([16, 45, 10], true), add([16, 30, 10], false), add([64, 40, 10], true));
+  const nerves = state.objects.filter((o) => o.kind === 'nerve');
+  assert.deepEqual(nerves.map(({ side, points, unchecked }) => [side, points.length, unchecked.length]), [['right', 2, 1], ['left', 1, 0]]);
+  const index = nerves[0].unchecked[0];
+  assert.deepEqual(nerves[0].points[index], [16, 30, 10]);
+  state = run(state, { type: 'dragStart', id: nerves[0].id }, { type: 'dragPoint', id: nerves[0].id, pointIndex: index, delta: [1, 0, 0], checked: true });
+  assert.deepEqual(state.objects.find((o) => o.id === nerves[0].id).unchecked, [], 'menggeser di potongan sama dengan mengecek');
+});
+
+test('tampilan tersimpan membuka persis seperti saat disimpan, isi rusak diabaikan', () => {
+  const state = run(open(), { type: 'layout', layout: 'arch' }, { type: 'archTo', s: 22 }, { type: 'pano', patch: { thicknessMm: 20 } });
+  const look = JSON.parse(JSON.stringify(lookOf(state)));
+  assert.deepEqual(lookOf(open({ resume: look })), look);
+  const broken = open({ resume: { layout: 'entah', crosshair: [1, null], window: { width: -4 }, frames: {} } });
+  assert.equal(broken.layout, 'mpr');
+  assert.deepEqual(broken.crosshair, [80, 80, 40]);
+});
+
+test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
+  const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3]];
+  const made = [
+    ['distance', 'axial', 2], ['angle', 'coronal', 3], ['probe', 'sagittal', 1], ['distance', 'sections', 2],
+    ['arrow', 'across', 2], ['text', 'sections', 1], ['arch', 'axial', 3], ['keyview', null, 1],
+  ].map(([kind, planeId, count], i) => toWireAnnotation(toRecord({
+    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}),
+  }, jaw)));
+  const url = new URL('../../../../../../../contracts/workspace-records.json', import.meta.url);
+  if (process.env.WRITE_CONTRACTS) fs.writeFileSync(url, `${JSON.stringify(made, null, 2)}\n`);
+  assert.deepEqual(JSON.parse(JSON.stringify(made)), JSON.parse(fs.readFileSync(url, 'utf8')));
 });

@@ -11,8 +11,8 @@ import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 
-// Temporary switch while the new workspace is being completed: open the app with ?ws=1.
-const NEW_WORKSPACE = new URLSearchParams(window.location.search).has('ws');
+// The older viewer stays reachable with ?ws=0 while cases and comparison still depend on it.
+const NEW_WORKSPACE = new URLSearchParams(window.location.search).get('ws') !== '0';
 
 const isStudySeries3D = (studyObj) => {
     const seriesType = studyObj?.selectedSeriesType;
@@ -323,7 +323,7 @@ const Viewer3D = ({
             );
         }
 
-        if (NEW_WORKSPACE && !isComparisonPane) {
+        if (NEW_WORKSPACE && !isComparisonPane && !analysisCaseContext) {
             return <AnalysisWorkspace study={activeStudy} onBack={onBack} />;
         }
 

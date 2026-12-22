@@ -1,0 +1,427 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Glyph from './Glyph';
+import ImagePane from './ImagePane';
+import SliceRuler from './SliceRuler';
+import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_MM, toFlat } from '../volume/arch.mjs';
+import { fitScale } from '../volume/arrange.mjs';
+import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame } from '../volume/frames.mjs';
+import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
+import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
+import { activeArch, archObject, archPoints } from '../state/plan.mjs';
+import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
+import { formatNumber, t } from '../strings.id.mjs';
+
+const RETICLE_GAP = 14; // the crosshair stays open in the middle, so it never covers what it points at
+
+const grey = (volume, point) => {
+  const stored = sampleNearest(volume, worldToIndex(volume, point));
+  return stored === null ? null : storedToNative(volume, stored);
+};
+
+const reticle = ([x, y], { width, height }) => `M${x} 0V${y - RETICLE_GAP}M${x} ${y + RETICLE_GAP}V${height}M0 ${y}H${x - RETICLE_GAP}M${x + RETICLE_GAP} ${y}H${width}`;
+
+/* ---- axial, coronal, sagittal ---- */
+
+export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], ...common }) {
+  const { state, dispatch } = common;
+  const { volume, slab, objects, hiddenIds, tool, layout } = state;
+  const plane = volume.planes[planeId];
+  const n = Math.round(state.crosshair[plane.n.axis]);
+  const thickness = Math.max(1, Math.round(slab.thicknessMm / plane.nSpacing) || 1);
+  const beforeClickRef = useRef(null);
+
+  const image = useMemo(
+    () => ({ width: plane.width, height: plane.height, data: extractSlice(volume, plane, n, { thickness, mode: slab.mode }) }),
+    [n, plane, slab.mode, thickness, volume],
+  );
+  const surface = useMemo(() => {
+    const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
+    const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
+    return {
+      image,
+      planeId,
+      near: (plane.nSpacing / 2) + 1e-6,
+      pixel: [plane.uSpacing, plane.vSpacing],
+      confirmsDepth: planeId !== 'axial',
+      toWorld,
+      project: (point) => {
+        const index = worldToIndex(volume, point);
+        const { u, v } = indexToPlane(plane, index);
+        return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
+      },
+      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      refuses: (name) => {
+        if (name === 'arch' && planeId !== 'axial') return t.refuse.arch;
+        return name === 'implant' && planeId === 'axial' ? t.refuse.implantAxial : null;
+      },
+    };
+  }, [image, n, plane, planeId, volume]);
+
+  const middle = surface.project(indexToWorld(volume, state.view.centre));
+  const view = { zoom: state.view.zoom, x: middle[0], y: middle[1] };
+  const onView = ({ zoom, x, y }) => {
+    const centre = worldToIndex(volume, surface.toWorld(x, y));
+    centre[plane.n.axis] = state.view.centre[plane.n.axis];
+    dispatch({ type: 'view', zoom, centre });
+  };
+  const number = sliceNumber(plane, n);
+  const name = t.planes[planeId];
+  const marks = [...new Set(objects.filter((o) => o.planeId === planeId && o.kind !== 'arch' && !hiddenIds.includes(o.id))
+    .map((o) => sliceNumber(plane, worldToIndex(volume, o.points[0])[plane.n.axis])))];
+  const showsArch = planeId === 'axial' && (layout !== 'mpr' || tool === 'arch');
+
+  return (
+    <ImagePane
+      {...common}
+      id={planeId}
+      surface={surface}
+      scale={scale ?? fitScale([plane.width * plane.uSpacing, plane.height * plane.vSpacing], pane)}
+      view={view}
+      onView={onView}
+      label={`${name}, ${t.sliceOf(number, plane.depth)}`}
+      onStep={(step) => dispatch({ type: 'scroll', planeId, step })}
+      onAim={(point, { again }) => {
+        if (again) return;
+        beforeClickRef.current = state.crosshair;
+        dispatch({ type: 'crosshair', index: worldToIndex(volume, point) });
+      }}
+      onEnlarge={() => {
+        // Enlarging a pane is not aiming: put the crosshair back where the first click found it.
+        if (beforeClickRef.current) dispatch({ type: 'crosshair', index: beforeClickRef.current });
+        dispatch({ type: 'maximize', pane: planeId });
+      }}
+      underlay={({ toScreen, size }) => (
+        <>
+          {state.crosshairVisible && <g className="ws-crosshair"><path d={reticle(toScreen(indexToWorld(volume, state.crosshair)), size)} /></g>}
+          {showsArch && <ArchLine state={state} toScreen={toScreen} offsets={sectionOffsets} />}
+        </>
+      )}
+    >
+      {({ perMm }) => (
+        <>
+          <PaneHead name={name} known={volume.orientationKnown}>{t.sliceOf(number, plane.depth)}</PaneHead>
+          <PaneTools paneId={planeId} state={state} dispatch={dispatch} />
+          {['left', 'right', 'top', 'bottom'].map((side) => (
+            <span key={side} className={`ws-side is-${side}${/^[RL]/.test(plane.labels[side]) ? ' is-lateral' : ''}`}>{plane.labels[side]}</span>
+          ))}
+          {/* Panes shown together at one scale need one bar between them. */}
+          {(planeId === 'axial' || !shared) && <ScaleBar perMm={perMm} />}
+          <SliceRuler volume={volume} plane={plane} n={n} marks={marks} name={name} onStep={(step) => dispatch({ type: 'scroll', planeId, step })} />
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
+function ArchLine({ state, toScreen, offsets }) {
+  const { volume, tool } = state;
+  const arch = activeArch(state);
+  if (!arch) return null;
+  const z = toFlat(volume, crosshairWorld(state))[2];
+  const screen = (x, y) => toScreen(fromFlat(volume, [x, y, z])).slice(0, 2);
+  const line = [];
+  for (let i = 0; i < arch.count; i += 5) line.push(screen(arch.xs[i], arch.ys[i]));
+  line.push(screen(arch.xs[arch.count - 1], arch.ys[arch.count - 1]));
+  const { s } = archPosition(state);
+  return (
+    <g className={`ws-arch${archObject(state) ? '' : ' is-proposed'}`}>
+      <polyline className="ws-arch-halo" points={line.join(' ')} />
+      <polyline points={line.join(' ')} />
+      {offsets.map((offset) => {
+        const at = s + offset;
+        if (at < 0 || at > arch.length) return null;
+        const { point, outward } = arch.at(at);
+        const reach = offset === 0 ? SECTION_WIDTH_MM / 2 : 5;
+        const [a, b] = [reach, -reach].map((by) => screen(point[0] + (outward[0] * by), point[1] + (outward[1] * by)));
+        return <line key={offset} className={offset === 0 ? 'is-here' : ''} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} />;
+      })}
+      {tool === 'arch' && archPoints(state).map((point, index) => {
+        const [x, y] = toScreen(point);
+        return (
+          <g key={index}>
+            <circle className="ws-dot" cx={x} cy={y} r={4} />
+            <circle className="ws-hit" cx={x} cy={y} r={13} style={{ cursor: 'move' }} data-object="arch" data-handle={index} />
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/* ---- panoramic ---- */
+
+export function PanoPane({ pane, sectionOffsets, ...common }) {
+  const { state, dispatch, run } = common;
+  const { volume, pano } = state;
+  const arch = activeArch(state);
+  const tall = flatHeight(volume);
+
+  // On very large scans a rough picture follows the hand, the full one appears on release.
+  const coarse = state.dragging && volume.data.length > 60e6 ? 3 : 1;
+  const image = useMemo(() => (arch ? extractPanoramic(volume, arch, { ...pano, coarse }) : null), [arch, coarse, pano, volume]);
+  const surface = useMemo(() => {
+    if (!image) return null;
+    const toWorld = (x, y) => fromFlat(volume, [...arch.at(x + (arch.length / 2)).point, (tall / 2) - y]);
+    return {
+      image,
+      curved: true,
+      pixel: [image.uSpacing, image.vSpacing],
+      toWorld,
+      project: (point) => {
+        const flat = toFlat(volume, point);
+        const { s, outside } = arch.locate(flat);
+        return [s - (arch.length / 2), (tall / 2) - flat[2], outside];
+      },
+      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      refuses: (name) => (name === 'nerve' ? null : (name === 'arch' && t.refuse.arch) || t.refuse.pano),
+    };
+  }, [arch, image, tall, volume]);
+
+  if (!surface) return <EmptyPane id="pano" title={t.planes.pano} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
+  const here = archPosition(state).s;
+  return (
+    <ImagePane
+      {...common}
+      id="pano"
+      surface={surface}
+      scale={fitScale([arch.length, tall], pane, 30)}
+      view={state.frames.pano}
+      onView={(view) => dispatch({ type: 'frame', frame: 'pano', view })}
+      label={t.planes.pano}
+      onStep={(step) => dispatch({ type: 'archStep', mm: step * state.sections.gapMm })}
+      onAim={(point) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point) })}
+      onEnlarge={() => dispatch({ type: 'maximize', pane: 'pano' })}
+      underlay={({ toScreen, size }) => {
+        const [x, y] = toScreen(crosshairWorld(state));
+        const { perMm } = scaleFrom(toScreen, volume, arch);
+        return (
+          <g className="ws-crosshair">
+            {state.crosshairVisible && <path d={reticle([x, y], size)} />}
+            {sectionOffsets.filter((offset) => offset && here + offset >= 0 && here + offset <= arch.length).map((offset) => (
+              <path key={offset} className="is-faint" d={`M${x + (offset * perMm)} ${y - 26}v52`} />
+            ))}
+          </g>
+        );
+      }}
+    >
+      {({ perMm, size }) => (
+        <>
+          <PaneHead name={t.planes.pano} known={volume.orientationKnown}>{!archObject(state) && t.proposed}</PaneHead>
+          <PaneTools paneId="pano" state={state} dispatch={dispatch} />
+          {volume.orientationKnown && <><span className="ws-side is-left is-lateral">R</span><span className="ws-side is-right is-lateral">L</span></>}
+          {['upper', 'lower'].map((jaw) => (
+            <ToothRow key={jaw} jaw={jaw} state={state} dispatch={dispatch} here={here} place={(s) => (size.width / 2) + ((s - (arch.length / 2) - state.frames.pano.x) * perMm)} perMm={perMm} />
+          ))}
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
+const scaleFrom = (toScreen, volume, arch) => {
+  const [a, b] = [0, 10].map((s) => toScreen(fromFlat(volume, [...arch.at((arch.length / 2) + s).point, 0])));
+  return { perMm: (b[0] - a[0]) / 10 };
+};
+
+/**
+ * Tooth numbers as the way around the jaw, like symbols in a watchlist: press one and
+ * every picture goes there. Positions are expected ones; the midline can be dragged.
+ */
+function ToothRow({ jaw, state, dispatch, here, place, perMm }) {
+  const sites = toothSitesOf(state, jaw);
+  const planned = new Set(state.objects.filter((o) => o.kind === 'implant').map((o) => o.tooth));
+  const dragRef = useRef(null);
+  if (!sites.length) return null;
+  const middle = archObject(state)?.midline ?? activeArch(state).frontS;
+  return (
+    <div className={`ws-teeth is-${jaw}`} role="group" aria-label={t.teeth[jaw]}>
+      {sites.map(({ tooth, s, width }) => (
+        <button
+          key={tooth}
+          type="button"
+          className={planned.has(tooth) ? 'is-planned' : ''}
+          aria-pressed={state.jaw === jaw && Math.abs(here - s) <= width / 2}
+          aria-label={t.goToTooth(tooth)}
+          title={t.goToTooth(tooth)}
+          style={{ left: place(s), width: Math.max(18, (width * perMm) - 2) }}
+          onClick={() => { dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s, keepDepth: false }); }}
+        >
+          {tooth}
+        </button>
+      ))}
+      {jaw === 'upper' && (
+        <i
+          role="slider"
+          tabIndex={0}
+          aria-label={t.midline}
+          aria-valuenow={Math.round(middle)}
+          title={t.midlineHint}
+          style={{ left: place(middle) }}
+          onPointerDown={(event) => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x: event.clientX, middle }; }}
+          onPointerMove={(event) => { if (dragRef.current) dragRef.current.next = dragRef.current.middle + ((event.clientX - dragRef.current.x) / perMm); if (dragRef.current?.next !== undefined) event.currentTarget.style.left = `${place(dragRef.current.next)}px`; }}
+          onPointerUp={() => { const next = dragRef.current?.next; dragRef.current = null; if (next !== undefined) dispatch({ type: 'midline', s: next }); }}
+          onKeyDown={(event) => { const step = { ArrowLeft: -0.5, ArrowRight: 0.5 }[event.key]; if (step) { event.stopPropagation(); event.preventDefault(); dispatch({ type: 'midline', s: middle + step }); } }}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ---- jaw sections ---- */
+
+export function SectionsPane({ pane, sectionOffsets, sectionScale, ...common }) {
+  const { state, dispatch, run } = common;
+  const arch = activeArch(state);
+  if (!arch) return <EmptyPane id="sections" title={t.planes.sections} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
+  const here = archPosition(state).s;
+  return (
+    <div className="ws-sections" style={{ gridTemplateColumns: `repeat(${sectionOffsets.length}, minmax(0, 1fr))` }}>
+      {sectionOffsets.map((offset) => (
+        <Section key={offset} {...common} arch={arch} s={here + offset} offset={offset} scale={sectionScale} />
+      ))}
+      <PaneHead name={t.planes.sections} known={state.volume.orientationKnown}>{t.everyMm(formatNumber(state.sections.gapMm, state.sections.gapMm % 1 ? 1 : 0))}</PaneHead>
+      <PaneTools paneId="sections" state={state} dispatch={dispatch} />
+    </div>
+  );
+}
+
+function Section({ arch, s, offset, scale, ...common }) {
+  const { state, dispatch } = common;
+  const { volume, sections: { thicknessMm } } = state;
+  const outsideArch = s < 0 || s > arch.length;
+  const image = useMemo(() => (outsideArch ? null : extractSection(volume, arch, s, { thicknessMm })), [arch, outsideArch, s, thicknessMm, volume]);
+  const surface = useMemo(() => {
+    if (!image) return null;
+    const frame = sectionFrame(volume, arch, s);
+    return { ...flatSurface(volume, frame, image), planeId: 'sections', near: 0.6, refuses: (name) => (name === 'arch' ? t.refuse.arch : null) };
+  }, [arch, image, s, volume]);
+  if (!surface) return <div className="ws-pane" />;
+  return (
+    <ImagePane
+      {...common}
+      id={`section${offset}`}
+      className={offset === 0 ? 'is-here' : ''}
+      surface={surface}
+      scale={scale}
+      view={state.frames.sections}
+      onView={(view) => dispatch({ type: 'frame', frame: 'sections', view })}
+      label={`${t.planes.sections}, ${formatNumber(s, 1)} mm`}
+      onStep={(step) => dispatch({ type: 'archStep', mm: step * state.sections.gapMm })}
+      onAim={(point) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point) })}
+      onEnlarge={() => dispatch({ type: 'maximize', pane: 'sections' })}
+      underlay={({ toScreen, size }) => state.crosshairVisible && (
+        <g className="ws-crosshair"><path className={offset === 0 ? '' : 'is-faint'} d={offset === 0 ? reticle(toScreen(crosshairWorld(state)), size) : `M0 ${toScreen(crosshairWorld(state))[1]}H${size.width}`} /></g>
+      )}
+    >
+      {({ perMm }) => (
+        <>
+          {offset === 0 && <><span className="ws-side is-left">{t.cheek}</span><span className="ws-side is-right">{t.tongue}</span></>}
+          {offset === 0 ? <ScaleBar perMm={perMm} /> : <span className="ws-offset">{offset > 0 ? '+' : '−'}{formatNumber(Math.abs(offset), offset % 1 ? 1 : 0)}</span>}
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
+const flatSurface = (volume, frame, image) => ({
+  image,
+  pixel: [image.uSpacing, image.vSpacing],
+  confirmsDepth: true,
+  toWorld: (x, y) => outOfFrame(frame, [x, y]),
+  project: (point) => intoFrame(frame, point),
+  valueAt: (x, y) => grey(volume, outOfFrame(frame, [x, y])),
+});
+
+/* ---- planes that follow an implant ---- */
+
+export const chosenImplant = ({ objects, selectedId }) => objects.find((o) => o.id === selectedId && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+
+export function AlignedPane({ paneId, pane, ...common }) {
+  const { state, dispatch, run } = common;
+  const { volume, slab } = state;
+  const implant = chosenImplant(state);
+  const arch = activeArch(state);
+  const [shift, setShift] = useState(0);
+  useEffect(() => { setShift(0); }, [implant?.id]);
+  // While the implant is dragged the picture stands still, so the hand has something to aim at.
+  const heldRef = useRef(null);
+  const held = state.drag?.id === implant?.id && state.dragging;
+  if (!held || !heldRef.current) heldRef.current = implant?.points;
+  const points = heldRef.current;
+  const surface = useMemo(() => {
+    if (!points) return null;
+    const base = implantFrames(volume, arch, { collar: points[0], apex: points[1] })[paneId];
+    const frame = { ...base, centre: move(base.centre, base.n, shift) };
+    return { ...flatSurface(volume, frame, extractFrame(volume, frame, slab)), planeId: paneId, near: 0.6, refuses: (name) => (name === 'arch' ? t.refuse.arch : null) };
+  }, [arch, paneId, points, shift, slab, volume]);
+  const onStep = useCallback((step) => setShift((value) => Math.max(-12, Math.min(12, value + (step * 0.25)))), []);
+
+  if (!surface) return <EmptyPane id={paneId} title={t.planes[paneId]} text={t.noImplant} action={t.commands.implant[0]} onAction={() => { dispatch({ type: 'layout', layout: 'arch' }); run('implant'); }} />;
+  return (
+    <ImagePane
+      {...common}
+      id={paneId}
+      surface={surface}
+      scale={fitScale([30, 30], pane, 8)}
+      view={state.frames.aligned}
+      onView={(view) => dispatch({ type: 'frame', frame: 'aligned', view })}
+      label={t.planes[paneId]}
+      onStep={onStep}
+      onAim={() => {}}
+      onEnlarge={() => dispatch({ type: 'maximize', pane: paneId })}
+    >
+      {({ perMm }) => (
+        <>
+          <PaneHead name={t.planes[paneId]} known={volume.orientationKnown}>{implant.tooth}{shift !== 0 && ` ${shift > 0 ? '+' : '−'}${formatNumber(Math.abs(shift), 2)} mm`}</PaneHead>
+          <PaneTools paneId={paneId} state={state} dispatch={dispatch} />
+          {paneId === 'across' && <><span className="ws-side is-left">{t.cheek}</span><span className="ws-side is-right">{t.tongue}</span></>}
+          <ScaleBar perMm={perMm} />
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
+/* ---- shared parts ---- */
+
+function ScaleBar({ perMm }) {
+  const { lengthMm, widthPx } = scaleBarFor(perMm);
+  return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{lengthMm} mm</span></div>;
+}
+
+function EmptyPane({ id, title, text, action, onAction }) {
+  return (
+    <section className="ws-pane is-empty" data-surface={id}>
+      <div className="ws-pane-head"><h2>{title}</h2></div>
+      <div className="ws-empty"><p>{text}</p><button type="button" className="ws-btn is-plate" onClick={onAction}>{action}</button></div>
+    </section>
+  );
+}
+
+/**
+ * The dot follows the raised dot on dental film, which told the reader which way the
+ * film faced. Solid: the scan recorded its orientation. Hollow: it did not, so no side
+ * letters are shown.
+ */
+export function PaneHead({ name, known, children = null }) {
+  const meaning = known ? t.orientationDot.known : t.orientationDot.unknown;
+  return (
+    <div className="ws-pane-head">
+      <i className={known ? '' : 'is-hollow'} role="img" aria-label={meaning} title={meaning} />
+      <h2>{name}</h2>{children && <span>{children}</span>}
+    </div>
+  );
+}
+
+export function PaneTools({ paneId, state, dispatch }) {
+  if (state.layout === 'volume') return null;
+  const enlarged = state.maximized === paneId;
+  const label = enlarged ? t.restore : t.maximize;
+  return (
+    <div className={`ws-pane-tools${t.planes[paneId] && state.volume.planes[paneId] ? ' is-beside-ruler' : ''}`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+      <button type="button" className="ws-btn is-icon" aria-label={`${label}: ${t.planes[paneId]}`} title={label} onClick={() => dispatch({ type: 'maximize', pane: paneId })}>
+        <Glyph of={enlarged ? 'restore' : 'maximize'} size={16} />
+      </button>
+    </div>
+  );
+}

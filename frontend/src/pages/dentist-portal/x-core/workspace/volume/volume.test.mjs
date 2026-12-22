@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arrangePanes, paneProjection } from './arrange.mjs';
+import { cylinderOutline, runsWithin } from './outline.mjs';
+import { arrangePanes, sectionCells } from './arrange.mjs';
 import { buildPlanes, directionLetters, indexToPlane, PLANE_IDS, planeToIndex, scaleBarFor, sliceNumber, stepSlice } from './planes.mjs';
 import {
   createSourceVolume, denseProfile, extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex,
@@ -157,28 +158,27 @@ test('panjang batang skala selalu benar, juga saat sangat diperbesar', () => {
   }
 });
 
-test('tiga bidang memakai satu skala dan sumbu bersamanya sejajar', () => {
-  const planes = buildPlanes({ dimensions: [400, 300, 80], spacing: [0.25, 0.25, 0.5], direction: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] });
-  const { columns, rows, scale } = arrangePanes(planes, ['axial', 'volume', 'coronal', 'sagittal'], { width: 1301, height: 801 });
-  assert.ok(Math.abs(columns[0] + columns[1] - 1300) < 1e-9 && Math.abs(rows[0] + rows[1] - 800) < 1e-9);
-  const centre = [120, 90, 33];
-  const [axial, coronal, sagittal] = [['axial', 0, 0], ['coronal', 0, 1], ['sagittal', 1, 1]].map(([id, column, row]) => (
-    paneProjection(planes[id], { width: columns[column], height: rows[row] }, scale * 3, centre)));
-  const point = [201, 44, 60];
-  assert.ok(Math.abs(axial.toScreen(point)[0] - coronal.toScreen(point)[0]) < 1e-9, 'aksial dan koronal: kiri-kanan segaris');
-  assert.ok(Math.abs(coronal.toScreen(point)[1] - sagittal.toScreen(point)[1]) < 1e-9, 'koronal dan sagital: tinggi segaris');
-  axial.toIndex(...axial.toScreen(point), point[2]).forEach((value, axis) => assert.ok(Math.abs(value - point[axis]) < 1e-9));
-});
-
-test('seluruh pemindaian muat di panelnya, juga saat sangat pipih', () => {
+test('MPR: tiga bidang memakai satu skala dan muat di panelnya, juga saat sangat pipih', () => {
   [[401, 401, 160], [401, 401, 20], [200, 200, 600]].forEach((dimensions) => {
     const planes = buildPlanes({ dimensions, spacing: [0.25, 0.25, 0.25], direction: null });
-    const { columns, rows, scale } = arrangePanes(planes, ['axial', 'volume', 'coronal', 'sagittal'], { width: 1300, height: 760 });
-    [['axial', 0, 0], ['coronal', 0, 1], ['sagittal', 1, 1]].forEach(([id, column, row]) => {
-      assert.ok(planes[id].width * planes[id].uSpacing * scale <= columns[column], id);
-      assert.ok(planes[id].height * planes[id].vSpacing * scale <= rows[row], id);
+    const { rects, scales } = arrangePanes({ layout: 'mpr', panes: ['axial', 'volume', 'coronal', 'sagittal'], volume: { planes }, size: { width: 1300, height: 760 } });
+    assert.equal(rects.axial.width, rects.coronal.width, 'aksial tepat di atas koronal');
+    assert.equal(rects.coronal.height, rects.sagittal.height);
+    assert.equal(new Set(Object.values(scales)).size, 1);
+    ['axial', 'coronal', 'sagittal'].forEach((id) => {
+      assert.ok(planes[id].width * planes[id].uSpacing * scales[id] <= rects[id].width, id);
+      assert.ok(planes[id].height * planes[id].vSpacing * scales[id] <= rects[id].height, id);
     });
   });
+});
+
+test('batas panel yang digeser tidak pernah menghilangkan panel', () => {
+  const planes = buildPlanes({ dimensions: [400, 400, 200], spacing: [0.25, 0.25, 0.25], direction: null });
+  const size = { width: 1000, height: 700 };
+  const { rects } = arrangePanes({ layout: 'arch', panes: ['axial', 'pano', 'volume', 'sections'], volume: { planes }, size, custom: { top: -3, bottom: 9, y: 2 } });
+  Object.values(rects).forEach(({ width, height }) => assert.ok(width > 100 && height > 100));
+  const cells = sectionCells({ planes }, rects.pano);
+  assert.equal(cells.count % 2, 1);
 });
 
 test('profil irisan mengikuti nomor irisan walau urutan simpannya terbalik', () => {
@@ -188,4 +188,20 @@ test('profil irisan mengikuti nomor irisan walau urutan simpannya terbalik', () 
   const [up, down] = [make(1), make(-1)];
   assert.deepEqual([...denseProfile(up, up.planes.axial, 50000, 1)], [0, 0, 0, 0, 1]);
   assert.deepEqual([...denseProfile(down, down.planes.axial, 50000, 1)], [1, 0, 0, 0, 0]);
+});
+
+test('garis luar implan: persegi panjang di bidang sumbunya, lingkaran di bidang tegak lurusnya', () => {
+  const implant = [[0, 0, 0], [0, 0, 10]];
+  const box = (points) => { const [xs, ys] = [0, 1].map((k) => points.map((p) => p[k])); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; };
+  const [w, h] = box(cylinderOutline(implant, 2, ([x, y, z]) => [x, z, y], false));
+  assert.ok(Math.abs(w - 4) < 0.02 && Math.abs(h - 10) < 1e-9, `${w} x ${h}`);
+  const [a, b] = box(cylinderOutline(implant, 2, ([x, y, z]) => [x, y, z - 5], false));
+  assert.ok(Math.abs(a - 4) < 0.02 && Math.abs(b - 4) < 0.02);
+  assert.deepEqual(cylinderOutline(implant, 2, ([x, y, z]) => [x, z, y - 3], false), [], 'bidang yang tidak memotong implan tidak menggambar apa pun');
+});
+
+test('saraf yang sejajar bidang digambar sebagai jalur', () => {
+  const line = [[0, 0, 3], [1, 0, 0.5], [2, 0, -0.4], [3, 0, 0.9], [4, 0, 2], [5, 0, 0.1]];
+  assert.deepEqual(runsWithin(line, 1).map((run) => run.length), [3, 1]);
+  assert.deepEqual(runsWithin([], 1), []);
 });

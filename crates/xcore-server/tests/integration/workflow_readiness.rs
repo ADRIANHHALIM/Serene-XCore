@@ -380,6 +380,7 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         Some(&rad_token),
         Some(json!({
             "seriesUid": "series_1",
+            "expectedVersion": 0,
             "implants": [{ "id": "imp-36", "toothNumber": "36", "diameterMm": 4.1, "lengthMm": 10.0 }],
             "nerveCanals": [{ "id": "ian-left", "side": "left", "points": [[10.0, 20.0, 30.0]] }]
         })),
@@ -698,6 +699,7 @@ async fn phase_8e1_case_sharing_resource_permissions_matrix() {
         Some(&rad_token),
         Some(json!({
             "seriesUid": "series_1",
+            "expectedVersion": 0,
             "implants": [{ "id": "imp-46", "toothNumber": "46", "diameterMm": 4.1, "lengthMm": 10.0 }],
             "nerveCanals": [{ "id": "ian-right", "side": "right", "points": [[12.0, 18.0, 24.0]] }]
         })),
@@ -1150,6 +1152,7 @@ async fn phase_8e1a_explicit_implant_authorization_t16_to_t22() {
         Some(&owner_token),
         Some(json!({
             "seriesUid": "series_1",
+            "expectedVersion": 0,
             "implants": [{ "id": "imp-16", "toothNumber": "16", "diameterMm": 4.0, "lengthMm": 10.0 }],
             "nerveCanals": [{ "id": "ian-left", "side": "left", "points": [[5.0, 10.0, 15.0]] }]
         })),
@@ -1305,4 +1308,297 @@ async fn phase_8e1a_explicit_implant_authorization_t16_to_t22() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn phase_8e2_atomic_optimistic_concurrency_t23_to_t40() {
+    let Some(pool) = setup_test_pool().await else {
+        panic!("DATABASE_URL must be set for Phase 8E.2 PostgreSQL integration tests");
+    };
+
+    let app = build_router(AppState::new(test_config(), Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    let (st, owner_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": format!("p8e2-owner-{tag}@xcore.test"), "password": "Password123!", "full_name": "Dr. 8E2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let owner_id = owner_res["user"]["id"].as_i64().unwrap();
+    let owner_token = owner_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, rec_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": format!("p8e2-rec-{tag}@xcore.test"), "password": "Password123!", "full_name": "Dr. Rec 8E2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rec_token = rec_res["accessToken"].as_str().unwrap().to_string();
+
+    let pat_id: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'Synthetic 8E2') RETURNING id",
+    )
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_1: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'CBCT 8E2-1', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_id)
+    .bind(owner_id)
+    .bind(format!("p8e2_s1_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_2: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'CBCT 8E2-2', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_id)
+    .bind(owner_id)
+    .bind(format!("p8e2_s2_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // T27: Missing expectedVersion -> 428 Precondition Required
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_REQUIRED);
+
+    // T28: Negative expectedVersion -> 400 Bad Request
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": -1, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // T40: Nonexistent resource with expectedVersion > 0 -> 409 Conflict
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 1, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // T29: Concurrent first creation (two requests with expectedVersion = 0)
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let b1 = barrier.clone();
+    let b2 = barrier.clone();
+    let app1 = app.clone();
+    let app2 = app.clone();
+    let tok1 = owner_token.clone();
+    let tok2 = owner_token.clone();
+    let (r1, r2) = tokio::join!(
+        async move {
+            b1.wait().await;
+            send_json(
+                &app1,
+                Method::PUT,
+                &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+                Some(&tok1),
+                Some(json!({ "seriesUid": "s1", "expectedVersion": 0, "implants": [{ "id": "first-a" }], "nerveCanals": [{ "id": "n-a" }] })),
+            )
+            .await
+        },
+        async move {
+            b2.wait().await;
+            send_json(
+                &app2,
+                Method::PUT,
+                &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+                Some(&tok2),
+                Some(json!({ "seriesUid": "s1", "expectedVersion": 0, "implants": [{ "id": "first-b" }], "nerveCanals": [{ "id": "n-b" }] })),
+            )
+            .await
+        }
+    );
+    let statuses = [r1.0, r2.0];
+    assert!(
+        statuses.contains(&StatusCode::OK),
+        "one must succeed: {statuses:?}"
+    );
+    assert!(
+        statuses.contains(&StatusCode::CONFLICT),
+        "one must 409: {statuses:?}"
+    );
+
+    // T23/T24/T25/T26: Normal update, stale, future
+    let (st, v2) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 1, "implants": [{ "id": "v2" }], "nerveCanals": [{ "id": "nv2" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v2["version"], 2);
+
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 1, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 99, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // T32 & T33: Partial updates preserve the omitted field
+    let (st, v3) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 2, "implants": [{ "id": "v3" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v3["version"], 3);
+    assert_eq!(v3["nerveCanals"][0]["id"], "nv2");
+
+    let (st, v4) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 3, "nerveCanals": [{ "id": "nv4" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v4["version"], 4);
+    assert_eq!(v4["implants"][0]["id"], "v3");
+
+    // T34: Explicit empty array overwrites
+    let (st, v5) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 4, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v5["implants"], json!([]));
+
+    // T35 & T36: Different series & different study are independent
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s2", "expectedVersion": 0, "implants": [{ "id": "s2-1" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_2}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 0, "implants": [{ "id": "st2-1" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // T37: Read-only recipient write denied
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&rec_token),
+        Some(json!({ "seriesUid": "s1", "expectedVersion": 5, "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T30, T31, T38, T39: 20-round concurrent update stress test
+    let mut current_ver = 5i32;
+    for round in 0..20 {
+        let bar = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let b1 = bar.clone();
+        let b2 = bar.clone();
+        let app1 = app.clone();
+        let app2 = app.clone();
+        let tok1 = owner_token.clone();
+        let tok2 = owner_token.clone();
+        let p1 = json!({ "seriesUid": "s1", "expectedVersion": current_ver, "implants": [{ "id": format!("r{round}-a") }], "nerveCanals": [{ "id": format!("n{round}-a") }] });
+        let p2 = json!({ "seriesUid": "s1", "expectedVersion": current_ver, "implants": [{ "id": format!("r{round}-b") }], "nerveCanals": [{ "id": format!("n{round}-b") }] });
+        let (a, b) = tokio::join!(
+            async move {
+                b1.wait().await;
+                send_json(
+                    &app1,
+                    Method::PUT,
+                    &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+                    Some(&tok1),
+                    Some(p1),
+                )
+                .await
+            },
+            async move {
+                b2.wait().await;
+                send_json(
+                    &app2,
+                    Method::PUT,
+                    &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+                    Some(&tok2),
+                    Some(p2),
+                )
+                .await
+            }
+        );
+        let round_statuses = [a.0, b.0];
+        assert!(
+            round_statuses.contains(&StatusCode::OK),
+            "round {round} missing OK: {round_statuses:?}"
+        );
+        assert!(
+            round_statuses.contains(&StatusCode::CONFLICT),
+            "round {round} missing 409: {round_statuses:?}"
+        );
+        current_ver += 1;
+    }
+
+    let db_ver: i32 = sqlx::query_scalar(
+        "SELECT version FROM study_implant_plans WHERE study_id = $1 AND series_uid = 's1'",
+    )
+    .bind(study_1)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(db_ver, 25);
 }

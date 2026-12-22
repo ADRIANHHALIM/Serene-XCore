@@ -1,4 +1,5 @@
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -118,81 +119,105 @@ pub async fn save_implant_plan(
         ));
     }
 
-    let series_uid = normalize_series_uid(payload.series_uid.as_deref());
+    let expected_version = payload.expected_version.ok_or_else(|| ApiError {
+        status: StatusCode::PRECONDITION_REQUIRED,
+        code: "expected_version_required",
+        message: "expectedVersion is required for versioned implant plan saves".to_string(),
+        details: None,
+    })?;
 
-    let existing = sqlx::query_as::<_, ImplantPlanRow>(
-        r#"
-        SELECT study_id, series_uid, implants, nerve_canals, version, updated_by, updated_at
-        FROM study_implant_plans
-        WHERE study_id = $1 AND series_uid = $2
-        "#,
-    )
-    .bind(study_id)
-    .bind(&series_uid)
-    .fetch_optional(pool)
-    .await?;
+    if expected_version < 0 {
+        return Err(ApiError::bad_request(
+            "invalid_expected_version",
+            "expectedVersion must be >= 0",
+        ));
+    }
 
-    let current_version = existing.as_ref().map(|r| r.version).unwrap_or(0);
-    if let Some(expected) = payload.expected_version {
-        if expected != current_version {
-            return Err(ApiError::conflict(
-                "implant_plan_version_conflict",
-                format!(
-                    "Implant plan version conflict: expected v{expected}, but server is at v{current_version}. Reload before saving."
-                ),
+    if let Some(ref v) = payload.implants {
+        if !v.is_array() {
+            return Err(ApiError::bad_request(
+                "invalid_implants",
+                "implants must be a JSON array",
+            ));
+        }
+    }
+    if let Some(ref v) = payload.nerve_canals {
+        if !v.is_array() {
+            return Err(ApiError::bad_request(
+                "invalid_nerve_canals",
+                "nerveCanals must be a JSON array",
             ));
         }
     }
 
-    let implants = match payload.implants {
-        Some(v) if v.is_array() => v,
-        Some(_) => {
-            return Err(ApiError::bad_request(
-                "invalid_implants",
-                "implants must be a JSON array",
-            ))
-        }
-        None => existing
-            .as_ref()
-            .map(|r| r.implants.clone())
-            .unwrap_or_else(|| json!([])),
-    };
+    let series_uid = normalize_series_uid(payload.series_uid.as_deref());
 
-    let nerve_canals = match payload.nerve_canals {
-        Some(v) if v.is_array() => v,
-        Some(_) => {
-            return Err(ApiError::bad_request(
-                "invalid_nerve_canals",
-                "nerveCanals must be a JSON array",
-            ))
-        }
-        None => existing
-            .as_ref()
-            .map(|r| r.nerve_canals.clone())
-            .unwrap_or_else(|| json!([])),
-    };
-
-    let saved = sqlx::query_as::<_, ImplantPlanRow>(
-        r#"
-        INSERT INTO study_implant_plans (
-            study_id, series_uid, implants, nerve_canals, version, updated_by
+    let saved: Option<ImplantPlanRow> = if expected_version == 0 {
+        let implants = payload.implants.unwrap_or_else(|| json!([]));
+        let nerve_canals = payload.nerve_canals.unwrap_or_else(|| json!([]));
+        sqlx::query_as::<_, ImplantPlanRow>(
+            r#"
+            INSERT INTO study_implant_plans (
+                study_id, series_uid, implants, nerve_canals, version, updated_by
+            )
+            VALUES ($1, $2, $3, $4, 1, $5)
+            ON CONFLICT (study_id, series_uid) DO NOTHING
+            RETURNING study_id, series_uid, implants, nerve_canals, version, updated_by, updated_at
+            "#,
         )
-        VALUES ($1, $2, $3, $4, 1, $5)
-        ON CONFLICT (study_id, series_uid) DO UPDATE SET
-            implants = EXCLUDED.implants,
-            nerve_canals = EXCLUDED.nerve_canals,
-            version = study_implant_plans.version + 1,
-            updated_by = EXCLUDED.updated_by
-        RETURNING study_id, series_uid, implants, nerve_canals, version, updated_by, updated_at
-        "#,
-    )
-    .bind(study_id)
-    .bind(&series_uid)
-    .bind(&implants)
-    .bind(&nerve_canals)
-    .bind(user.id)
-    .fetch_one(pool)
-    .await?;
+        .bind(study_id)
+        .bind(&series_uid)
+        .bind(&implants)
+        .bind(&nerve_canals)
+        .bind(user.id)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, ImplantPlanRow>(
+            r#"
+            UPDATE study_implant_plans
+            SET implants = COALESCE($3, implants),
+                nerve_canals = COALESCE($4, nerve_canals),
+                version = version + 1,
+                updated_by = $5
+            WHERE study_id = $1
+              AND series_uid = $2
+              AND version = $6
+            RETURNING study_id, series_uid, implants, nerve_canals, version, updated_by, updated_at
+            "#,
+        )
+        .bind(study_id)
+        .bind(&series_uid)
+        .bind(&payload.implants)
+        .bind(&payload.nerve_canals)
+        .bind(user.id)
+        .bind(expected_version)
+        .fetch_optional(pool)
+        .await?
+    };
+
+    let Some(saved) = saved else {
+        let current_version: i32 = sqlx::query_scalar(
+            "SELECT version FROM study_implant_plans WHERE study_id = $1 AND series_uid = $2",
+        )
+        .bind(study_id)
+        .bind(&series_uid)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or(0);
+
+        return Err(ApiError {
+            status: StatusCode::CONFLICT,
+            code: "implant_plan_version_conflict",
+            message: format!(
+                "Implant plan version conflict: expected v{expected_version}, but server is at v{current_version}. Reload before saving."
+            ),
+            details: Some(vec![
+                format!("expectedVersion={expected_version}"),
+                format!("currentVersion={current_version}"),
+            ]),
+        });
+    };
 
     Ok(Json(json!({
         "exists": true,

@@ -10,18 +10,22 @@ use uuid::Uuid;
 use xcore_server::config::ServerConfig;
 use xcore_server::{build_router, run_migrations, AppState};
 
-async fn setup_test_pool() -> Option<sqlx::PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+async fn setup_test_pool() -> sqlx::PgPool {
+    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        panic!("DATABASE_URL must be set for mandatory PostgreSQL integration tests (no silent skip allowed)")
+    });
     if url.trim().is_empty() {
-        return None;
+        panic!("DATABASE_URL must not be empty for mandatory PostgreSQL integration tests");
     }
     let pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(10)
         .connect(&url)
         .await
-        .expect("connect test db");
+        .unwrap_or_else(|err| {
+            panic!("Failed to connect to PostgreSQL test database (check host/port/service): {err}")
+        });
     run_migrations(&pool).await.expect("run migrations");
-    Some(pool)
+    pool
 }
 
 async fn send_json(
@@ -63,9 +67,7 @@ fn test_config() -> ServerConfig {
 
 #[tokio::test]
 async fn student_to_dpjp_approval_isolation_revision_and_final_lock() {
-    let Some(pool) = setup_test_pool().await else {
-        return;
-    };
+    let pool = setup_test_pool().await;
 
     let app = build_router(AppState::new(test_config(), Some(pool.clone())));
     let tag = Uuid::new_v4();
@@ -290,9 +292,7 @@ async fn student_to_dpjp_approval_isolation_revision_and_final_lock() {
 
 #[tokio::test]
 async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
-    let Some(pool) = setup_test_pool().await else {
-        return;
-    };
+    let pool = setup_test_pool().await;
 
     let app = build_router(AppState::new(test_config(), Some(pool.clone())));
     let tag = Uuid::new_v4();
@@ -601,9 +601,7 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
 
 #[tokio::test]
 async fn phase_8e1_case_sharing_resource_permissions_matrix() {
-    let Some(pool) = setup_test_pool().await else {
-        panic!("DATABASE_URL must be set for Phase 8E.1 PostgreSQL integration tests");
-    };
+    let pool = setup_test_pool().await;
 
     let cfg = test_config();
     let app = build_router(AppState::new(cfg.clone(), Some(pool.clone())));
@@ -1030,9 +1028,7 @@ async fn phase_8e1_case_sharing_resource_permissions_matrix() {
 
 #[tokio::test]
 async fn phase_8e1a_explicit_implant_authorization_t16_to_t22() {
-    let Some(pool) = setup_test_pool().await else {
-        panic!("DATABASE_URL must be set for Phase 8E.1A PostgreSQL integration tests");
-    };
+    let pool = setup_test_pool().await;
 
     let cfg = test_config();
     let app = build_router(AppState::new(cfg, Some(pool.clone())));
@@ -1312,9 +1308,7 @@ async fn phase_8e1a_explicit_implant_authorization_t16_to_t22() {
 
 #[tokio::test]
 async fn phase_8e2_atomic_optimistic_concurrency_t23_to_t40() {
-    let Some(pool) = setup_test_pool().await else {
-        panic!("DATABASE_URL must be set for Phase 8E.2 PostgreSQL integration tests");
-    };
+    let pool = setup_test_pool().await;
 
     let app = build_router(AppState::new(test_config(), Some(pool.clone())));
     let tag = Uuid::new_v4();

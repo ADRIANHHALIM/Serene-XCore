@@ -29,6 +29,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
     grab: !readOnly && !object.locked && (tool === 'select' || (tool === 'nerve' && object.kind === 'nerve')), pick: tool === 'select' || (tool === 'nerve' && object.kind === 'nerve'),
   });
   const size = { mm, perMm, diameter: state.nextImplant.diameter };
+  const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id]).map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
   return (
     <>
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
@@ -38,7 +39,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
         // A mark belongs to a picture only when all of it lies in that plane.
         if (surface.curved || points.some(([, , off]) => Math.abs(off) > surface.near)) return null;
         const { key, ...rest } = common(o);
-        return <PlainMark key={key} {...rest} points={points} volume={state.volume} />;
+        return <PlainMark key={key} {...rest} points={points} volume={state.volume} spot={spots[o.id]} />;
       })}
       {state.calibrating && surface.planeId === 'image' && <Draft kind="distance" points={state.calibrating.map(toScreen)} />}
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
@@ -47,6 +48,31 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
       {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={stroke.kind === 'brush' ? Math.max(4, 1.5 * perMm * (units ?? 1)) : 0} />}
     </>
   );
+}
+
+const awayFrom = ([x, y], [a, b]) => {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const along = Math.max(0, Math.min(1, (((x - a[0]) * dx) + ((y - a[1]) * dy)) / ((dx * dx) + (dy * dy) || 1)));
+  return Math.hypot(x - a[0] - (dx * along), y - a[1] - (dy * along));
+};
+const APART = 25;
+const AROUND = [[0, 0], [1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, 1], [1, 1], [-1, -1], [2, 0], [-2, 0], [0, -2], [0, 2]];
+/** Where the numbers stand on a picture for paper: beside their mark, not on another one. */
+function numeralSpots(marks) {
+  const taken = [];
+  const lines = marks.flatMap(([id, , points]) => points.slice(1).map((point, i) => [id, points[i], point]));
+  return Object.fromEntries(marks.map(([id, kind, points]) => {
+    // A number is small enough to stand right beside a single point.
+    const wanted = kind === 'probe' ? [points[0][0] + 15, points[0][1] - 13] : labelAt(kind, points);
+    const free = ([x, y]) => taken.every(([u, v]) => Math.hypot(x - u, y - v) >= APART);
+    const clear = (spot) => lines.every(([of, a, b]) => of === id || awayFrom(spot, [a, b]) >= 14);
+    const around = AROUND.map(([dx, dy]) => [wanted[0] + (dx * APART), wanted[1] + (dy * APART)]).filter(free);
+    const at = around.find(clear) || around[0] || wanted;
+    taken.push(at);
+    const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
+    const middle = [xs, ys].map((values) => values.reduce((sum, value) => sum + value, 0) / values.length);
+    return [id, { at, to: at === wanted || Math.hypot(at[0] - wanted[0], at[1] - wanted[1]) < 1 ? null : middle }];
+  }));
 }
 
 /** Two axes are two lines; everything else is drawn in one go. */
@@ -155,7 +181,7 @@ function meeting([a, b, c, d]) {
   return ends.some((end) => Math.hypot(end[0] - point[0], end[1] - point[1]) > 260) ? '' : ends.map((end) => line([end, point])).join('');
 }
 
-function PlainMark({ object, points, selected, number, pick, grab, volume, perMm }) {
+function PlainMark({ object, points, spot, selected, number, pick, grab, volume, perMm }) {
   const { kind } = object;
   const words = isTextual(kind);
   const wide = kind === 'brush' ? Math.max(4, object.width * perMm) : 0;
@@ -198,7 +224,8 @@ function PlainMark({ object, points, selected, number, pick, grab, volume, perMm
           <circle className="ws-hit" cx={x} cy={y} r={kind === 'region' ? 7 : 11} style={{ pointerEvents: pick && (selected || kind !== 'region') ? 'all' : 'none', cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={index} />
         </g>
       ))}
-      {number ? <Numeral at={at}>{number}</Numeral> : <Label at={at} text={onPicture(text)} />}
+      {spot?.to && <path className="ws-mark is-guide" d={line([spot.at, spot.to])} />}
+      {number && spot ? <Numeral at={spot.at}>{number}</Numeral> : <Label at={at} text={onPicture(text)} />}
     </g>
   );
 }

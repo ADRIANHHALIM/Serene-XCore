@@ -183,7 +183,7 @@ export function PicturePane({ pane, ...common }) {
       {...common}
       id="image"
       surface={surface}
-      scale={fitScale([image.width, image.height], pane, 18)}
+      scale={fitScale([image.width, image.height], pane, state.tight ? 0 : 18)}
       view={{ zoom: state.view.zoom, x: middle[0], y: middle[1] }}
       onView={({ zoom, x, y }) => dispatch({ type: 'view', zoom, centre: surface.toWorld(x, y) })}
       label={t.planes.image}
@@ -387,7 +387,7 @@ const flatSurface = (volume, frame, image) => ({
 
 /* ---- planes that follow an implant ---- */
 
-export const chosenImplant = ({ objects, selectedId }) => objects.find((o) => o.id === selectedId && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
 
 export function AlignedPane({ paneId, pane, ...common }) {
   const { state, dispatch, run } = common;

@@ -277,7 +277,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
-      {dialog === 'report' && <Report study={study} state={state} onClose={closeDialog} />}
+      {dialog === 'report' && <Report study={study} state={state} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
     </div>
   );
 }

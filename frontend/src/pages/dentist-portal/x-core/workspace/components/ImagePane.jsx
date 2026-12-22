@@ -30,7 +30,7 @@ export default function ImagePane({
   id, surface, view, onView, scale, state, dispatch, lut, readOnly, spaceHeld, hover, label,
   onAim, onStep, onEnlarge, onMenu, places = null, underlay = null, children = null, className = '',
 }) {
-  const { tool, draft } = state;
+  const { tool, draft, density = null } = state; // `density`: drawn for paper
   const { image, pixel } = surface;
   const paneRef = useRef(null);
   const canvasRef = useRef(null);
@@ -74,7 +74,7 @@ export default function ImagePane({
     const pixels = new ImageData(image.width, image.height);
     applyLut(image.data, lut, new Uint32Array(pixels.data.buffer));
     bufferRef.current.getContext('2d').putImageData(pixels, 0, 0);
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = density || window.devicePixelRatio || 1;
     canvas.width = Math.round(size.width * dpr);
     canvas.height = Math.round(size.height * dpr);
     const context = canvas.getContext('2d');
@@ -89,7 +89,7 @@ export default function ImagePane({
       image.width * sx,
       image.height * sy,
     );
-  }, [halfX, halfY, image, lut, perMm, pixel, size, view.x, view.y]);
+  }, [density, halfX, halfY, image, lut, perMm, pixel, size, view.x, view.y]);
 
   const local = (event) => {
     const rect = paneRef.current.getBoundingClientRect();

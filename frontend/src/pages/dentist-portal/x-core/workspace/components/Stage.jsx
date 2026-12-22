@@ -40,10 +40,10 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   );
   const { gapMm } = state.sections;
   const { offsets, sectionScale } = useMemo(() => {
-    if (!rects.sections) return { offsets: [0], sectionScale: 1 };
+    if (!rects.sections || state.single) return { offsets: [0], sectionScale: state.single || 1 };
     const { count, scale } = sectionCells(volume, rects.sections, roomy);
     return { offsets: Array.from({ length: count }, (_, i) => (i - ((count - 1) / 2)) * gapMm), sectionScale: scale };
-  }, [gapMm, rects.sections, roomy, volume]);
+  }, [gapMm, rects.sections, roomy, state.single, volume]);
 
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {

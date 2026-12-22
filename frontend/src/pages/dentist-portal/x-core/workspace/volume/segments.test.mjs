@@ -53,13 +53,16 @@ test('kalau tidak ada batas, dikatakan', () => {
   assert.equal(click(volume, [40, 40, 40]).sure, false);
 });
 
-test('berhenti di tengah udara yang makin gelap: diambil utuh, atau dikatakan ragu', () => {
+test('berhenti di tengah udara yang makin gelap: tidak pernah dianggap pasti', () => {
   const volume = scan((x, y, z) => (Math.hypot(x, y) < 4 ? 900 - (z * 22) : 2100), { noise: 60 });
-  [20, 40, 60].forEach((z) => {
+  [10, 20, 30, 40, 50, 60, 70].forEach((z) => {
     const { packed, sure } = click(volume, [40, 40, z]);
     if (sure) about(volumeOf(packed, volume), Math.PI * 16 * N * MM, 0.08, `dari ${z}`);
   });
-  assert.equal(click(volume, [40, 40, 40]).sure, true, 'dari tengah harus bisa');
+  const even = scan((x, y) => (Math.hypot(x, y) < 4 ? 900 : 2100), { noise: 60 });
+  const { packed, sure } = click(even, [40, 40, 30]);
+  assert.equal(sure, true, 'yang seragam sampai tepi pemindaian tetap pasti');
+  about(volumeOf(packed, even), Math.PI * 16 * N * MM, 0.06);
 });
 
 const empty = scan(() => false, { noise: 0 });

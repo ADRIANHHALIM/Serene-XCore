@@ -330,10 +330,13 @@ export function cut({ data, size: [w, h] }, origin, size) {
  * air of a throat, where it is a little darker further on; then a good part of its skin has
  * nearly the same grey on both sides. Compared are the greys half a millimetre inside and
  * one and a half outside, with what is usual along this skin.
+ *
+ * `share` of the skin that is faint, `opening` the share of its largest faint patch, and
+ * `contrast` the usual difference.
  */
 export function weakSkin(block, run, level) {
   const region = regionAt(block, run, level);
-  if (!region) return { share: 1, contrast: 0 };
+  if (!region) return { share: 1, contrast: 0, opening: 1 };
   const { origin, size } = region;
   const mask = rounded(closeHoles(region.mask, size), size);
   const [w, h, d] = size;
@@ -343,17 +346,38 @@ export function weakSkin(block, run, level) {
   const [inner, outer] = [0.5, 1.5].map((mm) => block.spacing.map((one) => Math.max(1, Math.round(mm / one))));
   const ways = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map((way) => [way, way[0] + (way[1] * w) + (way[2] * w * h)]);
   const changes = [];
+  const places = [];
   for (let z = 1; z < d - 1; z += 1) for (let y = 1; y < h - 1; y += 1) for (let x = 1, o = 1 + (y * w) + (z * w * h); x < w - 1; x += 1, o += 1) {
     if (!mask[o]) continue;
     for (const [[dx, dy, dz], stride] of ways) {
       if (mask[o + stride]) continue;
       const [out, own] = [grey(x + (dx * outer[0]), y + (dy * outer[1]), z + (dz * outer[2])), grey(x - (dx * inner[0]), y - (dy * inner[1]), z - (dz * inner[2]))];
-      if (out !== null && own !== null) changes.push(Math.abs(out - own)); // where the scan ends there is nothing to judge
+      if (out === null || own === null) continue; // where the scan ends there is nothing to judge
+      changes.push(Math.abs(out - own));
+      places.push(o);
     }
   }
-  if (!changes.length) return { share: 1, contrast: 0 };
+  if (!changes.length) return { share: 1, contrast: 0, opening: 1 };
   const contrast = Float64Array.from(changes).sort()[changes.length >> 1];
-  return { share: changes.filter((change) => change < contrast * 0.35).length / changes.length, contrast };
+  // Faint spots here and there are a thin wall or noise. Faint skin all in one place is an
+  // opening: how large is the largest?
+  const faint = new Map();
+  places.forEach((o, i) => { if (changes[i] < contrast * 0.35) faint.set(o, (faint.get(o) || 0) + 1); });
+  const all = [...faint.values()].reduce((sum, n) => sum + n, 0);
+  let most = 0;
+  for (const start of [...faint.keys()]) {
+    if (!faint.has(start)) continue;
+    let count = 0;
+    const stack = [start];
+    const take = (o) => { count += faint.get(o); faint.delete(o); };
+    take(start);
+    while (stack.length) {
+      const o = stack.pop();
+      for (let k = -1; k <= 1; k += 1) for (let j = -1; j <= 1; j += 1) for (let i = -1; i <= 1; i += 1) { const p = o + i + (j * w) + (k * w * h); if (faint.has(p)) { take(p); stack.push(p); } }
+    }
+    most = Math.max(most, count);
+  }
+  return { share: all / changes.length, contrast, opening: most / changes.length };
 }
 
 /** Half the resolution or so: enough to find a thing, quick enough for a whole scan. */

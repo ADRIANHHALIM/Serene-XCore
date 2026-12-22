@@ -9,10 +9,17 @@ import { binned, closeHoles, flood, mainPart, regionAt, rounded, snapToEdge, spr
  */
 export const NEAR_MM = 14; // around the click, for what is too small to be seen at half resolution
 const WIDE_NECK = 1.6;
-const WEAK = 0.18; // share of the skin that may lie on no edge, for a wall that is thin in places
+// Shapes that were right had at most 6 % of their skin open in one place, cut ones at least 8 %.
+const OPEN = 0.07;
 /** A sharp edge almost all around beats a faint one all around. */
-const firm = ({ share, contrast }) => contrast * (1 - share);
-const closest = (tries) => { const sharp = Math.max(...tries.map(({ contrast }) => contrast)); return tries.filter(({ contrast }) => contrast >= sharp / 2).reduce((a, b) => (b.share < a.share ? b : a)); };
+const firm = ({ share, contrast, opening }) => contrast * (1 - share) * (opening < OPEN ? 1 : 0.8);
+/** Of shapes that are all unsure: sharp enough, not cut off by the block it was looked for in, and then the most of an edge. */
+const closest = (all) => {
+  const whole = all.filter(({ ends }) => !ends);
+  const tries = whole.length ? whole : all;
+  const sharp = Math.max(...tries.map(({ contrast }) => contrast));
+  return tries.filter(({ contrast }) => contrast >= sharp / 2).reduce((a, b) => (b.share < a.share ? b : a));
+};
 const NARROW = [{ neckMm: 0.8, mostMm3: 6000 }, { neckMm: 0.3, mostMm3: 1500 }];
 
 export function createSegmenter(spacing, dimensions) {
@@ -49,10 +56,10 @@ export function createSegmenter(spacing, dimensions) {
       const tries = [];
       const add = (one, sides) => {
         const rest = stableLevel(one.run);
-        const { level, share, contrast } = bestEdge(one, rest);
+        const { level, ...edge } = bestEdge(one, rest);
         // Coming to rest because there is nothing left to fill is not finding an edge.
-        const ends = rest.sure && regionAt(one.block, one.run, level).touches >= sides;
-        tries.push({ ...one, seed, share, contrast, rest: { ...rest, level }, mm3: rest.volume[level], sure: rest.sure && !ends && share < WEAK });
+        const ends = (regionAt(one.block, one.run, level)?.touches ?? 0) >= sides;
+        tries.push({ ...one, seed, ...edge, ends, rest: { ...rest, level }, mm3: rest.volume[level], sure: rest.sure && !ends && edge.opening < OPEN });
         return tries.at(-1);
       };
       const small = seed.map((value, axis) => Math.min(coarse.size[axis] - 1, Math.floor(value / coarse.by[axis])));

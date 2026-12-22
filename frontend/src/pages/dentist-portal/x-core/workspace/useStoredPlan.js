@@ -11,7 +11,7 @@ const WAIT_MS = 400;
  * started from; if someone else saved in between, nothing is overwritten and the person
  * is asked to reload. A plan that could not be read is never saved over.
  */
-export default function useStoredPlan({ study, seriesUid, objects, dragging, dispatch }) {
+export default function useStoredPlan({ study, seriesUid, flat = false, objects, dragging, dispatch }) {
   const [phase, setPhase] = useState('loading');
   const [readOnly, setReadOnly] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -35,7 +35,7 @@ export default function useStoredPlan({ study, seriesUid, objects, dragging, dis
       .then(({ data }) => {
         if (cancelled) return;
         const found = fromStoredPlan(data);
-        savedRef.current = JSON.stringify(toStoredPlan(found));
+        savedRef.current = JSON.stringify(toStoredPlan(found, { flat }));
         sync.reset({ key: seriesUid, initialVersion: data.version });
         dispatch({ type: 'hydrate', kinds: KINDS, objects: found });
         setReadOnly(Boolean(data.readOnly || study.readOnly));
@@ -48,9 +48,9 @@ export default function useStoredPlan({ study, seriesUid, objects, dragging, dis
         setPhase([401, 403, 404].includes(error.response?.status) ? 'idle' : 'unread');
       });
     return () => { cancelled = true; };
-  }, [attempt, dispatch, seriesUid, stored, study.readOnly, sync, url]);
+  }, [attempt, dispatch, flat, seriesUid, stored, study.readOnly, sync, url]);
 
-  const plan = useMemo(() => toStoredPlan(objects), [objects]);
+  const plan = useMemo(() => toStoredPlan(objects, { flat }), [flat, objects]);
   const text = useMemo(() => JSON.stringify(plan), [plan]);
   const pending = savedRef.current !== null && text !== savedRef.current && !readOnly;
   const push = useCallback(() => {
@@ -81,5 +81,5 @@ export default function useStoredPlan({ study, seriesUid, objects, dragging, dis
     if (phase === 'unread') reload();
     else { savedRef.current = ''; pushRef.current(); }
   }, [phase, reload]);
-  return { phase: pending ? 'saving' : phase, readOnly, retry, reload };
+  return { empty: phase !== 'loading' && phase !== 'unread' && !plan.implants.length && !plan.nerve_canals.length, phase: pending ? 'saving' : phase, readOnly, retry, reload };
 }

@@ -2,6 +2,7 @@ import { computeImplantEndpoints } from '../../utils/implantMprMath.mjs';
 import { sampleNerveCanalCenterline } from '../../utils/nerveCanalGeometry.mjs';
 import { computeImplantToNerveCanalClearance } from '../../utils/nerveClearanceMath.mjs';
 import { buildArch, flatDirection, flatHeight, toFlat } from '../volume/arch.mjs';
+import { mmPerUnit, showsBothSides } from '../volume/radiograph.mjs';
 
 /**
  * Planning objects: the arch, nerve canals and implants. Everything derived from them
@@ -68,24 +69,34 @@ export const toothAt = (sites, s) => sites.find((site) => Math.abs(site.s - s) <
 /** Upper jaw when the apex points up. Read from the implant itself, so it cannot disagree. */
 export const jawOf = (volume, implant) => {
   const axis = minus(implant.points[1], implant.points[0]);
+  if (volume.flat) return axis[1] < 0 ? 'upper' : 'lower';
   const up = flatDirection(volume, [0, 0, 1]);
   return (axis[0] * up[0]) + (axis[1] * up[1]) + (axis[2] * up[2]) > 0 ? 'upper' : 'lower';
 };
 
-/** Second click gives the direction; the length snaps to one that is made. */
-export function implantFrom(collar, towards, { diameter = DEFAULT_DIAMETER, length = null } = {}) {
+/**
+ * Second click gives the direction; the length snaps to one that is made. `mm` is the
+ * size of one unit of the points: 1 in a scan, millimetres per pixel in a picture.
+ */
+export function implantFrom(collar, towards, { diameter = DEFAULT_DIAMETER, length = null, mm = 1 } = {}) {
   const axis = minus(towards, collar);
   const reach = size(axis);
-  if (reach < 0.5) return null;
-  const chosen = length ?? nearest(LENGTHS, reach);
-  return { points: [collar, along(collar, axis.map((value) => value / reach), chosen)], diameter, length: chosen };
+  if (reach * mm < 0.5) return null;
+  const chosen = length ?? nearest(LENGTHS, reach * mm);
+  return { points: [collar, along(collar, axis.map((value) => value / reach), chosen / mm)], diameter, length: chosen };
 }
 
-export const resizeImplant = (implant, patch) => {
+export const resizeImplant = (implant, patch, mm = 1) => {
   const next = { ...implant, ...patch };
-  const { points } = implantFrom(next.points[0], next.points[1], next);
-  return { ...next, points };
+  const placed = implantFrom(next.points[0], next.points[1], { ...next, mm });
+  return placed ? { ...next, points: placed.points } : next;
 };
+
+/** Implants keep their size in millimetres when the scale of a picture changes. */
+export function refitImplants(volume, objects) {
+  const mm = mmPerUnit(volume);
+  return volume.flat && mm ? objects.map((o) => (o.kind === 'implant' ? resizeImplant(o, {}, mm) : o)) : objects;
+}
 
 /** What the shared clearance code expects. A plain cylinder is the cautious shape. */
 const asFixture = ({ id, points: [collar, apex], diameter, length }) => ({
@@ -115,6 +126,9 @@ function gapBetween(a, b) {
 }
 
 export const sideOf = (volume, point) => {
+  // A picture does not say which side of the patient it shows, only where on it something lies.
+  if (volume.flat && !showsBothSides(volume)) return 'picture';
+  if (volume.flat) return point[0] < volume.dimensions[0] / 2 ? 'imageLeft' : 'imageRight';
   if (!volume.orientationKnown) return 'unknown';
   return toFlat(volume, point)[0] < (volume.planes.axial.width * volume.planes.axial.uSpacing) / 2 ? 'right' : 'left';
 };
@@ -131,8 +145,10 @@ export function assessImplant(state, implant) {
   return known.get(implant);
 }
 const verdicts = new WeakMap();
+const rank = ['fail', 'open', 'review', 'pass'];
 
 function judge(state, implant) {
+  if (state.volume.flat) return judgeInPicture(state, implant);
   const { volume, objects, limits } = state;
   const checks = [];
   const jaw = jawOf(volume, implant);
@@ -157,8 +173,52 @@ function judge(state, implant) {
   if (leavesScan(volume, implant)) checks.push({ id: 'edge', verdict: 'fail', value: null });
   // Roots and bone walls are not segmented, so nothing here may claim they are clear.
   checks.push({ id: 'bone', verdict: implant.boneChecked ? 'pass' : 'open', value: null, reason: 'byEye' });
-  const rank = ['fail', 'open', 'review', 'pass'];
   return { jaw, checks, verdict: rank.find((verdict) => checks.some((check) => check.verdict === verdict)) };
+}
+
+/**
+ * A radiograph flattens the jaw: two things that seem apart may touch, and the reverse.
+ * Too close is reported as such; far enough can only ever be "look again".
+ */
+function judgeInPicture(state, implant) {
+  const { volume, objects, limits } = state;
+  const jaw = jawOf(volume, implant);
+  const mm = mmPerUnit(volume);
+  const checks = [];
+  const add = (id, gaps, limit) => {
+    if (!mm) { checks.push({ id, verdict: 'open', value: null, reason: 'noScale' }); return; }
+    const value = Math.min(...gaps);
+    checks.push({ id, verdict: value < limit ? 'fail' : 'review', value, reason: 'projection' });
+  };
+  if (jaw === 'lower') {
+    const nerves = objects.filter((o) => o.kind === 'nerve' && o.points.length > 1);
+    if (nerves.length) add('nerve', nerves.map((nerve) => gapToBody(implant, nerveLine(nerve), mm) - (nerve.diameter / 2)).map((gap) => Math.max(0, gap)), limits.nerveMm);
+    else checks.push({ id: 'nerve', verdict: 'open', value: null, reason: 'nerveMissing', side: sideOf(volume, implant.points[0]) });
+  }
+  const others = objects.filter((o) => o.kind === 'implant' && o.id !== implant.id);
+  if (others.length) add('implant', others.map((other) => Math.max(0, gapToBody(implant, other.points, mm) - (other.diameter / 2))), limits.implantMm);
+  const [width, height] = volume.dimensions;
+  if (implant.points.some(([x, y]) => x < 0 || y < 0 || x > width - 1 || y > height - 1)) checks.push({ id: 'edge', verdict: 'fail', value: null });
+  checks.push({ id: 'bone', verdict: implant.boneChecked ? 'pass' : 'open', value: null, reason: 'byEye' });
+  return { jaw, checks, verdict: rank.find((verdict) => checks.some((check) => check.verdict === verdict)) };
+}
+
+/** From the outline of an implant to a drawn line, in millimetres; 0 when it crosses. */
+function gapToBody(implant, line, mm) {
+  const [collar, apex] = implant.points;
+  const reach = size(minus(apex, collar)) || 1;
+  const axis = minus(apex, collar).map((value) => value / reach);
+  let least = Infinity;
+  for (let i = 1; i < line.length; i += 1) {
+    const steps = Math.max(1, Math.ceil((size(minus(line[i], line[i - 1])) * mm) / 0.1));
+    for (let k = 0; k <= steps; k += 1) {
+      const d = minus(along(line[i - 1], minus(line[i], line[i - 1]), k / steps), collar);
+      const down = (d[0] * axis[0]) + (d[1] * axis[1]);
+      const aside = Math.abs((d[0] * axis[1]) - (d[1] * axis[0]));
+      least = Math.min(least, Math.hypot(Math.max(0, -down, down - reach) * mm, Math.max(0, (aside * mm) - (implant.diameter / 2))));
+    }
+  }
+  return least;
 }
 
 function coversImplant(state, implant, nerves) {
@@ -184,6 +244,7 @@ function leavesScan(volume, implant) {
 
 /** Puts a new point where it belongs along the arch, so clicks may come in any order. */
 export function insertAlongArch(state, points, point) {
+  if (state.volume.flat) return cheapestPlace(points, point);
   const arch = activeArch(state);
   if (!arch) return points.length;
   const s = (p) => arch.locate(toFlat(state.volume, p)).s;
@@ -192,14 +253,30 @@ export function insertAlongArch(state, points, point) {
   return at < 0 ? points.length : at;
 }
 
+/** Without an arch to order by: the place that lengthens the line least. */
+function cheapestPlace(points, point) {
+  if (points.length < 2) return points.length;
+  const gap = (a, b) => size(minus(a, b));
+  let best = { at: 0, cost: gap(point, points[0]) };
+  for (let i = 1; i < points.length; i += 1) {
+    const cost = gap(points[i - 1], point) + gap(point, points[i]) - gap(points[i - 1], points[i]);
+    if (cost < best.cost) best = { at: i, cost };
+  }
+  return gap(point, points.at(-1)) <= best.cost ? points.length : best.at;
+}
+
 /* ---- storage ---- */
+
+const SIDES = ['left', 'right', 'imageLeft', 'imageRight', 'picture'];
 
 const isPoint = (point) => Array.isArray(point) && point.length >= 3 && point.slice(0, 3).every(Number.isFinite);
 
+const PICTURE = 'image_px'; // points are pixels; sizes stay in millimetres
+
 /** Stored form keeps the fields older viewers read and adds the exact two end points. */
-export const toStoredPlan = (objects) => ({
+export const toStoredPlan = (objects, { flat = false } = {}) => ({
   implants: objects.filter((o) => o.kind === 'implant').map(({ points, ...implant }) => ({
-    ...asFixture({ ...implant, points }),
+    ...(flat ? { id: implant.id, space: PICTURE, diameter: implant.diameter, length: implant.length } : asFixture({ ...implant, points })),
     collar: points[0],
     apex: points[1],
     toothNumber: implant.tooth,
@@ -210,6 +287,7 @@ export const toStoredPlan = (objects) => ({
   })),
   nerve_canals: objects.filter((o) => o.kind === 'nerve').map((nerve) => ({
     ...asCanal(nerve),
+    ...(flat ? { space: PICTURE } : {}),
     label: nerve.label,
     visible: true,
     unchecked: nerve.unchecked,
@@ -227,14 +305,14 @@ export function fromStoredPlan({ implants = [], nerveCanals = [] } = {}) {
       const points = [ends.collar, ends.apex].map((point) => point.slice(0, 3).map(Number));
       return {
         ...base(item), id: String(item.id ?? `implant-${i}`), kind: 'implant', points,
-        diameter: Number(item.diameter) || DEFAULT_DIAMETER, length: size(minus(points[1], points[0])),
+        diameter: Number(item.diameter) || DEFAULT_DIAMETER, length: item.space === PICTURE ? Number(item.length) : size(minus(points[1], points[0])),
         tooth: String(item.toothNumber ?? item.tooth ?? ''), boneChecked: Boolean(item.boneChecked),
       };
     }),
     ...nerveCanals.map((item, i) => {
       const points = (item.points || []).filter(isPoint).map((point) => point.slice(0, 3).map(Number));
       if (!points.length) return null;
-      const side = item.side === 'left' || item.side === 'right' ? item.side : 'unknown';
+      const side = SIDES.includes(item.side) ? item.side : 'unknown';
       return {
         ...base(item), id: String(item.id ?? `nerve-${i}`), kind: 'nerve', points, side,
         diameter: Number(item.diameterMm) || NERVE_DIAMETER,

@@ -29,11 +29,11 @@ export function TopBar({ study, state, run, save, readOnly, onBack }) {
   return (
     <header className="ws-top">
       <Identity study={study} onBack={onBack} />
-      <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
+      {state.volume.flat ? <span /> : <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
         {LAYOUT_COMMANDS.map((command) => (
           <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} />{nameOf(command.id)}</button>
         ))}
-      </div>
+      </div>}
       <div className="ws-top-end">
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
@@ -67,7 +67,7 @@ export function ToolRail({ state, run, readOnly, canPlan }) {
     );
   };
   const groups = TOOL_GROUPS
-    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly }) && (canPlan || !PLAN_TOOLS.includes(tool))) }))
+    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly, flat: state.volume.flat }) && (canPlan || !PLAN_TOOLS.includes(tool))) }))
     .filter(({ tools }) => tools.length > 0);
   return (
     <nav className="ws-rail" aria-label={t.rail}>
@@ -77,7 +77,7 @@ export function ToolRail({ state, run, readOnly, canPlan }) {
       {!readOnly && <div role="group" aria-label={nameOf('capture')}>{item('capture')}</div>}
       <div className="ws-rail-end">
         {item('keepTool', { pressed: state.keepTool })}
-        {item('crosshairVisible', { pressed: state.crosshairVisible })}
+        {!state.volume.flat && item('crosshairVisible', { pressed: state.crosshairVisible })}
         {!readOnly && item('undo', { disabled: !state.past.length })}
         {!readOnly && item('redo', { disabled: !state.future.length })}
         {item('resetViews')}
@@ -110,7 +110,11 @@ export function StatusBar({ state, dispatch, hover, message }) {
       {reading?.refusal
         ? <span className="is-warn"><Glyph of="warn" size={16} />{reading.refusal}</span>
         : <span role="status"><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>}</span>}
-      {!volume.orientationKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.orientationUnknown}</span>}
+      {volume.flat && !volume.scale && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.noScale}</span>}
+      {volume.scale?.source === 'detector' && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.detectorScale}</span>}
+      {state.orientation.mirrored && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.mirrored}</span>}
+      {!volume.spacingKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.placeholderScale}</span>}
+      {!volume.flat && !volume.orientationKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.orientationUnknown}</span>}
       {!volume.uniformSliceSpacing && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.unevenSlices}</span>}
       {hidden > 0 && (
         <span className="is-warn"><Glyph of="eyeOff" size={16} />{t.status.hidden(hidden)}
@@ -149,6 +153,7 @@ export function PlaceMenu({ menu, run, state, dispatch, canPlan, readOnly, onClo
     point && ['aim', () => dispatch({ type: 'lookAt', point })],
     works('distance') && ['distance', begin('distance')],
     works('text') && ['text', begin('text')],
+    state.volume.flat && works('calibrate') && ['calibrate', begin('calibrate')],
     canPlan && works('nerve') && ['nerve', () => { dispatch({ type: 'tool', tool: 'nerve', stay: true }); dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() }); }],
     canPlan && works('implant') && ['implant', begin('implant')],
     !readOnly && ['capture', () => run('capture')],
@@ -196,7 +201,8 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
   const matches = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const fits = (text) => words.every((word) => text.toLowerCase().includes(word));
-    const teeth = words.some((word) => /^[1-4][1-8]?$/.test(word))
+    const { flat } = state.volume;
+    const teeth = !flat && words.some((word) => /^[1-4][1-8]?$/.test(word))
       ? ['upper', 'lower'].flatMap((jaw) => toothSitesOf(state, jaw).filter(({ tooth }) => fits(tooth)).map(({ tooth, s }) => ({
         id: `tooth-${tooth}`, glyph: 'tooth', name: t.palette.tooth(tooth),
         go: () => { if (!['arch', 'implant'].includes(state.layout)) dispatch({ type: 'layout', layout: 'arch' }); dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s, keepDepth: false }); },
@@ -204,7 +210,7 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
       : [];
     const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
     const commands = COMMANDS
-      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
+      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
       .filter(({ id }) => fits(t.commands[id].join(' ')))
       .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
     return [...teeth, ...things, ...commands];
@@ -246,8 +252,8 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
   );
 }
 
-export function ShortcutHelp({ onClose }) {
-  const ready = COMMANDS;
+export function ShortcutHelp({ flat, onClose }) {
+  const usable = COMMANDS.filter((command) => isAvailable(command, { flat }));
   const section = (title, commands) => (
     <>
       <h3>{title}</h3>
@@ -261,8 +267,8 @@ export function ShortcutHelp({ onClose }) {
         <form method="dialog"><button className="ws-btn is-icon" aria-label={t.help.close}><Glyph of="close" size={16} /></button></form>
       </div>
       <div className="ws-help">
-        {section(t.help.tools, ready.filter(({ kind }) => kind === 'tool'))}
-        {section(t.help.actions, ready.filter(({ kind }) => kind !== 'tool'))}
+        {section(t.help.tools, usable.filter(({ kind }) => kind === 'tool'))}
+        {section(t.help.actions, usable.filter(({ kind }) => kind !== 'tool'))}
         <h3>{t.help.mouse}</h3>
         {t.mouse.map(([input, effect]) => <div key={input} className="is-wide"><span>{effect}</span><kbd className="ws-key">{input}</kbd></div>)}
       </div>

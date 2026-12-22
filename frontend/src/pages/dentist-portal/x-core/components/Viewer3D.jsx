@@ -283,6 +283,11 @@ const Viewer3D = ({
             );
         }
 
+        const isPicture = !is3D && !['Structured Report', 'Non-image'].includes(seriesType);
+        if (NEW_WORKSPACE && (is3D || isPicture) && !activeCapture && !isComparisonPane && !analysisCaseContext && viewMode !== '3d-scan') {
+            return <AnalysisWorkspace key={activeStudy?.id} study={activeStudy} flat={isPicture} onBack={onBack} />;
+        }
+
         // Strict guard: non-3D series (2D radiographs, SR) NEVER mount VolumeViewer3D, LinkedViewer, or SliceViewer
         if (!is3D || viewMode === '2d' || activeCapture) {
             const seriesInfo = allSeries.find(s => s.series_uid === activeStudy?.selectedSeriesUid) || {
@@ -321,10 +326,6 @@ const Viewer3D = ({
                     onCaptureForCase={onCaptureForCase}
                 />
             );
-        }
-
-        if (NEW_WORKSPACE && !isComparisonPane && !analysisCaseContext) {
-            return <AnalysisWorkspace study={activeStudy} onBack={onBack} />;
         }
 
         if (viewMode === '3d') {

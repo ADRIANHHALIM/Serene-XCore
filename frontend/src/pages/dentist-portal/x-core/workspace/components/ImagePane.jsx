@@ -14,9 +14,11 @@ export const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-$
  * learned twice.
  *
  *   surface.image    { width, height, data }   stored grey values
- *   surface.pixel    [mm, mm]                  size of one image pixel
+ *   surface.pixel    [mm, mm]                  size of one image pixel (1 in a radiograph,
+ *                                              whose unit of length is the pixel itself)
  *   surface.toWorld(x, y)                      image millimetres from its centre to patient
  *   surface.project(point) -> [x, y, off]      the inverse, `off` = millimetres off the plane
+ *   surface.shadow                             solids show their whole outline, not a cut
  *   surface.refuses(tool)                      reason a tool does not work here, or null
  *
  * `view` is { zoom, x, y }: the image position, in millimetres, at the middle of the pane.
@@ -86,7 +88,7 @@ export default function ImagePane({
   const wheelRef = useRef(null);
   wheelRef.current = (event) => {
     event.preventDefault();
-    if (!event.ctrlKey && !event.metaKey) { onStep?.((event.deltaY < 0 ? 1 : -1) * (event.shiftKey ? 5 : 1)); return; }
+    if (onStep && !event.ctrlKey && !event.metaKey) { onStep((event.deltaY < 0 ? 1 : -1) * (event.shiftKey ? 5 : 1)); return; }
     const [x, y] = toMm(...local(event));
     const zoom = clampZoom(view.zoom * (event.deltaY < 0 ? 1.15 : 1 / 1.15));
     const keep = view.zoom / zoom;
@@ -187,6 +189,9 @@ export default function ImagePane({
       aria-label={label}
       style={{ cursor: spaceHeld ? 'grab' : (refusal && 'not-allowed') || CURSOR[tool] || 'crosshair' }}
       onPointerDown={onPointerDown}
+      // Focus was set above. The browser would set it again after this and take it from a
+      // field that the click has just opened.
+      onMouseDown={(event) => { if (!event.target.closest?.('button, input')) event.preventDefault(); }}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}

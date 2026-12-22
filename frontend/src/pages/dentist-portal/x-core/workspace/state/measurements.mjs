@@ -1,7 +1,8 @@
+import { computePerioBoneLoss } from '../../utils/annotationGeometry.mjs';
 import { sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 
 /** Points a tool needs before the object is complete. */
-export const POINTS_NEEDED = Object.freeze({ distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2 });
+export const POINTS_NEEDED = Object.freeze({ distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2 });
 
 /** Notes say something in words; they have no value to compute. */
 export const isTextual = (kind) => kind === 'arrow' || kind === 'text';
@@ -9,17 +10,27 @@ export const isTextual = (kind) => kind === 'arrow' || kind === 'text';
 const subtract = (a, b) => a.map((value, axis) => value - b[axis]);
 const length = (vector) => Math.hypot(...vector);
 
-/** Value of a measurement from its millimetre points; never stored without them. */
+/** Lengths of a picture in millimetres, or in pixels while nobody knows its scale. */
+const scaled = (volume, vector) => (volume?.flat ? vector.map((value, axis) => value * (volume.scale?.mm[axis] ?? 1)) : vector);
+
+/** Value of a measurement from its points; never stored without them. */
 export function measure(object, volume = null) {
   const [a, b, c] = object.points;
-  if (object.kind === 'distance') return { value: length(subtract(b, a)), unit: 'mm' };
+  const unit = volume?.flat && !volume.scale ? 'px' : 'mm';
+  if (object.kind === 'distance') return { value: length(scaled(volume, subtract(b, a))), unit };
   if (object.kind === 'angle') {
-    const u = subtract(a, b);
-    const w = subtract(c, b);
+    const u = scaled(volume, subtract(a, b));
+    const w = scaled(volume, subtract(c, b));
     const denominator = length(u) * length(w);
     if (denominator === 0) return { value: 0, unit: '°' };
     const cosine = u.reduce((sum, value, axis) => sum + (value * w[axis]), 0) / denominator;
     return { value: (Math.acos(Math.max(-1, Math.min(1, cosine))) * 180) / Math.PI, unit: '°' };
+  }
+  if (object.kind === 'perio') {
+    // A share of the root length: right with or without a scale.
+    const [cej, crest, apex] = object.points.map((point) => { const [x, y] = scaled(volume, point); return { x, y }; });
+    const loss = computePerioBoneLoss(cej, crest, apex);
+    return { value: loss.valid ? loss.percentage : null, unit: '%', lossMm: volume?.scale && loss.valid ? loss.lossPx : null };
   }
   if (object.kind === 'probe' && volume) {
     const stored = sampleNearest(volume, worldToIndex(volume, a));

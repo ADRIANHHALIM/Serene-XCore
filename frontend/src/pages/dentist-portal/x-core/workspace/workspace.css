@@ -26,8 +26,8 @@
   inset: 0;
   z-index: 60;
   display: grid;
-  grid-template: 40px minmax(0, 1fr) 28px / 64px minmax(0, 1fr) auto;
-  grid-template-areas: 'top top top' 'rail stage inspector' 'status status status';
+  grid-template: 40px minmax(0, 1fr) auto 28px / 64px minmax(0, 1fr) auto;
+  grid-template-areas: 'top top top' 'rail stage inspector' 'rail strip inspector' 'status status status';
   background: var(--ws-bg);
   color: var(--ws-text);
   font: 13px/1.4 'B612', system-ui, sans-serif;
@@ -255,6 +255,20 @@
 .ws-facts div { display: flex; justify-content: space-between; }
 .ws-facts dt { color: var(--ws-dim); }
 
+/* The question that follows a calibration line: first in the panel, set apart by its rule. */
+.ws-ask { margin-bottom: 26px; padding: 12px 12px 10px; background: var(--ws-hover); }
+.ws-ask > div:first-of-type { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; }
+.ws-ask .ws-line-input { font-size: 18px; }
+.ws-problem { display: grid; grid-template-columns: 16px 1fr; gap: 8px; color: var(--ws-warn); }
+
+/* ---- other pictures of the study ---- */
+.ws-strip { grid-area: strip; display: flex; gap: 2px; padding: 4px; overflow-x: auto; border-top: 1px solid var(--ws-line); }
+.ws-strip button { position: relative; flex: none; height: 58px; min-width: 44px; padding: 0; border: 0; background: #000; cursor: default; opacity: 0.62; }
+.ws-strip button:hover { opacity: 0.85; }
+.ws-strip button[aria-current='true'] { opacity: 1; outline: 2px solid var(--ws-text); outline-offset: -2px; }
+.ws-strip img { display: block; height: 58px; min-width: 44px; max-width: 120px; object-fit: cover; }
+.ws-strip span { position: absolute; left: 5px; bottom: 2px; color: var(--ws-text); font-size: 12px; text-shadow: 0 0 2px #000, 0 0 3px #000; }
+
 /* ---- status bar ---- */
 .ws-status { grid-area: status; display: flex; align-items: center; gap: 24px; padding: 0 16px 0 18px; border-top: 1px solid var(--ws-line); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .ws-status > span, .ws-status-end > span { display: inline-flex; align-items: center; gap: 6px; }
@@ -295,7 +309,7 @@
 
 /* Large desktop screens sit further away: same layout, larger type. */
 @media (min-width: 2200px) {
-  .ws { font-size: 15px; grid-template-rows: 46px minmax(0, 1fr) 32px; grid-template-columns: 76px minmax(0, 1fr) auto; }
+  .ws { font-size: 15px; grid-template-rows: 46px minmax(0, 1fr) auto 32px; grid-template-columns: 76px minmax(0, 1fr) auto; }
   .ws-inspector { width: 344px; }
   .ws-tool > .ws-btn { width: 68px; min-height: 52px; }
   .ws-tool > .ws-btn > span { font-size: 12.5px; }

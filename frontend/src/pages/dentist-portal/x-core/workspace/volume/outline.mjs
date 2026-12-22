@@ -16,8 +16,9 @@ export function runsWithin(line, reach) {
   return run.length ? [...runs, run] : runs;
 }
 
-/** Outline of a cylinder where a picture cuts it; an empty list when it does not. */
-export function cylinderOutline([collar, apex], radius, toScreen, curved, beyond = 0) {
+/** Outline of a cylinder: where a picture cuts it (empty when it does not), or its whole
+ * shadow in a radiograph or panoramic. */
+export function cylinderOutline([collar, apex], radius, toScreen, shadow, beyond = 0) {
   const axis = unit(minus(apex, collar));
   const side = unit(cross(axis, Math.abs(axis[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0]));
   const other = cross(axis, side);
@@ -30,7 +31,7 @@ export function cylinderOutline([collar, apex], radius, toScreen, curved, beyond
     const f = a[2] / (a[2] - b[2]);
     hits.push([a[0] + ((b[0] - a[0]) * f), a[1] + ((b[1] - a[1]) * f)]);
   };
-  if (curved) rims.forEach((rim) => rim.forEach(([x, y]) => hits.push([x, y])));
+  if (shadow) rims.forEach((rim) => rim.forEach(([x, y]) => hits.push([x, y])));
   else {
     rims[0].forEach((point, i) => between(point, rims[1][i]));
     rims.forEach((rim) => rim.forEach((point, i) => between(point, rim[(i + 1) % rim.length])));

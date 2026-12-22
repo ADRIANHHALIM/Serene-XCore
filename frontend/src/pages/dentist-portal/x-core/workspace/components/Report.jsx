@@ -20,9 +20,9 @@ export default function Report({ study, state, onClose }) {
   const { objects, volume, hiddenIds } = state;
   const of = (...kinds) => objects.filter(({ kind }) => kinds.includes(kind));
   const implants = of('implant').map((implant) => ({ implant, ...assessImplant(state, implant) }));
-  const measurements = of('distance', 'angle', 'probe');
-  const notes = objects.filter((object) => isTextual(object.kind) && object.label);
-  const matters = openMatters({ ...state, layout: 'arch' }).filter((matter) => matter.id !== 'arch' || implants.length);
+  const measurements = of('distance', 'angle', 'perio', 'probe');
+  const notes = objects.filter((object) => (isTextual(object.kind) || object.kind === 'shape') && object.label);
+  const matters = openMatters(volume.flat ? { ...state, localPlan: null } : { ...state, layout: 'arch' }).filter((matter) => matter.id !== 'arch' || implants.length);
   const hidden = objects.filter(({ id }) => hiddenIds.includes(id)).map((object) => nameOf(object, objects));
 
   useEffect(() => {
@@ -54,6 +54,7 @@ export default function Report({ study, state, onClose }) {
             <div><dt>{copy.patient}</dt><dd>{study.patient?.name || study.patientName || t.noPatient}</dd></div>
             <div><dt>{copy.study}</dt><dd>{study.originalName || study.description}</dd></div>
             <div><dt>{copy.made}</dt><dd>{new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeStyle: 'short' }).format(new Date())}</dd></div>
+            {volume.flat && <div><dt>{copy.scale}</dt><dd>{volume.scale ? `${t.inspector.scaleOf(volume.scale.mm[0])}. ${volume.scale.source === 'manual' ? t.inspector.scaleManual(volume.scale.label) : t.inspector.scaleFrom[volume.scale.source]}` : copy.scaleNone}</dd></div>}
           </dl>
           <p>{t.simulation}</p>
         </header>
@@ -82,7 +83,7 @@ export default function Report({ study, state, onClose }) {
         {measurements.length > 0 && (
           <section>
             <h2>{copy.measurements}</h2>
-            <table><tbody>{measurements.map((object) => <tr key={object.id}><td>{nameOf(object, objects)}</td><td>{t.planes[object.planeId]}</td><td>{valueOf(object, volume)}</td></tr>)}</tbody></table>
+            <table><tbody>{measurements.map((object) => <tr key={object.id}><td>{nameOf(object, objects)}</td>{!volume.flat && <td>{t.planes[object.planeId]}</td>}<td>{valueOf(object, volume)}</td></tr>)}</tbody></table>
           </section>
         )}
         {notes.length > 0 && <section><h2>{copy.notes}</h2><ul>{notes.map((note) => <li key={note.id}>{note.label}</li>)}</ul></section>}
@@ -94,8 +95,9 @@ export default function Report({ study, state, onClose }) {
         )}
         <footer>
           {hidden.length > 0 && <p>{copy.hiddenNote(hidden.join(', '))}</p>}
-          <p>{copy.method}{!volume.scalarStats?.is_true_hu && ` ${t.inspector.relativeNote}`}</p>
-          {!volume.orientationKnown && <p><strong>{t.status.orientationUnknown}.</strong></p>}
+          <p>{volume.flat ? copy.pictureMethod : copy.method}{!volume.flat && !volume.scalarStats?.is_true_hu && ` ${t.inspector.relativeNote}`}</p>
+          {volume.scale?.source === 'detector' && <p><strong>{t.status.detectorScale}.</strong></p>}
+          {!volume.flat && !volume.orientationKnown && <p><strong>{t.status.orientationUnknown}.</strong></p>}
         </footer>
       </article>
     </div>,

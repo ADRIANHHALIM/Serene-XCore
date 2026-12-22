@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { API_BASE_URL } from '../../../../../config/api';
 import { getAccessToken } from '../../../../../utils/auth/tokenStorage';
+import { createRadiograph } from './radiograph.mjs';
 import { createSourceVolume } from './sourceVolume.mjs';
 
 // Holds the last opened scans so going back and forth does not download them again.
@@ -15,7 +16,7 @@ async function request(url, signal) {
   throw new Error(body.error || `Server menjawab ${response.status}.`);
 }
 
-async function download(response, total, onProgress) {
+async function receive(response, total, onProgress) {
   const bytes = new Uint8Array(total);
   const reader = response.body.getReader();
   let received = 0;
@@ -29,32 +30,56 @@ async function download(response, total, onProgress) {
     onProgress(received);
   }
   if (received !== total) throw new Error('Unduhan volume terputus.');
-  return new Uint16Array(bytes.buffer);
+  return bytes.buffer;
 }
 
-export default function useSourceVolume(study) {
+async function fetchPicture(studyKey, { seriesUid, instance }, shareToken, signal, onProgress) {
+  const query = new URLSearchParams();
+  if (shareToken) query.set('share_token', shareToken);
+  if (instance?.sop_instance_uid) query.set('sop_instance_uid', instance.sop_instance_uid);
+  if (instance) query.set('index', instance.image_index);
+  if (Number.isInteger(instance?.frame_index)) query.set('frame', instance.frame_index);
+  const response = await request(`${API_BASE_URL}/api/v1/x-core/image-source/${encodeURIComponent(studyKey)}/${encodeURIComponent(seriesUid)}?${query}`, signal);
+  const info = JSON.parse(response.headers.get('X-Image-Info'));
+  const total = info.width * info.height * info.bytesPerPixel;
+  const picture = createRadiograph(info, await receive(response, total, (done) => onProgress(done, total)));
+  return { ...picture, calibrationKey: info.calibrationKey, fileSpacing: info.spacing, fileSpacingSource: info.spacingSource };
+}
+
+/** Loads one entry of `useStudyImages`: a scan, or a radiograph shaped like one. */
+export default function useSourceVolume(study, image) {
   const studyKey = study?.folderName || study?.id || '';
-  const seriesUid = study?.selectedSeriesUid || '';
+  const seriesUid = image?.seriesUid || '';
+  const imageKey = image?.key || '';
   const shareToken = study?.shareToken || '';
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState({ volume: null, progress: null, error: null });
 
   useEffect(() => {
     if (!studyKey || !seriesUid) return undefined;
-    const key = `${studyKey}|${seriesUid}`;
+    const key = `${studyKey}|${imageKey}`;
     if (cache.has(key)) {
       setResult({ volume: cache.get(key), progress: null, error: null });
       return undefined;
     }
     const controller = new AbortController();
     setResult({ volume: null, progress: { done: 0, total: 0 }, error: null });
+    if (image.flat) {
+      // Not kept: its calibration can change, here or on another computer.
+      fetchPicture(studyKey, image, shareToken, controller.signal, (done, total) => {
+        if (!controller.signal.aborted) setResult((current) => ({ ...current, progress: { done, total } }));
+      })
+        .then((volume) => { if (!controller.signal.aborted) setResult({ volume, progress: null, error: null }); })
+        .catch((error) => { if (!controller.signal.aborted) setResult({ volume: null, progress: null, error }); });
+      return () => controller.abort();
+    }
     (async () => {
       const query = new URLSearchParams({ series_uid: seriesUid });
       if (shareToken) query.set('share_token', shareToken);
       const base = `${API_BASE_URL}/api/v1/x-core/volume-source/${encodeURIComponent(studyKey)}`;
       const info = await (await request(`${base}?${query}`, controller.signal)).json();
       let lastShown = 0;
-      const data = await download(
+      const data = await receive(
         await request(`${base}/data?${query}`, controller.signal),
         info.byteLength,
         (done) => {
@@ -63,7 +88,7 @@ export default function useSourceVolume(study) {
           setResult((current) => (controller.signal.aborted ? current : { ...current, progress: { done, total: info.byteLength } }));
         },
       );
-      const volume = createSourceVolume(info, data);
+      const volume = createSourceVolume(info, new Uint16Array(data));
       cache.set(key, volume);
       while (cache.size > KEEP) cache.delete(cache.keys().next().value);
       setResult({ volume, progress: null, error: null });
@@ -71,7 +96,9 @@ export default function useSourceVolume(study) {
       if (!controller.signal.aborted) setResult({ volume: null, progress: null, error });
     });
     return () => controller.abort();
-  }, [attempt, seriesUid, shareToken, studyKey]);
+    // `imageKey` stands for `image`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempt, imageKey, seriesUid, shareToken, studyKey]);
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   return { ...result, retry };

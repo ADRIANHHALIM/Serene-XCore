@@ -197,6 +197,8 @@ test('garis luar implan: persegi panjang di bidang sumbunya, lingkaran di bidang
   assert.ok(Math.abs(w - 4) < 0.02 && Math.abs(h - 10) < 1e-9, `${w} x ${h}`);
   const [a, b] = box(cylinderOutline(implant, 2, ([x, y, z]) => [x, y, z - 5], false));
   assert.ok(Math.abs(a - 4) < 0.02 && Math.abs(b - 4) < 0.02);
+  const [w2, h2] = box(cylinderOutline(implant, 2, ([x, , z]) => [x, z, 0], true));
+  assert.ok(Math.abs(w2 - 4) < 0.02 && Math.abs(h2 - 10) < 1e-9, 'di foto terlihat bayangan utuhnya');
   assert.deepEqual(cylinderOutline(implant, 2, ([x, y, z]) => [x, z, y - 3], false), [], 'bidang yang tidak memotong implan tidak menggambar apa pun');
 });
 

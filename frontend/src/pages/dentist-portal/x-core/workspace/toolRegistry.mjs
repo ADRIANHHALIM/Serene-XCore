@@ -5,12 +5,13 @@
  *
  * `kind`     tool   = becomes the active tool; action = dispatches once
  * `writes`   creates or changes clinical data, so it is off in read-only studies
+ * `only`     'scan' (CBCT) or 'picture' (radiograph) when it means nothing in the other
  */
 
 export const TOOL_GROUPS = Object.freeze([
   { id: 'select', tools: ['select'] },
   { id: 'navigate', tools: ['window', 'pan', 'zoom'] },
-  { id: 'measure', tools: ['distance', 'angle', 'probe'] },
+  { id: 'measure', tools: ['distance', 'angle', 'perio', 'probe', 'calibrate'] },
   { id: 'annotate', tools: ['arrow', 'text'] },
   { id: 'plan', tools: ['arch', 'nerve', 'implant'] },
 ]);
@@ -22,27 +23,34 @@ export const COMMANDS = Object.freeze([
   { id: 'zoom', kind: 'tool', key: 'z' },
   { id: 'distance', kind: 'tool', key: 'd', writes: true },
   { id: 'angle', kind: 'tool', key: 'a', writes: true },
-  { id: 'probe', kind: 'tool', key: 'g', writes: true },
+  { id: 'perio', kind: 'tool', key: 'b', writes: true, only: 'picture' },
+  { id: 'probe', kind: 'tool', key: 'g', writes: true, only: 'scan' },
+  { id: 'calibrate', kind: 'tool', key: 'c', writes: true, only: 'picture' },
   { id: 'arrow', kind: 'tool', key: 'p', writes: true },
   { id: 'text', kind: 'tool', key: 't', writes: true },
-  { id: 'arch', kind: 'tool', key: 'l', writes: true },
+  { id: 'arch', kind: 'tool', key: 'l', writes: true, only: 'scan' },
   { id: 'nerve', kind: 'tool', key: 'n', writes: true },
   { id: 'implant', kind: 'tool', key: 'm', writes: true },
 
   { id: 'capture', kind: 'ui', key: 's', writes: true },
-  { id: 'layoutMpr', kind: 'action', key: '1', action: { type: 'layout', layout: 'mpr' } },
-  { id: 'layoutArch', kind: 'action', key: '2', action: { type: 'layout', layout: 'arch' } },
-  { id: 'layoutImplant', kind: 'action', key: '3', action: { type: 'layout', layout: 'implant' } },
-  { id: 'layoutVolume', kind: 'action', key: '4', action: { type: 'layout', layout: 'volume' } },
-  { id: 'archBack', kind: 'action', key: ',', action: { type: 'archStep', mm: -1 } },
-  { id: 'archNext', kind: 'action', key: '.', action: { type: 'archStep', mm: 1 } },
+  { id: 'layoutMpr', kind: 'action', key: '1', only: 'scan', action: { type: 'layout', layout: 'mpr' } },
+  { id: 'layoutArch', kind: 'action', key: '2', only: 'scan', action: { type: 'layout', layout: 'arch' } },
+  { id: 'layoutImplant', kind: 'action', key: '3', only: 'scan', action: { type: 'layout', layout: 'implant' } },
+  { id: 'layoutVolume', kind: 'action', key: '4', only: 'scan', action: { type: 'layout', layout: 'volume' } },
+  { id: 'archBack', kind: 'action', key: ',', only: 'scan', action: { type: 'archStep', mm: -1 } },
+  { id: 'archNext', kind: 'action', key: '.', only: 'scan', action: { type: 'archStep', mm: 1 } },
+  { id: 'rotateLeft', kind: 'action', key: '[', only: 'picture', action: { type: 'rotate', by: -90 } },
+  { id: 'rotateRight', kind: 'action', key: ']', only: 'picture', action: { type: 'rotate', by: 90 } },
+  { id: 'mirror', kind: 'action', key: 'f', only: 'picture', action: { type: 'mirror' } },
+  { id: 'imageBack', kind: 'ui', key: 'PageUp' },
+  { id: 'imageNext', kind: 'ui', key: 'PageDown' },
   { id: 'undo', kind: 'action', key: 'mod+z', writes: true, action: { type: 'undo' } },
   { id: 'redo', kind: 'action', key: 'mod+shift+z', writes: true, action: { type: 'redo' } },
   { id: 'keepTool', kind: 'action', key: 'k', action: { type: 'keepTool' } },
   { id: 'invert', kind: 'action', key: 'i', action: { type: 'invert' } },
-  { id: 'crosshairVisible', kind: 'action', key: 'x', action: { type: 'crosshairVisible' } },
+  { id: 'crosshairVisible', kind: 'action', key: 'x', only: 'scan', action: { type: 'crosshairVisible' } },
   { id: 'resetViews', kind: 'action', key: 'r', action: { type: 'resetViews' } },
-  { id: 'seeThrough', kind: 'action', key: 'o', action: { type: 'seeThrough' } },
+  { id: 'seeThrough', kind: 'action', key: 'o', only: 'scan', action: { type: 'seeThrough' } },
   { id: 'inspector', kind: 'action', key: '\\', action: { type: 'inspector' } },
   { id: 'report', kind: 'ui', key: 'mod+p' },
   { id: 'palette', kind: 'ui', key: 'mod+k' },
@@ -52,7 +60,9 @@ export const COMMANDS = Object.freeze([
 const BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));
 export const getCommand = (id) => BY_ID.get(id);
 
-export const isAvailable = (command, { readOnly = false } = {}) => !(readOnly && command.writes);
+export const isAvailable = (command, { readOnly = false, flat = false } = {}) => (
+  !(readOnly && command.writes) && (!command.only || command.only === (flat ? 'picture' : 'scan'))
+);
 
 /** Normalises a keyboard event to the notation used by `key` above. */
 export function keyOf(event) {
@@ -73,5 +83,5 @@ export function commandForEvent(event, context) {
 /** Shortcut as printed on a key cap. */
 export const formatKey = (key, isMac = false) => key
   .split('+')
-  .map((part) => ({ mod: isMac ? '⌘' : 'Ctrl', shift: 'Shift' }[part] || part.toUpperCase()))
+  .map((part) => ({ mod: isMac ? '⌘' : 'Ctrl', shift: 'Shift', PageUp: 'PgUp', PageDown: 'PgDn' }[part] || part.toUpperCase()))
   .join(isMac ? '' : '+');

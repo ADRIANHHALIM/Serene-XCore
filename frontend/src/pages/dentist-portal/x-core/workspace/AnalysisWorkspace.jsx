@@ -6,13 +6,19 @@ import { buildWindowLut, buildWindowPresets } from './volume/windowing.mjs';
 import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from './state/workspaceState.mjs';
 import { fromRecord, toRecord } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
+import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
+import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
+import { scaleFrom } from './volume/radiograph.mjs';
+import { http } from '../../../../utils/httpClient';
 import useStoredPlan from './useStoredPlan';
+import useStudyImages from './useStudyImages';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
 import { formatNumber, t } from './strings.id.mjs';
 import Glyph from './components/Glyph';
 import { newId } from './components/ImagePane';
 import Report from './components/Report';
 import Stage from './components/Stage';
+import StudyStrip from './components/StudyStrip';
 import Inspector from './components/Inspector';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
 import '@fontsource/b612/latin-400.css';
@@ -28,9 +34,28 @@ const store = (key, value) => {
 };
 const toMegabytes = (bytes) => formatNumber(bytes / 1048576, 0);
 
-export default function AnalysisWorkspace({ study, onBack }) {
-  const { volume, progress, error, retry } = useSourceVolume(study);
-  if (volume) return <LoadedWorkspace key={`${study.id}|${volume.seriesUid}`} study={study} volume={volume} onBack={onBack} />;
+/** One study, whatever is in it: scans and radiographs open in the same place. */
+export default function AnalysisWorkspace({ study, flat = false, onBack }) {
+  const images = useStudyImages(study);
+  const [chosenKey, setChosenKey] = useState(null);
+  // A scan can load before the list is known. A radiograph waits: which picture of its
+  // series it is decides where its measurements are kept.
+  const known = images?.length ? images : null;
+  const single = { key: study.selectedSeriesUid, seriesUid: study.selectedSeriesUid, flat, instance: null, name: '' };
+  const image = known?.find(({ key }) => key === chosenKey)
+    || known?.find(({ seriesUid }) => seriesUid === study.selectedSeriesUid)
+    || (!flat || images ? single : null);
+  const { volume, progress, error, retry } = useSourceVolume(study, image);
+  const strip = known?.length > 1 ? <StudyStrip images={known} current={image} onChoose={setChosenKey} /> : null;
+  const go = useCallback((step) => {
+    const at = known?.findIndex(({ key }) => key === image?.key) ?? -1;
+    const next = at < 0 ? null : known[at + step];
+    if (next) setChosenKey(next.key);
+  }, [image?.key, known]);
+
+  if (volume && image && volume.seriesUid === image.seriesUid) {
+    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} volume={volume} strip={strip} go={go} onBack={onBack} />;
+  }
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
   return (
@@ -48,27 +73,29 @@ export default function AnalysisWorkspace({ study, onBack }) {
           </>
         ) : (
           <>
-            <h2>{t.loading.title}</h2>
+            <h2>{image?.flat || flat ? t.loading.picture : t.loading.title}</h2>
             <div className="ws-progress" role="progressbar" aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100} aria-label={t.loading.title}><i style={{ width: `${share}%` }} /></div>
             <p>{progress?.total ? t.loading.of(toMegabytes(progress.done), toMegabytes(progress.total)) : '\u00a0'}</p>
           </>
         )}
       </main>
+      {strip}
     </div>
   );
 }
 
-function LoadedWorkspace({ study, volume, onBack }) {
+function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
+  const { flat = false } = volume;
   const studyReadOnly = Boolean(study.readOnly);
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
-  const resumeKey = `xcore.workspace.look.${study.id}.${volume.seriesUid}`;
+  const resumeKey = `xcore.workspace.look.${study.id}.${image.key}`;
   const [resume] = useState(() => readStored(resumeKey));
   const [state, dispatch] = useReducer(workspaceReducer, null, () => createWorkspaceState({
     volume,
     presets,
     prefs: readStored(PREFS_KEY) || {},
     resume,
-    proposal: proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
+    proposal: flat ? null : proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
   }));
   const [dialog, setDialog] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -80,8 +107,8 @@ function LoadedWorkspace({ study, volume, onBack }) {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const notes = useStoredObjects({ study, volume, objects: state.objects, dispatch });
-  const plan = useStoredPlan({ study, seriesUid: volume.seriesUid, objects: state.objects, dragging: state.dragging, dispatch });
+  const notes = useStoredObjects({ study, volume: state.volume, instance: image.instance, objects: state.objects, dispatch });
+  const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, flat, objects: state.objects, dragging: state.dragging, dispatch });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
   const save = useMemo(() => {
@@ -93,9 +120,30 @@ function LoadedWorkspace({ study, volume, onBack }) {
     };
   }, [notes, plan]);
 
+  // A calibration belongs to the picture, not to the drawing on it, so it is saved apart.
+  const saveScale = useCallback(async (next) => {
+    try {
+      const { data } = await http.patch(`/x-core/studies/${study.id}/calibration`, {
+        series_uid: volume.calibrationKey, mm_per_pixel: next?.mm ?? null, reference_label: next?.label ?? null, reference_length_mm: next?.lengthMm ?? null,
+      });
+      dispatch({ type: 'scale', scale: scaleFrom({ spacing: volume.fileSpacing, spacingSource: volume.fileSpacingSource, manualCalibration: data.calibration }) });
+      return true;
+    } catch (error) {
+      console.warn('[Workspace] Skala tidak tersimpan:', error);
+      setMessage(t.inspector.scaleProblem.server);
+      return false;
+    }
+  }, [study.id, volume]);
+
+  const localPlanId = `${study.id}_${volume.seriesUid}_${image.instance?.sop_instance_uid || 'img'}`;
+  const { scale } = state.volume;
   useEffect(() => {
-    store(PREFS_KEY, { layout: state.layout, inspectorOpen: state.inspectorOpen, splits: state.splits });
-  }, [state.inspectorOpen, state.layout, state.splits]);
+    if (flat && canPlan && plan.empty) dispatch({ type: 'localPlan', objects: readLocalPlan(localPlanId, { ...volume, scale }) });
+  }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
+
+  useEffect(() => {
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), inspectorOpen: state.inspectorOpen, splits: state.splits });
+  }, [flat, state.inspectorOpen, state.layout, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -113,7 +161,8 @@ function LoadedWorkspace({ study, volume, onBack }) {
 
   const run = useCallback((given) => {
     const command = typeof given === 'string' ? getCommand(given) : given;
-    if (command.kind === 'tool') dispatch({ type: 'tool', tool: command.id });
+    if (command.id === 'imageBack' || command.id === 'imageNext') go(command.id === 'imageNext' ? 1 : -1);
+    else if (command.kind === 'tool') dispatch({ type: 'tool', tool: command.id });
     else if (command.kind === 'action') dispatch(command.action);
     else if (command.id === 'capture') {
       const now = stateRef.current;
@@ -126,7 +175,7 @@ function LoadedWorkspace({ study, volume, onBack }) {
       });
       setMessage(t.status.captured);
     } else setDialog(command.id);
-  }, []);
+  }, [go]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -147,7 +196,7 @@ function LoadedWorkspace({ study, volume, onBack }) {
         dispatch({ type: 'delete', id: stateRef.current.selectedId });
         return;
       }
-      const command = commandForEvent(event, { readOnly });
+      const command = commandForEvent(event, { readOnly, flat });
       if (command && (canPlan || !['nerve', 'implant'].includes(command.id))) {
         event.preventDefault();
         run(command);
@@ -163,55 +212,76 @@ function LoadedWorkspace({ study, volume, onBack }) {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', release);
     };
-  }, [canPlan, readOnly, run]);
+  }, [canPlan, flat, readOnly, run]);
 
   const closeDialog = useCallback(() => setDialog(null), []);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // Moving the old plan over also answers the offer for good.
+  const adopting = useRef(false);
+  useEffect(() => {
+    if (state.localPlan) adopting.current = true;
+    else if (adopting.current && !plan.empty) settleLocalPlan(localPlanId);
+  }, [localPlanId, plan.empty, state.localPlan]);
+
   const shared = { state, dispatch, run, readOnly, canPlan };
   return (
     <div className="ws">
       <TopBar study={study} state={state} run={run} save={save} readOnly={readOnly} onBack={onBack} />
       <ToolRail {...shared} />
       <Stage {...shared} lut={lut} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
-      {state.inspectorOpen && <Inspector {...shared} lut={lut} />}
+      {state.inspectorOpen && <Inspector {...shared} lut={lut} saveScale={saveScale} />}
+      {strip}
       <StatusBar state={state} dispatch={dispatch} hover={hover} message={message} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
-      {dialog === 'help' && <ShortcutHelp onClose={closeDialog} />}
+      {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
       {dialog === 'report' && <Report study={study} state={state} onClose={closeDialog} />}
     </div>
   );
 }
 
-const NOTE_KINDS = ['distance', 'angle', 'probe', 'arrow', 'text', 'arch', 'keyview'];
+const NOTE_KINDS = ['distance', 'angle', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
 const everyRecord = () => true;
 
 /**
  * Keeps workspace objects and the study's stored annotations in step. Records this
  * workspace cannot draw yet are carried along untouched, so saving never deletes them.
  */
-function useStoredObjects({ study, volume, objects, dispatch }) {
+function useStoredObjects({ study, volume, instance, objects, dispatch }) {
+  const { flat } = volume;
   const [annotations, setAnnotations] = useState([]);
   const [carried, setCarried] = useState([]);
   const hydratedObjects = useRef(null);
 
   const onHydrate = useCallback((records) => {
-    const pairs = records.map((record) => [record, fromRecord(record)]);
+    const pairs = records.map((record) => [record, (flat && fromPictureRecord(record, volume)) || fromRecord(record)]);
     const restored = pairs.map(([, object]) => object).filter(Boolean);
     const restoredIds = new Set(restored.map((object) => object.id));
     setCarried(pairs.filter(([, object]) => !object || !restoredIds.has(object.id)).map(([record]) => record));
     hydratedObjects.current = restored;
     dispatch({ type: 'hydrate', kinds: NOTE_KINDS, objects: restored });
-  }, [dispatch, volume]);
+    // The scale of a picture may change later; what is read here does not depend on it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch, flat, volume.data]);
 
   const clinicalRecords = useMemo(
-    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => toRecord(object, volume))],
-    [carried, objects, volume],
+    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => (flat ? toPictureRecord : toRecord)(object, volume)).filter(Boolean)],
+    [carried, flat, objects, volume],
   );
+  const scope = useMemo(() => (flat ? {
+    sourceWidth: volume.dimensions[0],
+    sourceHeight: volume.dimensions[1],
+    source_instance_key: instance?.source_instance_key || null,
+    sop_instance_uid: instance?.sop_instance_uid || null,
+    instance_number: instance?.instance_number ?? null,
+    frame_index: instance?.frame_index ?? null,
+    image_index: instance?.image_index ?? null,
+  } : {}), [flat, instance, volume.dimensions]);
   const persistence = usePersistentAnnotations({
     study,
     seriesUid: volume.seriesUid,
-    viewerType: 'slice',
+    viewerType: flat ? '2d' : 'slice',
+    scope,
     annotations,
     setAnnotations,
     clinicalRecords,

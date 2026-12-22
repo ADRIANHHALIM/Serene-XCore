@@ -6,13 +6,17 @@ import { archObject, assessImplant } from './plan.mjs';
  * carries the action that settles it.
  */
 export function openMatters(state) {
-  const { objects, proposal } = state;
+  const { objects, proposal, volume, localPlan } = state;
   const matters = [];
   const implants = objects.filter((o) => o.kind === 'implant');
   const nerves = objects.filter((o) => o.kind === 'nerve');
   const planning = implants.length > 0 || nerves.length > 0;
 
-  if (!archObject(state) && proposal && (state.layout !== 'mpr' || planning)) {
+  if (volume.flat && !volume.scale && (planning || objects.some((o) => o.kind === 'distance'))) {
+    matters.push({ id: 'scale', about: null, text: 'noScaleYet', actions: ['calibrate'] });
+  }
+  if (localPlan) matters.push({ id: 'local', about: null, text: 'localPlan', count: localPlan.length, actions: ['adoptLocalPlan'] });
+  if (!volume.flat && !archObject(state) && proposal && (state.layout !== 'mpr' || planning)) {
     matters.push({ id: 'arch', about: null, text: 'archProposed', actions: ['acceptArch'] });
   }
   nerves.forEach((nerve) => {
@@ -23,7 +27,7 @@ export function openMatters(state) {
   });
   implants.forEach((implant) => {
     const { checks, jaw } = assessImplant(state, implant);
-    checks.filter(({ verdict }) => verdict === 'fail' || verdict === 'open').forEach((check) => {
+    checks.filter(({ verdict, reason }) => (verdict === 'fail' || verdict === 'open') && reason !== 'noScale').forEach((check) => {
       matters.push({
         id: `${implant.id}-${check.id}`, about: implant.id, tone: check.verdict, implant, jaw, side: check.side, value: check.value,
         text: check.verdict === 'fail' ? `implantFail_${check.id}` : check.reason,

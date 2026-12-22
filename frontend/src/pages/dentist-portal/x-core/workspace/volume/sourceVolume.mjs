@@ -20,6 +20,7 @@ export function createSourceVolume(info, data) {
     direction: info.direction || null,
     orientationKnown: Array.isArray(info.direction),
     uniformSliceSpacing: info.uniformSliceSpacing !== false,
+    spacingKnown: info.spacingKnown !== false,
     valueRange: info.valueRange,
     scalarStats: info.scalarStats || null,
     strides: [1, nx, nx * ny],

@@ -6,6 +6,7 @@ import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_M
 import { fitScale } from '../volume/arrange.mjs';
 import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame } from '../volume/frames.mjs';
 import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
+import { filteredImage, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
 import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
@@ -148,6 +149,56 @@ function ArchLine({ state, toScreen, offsets }) {
   );
 }
 
+/* ---- radiograph ---- */
+
+export function PicturePane({ pane, ...common }) {
+  const { state, dispatch } = common;
+  const { volume, orientation, filter } = state;
+  const [width, height] = volume.dimensions;
+  const { data } = volume; // stays the same object when only the scale changes
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const filtered = useMemo(() => filteredImage(volume, filter), [data, filter]);
+  const image = useMemo(() => turnedImage(filtered, orientation), [filtered, orientation]);
+  const surface = useMemo(() => {
+    const [cx, cy] = [(width - 1) / 2, (height - 1) / 2];
+    const toWorld = (x, y) => { const [u, v] = unturn([x, y], orientation); return [u + cx, v + cy, 0]; };
+    return {
+      image,
+      planeId: 'image',
+      shadow: true,
+      near: 1,
+      pixel: [1, 1],
+      confirmsDepth: true,
+      toWorld,
+      project: (point) => [...turn([point[0] - cx, point[1] - cy], orientation), 0],
+      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      refuses: (name) => (name === 'implant' && !volume.scale ? t.refuse.implantNoScale : null),
+    };
+  }, [height, image, orientation, volume, width]);
+
+  const middle = surface.project(state.view.centre);
+  return (
+    <ImagePane
+      {...common}
+      id="image"
+      surface={surface}
+      scale={fitScale([image.width, image.height], pane, 14)}
+      view={{ zoom: state.view.zoom, x: middle[0], y: middle[1] }}
+      onView={({ zoom, x, y }) => dispatch({ type: 'view', zoom, centre: surface.toWorld(x, y) })}
+      label={t.planes.image}
+      onAim={() => {}}
+      onEnlarge={() => dispatch({ type: 'view', zoom: 1, centre: [(width - 1) / 2, (height - 1) / 2, 0] })}
+    >
+      {({ perMm }) => (
+        <>
+          <div className="ws-pane-head"><span>{[filter !== 'none' && `${t.inspector.filter}: ${t.inspector.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
+          {volume.scale && <ScaleBar perMm={perMm / mmPerUnit(volume)} />}
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
 /* ---- panoramic ---- */
 
 export function PanoPane({ pane, sectionOffsets, ...common }) {
@@ -165,6 +216,7 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
     return {
       image,
       curved: true,
+      shadow: true,
       pixel: [image.uSpacing, image.vSpacing],
       toWorld,
       project: (point) => {

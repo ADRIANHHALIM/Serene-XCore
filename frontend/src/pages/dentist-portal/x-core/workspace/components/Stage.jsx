@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { arrangePanes, sectionCells } from '../volume/arrange.mjs';
 import { visiblePanes } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
-import { AlignedPane, PanoPane, SectionsPane, SlicePane } from './Panes';
+import { AlignedPane, PanoPane, PicturePane, SectionsPane, SlicePane } from './Panes';
 import VolumePane from './VolumePane';
 
 const silent = { set: () => {} };
@@ -38,6 +38,7 @@ export default function Stage({ state, dispatch, lut, readOnly, spaceHeld = fals
 
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu };
   const pictures = {
+    image: (rect) => <PicturePane {...common} pane={rect} />,
     volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
     pano: (rect) => <PanoPane {...common} pane={rect} sectionOffsets={rects.sections ? offsets : [0]} />,
     sections: (rect) => <SectionsPane {...common} pane={rect} sectionOffsets={offsets} sectionScale={sectionScale} />,

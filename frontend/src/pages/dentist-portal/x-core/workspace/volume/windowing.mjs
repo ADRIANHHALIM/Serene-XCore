@@ -14,6 +14,11 @@ export function buildWindowPresets(volume) {
   const auto = fromStored(p1, p998);
   const full = { center: (volume.valueRange[0] + volume.valueRange[1]) / 2, width: volume.valueRange[1] - volume.valueRange[0] };
 
+  if (volume.flat) {
+    const [low, high] = volume.openingWindow;
+    const opening = high > low ? { center: (low + high) / 2, width: high - low } : full;
+    return { auto: opening, contrast: fromStored(p10, Math.max(p90, p10 + 256)), full };
+  }
   if (volume.scalarStats?.is_true_hu) {
     return {
       auto,

@@ -62,6 +62,7 @@ export default function usePersistentAnnotations({
   const localWriteTimerRef = useRef(null);
   const annotationsRef = useRef(annotations);
   const clinicalRecordsRef = useRef(clinicalRecords);
+  const foreignRef = useRef([]);
   const lastAnnotationsRef = useRef(annotations);
   const lastClinicalRecordsRef = useRef(clinicalRecords);
   const lastAnnotationHashRef = useRef('');
@@ -107,7 +108,11 @@ export default function usePersistentAnnotations({
   }
 
   const hydratePersistedItems = useCallback((items) => {
-    const normalizedItems = Array.isArray(items) ? items : [];
+    // The older viewers do not know workspace records. A record that is loaded and then
+    // missing from a save counts as deleted, so they are set aside and saved back as is.
+    const isForeign = (item) => isClinicalRecord === defaultIsClinicalRecord && item?.metadata?.record_schema === 'workspace/1';
+    foreignRef.current = (Array.isArray(items) ? items : []).filter(isForeign);
+    const normalizedItems = (Array.isArray(items) ? items : []).filter((item) => !isForeign(item));
     const nextClinicalRecords = [];
     const nextAnnotations = [];
 
@@ -229,6 +234,7 @@ export default function usePersistentAnnotations({
   const buildSaveSnapshot = useCallback(() => {
     if (!seriesUid || !viewerType) return null;
     const itemsToPersist = [
+      ...foreignRef.current,
       ...(Array.isArray(annotationsRef.current) ? annotationsRef.current : []),
       ...(Array.isArray(clinicalRecordsRef.current) ? clinicalRecordsRef.current : []),
     ];

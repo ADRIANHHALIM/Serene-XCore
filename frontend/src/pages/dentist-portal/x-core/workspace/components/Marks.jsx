@@ -1,6 +1,7 @@
 import React from 'react';
 import { isTextual, measure } from '../state/measurements.mjs';
 import { assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
+import { mmPerUnit } from '../volume/radiograph.mjs';
 import { cylinderOutline, runsWithin } from '../volume/outline.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 
@@ -10,8 +11,11 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, re
   const { objects, hiddenIds, selectedId, draft, tool } = state;
   const shown = objects.filter((object) => !hiddenIds.includes(object.id));
   const draftPoints = draft?.surfaceId === id ? [...draft.points.map(toScreen), ...(pointer ? [pointer] : [])] : null;
+  // Sizes given in millimetres (canals, implants) in the units of the picture.
+  const mm = mmPerUnit(state.volume);
+  const units = mm ? 1 / mm : null;
   const common = (object) => ({
-    key: object.id, object, toScreen, perMm, surface, selected: object.id === selectedId,
+    key: object.id, object, toScreen, perMm, units, surface, selected: object.id === selectedId,
     grab: !readOnly && !object.locked && (tool === 'select' || (tool === 'nerve' && object.kind === 'nerve')), pick: tool === 'select' || (tool === 'nerve' && object.kind === 'nerve'),
   });
   return (
@@ -23,10 +27,17 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, re
         // A mark belongs to a picture only when all of it lies in that plane.
         if (surface.curved || points.some(([, , off]) => Math.abs(off) > surface.near)) return null;
         const { key, ...rest } = common(o);
+        if (o.kind === 'shape') return <ShapeMark key={key} {...rest} points={points} />;
         return <PlainMark key={key} {...rest} points={points} volume={state.volume} />;
       })}
+      {state.calibrating && surface.planeId === 'image' && (
+        <>
+          <polyline className="ws-mark-halo" points={flat(state.calibrating.map(toScreen))} />
+          <polyline className="ws-mark" strokeDasharray="5 4" points={flat(state.calibrating.map(toScreen))} />
+        </>
+      )}
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1
-        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} perMm={perMm} diameter={state.nextImplant.diameter} surface={surface} />
+        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} perMm={perMm} mm={mm} diameter={state.nextImplant.diameter} />
         : (
           <>
             <polyline className="ws-mark-halo" points={flat(draftPoints)} />
@@ -49,21 +60,30 @@ function PlainMark({ object, points, selected, pick, grab, volume }) {
   };
   let ends = '';
   if (object.kind === 'distance') ends = tick(points[0], points[1]) + tick(points[1], points[0]);
+  if (object.kind === 'perio') {
+    // The crest is marked across the root, where its height is read off.
+    const [[x0, y0], [x1, y1], [x2, y2]] = points;
+    const long = Math.hypot(x2 - x0, y2 - y0) || 1;
+    const down = (((x1 - x0) * (x2 - x0)) + ((y1 - y0) * (y2 - y0))) / (long * long);
+    const foot = [x0 + ((x2 - x0) * down), y0 + ((y2 - y0) * down)];
+    ends = `${tick(points[0], points[2])}${tick(points[2], points[0])}M${x1} ${y1}L${foot[0]} ${foot[1]}`;
+  }
   if (object.kind === 'arrow') {
     const [[x0, y0], [x, y]] = points;
     const a = Math.atan2(y - y0, x - x0);
     ends = `M${x - (11 * Math.cos(a - 0.4))} ${y - (11 * Math.sin(a - 0.4))}L${x} ${y}L${x - (11 * Math.cos(a + 0.4))} ${y - (11 * Math.sin(a + 0.4))}`;
   }
-  const at = object.kind === 'angle' ? points[1] : points[object.kind === 'arrow' ? 0 : points.length - 1];
+  const drawn = object.kind === 'perio' ? [points[0], points[2]] : points;
+  const at = object.kind === 'angle' || object.kind === 'perio' ? points[1] : points[object.kind === 'arrow' ? 0 : points.length - 1];
   const text = isTextual(object.kind) ? object.label || (selected ? '' : t.kinds[object.kind]) : formatMeasurement(measure(object, volume));
   return (
     <g className={selected ? 'is-selected' : ''} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       {points.length > 1 && (
         <>
-          <polyline className="ws-mark-halo" points={flat(points)} />
-          <polyline className="ws-mark" points={flat(points)} />
+          <polyline className="ws-mark-halo" points={flat(drawn)} />
+          <polyline className="ws-mark" points={flat(drawn)} />
           <path className="ws-mark" d={ends} />
-          <polyline className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(points)} data-object={object.id} />
+          <polyline className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(drawn)} data-object={object.id} />
         </>
       )}
       {points.map(([x, y], index) => (
@@ -78,14 +98,31 @@ function PlainMark({ object, points, selected, pick, grab, volume }) {
   );
 }
 
+/** Outlines from the older viewer: shown and named here, but not redrawn. */
+function ShapeMark({ object, points, selected, pick }) {
+  const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const line = object.shape === 'ellipse'
+    ? `M${left} ${(top + bottom) / 2}a${(right - left) / 2} ${(bottom - top) / 2} 0 1 0 ${right - left} 0a${(right - left) / 2} ${(bottom - top) / 2} 0 1 0 ${left - right} 0`
+    : `M${points.map(([x, y]) => `${x} ${y}`).join('L')}${object.shape === 'area' ? 'Z' : ''}`;
+  return (
+    <g className={selected ? 'is-selected' : ''}>
+      <path className="ws-mark-halo" d={line} />
+      <path className="ws-mark" d={line} />
+      <path className="ws-hit" d={line} style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
+      <text className="ws-mark-label" x={right + 8} y={top + 12}>{object.label}</text>
+    </g>
+  );
+}
+
 /**
  * On a flat picture the canal shows where it passes through: a circle to compare with the
  * dark ring in the bone. On the panoramic the whole course is drawn. Points not yet seen
  * in a section stay hollow.
  */
-function NerveMark({ object, toScreen, perMm, surface, selected, pick, grab }) {
+function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, grab }) {
   const line = nerveLine(object).map(toScreen);
-  const radius = Math.max(3, (object.diameter / 2) * perMm);
+  const radius = units ? Math.max(3, (object.diameter / 2) * units * perMm) : 3;
   const piercings = [];
   // Where the canal runs along the picture instead of through it, its course is drawn.
   const courses = surface.curved ? [line] : runsWithin(line, object.diameter / 2)
@@ -124,13 +161,15 @@ function NerveMark({ object, toScreen, perMm, surface, selected, pick, grab }) {
   );
 }
 
-function ImplantMark({ object, toScreen, surface, selected, pick, grab, margin, failing }) {
-  const { points, diameter } = object;
-  const body = cylinderOutline(points, diameter / 2, toScreen, surface.curved);
+function ImplantMark({ object, toScreen, units, surface, selected, pick, grab, margin, failing }) {
+  const { points } = object;
+  if (!units) return null; // drawn to size or not at all
+  const diameter = object.diameter * units;
+  const body = cylinderOutline(points, diameter / 2, toScreen, surface.shadow);
   const ends = points.map(toScreen);
   const holdsAxis = ends.every(([, , off]) => Math.abs(off) < Math.max(2.5, diameter / 2));
   if (!body.length) return null;
-  const zone = cylinderOutline(points, (diameter / 2) + margin, toScreen, surface.curved, margin);
+  const zone = cylinderOutline(points, (diameter / 2) + (margin * units), toScreen, surface.shadow, margin * units);
   const middle = [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
   return (
     <g className={`ws-implant${selected ? ' is-selected' : ''}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
@@ -148,8 +187,9 @@ function ImplantMark({ object, toScreen, surface, selected, pick, grab, margin, 
   );
 }
 
-function DraftImplant({ draft, pointer, toScreen, perMm, diameter, surface }) {
+function DraftImplant({ draft, pointer, toScreen, perMm: perUnit, mm, diameter }) {
   const [collar] = draft.points;
+  const perMm = perUnit / mm;
   const [x0, y0] = toScreen(collar);
   const reach = Math.hypot(pointer[0] - x0, pointer[1] - y0) / perMm;
   // Length comes from the same rule that will place it, so the preview cannot promise another size.
@@ -159,7 +199,7 @@ function DraftImplant({ draft, pointer, toScreen, perMm, diameter, surface }) {
   const [w, h] = [planned.length * perMm, diameter * perMm];
   return (
     <>
-      <rect className="ws-implant-body" x={x0} y={y0 - (h / 2)} width={w} height={h} transform={`rotate(${(angle * 180) / Math.PI} ${x0} ${y0})`} data-surface={surface.planeId} />
+      <rect className="ws-implant-body" x={x0} y={y0 - (h / 2)} width={w} height={h} transform={`rotate(${(angle * 180) / Math.PI} ${x0} ${y0})`} />
       <circle className="ws-dot" cx={x0} cy={y0} r={2.5} />
       <text className="ws-mark-label" x={pointer[0] + 14} y={pointer[1]}>{t.implantSize(diameter, planned.length)}</text>
     </>

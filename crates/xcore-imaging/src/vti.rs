@@ -178,6 +178,9 @@ pub struct VolumeCacheMeta {
     pub direction: Option<[[f64; 3]; 3]>,
     #[serde(default = "default_true")]
     pub uniform_slice_spacing: bool,
+    /// False when the scan states no voxel size and `spacing` is a placeholder.
+    #[serde(default = "default_true")]
+    pub spacing_known: bool,
 }
 
 fn default_true() -> bool {
@@ -638,6 +641,7 @@ pub fn write_volume_cache_with_stats(
             origin,
             direction: None,
             uniform_slice_spacing: true,
+            spacing_known: true,
         },
         scalar_stats,
         None,
@@ -652,6 +656,7 @@ pub struct VolumeGeometry {
     pub origin: [f64; 3],
     pub direction: Option<[[f64; 3]; 3]>,
     pub uniform_slice_spacing: bool,
+    pub spacing_known: bool,
 }
 
 pub fn write_volume_cache_with_quality(
@@ -668,6 +673,7 @@ pub fn write_volume_cache_with_quality(
         origin,
         direction,
         uniform_slice_spacing,
+        spacing_known,
     } = *geometry;
     let cache_dir = volume_cache_dir(study_dir);
     fs::create_dir_all(&cache_dir)?;
@@ -716,6 +722,7 @@ pub fn write_volume_cache_with_quality(
         scalar_stats,
         direction,
         uniform_slice_spacing,
+        spacing_known,
     };
     write_volume_meta(&meta_path, &meta)?;
 
@@ -1680,6 +1687,7 @@ where
             origin,
             direction: series.direction,
             uniform_slice_spacing: series.uniform_slice_spacing,
+            spacing_known: series.spacing_source.is_some(),
         },
         scalar_stats,
         Some(quality),

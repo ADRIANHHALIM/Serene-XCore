@@ -15,12 +15,13 @@ use tower_http::services::ServeFile;
 use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
+use xcore_imaging::error::ImagingError;
 use xcore_imaging::mmap_slice::{
-    render_2d_instance_png, render_2d_instance_png_with_options, BoneDensityHistogram, MmapVolume,
-    NormalizedRoi, WindowLevel,
+    load_2d_source, render_2d_instance_png, render_2d_instance_png_with_options,
+    BoneDensityHistogram, MmapVolume, NormalizedRoi, WindowLevel,
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
-use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::types::{InstanceInfo, ScannedStudy, SeriesClassification, SeriesInfo};
 use xcore_imaging::vti::{
     find_cached_vti_for_quality, has_volume_cache, touch_volume_cache_files, volume_cache_dir,
     volume_meta_path, QualityPreset, VolumeCacheMeta,
@@ -770,7 +771,11 @@ pub async fn get_study_metadata(
         None => None,
     };
 
-    let pixel_spacing = selected.map(|s| [s.spacing[0], s.spacing[1]]);
+    // Without a source the size is a placeholder and must not reach anything that measures.
+    let spacing_source = selected.and_then(|s| s.spacing_source);
+    let pixel_spacing = selected
+        .filter(|_| spacing_source.is_some())
+        .map(|s| [s.spacing[0], s.spacing[1]]);
     let slice_thickness = selected.map(|s| s.spacing[2]);
     let dimensions = selected.and_then(|s| {
         let first = s.instances.first()?;
@@ -793,6 +798,7 @@ pub async fn get_study_metadata(
         "study_date": scanned.metadata.study_date,
         "modality": selected.map(|s| s.modality.as_str()).unwrap_or("OT"),
         "pixel_spacing": pixel_spacing,
+        "spacing_source": spacing_source,
         "slice_thickness": slice_thickness,
         "dimensions": dimensions,
         "series": series_list,
@@ -812,6 +818,7 @@ pub struct VolumeSourceResponse {
     /// LPS unit vectors of the x, y and z index axes; `null` when the source has none.
     pub direction: Option<[[f64; 3]; 3]>,
     pub uniform_slice_spacing: bool,
+    pub spacing_known: bool,
     pub byte_length: u64,
     /// Native grey value of stored 0 and 65535.
     pub value_range: [f64; 2],
@@ -897,6 +904,7 @@ pub async fn get_volume_source(
         origin: meta.origin,
         direction: meta.direction,
         uniform_slice_spacing: meta.uniform_slice_spacing,
+        spacing_known: meta.spacing_known,
         byte_length: (nx * ny * nz * 2) as u64,
         value_range,
         scalar_stats,
@@ -1148,6 +1156,32 @@ pub async fn get_volume_vti(
     Ok((StatusCode::OK, headers, bytes).into_response())
 }
 
+/// Finds one picture of a series: by SOP instance, by position, or the first.
+fn pick_instance<'a>(
+    scanned: &'a ScannedStudy,
+    series_uid: &str,
+    sop: Option<&str>,
+    index: Option<usize>,
+) -> Result<(&'a SeriesInfo, &'a InstanceInfo), ImagingError> {
+    let series = scanned
+        .series
+        .iter()
+        .find(|s| s.series_uid == series_uid)
+        .or_else(|| scanned.series.first())
+        .ok_or_else(|| ImagingError::InvalidInput("Series not found".to_string()))?;
+    let by_sop = sop.and_then(|sop| {
+        series
+            .instances
+            .iter()
+            .find(|i| i.sop_instance_uid.as_deref() == Some(sop))
+    });
+    by_sop
+        .or_else(|| index.and_then(|index| series.instances.get(index)))
+        .or_else(|| series.instances.first())
+        .map(|instance| (series, instance))
+        .ok_or_else(|| ImagingError::InvalidInput("Instance not found".to_string()))
+}
+
 pub async fn get_2d_image(
     State(state): State<AppState>,
     OptionalAuthUser(auth_user): OptionalAuthUser,
@@ -1164,48 +1198,17 @@ pub async fn get_2d_image(
     )
     .await?;
 
-    let sop_filter = query.sop_instance_uid.clone();
-    let idx_filter = query.index.or(query.instance);
-    let frame_override = query.frame;
-    let wc_override = query.wc;
-    let ww_override = query.ww;
     let (png_bytes, spacing) = tokio::task::spawn_blocking(move || {
         let scanned = scan_study_directory(&study_dir)?;
-        let series = scanned
-            .series
-            .iter()
-            .find(|s| s.series_uid == series_uid)
-            .or_else(|| scanned.series.first())
-            .ok_or_else(|| {
-                xcore_imaging::error::ImagingError::InvalidInput("Series not found".to_string())
-            })?;
-
-        let instance = if let Some(ref sop) = sop_filter {
-            series
-                .instances
-                .iter()
-                .find(|i| i.sop_instance_uid.as_deref() == Some(sop.as_str()))
-                .or_else(|| series.instances.first())
-        } else if let Some(idx) = idx_filter {
-            series
-                .instances
-                .get(idx)
-                .or_else(|| series.instances.first())
-        } else {
-            series.instances.first()
-        }
-        .ok_or_else(|| {
-            xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
-        })?;
-
-        let frame_idx = frame_override.or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
-        let png = render_2d_instance_png_with_options(
-            &instance.file_path,
-            frame_idx,
-            wc_override,
-            ww_override,
-        )?;
-        Ok::<_, xcore_imaging::error::ImagingError>((png, series.spacing[0]))
+        let index = query.index.or(query.instance);
+        let sop = query.sop_instance_uid.as_deref();
+        let (series, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
+        let frame = query
+            .frame
+            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let png =
+            render_2d_instance_png_with_options(&instance.file_path, frame, query.wc, query.ww)?;
+        Ok::<_, ImagingError>((png, series.spacing_source.map(|_| series.spacing[0])))
     })
     .await
     .map_err(|e| ApiError::internal(format!("2D render task failed: {e}")))?
@@ -1217,11 +1220,97 @@ pub async fn get_2d_image(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
-    if spacing.is_finite() && spacing > 0.0 {
+    if let Some(spacing) = spacing.filter(|v| v.is_finite() && *v > 0.0) {
         if let Ok(v) = HeaderValue::from_str(&spacing.to_string()) {
             headers.insert("X-Pixel-Spacing", v);
         }
     }
 
     Ok((StatusCode::OK, headers, png_bytes).into_response())
+}
+
+/// A radiograph's own grey values, not a rendering of them. What the numbers mean travels
+/// in `X-Image-Info`, so picture and scale can never come from two different requests.
+pub async fn get_image_source(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+    let manual_calibration: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata->'manual_calibrations'->$2 FROM imaging_studies WHERE id = $1",
+    )
+    .bind(study_id)
+    .bind(&series_uid)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+
+    let (source, mut info) = tokio::task::spawn_blocking(move || {
+        let scanned = scan_study_directory(&study_dir)?;
+        let index = query.index.or(query.instance);
+        let sop = query.sop_instance_uid.as_deref();
+        let (series, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
+        if series.series_uid != series_uid {
+            return Err(ImagingError::InvalidInput("Series not found".to_string()));
+        }
+        let frame = query
+            .frame
+            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let source = load_2d_source(&instance.file_path, frame)?;
+        let info = json!({
+            "seriesUid": series.series_uid,
+            "modality": series.dental_modality,
+            "width": source.width,
+            "height": source.height,
+            "bytesPerPixel": source.bytes_per_pixel,
+            "valueRange": source.value_range,
+            "window": source.window,
+            "spacing": series.spacing_source.map(|_| [series.spacing[0], series.spacing[1]]),
+            "spacingSource": series.spacing_source,
+        });
+        Ok::<_, ImagingError>((source, info))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("2D source task failed: {e}")))?
+    .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
+    info["manualCalibration"] = manual_calibration.unwrap_or(Value::Null);
+
+    // Header values are ASCII; labels typed by people are escaped as \uXXXX.
+    let info: String = info
+        .to_string()
+        .chars()
+        .flat_map(|c| {
+            if c.is_ascii() {
+                vec![c]
+            } else {
+                let mut units = [0u16; 2];
+                c.encode_utf16(&mut units)
+                    .iter()
+                    .flat_map(|u| format!("\\u{u:04x}").chars().collect::<Vec<_>>())
+                    .collect()
+            }
+        })
+        .collect();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    // Calibration can change at any time, so this answer is never reused.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "X-Image-Info",
+        HeaderValue::from_str(&info).map_err(|e| ApiError::internal(e.to_string()))?,
+    );
+    Ok((StatusCode::OK, headers, source.bytes).into_response())
 }

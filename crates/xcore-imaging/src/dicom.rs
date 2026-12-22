@@ -16,7 +16,8 @@ use crate::error::ImagingError;
 use crate::morita::{discover_jm_volumes, parse_morita_photo_proc};
 use crate::storage_io::{read_bytes_transparent, read_prefix_transparent};
 use crate::types::{
-    InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, StudyMetadata,
+    InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, SpacingSource,
+    StudyMetadata,
 };
 use crate::vti::VOLUME_CACHE_DIR_NAME;
 
@@ -314,6 +315,7 @@ struct ParsedDicomFile {
     image_position_patient: Option<[f64; 3]>,
     image_orientation_patient: Option<[f64; 6]>,
     pixel_spacing: Option<[f64; 2]>,
+    spacing_source: Option<SpacingSource>,
     slice_thickness: Option<f64>,
     rows: Option<u32>,
     columns: Option<u32>,
@@ -341,18 +343,21 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
     let iop_vals = tag_f64_vec(&obj, tags::IMAGE_ORIENTATION_PATIENT);
     let image_orientation_patient = <[f64; 6]>::try_from(iop_vals.as_slice()).ok();
 
-    let ps_vals = {
-        let primary = tag_f64_vec(&obj, tags::PIXEL_SPACING);
-        if primary.len() >= 2 && primary[0] > 0.0 && primary[1] > 0.0 {
-            primary
-        } else {
-            tag_f64_vec(&obj, tags::IMAGER_PIXEL_SPACING)
-        }
+    // DICOM order is row spacing, column spacing; ours is x, y.
+    let spacing_of = |tag| {
+        let values = tag_f64_vec(&obj, tag);
+        (values.len() >= 2 && values[0] > 0.0 && values[1] > 0.0).then(|| [values[1], values[0]])
     };
-    let pixel_spacing = if ps_vals.len() >= 2 && ps_vals[0] > 0.0 && ps_vals[1] > 0.0 {
-        Some([ps_vals[1], ps_vals[0]])
-    } else {
-        None
+    let detector_spacing = spacing_of(tags::IMAGER_PIXEL_SPACING);
+    let object_spacing = spacing_of(tags::PIXEL_SPACING);
+    // In projection images equal values mean that nobody corrected for magnification,
+    // unless the file says how it was calibrated (PS3.3, 10.7.1.3).
+    let is_corrected = tag_string(&obj, tags::PIXEL_SPACING_CALIBRATION_TYPE).is_some()
+        || object_spacing != detector_spacing;
+    let (pixel_spacing, spacing_source) = match (object_spacing, detector_spacing) {
+        (Some(size), _) if is_corrected => (Some(size), Some(SpacingSource::Object)),
+        (Some(size), _) | (None, Some(size)) => (Some(size), Some(SpacingSource::Detector)),
+        (None, None) => (None, None),
     };
 
     let has_pixel_data = obj.element(tags::PIXEL_DATA).is_ok();
@@ -385,6 +390,7 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
         image_position_patient,
         image_orientation_patient,
         pixel_spacing,
+        spacing_source,
         slice_thickness: tag_f64(&obj, tags::SLICE_THICKNESS).filter(|&v| v > 0.0),
         rows: tag_u32(&obj, tags::ROWS),
         columns: tag_u32(&obj, tags::COLUMNS),
@@ -520,6 +526,7 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             source_kind: SourceKind::Morita,
             num_slices,
             spacing,
+            spacing_source: Some(SpacingSource::Object),
             origin,
             direction: None,
             uniform_slice_spacing: true,
@@ -706,6 +713,7 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             source_kind: SourceKind::Dicom,
             num_slices: total_frames,
             spacing: [xy[0], xy[1], sz],
+            spacing_source: first.spacing_source,
             origin,
             direction,
             uniform_slice_spacing: slice_geometry.uniform,
@@ -758,6 +766,7 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 proc_meta.pixel_spacing,
                 proc_meta.slice_thickness,
             ],
+            spacing_source: Some(SpacingSource::Object),
             origin: [0.0, 0.0, 0.0],
             direction: None,
             uniform_slice_spacing: true,
@@ -795,6 +804,7 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 source_kind,
                 num_slices: 1,
                 spacing: [0.25, 0.25, 1.0],
+                spacing_source: None,
                 origin: [0.0, 0.0, 0.0],
                 direction: None,
                 uniform_slice_spacing: true,

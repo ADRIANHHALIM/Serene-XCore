@@ -315,6 +315,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/image/{study_id}/{series_uid}", get(imaging::get_2d_image))
         .route(
+            "/api/v1/x-core/image-source/{study_id}/{series_uid}",
+            get(imaging::get_image_source),
+        )
+        .route(
             "/api/v1/x-core/image/{study_id}/{series_uid}",
             get(imaging::get_2d_image),
         )

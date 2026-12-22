@@ -415,3 +415,93 @@ async fn workspace_records_survive_a_round_trip() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_radiograph_without_a_scale_never_gets_one() {
+    let Some(ctx) = Ctx::new().await else { return };
+    let owner = ctx.user("skala", &["dentist"]).await;
+    let stranger = ctx.user("orang-lain", &["dentist"]).await;
+    let patient = ctx.patient(&owner).await;
+    let study = ctx.study(&owner, patient).await;
+    let folder: String =
+        sqlx::query_scalar("SELECT folder_name FROM imaging_studies WHERE id = $1")
+            .bind(study)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    let dir = PathBuf::from("./target/test_storage_workspace_contract").join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    image::GrayImage::from_fn(6, 4, |x, _| image::Luma([x as u8 * 40]))
+        .save(dir.join("foto.png"))
+        .unwrap();
+
+    let get = |uri: String, token: String| {
+        let app = ctx.app.clone();
+        async move {
+            let request = Request::builder()
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            app.oneshot(request).await.unwrap()
+        }
+    };
+    let uid = "static_2d_0_foto";
+    let source = format!("/api/v1/x-core/image-source/{study}/{uid}");
+
+    let rendered = get(
+        format!("/api/v1/x-core/image/{study}/{uid}"),
+        owner.token.clone(),
+    )
+    .await;
+    assert_eq!(rendered.status(), StatusCode::OK);
+    assert!(
+        rendered.headers().get("X-Pixel-Spacing").is_none(),
+        "no invented millimetres"
+    );
+    let (_, metadata) = ctx
+        .get(
+            &format!("/api/v1/x-core/metadata/{study}?series_uid={uid}"),
+            &owner.token,
+        )
+        .await;
+    assert_eq!(metadata["pixel_spacing"], Value::Null);
+
+    let info = |response: &axum::http::Response<Body>| -> Value {
+        serde_json::from_str(response.headers()["X-Image-Info"].to_str().unwrap()).unwrap()
+    };
+    let first = get(source.clone(), owner.token.clone()).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let told = info(&first);
+    assert_eq!(
+        (told["width"].as_i64(), told["spacing"].clone()),
+        (Some(6), Value::Null)
+    );
+    let bytes = first.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes[..6], [0, 40, 80, 120, 160, 200]);
+
+    let (st, res) = ctx.raw(Method::PATCH, &format!("/api/v1/x-core/studies/{study}/calibration"), &owner.token,
+        json!({ "series_uid": uid, "mm_per_pixel": 0.1, "reference_label": "Bola ⌀5 mm", "reference_length_mm": 5.0 }).to_string()).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    let calibrated = info(&get(source.clone(), owner.token.clone()).await);
+    assert_eq!(calibrated["manualCalibration"]["mm_per_pixel"], 0.1);
+    assert_eq!(
+        calibrated["manualCalibration"]["reference_label"],
+        "Bola ⌀5 mm"
+    );
+
+    assert_eq!(
+        get(source, stranger.token.clone()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(
+            format!("/api/v1/x-core/image-source/{study}/lain"),
+            owner.token.clone()
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+    std::fs::remove_dir_all(dir).ok();
+}

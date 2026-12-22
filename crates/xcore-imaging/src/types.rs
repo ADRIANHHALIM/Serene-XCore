@@ -79,6 +79,18 @@ pub struct MoritaVolumeHeader {
     pub description: String,
 }
 
+/// Where a pixel size in millimetres comes from. A missing source means the size is a
+/// placeholder: lengths must then stay in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpacingSource {
+    /// Stated for the object itself (PixelSpacing), or measured by the scanner.
+    Object,
+    /// Stated at the detector only (ImagerPixelSpacing): real lengths are smaller by an
+    /// unknown magnification.
+    Detector,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesInfo {
     pub series_uid: String,
@@ -91,6 +103,8 @@ pub struct SeriesInfo {
     pub source_kind: SourceKind,
     pub num_slices: usize,
     pub spacing: [f64; 3],
+    #[serde(default)]
+    pub spacing_source: Option<SpacingSource>,
     pub origin: [f64; 3],
     /// Patient-space (LPS) unit vectors of the volume's x, y and z index axes, in that
     /// order. `None` when the source does not state orientation; never guessed.

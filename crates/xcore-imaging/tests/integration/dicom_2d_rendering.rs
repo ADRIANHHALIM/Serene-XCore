@@ -9,8 +9,8 @@ use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use dicom_transfer_syntax_registry::entries::IMPLICIT_VR_LITTLE_ENDIAN;
 use image::{GrayImage, ImageFormat, Luma};
 use xcore_imaging::dicom::{open_dicom_robust, scan_study_directory};
-use xcore_imaging::mmap_slice::render_2d_instance_png;
-use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::mmap_slice::{load_2d_source, render_2d_instance_png};
+use xcore_imaging::types::{SeriesClassification, SpacingSource};
 
 struct TempDirGuard(PathBuf);
 
@@ -509,4 +509,147 @@ fn real_rsgm_p0193_dataset_scans_and_renders_when_present() {
         var > 100.0,
         "real RSGM DICOM slice render must not be blank"
     );
+}
+
+fn stored_u16(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect()
+}
+
+#[test]
+fn source_pixels_keep_the_depth_of_the_file() {
+    let dir = TempDirGuard::new("source_depth");
+    let pixels: Vec<i16> = (0..64).map(|i| i * 40).collect();
+    let make = |photometric: &str, name: &str| {
+        let obj = build_synthetic_dicom_dataset(
+            "DX",
+            "1.2.3.9",
+            name,
+            1,
+            8,
+            8,
+            true,
+            photometric,
+            Some(1000.0),
+            Some(400.0),
+            &pixels,
+        );
+        let path = dir.path().join(format!("{name}.dcm"));
+        write_part10_dicom(&path, obj, name);
+        load_2d_source(&path, None).unwrap()
+    };
+
+    let normal = make("MONOCHROME2", "1.2.3.9.1");
+    assert_eq!(
+        (normal.width, normal.height, normal.bytes_per_pixel),
+        (8, 8, 2)
+    );
+    assert_eq!(normal.value_range, [0.0, 2520.0]);
+    assert_eq!(normal.window, [800.0, 1200.0]);
+    let stored = stored_u16(&normal.bytes);
+    assert_eq!((stored[0], stored[63]), (0, 65535));
+    assert!(
+        stored.windows(2).all(|w| w[1] > w[0]),
+        "all 64 levels stay apart"
+    );
+
+    // Dark-for-dense files arrive turned over, window included.
+    let inverted = make("MONOCHROME1", "1.2.3.9.2");
+    let turned = stored_u16(&inverted.bytes);
+    assert_eq!((turned[0], turned[63]), (65535, 0));
+    assert_eq!(inverted.window, [1320.0, 1720.0]);
+}
+
+#[test]
+fn source_of_an_ordinary_picture_is_its_own_grey() {
+    let dir = TempDirGuard::new("source_png");
+    let path = dir.path().join("foto.png");
+    GrayImage::from_fn(5, 3, |x, y| Luma([(x * 10 + y) as u8]))
+        .save_with_format(&path, ImageFormat::Png)
+        .unwrap();
+    let source = load_2d_source(&path, None).unwrap();
+    assert_eq!(
+        (source.width, source.height, source.bytes_per_pixel),
+        (5, 3, 1)
+    );
+    assert_eq!(source.bytes[..5], [0, 10, 20, 30, 40]);
+    assert_eq!(source.value_range, [0.0, 255.0]);
+}
+
+#[test]
+fn a_pixel_size_is_only_reported_with_its_source() {
+    let cases: [(
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<SpacingSource>,
+    ); 5] = [
+        ("tanpa skala", None, None, None, None),
+        (
+            "hanya detektor",
+            None,
+            Some("0.15\\0.15"),
+            None,
+            Some(SpacingSource::Detector),
+        ),
+        (
+            "belum dikoreksi",
+            Some("0.15\\0.15"),
+            Some("0.15\\0.15"),
+            None,
+            Some(SpacingSource::Detector),
+        ),
+        (
+            "sudah dikoreksi",
+            Some("0.11\\0.11"),
+            Some("0.15\\0.15"),
+            None,
+            Some(SpacingSource::Object),
+        ),
+        (
+            "dikalibrasi fidusial",
+            Some("0.15\\0.15"),
+            Some("0.15\\0.15"),
+            Some("FIDUCIAL"),
+            Some(SpacingSource::Object),
+        ),
+    ];
+    for (name, object, detector, calibration, expected) in cases {
+        let dir = TempDirGuard::new("spacing_source");
+        let mut obj = build_synthetic_dicom_dataset(
+            "DX",
+            "1.2.3.8",
+            "1.2.3.8.1",
+            1,
+            4,
+            4,
+            false,
+            "MONOCHROME2",
+            None,
+            None,
+            &[7; 16],
+        );
+        obj.remove_element(tags::IMAGER_PIXEL_SPACING);
+        for (tag, value) in [
+            (tags::PIXEL_SPACING, object),
+            (tags::IMAGER_PIXEL_SPACING, detector),
+        ] {
+            if let Some(value) = value {
+                obj.put(DataElement::new(tag, VR::DS, PrimitiveValue::from(value)));
+            }
+        }
+        if let Some(value) = calibration {
+            obj.put(DataElement::new(
+                tags::PIXEL_SPACING_CALIBRATION_TYPE,
+                VR::CS,
+                PrimitiveValue::from(value),
+            ));
+        }
+        write_part10_dicom(&dir.path().join("a.dcm"), obj, "1.2.3.8.1");
+        let scanned = scan_study_directory(dir.path()).unwrap();
+        assert_eq!(scanned.series[0].spacing_source, expected, "{name}");
+    }
 }

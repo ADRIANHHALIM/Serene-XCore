@@ -149,11 +149,12 @@ fn is_non_empty_string_or_number(value: Option<&Value>) -> bool {
 }
 
 /// Marks records written by the analysis workspace. They always carry their geometry in
-/// patient millimetres, and may lie in a plane that is none of the three scan axes.
+/// patient millimetres, or in pixels for a radiograph, and may lie in a plane that is
+/// none of the three scan axes.
 const WORKSPACE_SCHEMA: &str = "workspace/1";
 
 fn is_workspace_record(annotation: &AnnotationPayloadInput) -> bool {
-    annotation.viewer_type == "slice"
+    annotation.viewer_type != "3d"
         && annotation
             .metadata
             .get("record_schema")

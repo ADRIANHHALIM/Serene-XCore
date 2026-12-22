@@ -239,8 +239,11 @@ export function workspaceReducer(state, action) {
     case 'maximize':
       return { ...state, maximized: state.maximized === action.pane ? null : action.pane };
 
-    case 'crosshair':
-      return { ...state, crosshair: clampIndex(state.volume, action.index) };
+    case 'crosshair': {
+      // After a click, planes that are zoomed in show the spot; during a drag they stand still.
+      const crosshair = clampIndex(state.volume, action.index);
+      return { ...state, crosshair, view: action.settled && state.view.zoom > 1 ? { ...state.view, centre: crosshair } : state.view };
+    }
     case 'lookAt':
       return lookAt(state, action.point);
     case 'crosshairVisible':

@@ -132,6 +132,13 @@ test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () 
   assert.equal(formatKey('mod+shift+z'), 'Ctrl+Shift+Z');
 });
 
+test('klik saat diperbesar membawa semua bidang ke titiknya, menyeret tidak', () => {
+  const zoomed = run(start(), { type: 'view', zoom: 4 });
+  assert.deepEqual(run(zoomed, { type: 'crosshair', index: [3, 4, 5] }).view.centre, zoomed.view.centre);
+  assert.deepEqual(run(zoomed, { type: 'crosshair', index: [3, 4, 5], settled: true }).view.centre, [3, 4, 5]);
+  assert.deepEqual(run(start(), { type: 'crosshair', index: [3, 4, 5], settled: true }).view, start().view, 'tanpa zoom tidak ada yang bergeser');
+});
+
 test('satu tempat di rel mengingat alat terakhir di keluarganya', () => {
   const later = run(start(), { type: 'tool', tool: 'distance', variant: 'curve' }, { type: 'tool', tool: 'zoom' }, { type: 'tool', tool: 'arch' });
   assert.deepEqual(later.lastUsed, { distance: 'path', window: 'zoom' });

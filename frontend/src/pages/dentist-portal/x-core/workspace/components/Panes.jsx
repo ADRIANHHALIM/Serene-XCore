@@ -62,7 +62,8 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
   const view = { zoom: state.view.zoom, x: middle[0], y: middle[1] };
   const onView = ({ zoom, x, y }) => {
     const centre = worldToIndex(volume, surface.toWorld(x, y));
-    centre[plane.n.axis] = state.view.centre[plane.n.axis];
+    // Zooming in from the whole scan: the other planes close in on the slice being looked at.
+    centre[plane.n.axis] = (state.view.zoom > 1 ? state.view.centre : state.crosshair)[plane.n.axis];
     dispatch({ type: 'view', zoom, centre });
   };
   const number = sliceNumber(plane, n);
@@ -81,14 +82,14 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
       onView={onView}
       label={`${name}, ${t.sliceOf(number, plane.depth)}`}
       onStep={(step) => dispatch({ type: 'scroll', planeId, step })}
-      onAim={(point, { again }) => {
+      onAim={(point, { again, settled = false }) => {
         if (again) return;
-        beforeClickRef.current = state.crosshair;
-        dispatch({ type: 'crosshair', index: worldToIndex(volume, point) });
+        if (!settled) beforeClickRef.current = { index: state.crosshair, centre: state.view.centre };
+        dispatch({ type: 'crosshair', index: worldToIndex(volume, point), settled });
       }}
       onEnlarge={() => {
         // Enlarging a pane is not aiming: put the crosshair back where the first click found it.
-        if (beforeClickRef.current) dispatch({ type: 'crosshair', index: beforeClickRef.current });
+        if (beforeClickRef.current) { dispatch({ type: 'crosshair', index: beforeClickRef.current.index }); dispatch({ type: 'view', centre: beforeClickRef.current.centre }); }
         dispatch({ type: 'maximize', pane: planeId });
       }}
       underlay={({ toScreen, size }) => (
@@ -241,7 +242,7 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
       onView={(view) => dispatch({ type: 'frame', frame: 'pano', view })}
       label={t.planes.pano}
       onStep={(step) => dispatch({ type: 'archStep', mm: step * state.sections.gapMm })}
-      onAim={(point) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point) })}
+      onAim={(point, { settled }) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point), settled })}
       onEnlarge={() => dispatch({ type: 'maximize', pane: 'pano' })}
       underlay={({ toScreen, size }) => {
         const [x, y] = toScreen(crosshairWorld(state));
@@ -359,7 +360,7 @@ function Section({ arch, s, offset, scale, ...common }) {
       onView={(view) => dispatch({ type: 'frame', frame: 'sections', view })}
       label={`${t.planes.sections}, ${formatNumber(s, 1)} mm`}
       onStep={(step) => dispatch({ type: 'archStep', mm: step * state.sections.gapMm })}
-      onAim={(point) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point) })}
+      onAim={(point, { settled }) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point), settled })}
       onEnlarge={() => dispatch({ type: 'maximize', pane: 'sections' })}
       underlay={({ toScreen, size }) => state.crosshairVisible && (
         <g className="ws-crosshair"><path className={offset === 0 ? '' : 'is-faint'} d={offset === 0 ? reticle(toScreen(crosshairWorld(state)), size) : `M0 ${toScreen(crosshairWorld(state))[1]}H${size.width}`} /></g>

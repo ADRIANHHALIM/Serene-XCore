@@ -164,7 +164,12 @@ export default function ImagePane({
     // Positions come from the picture the drag began on; aiming may replace it underneath.
     if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
     else if (drag.mode === 'pan') onView({ ...drag.view, x: drag.view.x - (dx / perMm), y: drag.view.y - (dy / perMm) });
-    else if (drag.mode === 'zoom') onView({ ...drag.view, zoom: clampZoom(drag.view.zoom * Math.exp(-dy / 200)) });
+    else if (drag.mode === 'zoom') {
+      // Around the spot where the drag began, as with the wheel: that is what is being looked at.
+      const zoom = clampZoom(drag.view.zoom * Math.exp(-dy / 200));
+      const keep = drag.view.zoom / zoom;
+      onView({ zoom, x: drag.mm[0] + ((drag.view.x - drag.mm[0]) * keep), y: drag.mm[1] + ((drag.view.y - drag.mm[1]) * keep) });
+    }
     else if (drag.mode === 'window' && drag.moved) {
       const range = state.volume.valueRange[1] - state.volume.valueRange[0];
       dispatch({ type: 'window', patch: { width: Math.max(range / 500, drag.window.width + ((dx / 600) * range)), center: drag.window.center + ((dy / 600) * range) } });
@@ -178,6 +183,7 @@ export default function ImagePane({
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag?.mode === 'object') dispatch({ type: 'dragEnd' });
+    if (drag?.mode === 'select' && !drag.moved && event.type === 'pointerup' && inside(drag.mm)) onAim?.(drag.surface.toWorld(...drag.mm), { settled: true });
     if (drag?.mode === 'window' && !drag.moved && event.type === 'pointerup') onMenu?.({ x: event.clientX, y: event.clientY, point: inside(drag.mm) ? surface.toWorld(...drag.mm) : null, surface, surfaceId: id });
   };
 

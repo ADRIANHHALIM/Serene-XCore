@@ -7,6 +7,8 @@ import { mmPerUnit } from '../volume/radiograph.mjs';
 import { cylinderOutline, runsWithin } from '../volume/outline.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 
+/** A long note would lie across the anatomy; in full it is in the list and in the report. */
+const onPicture = (text = '') => (text.length > 26 ? `${text.slice(0, 24).trimEnd()}…` : text);
 const TICK = 5;
 /** Everything people drew that this picture passes through. */
 export default function Marks({ id, state, surface, toScreen, perMm, pointer, readOnly }) {
@@ -103,7 +105,7 @@ function PlainMark({ object, points, selected, pick, grab, volume }) {
           <circle className="ws-hit" cx={x} cy={y} r={12} style={{ pointerEvents: pick ? 'all' : 'none', cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={index} />
         </g>
       ))}
-      <text className="ws-mark-label" x={at[0] + 12} y={at[1] - 9}>{text}</text>
+      <text className="ws-mark-label" x={at[0] + 12} y={at[1] - 9}>{onPicture(text)}</text>
     </g>
   );
 }
@@ -120,7 +122,7 @@ function ShapeMark({ object, points, selected, pick }) {
       <path className="ws-mark-halo" d={line} />
       <path className="ws-mark" d={line} />
       <path className="ws-hit" d={line} style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
-      <text className="ws-mark-label" x={right + 8} y={top + 12}>{object.label}</text>
+      <text className="ws-mark-label" x={right + 8} y={top + 12}>{onPicture(object.label)}</text>
     </g>
   );
 }

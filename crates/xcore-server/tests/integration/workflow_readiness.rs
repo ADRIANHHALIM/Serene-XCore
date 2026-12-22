@@ -446,7 +446,11 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "recipient get implant plan failed: {rec_plan}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "recipient get implant plan failed: {rec_plan}"
+    );
     assert_eq!(rec_plan["readOnly"], true);
     assert_eq!(rec_plan["implants"][0]["toothNumber"], "36");
     assert_eq!(rec_plan["nerveCanals"][0]["side"], "left");
@@ -502,7 +506,11 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         Some(json!({ "email": rec_email })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "email study share failed: {email_share}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "email study share failed: {email_share}"
+    );
     assert_eq!(email_share["share"]["recipientEmail"], rec_email);
 
     // Phase 8E: Overlapping share revocation safety
@@ -548,7 +556,11 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "direct share should survive case share revocation: {still_accessible}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "direct share should survive case share revocation: {still_accessible}"
+    );
 
     // Phase 8E: Optimistic concurrency control on implant plan (expectedVersion -> 409 Conflict)
     let (st, v2) = send_json(
@@ -579,5 +591,437 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::CONFLICT, "expected 409 conflict on stale expectedVersion: {conflict}");
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "expected 409 conflict on stale expectedVersion: {conflict}"
+    );
+}
+
+#[tokio::test]
+async fn phase_8e1_case_sharing_resource_permissions_matrix() {
+    let Some(pool) = setup_test_pool().await else {
+        panic!("DATABASE_URL must be set for Phase 8E.1 PostgreSQL integration tests");
+    };
+
+    let cfg = test_config();
+    let app = build_router(AppState::new(cfg.clone(), Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    let rad_email = format!("p8e1-rad-{tag}@xcore.test");
+    let rec_email = format!("p8e1-rec-{tag}@xcore.test");
+    let out_email = format!("p8e1-out-{tag}@xcore.test");
+
+    let (st, rad_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": rad_email, "password": "Password123!", "full_name": "Dr. Rad" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rad_id = rad_res["user"]["id"].as_i64().unwrap();
+    let rad_token = rad_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, rec_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": rec_email, "password": "Password123!", "full_name": "Dr. Rec" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rec_id = rec_res["user"]["id"].as_i64().unwrap();
+    let rec_token = rec_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, out_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": out_email, "password": "Password123!", "full_name": "Dr. Out" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let out_token = out_res["accessToken"].as_str().unwrap().to_string();
+
+    // Seed patient, study, Case A, Case B, implant plan (with nerve canal), and PDF report for Case A & Case B
+    let pat_id: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'Synthetic Patient') RETURNING id",
+    )
+    .bind(rad_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_id: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'CBCT 8E1', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_id)
+    .bind(rad_id)
+    .bind(format!("p8e1_study_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let case_a = Uuid::new_v4();
+    let case_b = Uuid::new_v4();
+    for (cid, title) in [(case_a, "Case A"), (case_b, "Case B")] {
+        sqlx::query(
+            "INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, conclusion) VALUES ($1, $2, $3, $4, 'FINALIZED', 'Conclusion')",
+        )
+        .bind(cid)
+        .bind(pat_id)
+        .bind(rad_id)
+        .bind(title)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES ($1, $2, $3, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cid)
+        .bind(study_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Save implant plan + nerve canal
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&rad_token),
+        Some(json!({
+            "seriesUid": "series_1",
+            "implants": [{ "id": "imp-46", "toothNumber": "46", "diameterMm": 4.1, "lengthMm": 10.0 }],
+            "nerveCanals": [{ "id": "ian-right", "side": "right", "points": [[12.0, 18.0, 24.0]] }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Seed synthetic PDF report files for Case A and Case B
+    let report_a = Uuid::new_v4();
+    let report_b = Uuid::new_v4();
+    let pdf_rel = format!("reports/synthetic-{tag}.pdf");
+    let pdf_abs = cfg.storage_root.join("analysis-reports").join(&pdf_rel);
+    std::fs::create_dir_all(pdf_abs.parent().unwrap()).unwrap();
+    std::fs::write(&pdf_abs, b"%PDF-1.4\n%synthetic\n").unwrap();
+
+    for (rid, cid) in [(report_a, case_a), (report_b, case_b)] {
+        sqlx::query(
+            "INSERT INTO xcore_analysis_reports (id, case_id, version, status, created_by, storage_path, checksum, case_snapshot) VALUES ($1, $2, 1, 'FINAL', $3, $4, 'deadbeef', '{}'::jsonb)",
+        )
+        .bind(rid)
+        .bind(cid)
+        .bind(rad_id)
+        .bind(&pdf_rel)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // T05: Owner can read everything
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_a}/reports"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // T06: Outsider without grant is denied
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_a}/reports"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Helper to check matrix for recipient on Case A
+    let check_matrix = |include_implant: bool, include_reports: bool| {
+        let app = app.clone();
+        let rad_token = rad_token.clone();
+        let rec_token = rec_token.clone();
+        let rec_email = rec_email.clone();
+        async move {
+            let (st, _) = send_json(
+                &app,
+                Method::POST,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}/shares"),
+                Some(&rad_token),
+                Some(json!({
+                    "email": rec_email,
+                    "includeImplantPlan": include_implant,
+                    "includeReports": include_reports
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CREATED);
+
+            // Study access always YES
+            let (st, _) = send_json(
+                &app,
+                Method::GET,
+                &format!("/api/v1/x-core/studies/{study_id}"),
+                Some(&rec_token),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+
+            // Implant & Nerve read
+            let (st, plan) = send_json(
+                &app,
+                Method::GET,
+                &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+                Some(&rec_token),
+                None,
+            )
+            .await;
+            if include_implant {
+                assert_eq!(st, StatusCode::OK);
+                assert_eq!(plan["implants"][0]["toothNumber"], "46");
+                assert_eq!(plan["nerveCanals"][0]["side"], "right");
+                assert_eq!(plan["readOnly"], true);
+            } else {
+                assert_eq!(st, StatusCode::FORBIDDEN);
+            }
+
+            // Reports list & PDF download
+            let (st, reps) = send_json(
+                &app,
+                Method::GET,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}/reports"),
+                Some(&rec_token),
+                None,
+            )
+            .await;
+            assert_eq!(
+                st,
+                if include_reports {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                }
+            );
+            if include_reports {
+                assert_eq!(reps["reports"].as_array().unwrap().len(), 1);
+            }
+
+            let (st, _) = send_json(
+                &app,
+                Method::GET,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}/reports/{report_a}/pdf"),
+                Some(&rec_token),
+                None,
+            )
+            .await;
+            assert_eq!(
+                st,
+                if include_reports {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                }
+            );
+
+            // T15: Case detail must not leak excluded reports
+            let (st, case_detail) = send_json(
+                &app,
+                Method::GET,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}"),
+                Some(&rec_token),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let detail_reports = case_detail["case"]["reports"].as_array().unwrap();
+            assert_eq!(detail_reports.len(), if include_reports { 1 } else { 0 });
+
+            // T13: Read-only recipient cannot mutate implant, case, or generate report
+            let (st, _) = send_json(
+                &app,
+                Method::PUT,
+                &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+                Some(&rec_token),
+                Some(json!({ "seriesUid": "series_1", "implants": [] })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _) = send_json(
+                &app,
+                Method::PUT,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}"),
+                Some(&rec_token),
+                Some(json!({ "title": "Tampered" })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, _) = send_json(
+                &app,
+                Method::POST,
+                &format!("/api/v1/x-core/analysis-cases/{case_a}/reports"),
+                Some(&rec_token),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+        }
+    };
+
+    // T01: ON / ON
+    check_matrix(true, true).await;
+    // T02 & T10: ON / OFF
+    check_matrix(true, false).await;
+    // T03: OFF / ON
+    check_matrix(false, true).await;
+    // T04: OFF / OFF
+    check_matrix(false, false).await;
+    // T11: OFF -> ON
+    check_matrix(true, true).await;
+
+    // T12: Report permission on Case A does NOT grant report access on Case B
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_b}/reports"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_b}/reports/{report_b}/pdf"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T09: Multiple active case shares for same study (Case B shared with implant=OFF, Case A still has implant=ON)
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_b}/shares"),
+        Some(&rad_token),
+        Some(json!({ "email": rec_email, "includeImplantPlan": false, "includeReports": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // T07: Revoke Case A and Case B -> recipient loses access
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/x-core/analysis-cases/{case_a}/shares/{rec_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/x-core/analysis-cases/{case_b}/shares/{rec_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T08: Direct study share survives case share revocation
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/studies/{study_id}/share"),
+        Some(&rad_token),
+        Some(json!({ "email": rec_email })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_a}/shares"),
+        Some(&rad_token),
+        Some(json!({ "email": rec_email, "includeImplantPlan": true, "includeReports": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/x-core/analysis-cases/{case_a}/shares/{rec_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 }

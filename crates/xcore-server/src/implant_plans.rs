@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sqlx::FromRow;
 use xcore_domain::access_policy::StudyAction;
 
-use crate::access_policy::require_study_access;
+use crate::access_policy::{require_implant_plan_read_access, require_study_access};
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
@@ -56,7 +56,7 @@ pub async fn get_implant_plan(
     Query(query): Query<ImplantPlanQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    let access = require_study_access(pool, &user, study_id, StudyAction::Read).await?;
+    let access = require_implant_plan_read_access(pool, &user, study_id).await?;
     let read_only = access.owner_dentist_id != Some(user.id)
         || require_study_access(pool, &user, study_id, StudyAction::Annotate)
             .await

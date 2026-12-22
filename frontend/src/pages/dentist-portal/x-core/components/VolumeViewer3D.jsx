@@ -7353,10 +7353,19 @@ const VolumeViewer3D = ({
                     }
                 }
             })
-            .catch(() => {
+            .catch((err) => {
                 if (cancelled) return;
                 // Do NOT mark hydrated on fetch failure so stale local state cannot overwrite server data.
                 serverPlanHydratedRef.current = false;
+                if (err?.response?.status === 403) {
+                    implantSkipPersistRef.current = true;
+                    nerveSkipPersistRef.current = true;
+                    setImplantPlacements([]);
+                    setSelectedImplantId(null);
+                    setNerveCanals(createDefaultNerveCanals());
+                    setImplantSyncState('idle');
+                    return;
+                }
                 setImplantSyncState('failed');
             });
 

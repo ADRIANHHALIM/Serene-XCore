@@ -203,7 +203,10 @@ pub async fn validate_public_share_token(
 ) -> Result<PublicShareRecord, ApiError> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::not_found("share_not_found", "Share link not found"));
+        return Err(ApiError::not_found(
+            "share_not_found",
+            "Share link not found",
+        ));
     }
 
     let row = sqlx::query_as::<_, PublicShareRecord>(
@@ -258,4 +261,110 @@ pub async fn require_eligible_share_recipient(
     )?;
 
     Ok(shared_clinic_id)
+}
+
+/// Centralized read authorization for study-level implant plans and nerve canal tracing.
+/// Preserves owner, clinic-member, DPJP, and independent `direct` study shares, while
+/// enforcing `analysis_case_shares.include_implant_plan = TRUE` when access is only via case sharing.
+pub async fn require_implant_plan_read_access(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    study_id: i64,
+) -> Result<ResolvedStudyAccess, ApiError> {
+    let access = require_study_access(pool, user, study_id, StudyAction::Read).await?;
+
+    if access.owner_dentist_id == Some(user.id) {
+        return Ok(access);
+    }
+
+    // Clinic-scoped roles (owner/director/authorized/admin), DPJP assignments, or independent direct shares
+    // retain full study-level implant plan read access.
+    let has_independent_or_clinical_grant: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM study_dentist_shares ds
+            WHERE ds.study_id = $1
+              AND ds.recipient_dentist_id = $2
+              AND ds.revoked_at IS NULL
+              AND ds.source = 'direct'
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM student_supervisor_approvals ssa
+            WHERE ssa.supervisor_dentist_id = $2
+              AND (
+                ssa.study_id = $1
+                OR (
+                  ssa.analysis_case_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1
+                    FROM xcore_analysis_case_items ci
+                    WHERE ci.case_id = ssa.analysis_case_id
+                      AND ci.study_id = $1
+                  )
+                )
+              )
+        )
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .fetch_one(pool)
+    .await?;
+
+    if has_independent_or_clinical_grant {
+        return Ok(access);
+    }
+
+    // If the user has an active clinic-scoped or admin role, allow; otherwise require an active
+    // case share with include_implant_plan = TRUE.
+    let has_case_bundle_only: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM study_dentist_shares ds
+            WHERE ds.study_id = $1
+              AND ds.recipient_dentist_id = $2
+              AND ds.revoked_at IS NULL
+              AND ds.source = 'case_bundle'
+        )
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .fetch_one(pool)
+    .await?;
+
+    if !has_case_bundle_only {
+        return Ok(access);
+    }
+
+    // Otherwise, access is via case sharing: require at least one active case share with include_implant_plan = TRUE.
+    let has_case_implant_grant: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM analysis_case_shares acs
+            INNER JOIN xcore_analysis_case_items ci ON ci.case_id = acs.case_id
+            WHERE ci.study_id = $1
+              AND acs.recipient_dentist_id = $2
+              AND acs.revoked_at IS NULL
+              AND acs.include_implant_plan = TRUE
+        )
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .fetch_one(pool)
+    .await?;
+
+    if !has_case_implant_grant {
+        return Err(ApiError::forbidden(
+            "implant_plan_access_denied",
+            "Implant plan and nerve tracing are not included in this shared access",
+        ));
+    }
+
+    Ok(access)
 }

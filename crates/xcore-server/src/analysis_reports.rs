@@ -20,8 +20,8 @@ use xcore_report::pdf::{
 use xcore_report::storage::ReportStorage;
 
 use crate::analysis_cases::{
-    check_case_access, check_case_access_with_shares, load_case_header,
-    load_scoped_annotations_for_fingerprint, CaseItemDbRow, ItemRenderRow, ReportSummaryRow,
+    check_case_access, load_case_header, load_scoped_annotations_for_fingerprint,
+    require_case_report_read_access, CaseItemDbRow, ItemRenderRow, ReportSummaryRow,
 };
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -55,7 +55,15 @@ fn is_measurement_annotation(ann: &FingerprintAnnotation) -> bool {
     let lower = ann.annotation_type.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "measurement" | "distance" | "line" | "polyline" | "angle" | "area" | "calibration" | "ruler" | "length"
+        "measurement"
+            | "distance"
+            | "line"
+            | "polyline"
+            | "angle"
+            | "area"
+            | "calibration"
+            | "ruler"
+            | "length"
     ) {
         return true;
     }
@@ -237,7 +245,7 @@ pub async fn list_reports(
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
-    check_case_access_with_shares(pool, &user, &header, false).await?;
+    require_case_report_read_access(pool, &user, &header).await?;
 
     let reports = sqlx::query_as::<_, ReportSummaryRow>(
         r#"
@@ -594,14 +602,13 @@ pub async fn generate_report(
         return Err(err);
     }
 
-    let external_patient_ref: Option<String> = sqlx::query_scalar(
-        "SELECT external_patient_ref FROM xcore_patients WHERE id = $1",
-    )
-    .bind(header.patient_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    let external_patient_ref: Option<String> =
+        sqlx::query_scalar("SELECT external_patient_ref FROM xcore_patients WHERE id = $1")
+            .bind(header.patient_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
 
     crate::webhooks::enqueue_webhook_event(
         pool,
@@ -645,7 +652,7 @@ pub async fn download_report_pdf(
 ) -> Result<Response, ApiError> {
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
-    check_case_access_with_shares(pool, &user, &header, false).await?;
+    require_case_report_read_access(pool, &user, &header).await?;
 
     let row = sqlx::query_as::<_, ReportFileRow>(
         r#"
@@ -664,9 +671,10 @@ pub async fn download_report_pdf(
     let bytes = storage.read_file(&row.storage_path)?;
 
     let mut response = (StatusCode::OK, bytes).into_response();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/pdf"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
     if let Ok(disp) = HeaderValue::from_str(&format!(
         "inline; filename=\"xcore-analysis-v{}.pdf\"",
         row.version

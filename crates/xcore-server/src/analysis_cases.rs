@@ -13,9 +13,7 @@ use xcore_domain::analysis_case::{
     validate_case_items, validate_finding_annotation_links, CaseItemInput, ValidatedCaseItem,
 };
 use xcore_domain::models::{ClinicRole, StructuredFinding};
-use xcore_report::fingerprint::{
-    resolve_render_freshness, FingerprintAnnotation, FingerprintItem,
-};
+use xcore_report::fingerprint::{resolve_render_freshness, FingerprintAnnotation, FingerprintItem};
 
 use crate::access_policy::{actor_from_user, require_patient_access, require_study_access};
 use crate::auth::AuthenticatedUser;
@@ -112,7 +110,10 @@ pub struct CaseItemDbRow {
 }
 
 impl CaseItemDbRow {
-    pub fn to_fingerprint_item(&self, structured_findings: Vec<StructuredFinding>) -> FingerprintItem {
+    pub fn to_fingerprint_item(
+        &self,
+        structured_findings: Vec<StructuredFinding>,
+    ) -> FingerprintItem {
         FingerprintItem {
             id: self.id,
             study_id: self.study_id,
@@ -295,13 +296,12 @@ async fn verify_case_items_access_and_links(
         }
 
         if let Some(series_id) = item.series_id {
-            let exists: Option<i64> = sqlx::query_scalar(
-                "SELECT id FROM imaging_series WHERE id = $1 AND study_id = $2",
-            )
-            .bind(series_id)
-            .bind(item.study_id)
-            .fetch_optional(pool)
-            .await?;
+            let exists: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM imaging_series WHERE id = $1 AND study_id = $2")
+                    .bind(series_id)
+                    .bind(item.study_id)
+                    .fetch_optional(pool)
+                    .await?;
             if exists.is_none() {
                 return Err(ApiError::bad_request(
                     "series_study_mismatch",
@@ -358,6 +358,59 @@ pub async fn load_case_header(pool: &PgPool, case_id: Uuid) -> Result<CaseHeader
     .ok_or_else(|| ApiError::not_found("case_not_found", "Analysis case not found"))
 }
 
+pub async fn has_case_report_read_access(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    header: &CaseHeaderRow,
+) -> Result<bool, ApiError> {
+    if check_case_access(user, header, false).is_ok() {
+        return Ok(true);
+    }
+    let allowed: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM analysis_case_shares
+            WHERE case_id = $1
+              AND recipient_dentist_id = $2
+              AND revoked_at IS NULL
+              AND include_reports = TRUE
+        )
+        OR EXISTS (
+            SELECT 1
+            FROM student_supervisor_approvals
+            WHERE supervisor_dentist_id = $2
+              AND analysis_case_id = $1
+        )
+        "#,
+    )
+    .bind(header.id)
+    .bind(user.id)
+    .fetch_one(pool)
+    .await?;
+    Ok(allowed)
+}
+
+pub async fn require_case_report_read_access(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    header: &CaseHeaderRow,
+) -> Result<(), ApiError> {
+    if has_case_report_read_access(pool, user, header).await? {
+        return Ok(());
+    }
+    if check_case_access_with_shares(pool, user, header, false)
+        .await
+        .is_ok()
+    {
+        return Err(ApiError::forbidden(
+            "report_access_denied",
+            "Reports are not included in this shared case",
+        ));
+    }
+    check_case_access(user, header, false)
+}
+
 pub async fn check_case_access_with_shares(
     pool: &PgPool,
     user: &AuthenticatedUser,
@@ -412,7 +465,12 @@ pub fn check_case_access(
             clinic_ids.push(cid);
         }
     }
-    evaluate_case_access(&actor_from_user(user), header.created_by, &clinic_ids, write)?;
+    evaluate_case_access(
+        &actor_from_user(user),
+        header.created_by,
+        &clinic_ids,
+        write,
+    )?;
     Ok(())
 }
 
@@ -554,7 +612,8 @@ async fn upsert_case_item(
         .ok()
         .and_then(|v| v.as_str().map(ToString::to_string))
         .unwrap_or_else(|| "OTHER".to_string());
-    let structured_json = serde_json::to_value(&item.structured_findings).unwrap_or_else(|_| json!([]));
+    let structured_json =
+        serde_json::to_value(&item.structured_findings).unwrap_or_else(|_| json!([]));
 
     let res = sqlx::query(
         r#"
@@ -669,7 +728,12 @@ pub async fn get_case(
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
     check_case_access_with_shares(pool, &user, &header, false).await?;
-    let detail = load_case_detail_json(pool, case_id).await?;
+    let mut detail = load_case_detail_json(pool, case_id).await?;
+    if !has_case_report_read_access(pool, &user, &header).await? {
+        if let Some(obj) = detail.as_object_mut() {
+            obj.insert("reports".to_string(), json!([]));
+        }
+    }
     Ok(Json(json!({ "case": detail })))
 }
 

@@ -58,7 +58,7 @@ export function arrangePanes({ layout, panes, volume, size, custom }) {
   return { rects, scales, split };
 }
 
-const SECTION_SHOWN_MM = 21; // the jaw itself; panning shows the rest of the section
+const SECTION_SHOWN_MM = 20; // the jaw itself; panning shows the rest of the section
 
 /** How many jaw sections fit side by side, always odd so one is in the middle. */
 export function sectionCells(volume, { width, height }) {
@@ -66,5 +66,5 @@ export function sectionCells(volume, { width, height }) {
   const cell = Math.max(120, Math.min(SECTION_SHOWN_MM * scale, 320));
   const fitting = Math.max(1, Math.min(9, Math.floor(width / cell)));
   const count = fitting % 2 ? fitting : fitting - 1;
-  return { count, scale: Math.min(scale, width / count / 20) };
+  return { count, scale: Math.min(scale, width / count / SECTION_SHOWN_MM) };
 }

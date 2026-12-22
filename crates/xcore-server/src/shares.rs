@@ -239,12 +239,13 @@ pub async fn create_dentist_share(
         r#"
         WITH upserted AS (
             INSERT INTO study_dentist_shares (
-                study_id, owner_dentist_id, recipient_dentist_id, created_by, revoked_at
+                study_id, owner_dentist_id, recipient_dentist_id, created_by, source, revoked_at
             )
-            VALUES ($1, $2, $3, $2, NULL)
+            VALUES ($1, $2, $3, $2, 'direct', NULL)
             ON CONFLICT (study_id, recipient_dentist_id) DO UPDATE SET
                 owner_dentist_id = EXCLUDED.owner_dentist_id,
                 created_by = EXCLUDED.created_by,
+                source = 'direct',
                 revoked_at = NULL
             RETURNING id, study_id, owner_dentist_id, recipient_dentist_id, revoked_at, created_at
         )
@@ -356,10 +357,14 @@ pub async fn create_case_share(
         sqlx::query(
             r#"
             INSERT INTO study_dentist_shares (
-                study_id, owner_dentist_id, recipient_dentist_id, created_by, revoked_at
+                study_id, owner_dentist_id, recipient_dentist_id, created_by, source, revoked_at
             )
-            VALUES ($1, $2, $3, $2, NULL)
+            VALUES ($1, $2, $3, $2, 'case_bundle', NULL)
             ON CONFLICT (study_id, recipient_dentist_id) DO UPDATE SET
+                source = CASE
+                    WHEN study_dentist_shares.revoked_at IS NULL AND study_dentist_shares.source = 'direct' THEN 'direct'
+                    ELSE 'case_bundle'
+                END,
                 revoked_at = NULL
             "#,
         )
@@ -439,13 +444,15 @@ pub async fn revoke_case_share(
         ));
     }
 
-    // Revoke bundled study shares for studies that are no longer shared via another active case share.
+    // Revoke ONLY case_bundle-sourced study shares for studies not covered by another active case share.
+    // Independent direct study shares (source = 'direct') are strictly preserved.
     sqlx::query(
         r#"
         UPDATE study_dentist_shares sds
         SET revoked_at = NOW()
         WHERE sds.recipient_dentist_id = $2
           AND sds.owner_dentist_id = $3
+          AND sds.source = 'case_bundle'
           AND sds.revoked_at IS NULL
           AND sds.study_id IN (
             SELECT DISTINCT study_id FROM xcore_analysis_case_items WHERE case_id = $1

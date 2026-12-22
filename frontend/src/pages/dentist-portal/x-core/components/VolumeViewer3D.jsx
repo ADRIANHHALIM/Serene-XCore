@@ -7256,17 +7256,75 @@ const VolumeViewer3D = ({
     // ── Centralized server sync for Implant Planning & Nerve Canals (cross-device / cross-account) ──
     const serverPlanHydratedRef = useRef(false);
     const serverPlanSaveTimerRef = useRef(null);
+    const implantPlanVersionRef = useRef(0);
+    const implantSyncDirtyRef = useRef(false);
+    const latestPlanPayloadRef = useRef(null);
+    const [implantSyncState, setImplantSyncState] = useState('idle'); // idle | loading | saving | saved | conflict | failed
+    const [implantSyncVersion, setImplantSyncVersion] = useState(0);
+    const [implantSyncReloadTick, setImplantSyncReloadTick] = useState(0);
+
+    const flushImplantPlanKeepalive = useCallback(() => {
+        const pending = latestPlanPayloadRef.current;
+        if (!implantSyncDirtyRef.current || !pending || readOnly) return;
+        const token = getAccessToken();
+        if (!token) return;
+        implantSyncDirtyRef.current = false;
+        try {
+            fetch(`/api/v1/x-core/studies/${pending.studyId}/implant-plan`, {
+                method: 'PUT',
+                keepalive: true,
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    seriesUid: pending.seriesUid,
+                    implants: pending.implants,
+                    nerveCanals: pending.nerveCanals,
+                    expectedVersion: implantPlanVersionRef.current,
+                }),
+            }).catch(() => {});
+        } catch (_) {}
+    }, [readOnly]);
+
+    const persistImplantPlanToServer = useCallback(async (numericStudyId, planSeriesUid, implantsPayload, nerveCanalsPayload) => {
+        setImplantSyncState('saving');
+        try {
+            const saved = await saveStudyImplantPlan(numericStudyId, {
+                seriesUid: planSeriesUid,
+                implants: implantsPayload,
+                nerveCanals: nerveCanalsPayload,
+                expectedVersion: implantPlanVersionRef.current,
+            });
+            const nextVer = Number(saved?.version ?? implantPlanVersionRef.current + 1);
+            implantPlanVersionRef.current = nextVer;
+            setImplantSyncVersion(nextVer);
+            implantSyncDirtyRef.current = false;
+            setImplantSyncState('saved');
+        } catch (err) {
+            if (err?.response?.status === 409) {
+                setImplantSyncState('conflict');
+            } else {
+                setImplantSyncState('failed');
+            }
+        }
+    }, []);
 
     useEffect(() => {
         const numericStudyId = Number(study?.id);
         if (!Number.isFinite(numericStudyId) || numericStudyId <= 0) return undefined;
         let cancelled = false;
         serverPlanHydratedRef.current = false;
+        implantSyncDirtyRef.current = false;
+        setImplantSyncState('loading');
         const planSeriesUid = seriesUid || 'default';
 
         getStudyImplantPlan(numericStudyId, planSeriesUid)
             .then((plan) => {
                 if (cancelled || !plan) return;
+                const serverVersion = Number(plan.version || 0);
+                implantPlanVersionRef.current = serverVersion;
+                setImplantSyncVersion(serverVersion);
                 if (plan.exists) {
                     const serverImplants = Array.isArray(plan.implants)
                         ? plan.implants.map((item) => normalizeImplant(item))
@@ -7281,28 +7339,31 @@ const VolumeViewer3D = ({
                         if (implantStorageKey) localStorage.setItem(implantStorageKey, JSON.stringify(serverImplants));
                         if (nerveStorageKey) localStorage.setItem(nerveStorageKey, JSON.stringify(serverCanals));
                     } catch (_) {}
-                } else if (!readOnly && !plan.readOnly) {
-                    // Migrate any pre-existing local browser planning up to the server once.
-                    const hasLocalImplants = Array.isArray(implantPlacements) && implantPlacements.length > 0;
-                    const hasLocalCanals = Array.isArray(nerveCanals) && nerveCanals.some((c) => Array.isArray(c?.points) && c.points.length > 0);
-                    if (hasLocalImplants || hasLocalCanals) {
-                        saveStudyImplantPlan(numericStudyId, {
-                            seriesUid: planSeriesUid,
-                            implants: implantPlacements,
-                            nerveCanals,
-                        }).catch(() => {});
+                    serverPlanHydratedRef.current = true;
+                    setImplantSyncState('saved');
+                } else {
+                    serverPlanHydratedRef.current = true;
+                    setImplantSyncState('idle');
+                    if (!readOnly && !plan.readOnly) {
+                        const hasLocalImplants = Array.isArray(implantPlacements) && implantPlacements.length > 0;
+                        const hasLocalCanals = Array.isArray(nerveCanals) && nerveCanals.some((c) => Array.isArray(c?.points) && c.points.length > 0);
+                        if (hasLocalImplants || hasLocalCanals) {
+                            persistImplantPlanToServer(numericStudyId, planSeriesUid, implantPlacements, nerveCanals);
+                        }
                     }
                 }
-                serverPlanHydratedRef.current = true;
             })
             .catch(() => {
-                serverPlanHydratedRef.current = true;
+                if (cancelled) return;
+                // Do NOT mark hydrated on fetch failure so stale local state cannot overwrite server data.
+                serverPlanHydratedRef.current = false;
+                setImplantSyncState('failed');
             });
 
         return () => {
             cancelled = true;
         };
-    }, [study?.id, seriesUid]);
+    }, [study?.id, seriesUid, implantSyncReloadTick]);
 
     useEffect(() => {
         const numericStudyId = Number(study?.id);
@@ -7310,17 +7371,30 @@ const VolumeViewer3D = ({
         if (!serverPlanHydratedRef.current) return undefined;
         if (serverPlanSaveTimerRef.current) clearTimeout(serverPlanSaveTimerRef.current);
         const planSeriesUid = seriesUid || 'default';
+        implantSyncDirtyRef.current = true;
+        latestPlanPayloadRef.current = {
+            studyId: numericStudyId,
+            seriesUid: planSeriesUid,
+            implants: implantPlacements,
+            nerveCanals,
+        };
+        setImplantSyncState('saving');
         serverPlanSaveTimerRef.current = setTimeout(() => {
-            saveStudyImplantPlan(numericStudyId, {
-                seriesUid: planSeriesUid,
-                implants: implantPlacements,
-                nerveCanals,
-            }).catch(() => {});
+            persistImplantPlanToServer(numericStudyId, planSeriesUid, implantPlacements, nerveCanals);
         }, 450);
         return () => {
             if (serverPlanSaveTimerRef.current) clearTimeout(serverPlanSaveTimerRef.current);
         };
-    }, [readOnly, study?.id, seriesUid, implantPlacements, nerveCanals]);
+    }, [readOnly, study?.id, seriesUid, implantPlacements, nerveCanals, persistImplantPlanToServer]);
+
+    useEffect(() => {
+        const onBeforeUnload = () => flushImplantPlanKeepalive();
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => {
+            window.removeEventListener('beforeunload', onBeforeUnload);
+            flushImplantPlanKeepalive();
+        };
+    }, [flushImplantPlanKeepalive]);
 
     useEffect(() => {
         if (readOnly || !implantStorageKey) return;
@@ -12042,6 +12116,54 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     aria-label="Implant Plan Side Panel"
                     className={`relative z-30 flex h-full shrink-0 flex-col border-l border-slate-800 bg-slate-950 ${linkedMode ? 'w-[300px]' : 'w-[324px]'}`}
                 >
+                    {!readOnly && implantSyncState !== 'idle' && (
+                        <div
+                            role="status"
+                            aria-live="polite"
+                            className={`flex items-center justify-between border-b px-3 py-1.5 text-[11px] font-medium ${
+                                implantSyncState === 'conflict'
+                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                                    : implantSyncState === 'failed'
+                                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                        : implantSyncState === 'saving' || implantSyncState === 'loading'
+                                            ? 'border-sky-500/30 bg-sky-500/10 text-sky-200'
+                                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                            }`}
+                        >
+                            <span>
+                                {implantSyncState === 'loading' && 'Loading server plan…'}
+                                {implantSyncState === 'saving' && 'Saving plan…'}
+                                {implantSyncState === 'saved' && `Saved to server (v${implantSyncVersion})`}
+                                {implantSyncState === 'conflict' && 'Plan updated on another device'}
+                                {implantSyncState === 'failed' && 'Server sync failed'}
+                            </span>
+                            {implantSyncState === 'failed' && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const numericStudyId = Number(study?.id);
+                                        if (!serverPlanHydratedRef.current) {
+                                            setImplantSyncReloadTick((t) => t + 1);
+                                        } else if (Number.isFinite(numericStudyId) && numericStudyId > 0) {
+                                            persistImplantPlanToServer(numericStudyId, seriesUid || 'default', implantPlacements, nerveCanals);
+                                        }
+                                    }}
+                                    className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500/30"
+                                >
+                                    Retry
+                                </button>
+                            )}
+                            {implantSyncState === 'conflict' && (
+                                <button
+                                    type="button"
+                                    onClick={() => setImplantSyncReloadTick((t) => t + 1)}
+                                    className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-500/30"
+                                >
+                                    Reload
+                                </button>
+                            )}
+                        </div>
+                    )}
                     <ImplantPlanner
                         dockedRight
                         onClose={() => {

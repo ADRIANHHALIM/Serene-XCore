@@ -504,4 +504,80 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
     .await;
     assert_eq!(st, StatusCode::OK, "email study share failed: {email_share}");
     assert_eq!(email_share["share"]["recipientEmail"], rec_email);
+
+    // Phase 8E: Overlapping share revocation safety
+    // Recipient already has an independent direct study share. Now share the case too, then revoke the case share.
+    // The direct study share MUST remain intact!
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares"),
+        Some(&rad_token),
+        Some(json!({ "email": rec_email })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares/{rec_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Case access is revoked...
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // ...but the independent direct study share (and read-only implant plan) is still intact!
+    let (st, still_accessible) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "direct share should survive case share revocation: {still_accessible}");
+
+    // Phase 8E: Optimistic concurrency control on implant plan (expectedVersion -> 409 Conflict)
+    let (st, v2) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&rad_token),
+        Some(json!({
+            "seriesUid": "series_1",
+            "expectedVersion": 1,
+            "implants": [{ "id": "imp-36", "toothNumber": "36", "diameterMm": 4.3, "lengthMm": 11.5 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "expectedVersion=1 update failed: {v2}");
+    assert_eq!(v2["version"], 2);
+
+    // Stale client with expectedVersion=1 trying to overwrite v2 must receive 409 Conflict
+    let (st, conflict) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&rad_token),
+        Some(json!({
+            "seriesUid": "series_1",
+            "expectedVersion": 1,
+            "implants": []
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "expected 409 conflict on stale expectedVersion: {conflict}");
 }

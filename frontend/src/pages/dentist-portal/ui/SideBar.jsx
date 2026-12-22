@@ -2,8 +2,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
-import { isDentistUser } from '../../../utils/clinicRoles';
-import { listDpjpApprovals } from '../x-core/utils/studentApprovalsApi';
+import { isDentistUser, isStudentUser } from '../../../utils/clinicRoles';
+import { listDpjpApprovals, listStudentSupervisors } from '../x-core/utils/studentApprovalsApi';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
@@ -15,18 +15,30 @@ const SideBar = () => {
   const isApprovalsRoute = location.pathname.startsWith('/student-approvals');
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
   const isDentist = isDentistUser(user);
+  const isStudent = isStudentUser(user);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
   useEffect(() => {
-    if (!isDentist || isEmbedMode) return undefined;
+    if (isEmbedMode || (!isDentist && !isStudent)) return undefined;
     let active = true;
-    listDpjpApprovals('pending')
-      .then((res) => {
-        if (active) setPendingApprovalsCount(res.pendingCount || 0);
-      })
-      .catch(() => {});
+    if (isDentist) {
+      listDpjpApprovals('pending')
+        .then((res) => {
+          if (active) setPendingApprovalsCount(res.pendingCount || 0);
+        })
+        .catch(() => {});
+    } else if (isStudent) {
+      listStudentSupervisors()
+        .then((items) => {
+          if (active) {
+            const revCount = (items || []).filter((a) => a.status === 'revision_requested').length;
+            setPendingApprovalsCount(revCount);
+          }
+        })
+        .catch(() => {});
+    }
     return () => { active = false; };
-  }, [isDentist, isEmbedMode]);
+  }, [isDentist, isStudent, isEmbedMode]);
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -189,14 +201,14 @@ const SideBar = () => {
               )}
             </div>
 
-            {isDentist && (
+            {(isDentist || isStudent) && (
               <div className="relative group">
                 <button
                   onClick={() => navigate('/student-approvals')}
                   className={`w-full flex items-center rounded-lg transition ${isApprovalsRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                     isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
                   }`}
-                  title={isCollapsed ? 'Student Approval' : undefined}
+                  title={isCollapsed ? (isDentist ? 'Student Approval' : 'My DPJP Submissions') : undefined}
                 >
                   <div className="w-5 h-5 flex items-center justify-center">
                     <Icon name="ClipboardCheck" size={20} />
@@ -204,8 +216,12 @@ const SideBar = () => {
                   {!isCollapsed && (
                     <div className="flex-1 flex items-center justify-between text-left">
                       <div>
-                        <div className="font-medium text-sm">Student Approval</div>
-                        <div className={`text-xs ${isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>DPJP Read-Only Review</div>
+                        <div className="font-medium text-sm">
+                          {isDentist ? 'Student Approval' : 'My Submissions'}
+                        </div>
+                        <div className={`text-xs ${isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>
+                          {isDentist ? 'DPJP Read-Only Review' : 'DPJP Approval & Revisions'}
+                        </div>
                       </div>
                       {pendingApprovalsCount > 0 && (
                         <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${isApprovalsRoute ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'}`}>

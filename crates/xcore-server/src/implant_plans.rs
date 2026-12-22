@@ -26,6 +26,8 @@ pub struct SaveImplantPlanRequest {
     pub implants: Option<Value>,
     #[serde(alias = "nerve_canals")]
     pub nerve_canals: Option<Value>,
+    #[serde(alias = "expected_version")]
+    pub expected_version: Option<i32>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -129,6 +131,18 @@ pub async fn save_implant_plan(
     .bind(&series_uid)
     .fetch_optional(pool)
     .await?;
+
+    let current_version = existing.as_ref().map(|r| r.version).unwrap_or(0);
+    if let Some(expected) = payload.expected_version {
+        if expected != current_version {
+            return Err(ApiError::conflict(
+                "implant_plan_version_conflict",
+                format!(
+                    "Implant plan version conflict: expected v{expected}, but server is at v{current_version}. Reload before saving."
+                ),
+            ));
+        }
+    }
 
     let implants = match payload.implants {
         Some(v) if v.is_array() => v,

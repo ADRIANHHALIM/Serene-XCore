@@ -22,6 +22,12 @@ import {
   runStaleRecaptureQueue,
 } from './staleRecaptureQueue.mjs';
 import { fetchAuthenticatedCaptureBlobUrl } from '../../pages/dentist-portal/x-core/utils/capturesApi';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  createCaseShare,
+  listCaseShares,
+  revokeCaseShare,
+} from '../../pages/dentist-portal/x-core/utils/studentApprovalsApi';
 
 const newId = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
   const random = Math.floor(Math.random() * 16);
@@ -104,9 +110,19 @@ function DerivedCaptureThumb({ sourceInstanceKey, alt }) {
 }
 
 export default function AnalysisCaseWorkspace({ studies: initialStudies = [], studiesEndpoint, initialCaseId = null, onClose, onOpenItem }) {
+  const { user } = useAuth();
   const [studies, setStudies] = useState(initialStudies);
   const [cases, setCases] = useState([]);
   const [activeCase, setActiveCase] = useState(null);
+  const [sharePanelOpen, setSharePanelOpen] = useState(false);
+  const [caseShares, setCaseShares] = useState([]);
+  const [shareEmail, setShareEmail] = useState('');
+  const [shareNote, setShareNote] = useState('');
+  const [shareIncludeImplant, setShareIncludeImplant] = useState(true);
+  const [shareIncludeReports, setShareIncludeReports] = useState(true);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState('');
+  const isCaseOwner = !activeCase || user?.id == null || Number(activeCase.created_by) === Number(user.id);
   const [selectedSource, setSelectedSource] = useState('');
   const [selectedInstanceKey, setSelectedInstanceKey] = useState('');
   const [availableInstances, setAvailableInstances] = useState([]);
@@ -128,6 +144,62 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   }, []);
 
   const refreshCases = useCallback(async () => setCases(await listAnalysisCases()), []);
+
+  const loadActiveCaseShares = useCallback(async (caseId) => {
+    if (!caseId) return;
+    setShareError('');
+    try {
+      const shares = await listCaseShares(caseId);
+      setCaseShares(shares || []);
+    } catch (err) {
+      setShareError(err?.response?.data?.message || err?.message || 'Gagal memuat daftar penerima share.');
+    }
+  }, []);
+
+  useEffect(() => {
+    setSharePanelOpen(false);
+    setCaseShares([]);
+    setShareEmail('');
+    setShareNote('');
+    setShareError('');
+  }, [activeCase?.id]);
+
+  const handleShareCompleteCase = async () => {
+    if (!activeCase?.id || !shareEmail.trim() || shareBusy) return;
+    setShareBusy(true);
+    setShareError('');
+    try {
+      await createCaseShare(activeCase.id, {
+        email: shareEmail.trim(),
+        includeImplantPlan: shareIncludeImplant,
+        includeReports: shareIncludeReports,
+        note: shareNote.trim() || undefined,
+      });
+      setShareEmail('');
+      setShareNote('');
+      await loadActiveCaseShares(activeCase.id);
+      setMessage('Kasus lengkap (beserta studi, implant plan & laporan) berhasil dibagikan.');
+    } catch (err) {
+      setShareError(err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Gagal membagikan kasus.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleRevokeCaseShare = async (recipientDentistId) => {
+    if (!activeCase?.id || shareBusy) return;
+    setShareBusy(true);
+    setShareError('');
+    try {
+      await revokeCaseShare(activeCase.id, recipientDentistId);
+      await loadActiveCaseShares(activeCase.id);
+      setMessage('Akses kasus untuk dokter penerima berhasil dicabut.');
+    } catch (err) {
+      setShareError(err?.response?.data?.message || err?.message || 'Gagal mencabut akses kasus.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -504,6 +576,11 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   <div className="flex items-center gap-2 flex-wrap mb-1">
                     <h3 className="text-xl font-semibold truncate text-primary">{activeCase.title}</h3>
                     <CaseStatusBadge status={activeCase.status} />
+                    {!isCaseOwner && (
+                      <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                        Shared With Me (Read-Only)
+                      </span>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 mt-2">
                     <div className="flex items-center gap-1.5 text-xs text-muted">
@@ -534,22 +611,41 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
-                  <button
-                    onClick={deleteActiveCase}
-                    disabled={saving || recapturing}
-                    className="rounded-lg border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-400 hover:bg-red-500/10 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
-                  >
-                    <AppIcon name="Trash2" size={15} />
-                    Hapus
-                  </button>
-                  <button
-                    onClick={save}
-                    disabled={saving || recapturing}
-                    className="rounded-lg border border-primary px-4 py-2 text-sm font-semibold text-primary hover:bg-accent-light hover:text-primary transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
-                  >
-                    <AppIcon name="Save" size={15} />
-                    Simpan
-                  </button>
+                  {isCaseOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !sharePanelOpen;
+                        setSharePanelOpen(next);
+                        if (next && activeCase?.id) loadActiveCaseShares(activeCase.id);
+                      }}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                    >
+                      <AppIcon name="Share2" size={15} />
+                      Share Complete Case
+                    </button>
+                  )}
+                  {isCaseOwner && (
+                    <button
+                      onClick={deleteActiveCase}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-400 hover:bg-red-500/10 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                    >
+                      <AppIcon name="Trash2" size={15} />
+                      Hapus
+                    </button>
+                  )}
+                  {isCaseOwner && (
+                    <button
+                      onClick={save}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-primary px-4 py-2 text-sm font-semibold text-primary hover:bg-accent-light hover:text-primary transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                    >
+                      <AppIcon name="Save" size={15} />
+                      Simpan
+                    </button>
+                  )}
                   {staleItems.length > 0 && (
                     <button
                       type="button"
@@ -573,6 +669,104 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                 </div>
               </div>
             </div>
+
+            {sharePanelOpen && isCaseOwner && (
+              <div className="rounded-2xl border border-sky-500/35 bg-surface-elevated p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-primary">Share Complete Clinical Case</h4>
+                    <p className="text-xs text-secondary">
+                      Bagikan paket lengkap (studi DICOM/CBCT, implant planning, nerve tracing, temuan klinis &amp; laporan PDF) secara read-only ke dokter gigi lain melalui email.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSharePanelOpen(false)}
+                    className="rounded-lg p-1.5 text-muted hover:bg-primary/10"
+                  >
+                    <AppIcon name="X" size={16} />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                  <input
+                    type="email"
+                    value={shareEmail}
+                    onChange={(e) => setShareEmail(e.target.value)}
+                    placeholder="Email dokter penerima (mis. dentist2@xcore.local)"
+                    className={`${inputClass} md:col-span-5`}
+                  />
+                  <input
+                    type="text"
+                    value={shareNote}
+                    onChange={(e) => setShareNote(e.target.value)}
+                    placeholder="Catatan klinis (opsional)"
+                    className={`${inputClass} md:col-span-5`}
+                  />
+                  <button
+                    type="button"
+                    disabled={shareBusy || !shareEmail.trim()}
+                    onClick={handleShareCompleteCase}
+                    className="md:col-span-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                  >
+                    {shareBusy ? 'Membagikan…' : 'Bagikan'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-xs text-secondary">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shareIncludeImplant}
+                      onChange={(e) => setShareIncludeImplant(e.target.checked)}
+                    />
+                    Sertakan Implant Plan &amp; Nerve Tracing
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shareIncludeReports}
+                      onChange={(e) => setShareIncludeReports(e.target.checked)}
+                    />
+                    Sertakan Laporan PDF
+                  </label>
+                </div>
+
+                {shareError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {shareError}
+                  </div>
+                )}
+
+                <div className="space-y-2 border-t border-primary/20 pt-3">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-secondary">
+                    Dokter Penerima Aktif ({caseShares.length})
+                  </div>
+                  {caseShares.length === 0 ? (
+                    <div className="text-xs text-muted">Belum ada dokter penerima aktif untuk kasus ini.</div>
+                  ) : (
+                    caseShares.map((s) => (
+                      <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary bg-surface px-3 py-2 text-xs">
+                        <div>
+                          <div className="font-semibold text-primary">{s.recipientName}</div>
+                          <div className="text-[11px] text-secondary">
+                            {s.recipientEmail}{s.note ? ` · “${s.note}”` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={shareBusy}
+                          onClick={() => handleRevokeCaseShare(s.recipientDentistId)}
+                          className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
 
             {recapturing && recaptureProgress && (
               <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-4 text-xs text-cyan-100">

@@ -21,8 +21,8 @@ export default function Report({ study, state, onClose }) {
   const { objects, volume, hiddenIds } = state;
   const of = (...kinds) => objects.filter(({ kind }) => kinds.includes(kind));
   const implants = of('implant').map((implant) => ({ implant, ...assessImplant(state, implant) }));
-  const measurements = of('distance', 'angle', 'perio', 'probe');
-  const notes = objects.filter((object) => (isTextual(object.kind) || object.kind === 'shape') && object.label);
+  const measurements = of('distance', 'path', 'angle', 'axes', 'perio', 'probe');
+  const notes = objects.filter((object) => (isTextual(object.kind) || object.kind === 'shape') && (object.label || object.condition));
   const matters = openMatters(volume.flat ? { ...state, localPlan: null } : { ...state, layout: 'arch' }).filter((matter) => matter.id !== 'arch' || implants.length);
   const hidden = objects.filter(({ id }) => hiddenIds.includes(id)).map((object) => nameOf(object, objects));
 
@@ -87,7 +87,7 @@ export default function Report({ study, state, onClose }) {
             <table><tbody>{measurements.map((object) => <tr key={object.id}><td>{nameOf(object, objects)}</td>{!volume.flat && <td>{t.planes[object.planeId]}</td>}<td>{valueOf(object, volume)}</td></tr>)}</tbody></table>
           </section>
         )}
-        {notes.length > 0 && <section><h2>{copy.notes}</h2><ul>{notes.map((note) => <li key={note.id}>{note.label}</li>)}</ul></section>}
+        {notes.length > 0 && <section><h2>{copy.notes}</h2><ul>{notes.map((note) => <li key={note.id}>{nameOf(note, objects)}</li>)}</ul></section>}
         {of('keyview').length > 0 && (
           <section>
             <h2>{copy.views}</h2>

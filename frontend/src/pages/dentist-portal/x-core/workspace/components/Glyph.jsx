@@ -20,6 +20,8 @@ const GLYPHS = {
   zoom: <><circle cx="8.5" cy="8.5" r="6" /><path d="m13 13 5 5M8.5 6v5M6 8.5h5" /></>,
   distance: <><path d="M4 16 16 4" />{dot(4, 16)}{dot(16, 4)}</>,
   angle: <><path d="M14.5 3.5 4 16h13" /><path d="M8 11.3a6 6 0 0 1 2.2 4.7" />{dot(14.5, 3.5)}{dot(4, 16)}{dot(17, 16)}</>,
+  path: <><path d="M3.5 16.5c0-6 3-5 6-7s4-3 6.5-6" />{dot(3.5, 16.5)}{dot(9.5, 9.5)}{dot(16, 3.5)}</>,
+  axes: <><path d="M4.5 3v11M9.5 16.5 17 8" />{dot(4.5, 3)}{dot(4.5, 14)}{dot(9.5, 16.5)}{dot(17, 8)}</>,
   probe: <><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" />{dot(10, 10)}</>,
   perio: <><path d="M10 3v14M5 9.5h10" />{dot(10, 3)}{dot(10, 9.5)}{dot(10, 17)}</>,
   calibrate: <><path d="M3 13.5h14M3 10v7M17 10v7M6.5 13.5v-2M10 13.5v-3M13.5 13.5v-2" />{dot(3, 6)}{dot(17, 6)}</>,

@@ -42,7 +42,11 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -106,7 +110,11 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -160,7 +168,11 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -217,7 +229,11 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -276,7 +292,11 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -330,7 +350,17 @@
         0.5,
         0.5
       ],
-      "locked": false
+      "locked": false,
+      "tooth_number": "36",
+      "tooth_code": {
+        "system": "http://snomed.info/sct",
+        "code": "866006002"
+      },
+      "condition_code": "car",
+      "condition": {
+        "system": "http://snomed.info/sct",
+        "code": "80967001"
+      }
     },
     "series_uid": "r",
     "viewer_type": "slice",
@@ -395,6 +425,10 @@
         0.5
       ],
       "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
       "midline_mm": null
     },
     "series_uid": "r",
@@ -450,6 +484,10 @@
         0.5
       ],
       "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
       "look": {
         "layout": "arch"
       }
@@ -458,6 +496,152 @@
     "viewer_type": "slice",
     "slice_axis": null,
     "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c8",
+    "type": "measurement",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ],
+        [
+          1,
+          6,
+          4
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "path_slice",
+      "measurement_source_id": "c8",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "sections",
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": "mm",
+      "distance_mm": 10.16227766016838,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c9",
+    "type": "measurement",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ],
+        [
+          1,
+          6,
+          4
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "axes_slice",
+      "measurement_source_id": "c9",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "coronal",
+      "slice_index": 4,
+      "coordinate_system": "world_mm",
+      "unit": "degree",
+      "distance_mm": null,
+      "angle_degrees": 161.56505117707798,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "coronal",
+    "slice_index": 4,
     "sop_instance_uid": null,
     "instance_number": null,
     "frame_index": null,

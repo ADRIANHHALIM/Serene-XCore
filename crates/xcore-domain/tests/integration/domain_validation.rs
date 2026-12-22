@@ -289,6 +289,24 @@ fn workspace_records() -> Vec<AnnotationPayloadInput> {
 }
 
 #[test]
+fn the_shared_code_table_names_every_permanent_tooth_once() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../contracts/dental-codes.json")).unwrap();
+    let teeth = table["teeth"].as_object().unwrap();
+    for quadrant in 1..=4 {
+        for position in 1..=8 {
+            let tooth = format!("{quadrant}{position}");
+            assert!(
+                is_valid_fdi_tooth(&tooth) && teeth.contains_key(&tooth),
+                "{tooth}"
+            );
+        }
+    }
+    let codes: HashSet<_> = teeth.values().map(|code| code.as_str().unwrap()).collect();
+    assert_eq!(codes.len(), teeth.len(), "one code, one tooth");
+}
+
+#[test]
 fn every_workspace_record_the_ui_writes_is_accepted() {
     for record in workspace_records() {
         let check = validate_annotation_payload(&record);

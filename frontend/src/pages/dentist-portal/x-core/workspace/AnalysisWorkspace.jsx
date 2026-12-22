@@ -14,7 +14,7 @@ import useStudyImages from './useStudyImages';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
 import { formatNumber, t } from './strings.id.mjs';
 import Glyph from './components/Glyph';
-import { newId } from './components/ImagePane';
+import { newId } from './ids.mjs';
 import Report from './components/Report';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
@@ -111,14 +111,16 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, flat, objects: state.objects, dragging: state.dragging, dispatch });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
+  const changed = state.past.length > 0;
   const save = useMemo(() => {
     const parts = [notes.status, { unread: 'failed', loading: 'idle' }[plan.phase] || plan.phase];
     return {
-      status: ['conflict', 'failed', 'saving', 'saved'].find((status) => parts.includes(status)) || 'idle',
+      // Between a first change and the moment it is sent there is no "nothing changed".
+      status: ['conflict', 'failed', 'saving', 'saved'].find((status) => parts.includes(status)) || (changed ? 'saving' : 'idle'),
       retry: () => { if (notes.status === 'failed') notes.retry(); if (['failed', 'unread'].includes(plan.phase)) plan.retry(); },
       reload: plan.reload,
     };
-  }, [notes, plan]);
+  }, [changed, notes, plan]);
 
   // A calibration belongs to the picture, not to the drawing on it, so it is saved apart.
   // `next`: a measured scale, one taken over (`sameSize`), `null` to clear, or `forget`
@@ -209,6 +211,11 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
         return;
       }
       if (editing && event.target.type !== 'range' && event.target.type !== 'checkbox') return;
+      if (event.key === 'Enter' && stateRef.current.draft?.kind === 'path') {
+        event.preventDefault();
+        dispatch({ type: 'finishDraft', id: newId() });
+        return;
+      }
       if (event.key === ' ' && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
         setSpaceHeld(true);
@@ -263,7 +270,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   );
 }
 
-const NOTE_KINDS = ['distance', 'angle', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
+const NOTE_KINDS = ['distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
 const everyRecord = () => true;
 
 /**

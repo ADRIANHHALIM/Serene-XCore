@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import Glyph from './Glyph';
 import { COMMANDS, formatKey, getCommand, isAvailable, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { hiddenCount } from '../state/workspaceState.mjs';
-import { POINTS_NEEDED } from '../state/measurements.mjs';
+import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { toothSitesOf } from '../state/workspaceState.mjs';
-import { newId } from './ImagePane';
+import { newId } from '../ids.mjs';
 import { matterText, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
 import { openMatters } from '../state/guidance.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
@@ -107,8 +107,9 @@ export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, me
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
   const drawn = draft?.points.length || 0;
-  const needed = POINTS_NEEDED[tool] ? POINTS_NEEDED[tool] - drawn : 0;
-  const hint = t.status.hints[tool]?.[drawn] || (needed > 0 && t.status.pointsLeft(needed));
+  const kind = kindDrawn(state);
+  const needed = POINTS_NEEDED[kind] ? POINTS_NEEDED[kind] - drawn : 0;
+  const hint = t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">

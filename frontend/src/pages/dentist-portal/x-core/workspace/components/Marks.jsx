@@ -1,5 +1,7 @@
 import React from 'react';
+import { nameOf } from '../describe.mjs';
 import { isTextual, measure } from '../state/measurements.mjs';
+import { labelPoint } from '../state/barPlace.mjs';
 import { assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { cylinderOutline, runsWithin } from '../volume/outline.mjs';
@@ -21,7 +23,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, re
   return (
     <>
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
-      {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} margin={state.limits.nerveMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
+      {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
       {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview'].includes(o.kind)).map((o) => {
         const points = o.points.map(toScreen);
         // A mark belongs to a picture only when all of it lies in that plane.
@@ -40,14 +42,21 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, re
         ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} perMm={perMm} mm={mm} diameter={state.nextImplant.diameter} />
         : (
           <>
-            <polyline className="ws-mark-halo" points={flat(draftPoints)} />
-            <polyline className="ws-mark" strokeDasharray="5 4" points={flat(draftPoints)} />
+            {linesOf(draft.kind, draftPoints).map((run, i) => (
+              <g key={i}>
+                <polyline className="ws-mark-halo" points={flat(run)} />
+                <polyline className="ws-mark" strokeDasharray="5 4" points={flat(run)} />
+              </g>
+            ))}
             {draftPoints.map(([x, y], index) => <circle key={index} className="ws-dot" cx={x} cy={y} r={2.5} />)}
           </>
         ))}
     </>
   );
 }
+
+/** Two axes are two lines; everything else is drawn in one go. */
+const linesOf = (kind, points) => (kind === 'axes' ? [points.slice(0, 2), points.slice(2)] : [points]).filter((run) => run.length > 0);
 
 const flat = (points) => points.map(([x, y]) => `${x},${y}`).join(' ');
 
@@ -60,6 +69,7 @@ function PlainMark({ object, points, selected, pick, grab, volume }) {
   };
   let ends = '';
   if (object.kind === 'distance') ends = tick(points[0], points[1]) + tick(points[1], points[0]);
+  if (object.kind === 'path') ends = tick(points[0], points[1]) + tick(points.at(-1), points.at(-2));
   if (object.kind === 'perio') {
     // The crest is marked across the root, where its height is read off.
     const [[x0, y0], [x1, y1], [x2, y2]] = points;
@@ -73,17 +83,17 @@ function PlainMark({ object, points, selected, pick, grab, volume }) {
     const a = Math.atan2(y - y0, x - x0);
     ends = `M${x - (11 * Math.cos(a - 0.4))} ${y - (11 * Math.sin(a - 0.4))}L${x} ${y}L${x - (11 * Math.cos(a + 0.4))} ${y - (11 * Math.sin(a + 0.4))}`;
   }
-  const drawn = object.kind === 'perio' ? [points[0], points[2]] : points;
-  const at = object.kind === 'angle' || object.kind === 'perio' ? points[1] : points[object.kind === 'arrow' ? 0 : points.length - 1];
-  const text = isTextual(object.kind) ? object.label || (selected ? '' : t.kinds[object.kind]) : formatMeasurement(measure(object, volume));
+  const drawn = object.kind === 'perio' ? [[points[0], points[2]]] : linesOf(object.kind, points);
+  const at = labelPoint(object.kind, points);
+  const text = isTextual(object.kind) ? (object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[object.kind]) : formatMeasurement(measure(object, volume)); // eslint-disable-line no-nested-ternary
   return (
     <g className={selected ? 'is-selected' : ''} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       {points.length > 1 && (
         <>
-          <polyline className="ws-mark-halo" points={flat(drawn)} />
-          <polyline className="ws-mark" points={flat(drawn)} />
+          {drawn.map((run, i) => <polyline key={`h${i}`} className="ws-mark-halo" points={flat(run)} />)}
+          {drawn.map((run, i) => <polyline key={`m${i}`} className="ws-mark" points={flat(run)} />)}
           <path className="ws-mark" d={ends} />
-          <polyline className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(drawn)} data-object={object.id} />
+          {drawn.map((run, i) => <polyline key={`t${i}`} className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(run)} data-object={object.id} />)}
         </>
       )}
       {points.map(([x, y], index) => (
@@ -161,7 +171,7 @@ function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, gr
   );
 }
 
-function ImplantMark({ object, toScreen, units, surface, selected, pick, grab, margin, failing }) {
+function ImplantMark({ object, toScreen, units, surface, selected, pick, grab, margin, deeper, failing }) {
   const { points } = object;
   if (!units) return null; // drawn to size or not at all
   const diameter = object.diameter * units;
@@ -169,7 +179,7 @@ function ImplantMark({ object, toScreen, units, surface, selected, pick, grab, m
   const ends = points.map(toScreen);
   const holdsAxis = ends.every(([, , off]) => Math.abs(off) < Math.max(2.5, diameter / 2));
   if (!body.length) return null;
-  const zone = cylinderOutline(points, (diameter / 2) + (margin * units), toScreen, surface.shadow, margin * units);
+  const zone = cylinderOutline(points, (diameter / 2) + (margin * units), toScreen, surface.shadow, deeper * units);
   const middle = [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
   return (
     <g className={`ws-implant${selected ? ' is-selected' : ''}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>

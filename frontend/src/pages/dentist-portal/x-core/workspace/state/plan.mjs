@@ -10,7 +10,8 @@ import { mmPerUnit, showsBothSides } from '../volume/radiograph.mjs';
  * moving a nerve point cannot leave an old verdict behind.
  */
 
-export const LIMITS = Object.freeze({ nerveMm: 2, implantMm: 3 });
+/** `apexMm` is room for the drill, which goes deeper than the implant. */
+export const LIMITS = Object.freeze({ nerveMm: 2, apexMm: 3, implantMm: 3 });
 export const DIAMETERS = Object.freeze([3, 3.3, 3.5, 3.75, 4.1, 4.3, 4.8, 5, 6]);
 export const LENGTHS = Object.freeze([6, 7, 8, 9, 10, 11, 12, 13, 14, 16]);
 export const DEFAULT_DIAMETER = 4.1;
@@ -163,6 +164,7 @@ function judge(state, implant) {
     else if (!ownSide) checks.push({ id: 'nerve', verdict: 'open', value: null, reason: 'nerveMissing', side });
     else if (!coversImplant(state, implant, nerves.filter((nerve) => nerve.side === side || side === 'unknown'))) checks.push({ id: 'nerve', verdict: 'open', value, reason: 'nerveShort', side });
     else if (closest.unchecked?.length) checks.push({ id: 'nerve', verdict: 'review', value, reason: 'nerveUnchecked', nerveId: closest.id });
+    else if (reachesCanal(implant, nerves, limits)) checks.push({ id: 'nerve', verdict: 'review', value, reason: 'drillRoom' });
     else checks.push({ id: 'nerve', verdict: 'pass', value });
   }
   const others = objects.filter((o) => o.kind === 'implant' && o.id !== implant.id);
@@ -174,6 +176,15 @@ function judge(state, implant) {
   // Roots and bone walls are not segmented, so nothing here may claim they are clear.
   checks.push({ id: 'bone', verdict: implant.boneChecked ? 'pass' : 'open', value: null, reason: 'byEye' });
   return { jaw, checks, verdict: rank.find((verdict) => checks.some((check) => check.verdict === verdict)) };
+}
+
+/** Whether a canal lies in the extra room below the apex, though not too close to the implant itself. */
+function reachesCanal(implant, nerves, limits) {
+  const [collar, apex] = implant.points;
+  const length = implant.length + limits.apexMm - limits.nerveMm;
+  const axis = minus(apex, collar).map((value) => value / implant.length);
+  const deeper = { ...implant, length, points: [collar, along(collar, axis, length)] };
+  return computeImplantToNerveCanalClearance(asFixture(deeper), nerves.map(asCanal)).rawSurfaceDistanceMm < limits.nerveMm;
 }
 
 /**

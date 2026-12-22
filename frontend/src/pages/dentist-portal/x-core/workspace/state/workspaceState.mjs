@@ -2,7 +2,7 @@ import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.m
 import { stepSlice } from '../volume/planes.mjs';
 import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
 import { FILTERS, mmPerUnit, scaleFrom, UPRIGHT } from '../volume/radiograph.mjs';
-import { POINTS_NEEDED } from './measurements.mjs';
+import { kindDrawn, POINTS_NEEDED, VARIANTS } from './measurements.mjs';
 import {
   activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, refitImplants, resizeImplant, sideOf, toothAt, toothSites,
 } from './plan.mjs';
@@ -51,6 +51,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     maximized: null,
     tool: RESTING_TOOL,
     keepTool: false,
+    variants: { distance: 'straight', angle: 'corner' },
     crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
@@ -306,11 +307,12 @@ export function workspaceReducer(state, action) {
       return { ...applyLook(state, action.look), selectedId: action.id ?? state.selectedId };
 
     case 'draftPoint': {
-      const base = state.draft && state.draft.surfaceId === action.surfaceId && state.draft.planeId === action.planeId && state.draft.kind === state.tool
+      const kind = kindDrawn(state);
+      const base = state.draft && state.draft.surfaceId === action.surfaceId && state.draft.planeId === action.planeId && state.draft.kind === kind
         ? state.draft
-        : { kind: state.tool, surfaceId: action.surfaceId, planeId: action.planeId, points: [] };
+        : { kind, surfaceId: action.surfaceId, planeId: action.planeId, points: [] };
       const points = [...base.points, action.point];
-      if (points.length < POINTS_NEEDED[state.tool]) return { ...state, draft: { ...base, points } };
+      if (points.length < POINTS_NEEDED[kind]) return { ...state, draft: { ...base, points } };
       const object = { id: action.id, kind: base.kind, planeId: base.planeId, points, label: '', locked: false };
       if (base.kind === 'calibrate') return { ...state, draft: null, tool: RESTING_TOOL, calibrating: points };
       if (base.kind === 'implant') {
@@ -322,6 +324,15 @@ export function workspaceReducer(state, action) {
         return { ...withObjects(state, [...state.objects, object]), jaw, draft: null, selectedId: object.id, selectedOn: action.surfaceId, tool: afterDrawing(state) };
       }
       return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, selectedOn: action.surfaceId, tool: afterDrawing(state) };
+    }
+    case 'variant':
+      return VARIANTS[action.tool]?.[action.variant] ? { ...state, variants: { ...state.variants, [action.tool]: action.variant }, draft: null } : state;
+    case 'finishDraft': {
+      // A path ends when the person says so; one point is not a length yet.
+      const { draft } = state;
+      if (draft?.kind !== 'path' || draft.points.length < 2) return state;
+      const object = { id: action.id, kind: 'path', planeId: draft.planeId, points: draft.points, label: '', locked: false };
+      return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, selectedOn: draft.surfaceId, tool: afterDrawing(state) };
     }
     case 'nervePoint': {
       const next = addNervePoint(state, action);

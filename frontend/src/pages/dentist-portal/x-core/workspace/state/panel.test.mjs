@@ -100,7 +100,8 @@ test('citra tempat objek diklik didahulukan', () => {
 test('luas objek di citra: hanya kalau memang ada di irisan itu', () => {
   const view = { surface: { near: 0.5 }, toScreen: ([x, y, z]) => [x * 10, y * 10, z], size: { width: 400, height: 400 } };
   const line = { kind: 'distance', points: [[2, 3, 0], [6, 9, 0]] };
-  assert.deepEqual(extentOf(line, view), { left: 20, top: 30, right: 60, bottom: 90 });
+  assert.deepEqual(extentOf({ ...line, kind: 'line' }, view), { left: 20 - Math.hypot(40, 60) / 2, top: 30 - Math.hypot(40, 60) / 2, right: 60 + Math.hypot(40, 60) / 2, bottom: 90 + Math.hypot(40, 60) / 2 }, 'acuan kalibrasi sering berupa bola');
+  assert.deepEqual(extentOf(line, view), { left: 20, top: 30, right: 156, bottom: 90 }, 'angkanya ikut dihitung');
   assert.equal(extentOf({ ...line, points: [[2, 3, 4], [6, 9, 4]] }, view), null, 'irisan lain');
   assert.equal(extentOf({ ...line, points: [[52, 3, 0], [56, 9, 0]] }, view), null, 'di luar layar');
   assert.equal(extentOf(line, { ...view, surface: { curved: true } }), null, 'panoramik tidak menampilkan ukuran');

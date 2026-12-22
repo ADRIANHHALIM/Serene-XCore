@@ -190,6 +190,7 @@
 .ws-pane.is-empty { display: grid; place-content: center; }
 .ws-empty { display: grid; gap: 12px; justify-items: start; max-width: 34ch; padding: 24px; color: var(--ws-dim); }
 .ws-btn.is-plate { background: var(--ws-plate); color: var(--ws-ink); }
+.ws-btn.is-outline { margin-left: 10px; box-shadow: inset 0 0 0 1px var(--ws-line-strong); }
 
 /* ---- side panel: one at a time, closed by the sign that opened it ---- */
 .ws-panel { grid-area: panel; width: 244px; min-height: 0; padding: 0 14px 20px; overflow: hidden auto; border-left: 1px solid var(--ws-line); }
@@ -234,7 +235,11 @@
 .ws-bar-name svg, .ws-bar-tooth svg { color: var(--ws-wax); }
 .ws-bar-acts { display: flex; margin-left: auto; padding-left: 8px; }
 .ws .ws-bar-note { min-width: 240px; }
-.ws-bar-tooth { display: inline-flex; align-items: center; gap: 6px; }
+.ws-bar-tooth, .ws-bar-tooth label { display: inline-flex; align-items: center; gap: 6px; }
+.ws-bar-name + .ws-bar-tooth { margin-left: 10px; }
+.ws-bar-tooth .ws-link { color: var(--ws-dim); }
+.ws .ws-select { flex: 1; min-width: 0; height: 28px; padding: 0 24px 0 6px; border: 0; border-bottom: 1px solid var(--ws-line-strong); border-radius: 0; background-color: var(--ws-bg); color: inherit; font: inherit; box-shadow: none; }
+.ws .ws-select option { background: var(--ws-bg); color: var(--ws-text); }
 .ws .ws-bar-tooth input { width: 28px; min-height: 26px; padding: 0; border: 0; border-bottom: 1px solid var(--ws-line-strong); border-radius: 0; background: none; color: inherit; font: inherit; font-size: 16px; text-align: center; box-shadow: none; }
 .ws .ws-bar-tooth input:focus { outline: 0; border-bottom-color: var(--ws-text); box-shadow: 0 1px 0 var(--ws-text); }
 

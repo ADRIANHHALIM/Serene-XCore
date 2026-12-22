@@ -1,3 +1,4 @@
+import { conditionOf } from './state/dentalCodes.mjs';
 import { isTextual, measure } from './state/measurements.mjs';
 import { formatMeasurement, t } from './strings.id.mjs';
 import { isAbout, offeredScale } from './volume/radiograph.mjs';
@@ -8,7 +9,11 @@ export function nameOf(object, objects) {
   if (object.kind === 'implant') return `${t.kinds.implant} ${object.tooth || number()}`;
   if (object.kind === 'nerve') return `${t.kinds.nerve} ${t.sides[object.side]}`;
   if (object.kind === 'arch') return t.kinds.arch;
-  return object.label || `${t.kinds[object.kind]} ${number()}`;
+  // The tooth comes first: it is what people look for, and a narrow list cuts off the end.
+  const condition = conditionOf(object.condition)?.name;
+  if (condition && !object.label) return `${condition}${object.tooth ? ` ${object.tooth}` : ''}`;
+  const what = object.label ? `${object.label}${condition ? ` (${condition})` : ''}` : `${t.kinds[object.kind]} ${number()}`;
+  return object.tooth ? t.bar.toothNamed(object.tooth, object.label ? what : `${what[0].toLowerCase()}${what.slice(1)}`) : what;
 }
 
 export function valueOf(object, volume) {

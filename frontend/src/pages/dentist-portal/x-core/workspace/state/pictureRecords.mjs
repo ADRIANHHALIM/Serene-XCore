@@ -1,5 +1,6 @@
 import { build2DMeasurementRecord, isPersistedMeasurementRecord, measurement2DFromRecord } from '../../utils/clinicalPersistenceRecords.mjs';
-import { measure, toRecord } from './measurements.mjs';
+import { codesFor, isTooth } from './dentalCodes.mjs';
+import { codesIn, measure, toRecord } from './measurements.mjs';
 
 /**
  * Radiograph objects in the format the app has always stored them in: positions as a
@@ -10,6 +11,12 @@ import { measure, toRecord } from './measurements.mjs';
 const METHOD = { manual: 'manual', object: 'dicom_header', device: 'device_profile', borrowed: 'same_size', corrected: 'dicom_corrected', detector: 'dicom_detector', unstated: 'dicom_unstated' };
 // Texts the older viewer wrote by itself. They would go stale, so they are not notes.
 const AUTOMATIC_LABEL = /^-?[\d.,]+\s*(mm|px|°|deg)(?!\w)|^[\d.,]+% • /;
+
+/** A tooth the older viewer wrote in another notation is not ours to erase. */
+const codesOver = (object, known) => {
+  const codes = codesFor(object);
+  return codes.tooth_number || !known.tooth_number || isTooth(String(known.tooth_number)) ? codes : { ...codes, tooth_number: known.tooth_number };
+};
 
 const toXY = ([x, y]) => ({ x, y });
 const fromXY = ({ x, y }) => [Number(x), Number(y), 0];
@@ -24,7 +31,7 @@ export function toPictureRecord(object, volume) {
   const [sourceWidth, sourceHeight] = volume.dimensions;
   const known = object.record?.metadata || {};
   const kept = object.record ? { review_status: object.record.review_status, confidence_score: object.record.confidence_score } : {};
-  if (object.kind === 'keyview') return { ...toRecord(object, volume), viewer_type: '2d' };
+  if (['keyview', 'path', 'axes'].includes(object.kind)) return { ...toRecord(object, volume), viewer_type: '2d' };
   if (['distance', 'angle', 'perio'].includes(object.kind)) {
     // How it was calibrated then says nothing about now.
     const rest = { ...known, calibration_method: undefined, pixel_spacing_mm: undefined, persisted_annotation_id: undefined };
@@ -33,11 +40,13 @@ export function toPictureRecord(object, volume) {
     const found = measure(object, volume);
     const inMm = object.kind === 'perio' ? found.lossMm !== null : found.unit !== 'px';
     const record = build2DMeasurementRecord({
-      id: object.id, kind: object.kind, label: object.label, points, start: points[0], end: points[1], metadata: { ...rest, locked: Boolean(object.locked) },
+      id: object.id, kind: object.kind, label: object.label, points, start: points[0], end: points[1], metadata: { ...rest, ...codesOver(object, known), locked: Boolean(object.locked) },
     }, {
       viewerType: '2d', seriesUid: volume.seriesUid, sourceWidth, sourceHeight,
       pixelSpacing: (inMm && volume.scale?.mm[0]) || null, calibrationMethod: (inMm && METHOD[volume.scale?.source]) || 'uncalibrated',
     });
+    // The stage is decided at the chair, from attachment loss; a picture cannot give it.
+    if (object.kind === 'perio' && record) { record.label = object.label; delete record.metadata.perio_stage; }
     return record && { ...record, ...kept };
   }
   const points = object.points.map(share(volume));
@@ -47,7 +56,7 @@ export function toPictureRecord(object, volume) {
     series_uid: volume.seriesUid,
     viewer_type: '2d',
     label: object.label,
-    metadata: { finding_type: 'other', severity: 'S1', ...known, source_width: sourceWidth, source_height: sourceHeight, locked: Boolean(object.locked) },
+    metadata: { finding_type: 'other', severity: 'S1', ...known, ...codesOver(object, known), source_width: sourceWidth, source_height: sourceHeight, locked: Boolean(object.locked) },
     review_status: 'draft',
     ...kept,
   };
@@ -57,10 +66,12 @@ export function toPictureRecord(object, volume) {
 }
 
 export function fromPictureRecord(record, volume) {
+  if (record.metadata?.record_schema) return null; // written in the workspace's own form
   const base = {
     planeId: 'image',
     label: AUTOMATIC_LABEL.test(record.label || '') ? '' : record.label || '',
     locked: Boolean(record.metadata?.locked),
+    ...codesIn(record.metadata),
     reviewStatus: record.review_status || 'draft',
     record,
   };

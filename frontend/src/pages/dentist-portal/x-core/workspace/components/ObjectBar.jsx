@@ -2,14 +2,17 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import Glyph from './Glyph';
 import { nameOf, valueOf } from '../describe.mjs';
 import { extentOf, placeBar, surfaceOrder } from '../state/barPlace.mjs';
-import { isTextual, measure } from '../state/measurements.mjs';
+import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
+import { HEALTHY_CREST_MM, isTextual, measure, VARIANTS } from '../state/measurements.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
-import { crosshairWorld } from '../state/workspaceState.mjs';
+import { crosshairWorld, toothOfPoint } from '../state/workspaceState.mjs';
+import { newId } from '../ids.mjs';
 import { calibrate, isAbout, isPanoramic, isUprightLine, mmPerUnit } from '../volume/radiograph.mjs';
 import { formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const copy = t.bar;
 const RESTING_TOOL = 'select';
+const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'arrow', 'text'];
 
 /** Pictures report here how to find a point on them, so the bar can follow what is drawn. */
 export const createPlaces = () => ({ surfaces: new Map(), moved: null });
@@ -23,6 +26,7 @@ export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, sav
   const { selectedId, objects, calibrating, tool, draft, dragging, hiddenIds } = state;
   const object = objects.find(({ id }) => id === selectedId);
   const asking = Boolean(calibrating);
+  if (VARIANTS[tool]) return <Floating key={tool} state={state} target={null} places={places} stageRef={stageRef} label={t.commands[tool][0]}><ToolOptions state={state} dispatch={dispatch} /></Floating>;
   if (!asking && (!object || draft || dragging)) return null;
   const target = asking ? { kind: 'line', points: calibrating } : object;
   const loose = !asking && (tool !== RESTING_TOOL || hiddenIds.includes(object.id));
@@ -69,6 +73,18 @@ function Floating({ state, target, places, stageRef, label, children }) {
   return <div ref={ref} className="ws-bar" role="group" aria-label={label} onContextMenu={(event) => event.preventDefault()}>{children}</div>;
 }
 
+/** Ways of drawing with the tool in hand; out of the way at the lower edge. */
+function ToolOptions({ state: { tool, variants, draft }, dispatch }) {
+  return (
+    <div className="ws-bar-row" role="radiogroup" aria-label={t.commands[tool][0]}>
+      {Object.entries(VARIANTS[tool]).map(([variant, kind]) => (
+        <button key={variant} type="button" role="radio" aria-checked={variants[tool] === variant} className="ws-btn" title={copy.variantHints[variant]} onClick={() => dispatch({ type: 'variant', tool, variant })}><Glyph of={kind} size={16} />{copy.variants[tool][variant]}</button>
+      ))}
+      {draft?.kind === 'path' && <button type="button" className="ws-btn is-outline" disabled={draft.points.length < 2} onClick={() => dispatch({ type: 'finishDraft', id: newId() })}>{copy.finish}</button>}
+    </div>
+  );
+}
+
 function Settings({ object, state, dispatch, run, fixed: notMine }) {
   const { id, kind, locked } = object;
   const { volume } = state;
@@ -84,15 +100,16 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
     <input ref={noteRef} type="text" className="ws-line-input ws-bar-note" aria-label={copy.note} value={object.label} placeholder={copy.notePlaceholder[kind] || copy.notePlaceholder.default} disabled={fixed || kind === 'shape'} maxLength={160} onChange={(event) => update({ label: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
   );
   const act = (glyph, label, onClick, props = {}) => <button type="button" className="ws-btn is-icon" aria-label={label} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>;
-  const plane = !volume.flat && ['distance', 'angle', 'probe'].includes(kind) && t.planes[object.planeId];
+  const plane = !volume.flat && ['distance', 'path', 'angle', 'axes', 'probe'].includes(kind) && t.planes[object.planeId];
 
   return (
     <>
       <div className="ws-bar-row">
-        {kind === 'implant' ? <ImplantSize implant={object} fixed={fixed} update={update} /> : (
+        {kind === 'implant' ? <ImplantSize implant={object} state={state} fixed={fixed} update={update} /> : (
           <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}><Glyph of={kind} size={16} />{inWords ? null : value || nameOf(object, state.objects)}</strong>
         )}
         {inWords && note}
+        {ON_A_TOOTH.includes(kind) && !isTextual(kind) && <ToothField object={object} state={state} fixed={fixed} update={update} />}
         <span className="ws-bar-acts">
           {kind === 'implant' && !volume.flat && state.layout !== 'implant' && act('layoutImplant', copy.align, () => dispatch({ type: 'layout', layout: 'implant' }))}
           {!inWords && !fixed && !['arch', 'shape'].includes(kind) && act('text', copy.note, () => setWriting((open) => !open), { 'aria-expanded': writing || Boolean(object.label) })}
@@ -101,6 +118,15 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
           {!notMine && kind !== 'shape' && act('trash', copy.remove, () => dispatch({ type: 'delete', id }), { disabled: locked })}
         </span>
       </div>
+      {isTextual(kind) && (
+        <div className="ws-bar-row">
+          <ToothField object={object} state={state} fixed={fixed} update={update} />
+          <select className="ws-select" aria-label={copy.condition} value={object.condition || ''} disabled={fixed} onChange={(event) => update({ condition: event.target.value })}>
+            <option value="">{copy.noCondition}</option>
+            {CONDITIONS.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
+          </select>
+        </div>
+      )}
       {!inWords && (writing || object.label) && kind !== 'arch' && <div className="ws-bar-row">{note}</div>}
       {kind === 'implant' && <ImplantChecks implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
       {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
@@ -109,10 +135,29 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
   );
 }
 
-function ImplantSize({ implant, fixed, update }) {
+/** FDI number of the tooth. Only a complete, existing number is kept; a guess has to be accepted. */
+function ToothField({ object, state, fixed, update }) {
+  const [typed, setTyped] = useState(null);
+  const tooth = object.tooth || '';
+  const label = object.kind === 'implant' ? copy.tooth : copy.toothOf;
+  const guess = !tooth && !fixed && !state.volume.flat ? toothOfPoint(state, object.points[0]) : '';
+  const type = (event) => {
+    const next = event.target.value.replace(/[^1-8]/g, '');
+    setTyped(next);
+    if (!next || isTooth(next)) update({ tooth: next });
+  };
+  return (
+    <span className="ws-bar-tooth">
+      <label title={`${label} (FDI)`}><Glyph of={object.kind === 'implant' ? 'implant' : 'tooth'} size={16} /><input type="text" inputMode="numeric" maxLength={2} aria-label={label} placeholder="–" value={typed ?? tooth} disabled={fixed} onChange={type} onBlur={() => setTyped(null)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
+      {guess && typed === null && <button type="button" className="ws-link" title={copy.toothGuess(guess)} aria-label={copy.toothGuess(guess)} onClick={() => update({ tooth: guess })}>{guess}?</button>}
+    </span>
+  );
+}
+
+function ImplantSize({ implant, state, fixed, update }) {
   return (
     <>
-      <label className="ws-bar-tooth" title={copy.tooth}><Glyph of="implant" size={16} /><input type="text" inputMode="numeric" maxLength={2} aria-label={copy.tooth} placeholder="–" value={implant.tooth} disabled={fixed} onChange={(event) => update({ tooth: event.target.value.replace(/[^1-8]/g, '') })} /></label>
+      <ToothField object={implant} state={state} fixed={fixed} update={update} />
       <Stepper label={copy.diameter} sign="Ø" sizes={DIAMETERS} value={implant.diameter} digits={Number.isInteger(Math.round(implant.diameter * 1000) / 100) ? 1 : 2} disabled={fixed} onChange={(diameter) => update({ diameter })} />
       <Stepper label={copy.length} sign="↕" sizes={LENGTHS} value={implant.length} digits={Number.isInteger(implant.length) ? 0 : 1} disabled={fixed} onChange={(length) => update({ length })} />
     </>
@@ -170,7 +215,7 @@ function NerveCheck({ nerve, state, dispatch, fixed }) {
 
 function BoneLoss({ object, volume }) {
   const { lossMm, about } = measure(object, volume);
-  return lossMm === null ? null : <p className="ws-bar-row ws-note">{copy.lossMm(lossMm, about)}</p>;
+  return lossMm === null ? null : <p className="ws-bar-row ws-note">{copy.lossMm(lossMm, about)}{lossMm < HEALTHY_CREST_MM && `, ${copy.lossHealthy}`}</p>;
 }
 
 /** Two points are drawn; only the person knows how far apart they really are. */

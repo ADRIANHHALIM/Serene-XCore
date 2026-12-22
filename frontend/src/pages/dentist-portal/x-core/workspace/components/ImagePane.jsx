@@ -2,10 +2,10 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { applyLut } from '../volume/windowing.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
 import { clampZoom } from '../state/workspaceState.mjs';
+import { newId } from '../ids.mjs';
 import Marks from './Marks';
 
 const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'default' };
-export const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 /**
  * Every grey picture in the workspace: axial, coronal, sagittal, panoramic, jaw section
@@ -135,6 +135,7 @@ export default function ImagePane({
     if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch') {
       if (!inside(mm) || refusal) return;
       const point = surface.toWorld(...mm);
+      if (draft?.kind === 'path' && event.detail > 1) { dispatch({ type: 'finishDraft', id: newId() }); return; }
       if (mode === 'nerve') dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() });
       else if (mode === 'arch') dispatch({ type: 'archPoint', point });
       else dispatch({ type: 'draftPoint', surfaceId: id, planeId: surface.planeId, point, id: newId() });

@@ -165,8 +165,9 @@ fn is_workspace_record(annotation: &AnnotationPayloadInput) -> bool {
 /// Fewest points each kind of workspace record needs to mean anything.
 fn workspace_points_needed(kind: &str) -> Option<usize> {
     match kind {
-        "distance_slice" | "note_arrow" => Some(2),
+        "distance_slice" | "path_slice" | "note_arrow" => Some(2),
         "angle_slice" | "arch_curve" => Some(3),
+        "axes_slice" => Some(4),
         "probe_slice" | "note_text" | "key_view" => Some(1),
         _ => None,
     }

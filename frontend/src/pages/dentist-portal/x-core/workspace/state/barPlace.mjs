@@ -12,6 +12,13 @@ export const surfaceOrder = (ids, chosen) => {
   return [...ids].sort((a, b) => rank(a) - rank(b));
 };
 
+const LABEL_WIDTH = 96;
+/** The point of an object that its words are written next to. */
+export const labelPoint = (kind, points) => {
+  if (kind === 'angle' || kind === 'perio') return points[1];
+  return kind === 'arrow' ? points[0] : points[points.length - 1];
+};
+
 const around = (points, by = 0) => {
   const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
   return { left: Math.min(...xs) - by, top: Math.min(...ys) - by, right: Math.max(...xs) + by, bottom: Math.max(...ys) + by };
@@ -34,7 +41,14 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
     }
   } else if (!surface.curved && object.kind !== 'keyview' && object.kind !== 'arch') {
     const points = object.points.map(toScreen);
-    if (points.every(([, , off]) => Math.abs(off) <= surface.near)) box = around(points);
+    // The reference of a calibration is often a ball: its size matters in every direction.
+    const room = object.kind === 'line' ? Math.min(80, Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]) / 2) : 0;
+    if (points.every(([, , off]) => Math.abs(off) <= surface.near)) {
+      box = around(points, room);
+      // Its value or words stand beside it, and belong to it.
+      const beside = object.kind === 'line' ? null : labelPoint(object.kind, points);
+      if (beside) box = { ...box, top: Math.min(box.top, beside[1] - 26), right: Math.max(box.right, beside[0] + LABEL_WIDTH) };
+    }
   }
   if (!box || box.right < 0 || box.bottom < 0 || box.left > size.width || box.top > size.height) return null;
   return box;

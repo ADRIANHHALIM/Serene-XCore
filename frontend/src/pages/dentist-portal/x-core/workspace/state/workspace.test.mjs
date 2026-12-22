@@ -101,7 +101,10 @@ test('ukuran bertahan utuh lewat format simpan server', () => {
     { id: 'arch', kind: 'arch', planeId: 'axial', points: [[-9, -19, 7], [-8, -18, 7], [-7, -17, 7], [-6, -19, 7]], label: '', locked: false, reviewStatus: 'draft', midline: 31.5 },
     { id: 'k', kind: 'keyview', planeId: null, points: [[-9, -19, 7]], label: '', locked: false, reviewStatus: 'draft', look: { layout: 'arch' } },
     { id: 'c', kind: 'probe', planeId: 'coronal', points: [[-9, -19, 7]], label: '', locked: false, reviewStatus: 'draft' },
-  ];
+    { id: 'p', kind: 'path', planeId: 'sections', points: [[-9, -19, 7], [-8, -18, 9], [-8, -17, 9], [-7, -16, 8], [-7, -15, 7]], label: '', locked: false, reviewStatus: 'draft', tooth: '46' },
+    { id: 'x', kind: 'axes', planeId: 'coronal', points: [[1, 2, 3], [4, 5, 6], [7, 8, 1], [2, 2, 2]], label: '', locked: false, reviewStatus: 'draft', tooth: '48' },
+    { id: 't', kind: 'text', planeId: 'axial', points: [[-9, -19, 7]], label: '', locked: false, reviewStatus: 'draft', tooth: '36', condition: 'car' },
+  ].map((object) => ({ tooth: '', condition: '', ...object }));
   objects.forEach((object) => {
     const wire = JSON.parse(JSON.stringify(toWireAnnotation(toRecord(object, volume))));
     assert.deepEqual(fromRecord(wire), object);
@@ -197,12 +200,13 @@ test('tampilan tersimpan membuka persis seperti saat disimpan, isi rusak diabaik
 });
 
 test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
-  const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3]];
+  const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3], [1, 6, 4]];
   const made = [
     ['distance', 'axial', 2], ['angle', 'coronal', 3], ['probe', 'sagittal', 1], ['distance', 'sections', 2],
     ['arrow', 'across', 2], ['text', 'sections', 1], ['arch', 'axial', 3], ['keyview', null, 1],
+    ['path', 'sections', 4], ['axes', 'coronal', 4],
   ].map(([kind, planeId, count], i) => toWireAnnotation(toRecord({
-    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}),
+    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}),
   }, jaw)));
   const url = new URL('../../../../../../../contracts/workspace-records.json', import.meta.url);
   if (process.env.WRITE_CONTRACTS) fs.writeFileSync(url, `${JSON.stringify(made, null, 2)}\n`);

@@ -1,4 +1,4 @@
-import httpClient from '../../../../utils/httpClient';
+import { aiHttp as httpClient } from '../../../../utils/httpClient';
 
 export const listSupervisorDentists = async () => {
   const res = await httpClient.get('/student-supervisors/dentists');

@@ -22,7 +22,7 @@ export default defineConfig({
     },
     {
       command: 'npm run dev -- --host 127.0.0.1 --port ' + frontend.port,
-      env: { E2E_PROXY: backend.origin, VITE_API_BASE_URL: '', VITE_XCORE_API_BASE_URL: '' },
+      env: { E2E_PROXY: backend.origin, VITE_API_BASE_URL: '', VITE_XCORE_API_BASE_URL: '/py-api', VITE_DEEPDENTAL_PROXY_BASE_URL: '' },
       url: frontend.origin,
     },
   ],
@@ -35,6 +35,7 @@ export default defineConfig({
   use: {
     baseURL: frontend.origin,
     headless: true,
+    actionTimeout: 25_000,
     viewport: { width: 1440, height: 900 },
     trace: 'off',
     screenshot: 'only-on-failure',

@@ -29,10 +29,10 @@ export default defineConfig({
         secure: false,
         ws: true,
       },
-      ...(process.env.VITE_DEEPDENTAL_PROXY_BASE_URL
+      ...(process.env.E2E_PROXY || process.env.VITE_DEEPDENTAL_PROXY_BASE_URL
         ? {
             '/py-api': {
-              target: process.env.VITE_DEEPDENTAL_PROXY_TARGET || backendTarget,
+              target: process.env.E2E_PROXY || process.env.VITE_DEEPDENTAL_PROXY_TARGET || backendTarget,
               changeOrigin: true,
               secure: false,
               ws: true,

@@ -242,6 +242,7 @@ const Gallery = ({
     onOpenAnalysisCase = null,
     onCaptureDeleted = null,
     onExitStudyDetails = null,
+    reviewStudyId = null,
     initialStudyId = null,
     initialStudyCapturesId = null,
     studiesEndpoint = '/api/v1/x-core/studies',
@@ -424,7 +425,7 @@ const Gallery = ({
             setLoading(true);
             try {
                 const token = getAccessToken();
-                const response = await fetch(studiesEndpoint, {
+                const response = await fetch(reviewStudyId ? studiesEndpoint + '/' + reviewStudyId : studiesEndpoint, {
                     headers: {
                         'Authorization': `Bearer ${token}`
                     }
@@ -436,7 +437,8 @@ const Gallery = ({
 
                 const text = await response.text();
                 try {
-                    const data = JSON.parse(text);
+                    const payload = JSON.parse(text);
+                    const data = reviewStudyId ? [payload.study] : payload;
                     const scan3DAllowed = isScan3DMeshEnabled();
                     const formattedStudies = data
                         .map(formatGalleryStudy)
@@ -469,7 +471,7 @@ const Gallery = ({
             }
         };
         fetchStudies();
-    }, [refreshTrigger, studiesEndpoint, cachedStudies]);
+    }, [refreshTrigger, studiesEndpoint, cachedStudies, reviewStudyId]);
 
     // Keep a ref to current studies so polling doesn't cause infinite re-renders
     const studiesRef = useRef(studiesWithSeries);

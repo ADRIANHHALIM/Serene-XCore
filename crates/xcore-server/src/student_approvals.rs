@@ -499,22 +499,31 @@ pub async fn decide_student_approval(
         "at": Utc::now().to_rfc3339(),
     }]);
 
-    sqlx::query(
+    let updated = sqlx::query(
         r#"
         UPDATE student_supervisor_approvals
         SET status = $2,
             note = COALESCE($3, note),
             reviewed_at = NOW(),
             decision_history = decision_history || $4::jsonb
-        WHERE id = $1 AND status = 'pending'
+        WHERE id = $1 AND status = 'pending' AND submission_version = $5 AND supervisor_dentist_id = $6
         "#,
     )
     .bind(approval_id)
     .bind(next_status)
     .bind(&note)
     .bind(&history_entry)
+    .bind(submission_version)
+    .bind(user.id)
     .execute(pool)
     .await?;
+
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::conflict(
+            "approval_changed",
+            "The submission changed during review. Reload before continuing.",
+        ));
+    }
 
     let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(approval_id), None).await?;
     let approval = rows.pop().ok_or_else(|| {
@@ -609,7 +618,7 @@ pub async fn resubmit_student_approval(
         "at": Utc::now().to_rfc3339(),
     }]);
 
-    sqlx::query(
+    let updated = sqlx::query(
         r#"
         UPDATE student_supervisor_approvals
         SET status = 'pending',
@@ -618,7 +627,7 @@ pub async fn resubmit_student_approval(
             analysis_case_id = COALESCE($4, analysis_case_id),
             reviewed_at = NULL,
             decision_history = decision_history || $5::jsonb
-        WHERE id = $1 AND status = 'revision_requested'
+        WHERE id = $1 AND status = 'revision_requested' AND submission_version = $6 AND student_user_id = $7 AND supervisor_dentist_id = $8
         "#,
     )
     .bind(approval_id)
@@ -626,8 +635,18 @@ pub async fn resubmit_student_approval(
     .bind(&note)
     .bind(payload.analysis_case_id)
     .bind(&history_entry)
+    .bind(current_version)
+    .bind(user.id)
+    .bind(supervisor_id)
     .execute(pool)
     .await?;
+
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::conflict(
+            "approval_changed",
+            "The submission changed during review. Reload before continuing.",
+        ));
+    }
 
     let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(approval_id), None).await?;
     let approval = rows.pop().ok_or_else(|| {

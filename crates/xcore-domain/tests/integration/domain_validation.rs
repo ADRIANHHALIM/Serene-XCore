@@ -278,3 +278,38 @@ fn annotation_validation_covers_2d_slice_3d_and_review_rules() {
     };
     assert!(validate_annotation_payload(&brush_3d).valid);
 }
+
+fn workspace_records() -> Vec<AnnotationPayloadInput> {
+    serde_json::from_str(include_str!("../../../../contracts/workspace-records.json")).unwrap()
+}
+
+#[test]
+fn every_workspace_record_the_ui_writes_is_accepted() {
+    for record in workspace_records() {
+        let check = validate_annotation_payload(&record);
+        assert!(check.valid, "{}: {:?}", record.id, check.errors);
+    }
+}
+
+#[test]
+fn workspace_records_need_real_geometry() {
+    for record in workspace_records() {
+        let mut empty = record.clone();
+        empty.coordinates = json!({ "world_points": [] });
+        assert!(!validate_annotation_payload(&empty).valid, "{}", record.id);
+        let mut unknown = record.clone();
+        unknown.metadata["measurement_kind"] = json!("lainnya");
+        assert!(!validate_annotation_payload(&unknown).valid, "{}", record.id);
+        let mut flat = record;
+        flat.coordinates = json!({ "world_points": [[1, 2]], "world_start": [1, 2], "world_end": [3, 4] });
+        assert!(!validate_annotation_payload(&flat).valid, "{}", flat.id);
+    }
+}
+
+#[test]
+fn a_missing_scan_axis_is_only_allowed_for_workspace_records() {
+    let mut record = workspace_records().into_iter().find(|r| r.slice_axis.is_none()).unwrap();
+    assert!(validate_annotation_payload(&record).valid);
+    record.metadata.as_object_mut().unwrap().remove("record_schema");
+    assert!(!validate_annotation_payload(&record).valid);
+}

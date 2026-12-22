@@ -1,7 +1,10 @@
-import { indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
+import { sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 
 /** Points a tool needs before the object is complete. */
-export const POINTS_NEEDED = Object.freeze({ distance: 2, angle: 3, probe: 1 });
+export const POINTS_NEEDED = Object.freeze({ distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2 });
+
+/** Notes say something in words; they have no value to compute. */
+export const isTextual = (kind) => kind === 'arrow' || kind === 'text';
 
 const subtract = (a, b) => a.map((value, axis) => value - b[axis]);
 const length = (vector) => Math.hypot(...vector);
@@ -25,38 +28,42 @@ export function measure(object, volume = null) {
   return { value: null, unit: '' };
 }
 
-const RECORD_KIND = { distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice' };
+const RECORD_KIND = { distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice', arrow: 'note_arrow', text: 'note_text', arch: 'arch_curve', keyview: 'key_view' };
 const OBJECT_KIND = Object.fromEntries(Object.entries(RECORD_KIND).map(([kind, record]) => [record, kind]));
+// The database accepts a fixed set of types; what the record means is in its metadata.
+const RECORD_TYPE = { arrow: 'arrow', text: 'text', arch: 'freehand', keyview: 'region' };
 const RECORD_PREFIX = 'measurement-slice-';
 
-/** Workspace object to the measurement record stored with the study's annotations. */
-export function toMeasurementRecord(object, volume) {
+/** Workspace object to the record stored with the study's annotations. */
+export function toRecord(object, volume) {
   const { value, unit } = measure(object, volume);
   const plane = volume.planes[object.planeId];
-  const sliceIndex = Math.round(worldToIndex(volume, object.points[0])[plane.n.axis]);
+  const sliceIndex = plane ? Math.round(worldToIndex(volume, object.points[0])[plane.n.axis]) : null;
+  const type = RECORD_TYPE[object.kind] || 'measurement';
   const coordinates = object.kind === 'distance'
     ? { world_start: object.points[0], world_end: object.points[1] }
     : { world_points: object.points };
   return {
     id: `${RECORD_PREFIX}${object.id}`,
-    type: 'measurement',
+    type,
     series_uid: volume.seriesUid,
     viewer_type: 'slice',
-    slice_axis: object.planeId,
+    slice_axis: plane ? object.planeId : null,
     slice_index: sliceIndex,
     label: object.label || '',
     color: null,
     coordinates: { ...coordinates, coordinate_space: 'world_mm' },
     metadata: {
-      clinical_record_type: 'measurement',
+      record_schema: 'workspace/1', // tells the server to check the geometry in millimetres
+      clinical_record_type: type === 'measurement' ? 'measurement' : 'workspace_object',
       measurement_kind: RECORD_KIND[object.kind],
       measurement_source_id: object.id,
-      finding_type: 'measurement',
+      finding_type: type === 'measurement' ? 'measurement' : 'other',
       severity: 'S1',
       axis: object.planeId,
       slice_index: sliceIndex,
       coordinate_system: 'world_mm',
-      unit: unit === '°' ? 'degree' : unit || 'grey_value',
+      unit: unit === '°' ? 'degree' : unit || (object.kind === 'probe' ? 'grey_value' : null),
       distance_mm: object.kind === 'distance' ? value : null,
       angle_degrees: object.kind === 'angle' ? value : null,
       grey_value: object.kind === 'probe' ? value : null,
@@ -65,6 +72,8 @@ export function toMeasurementRecord(object, volume) {
       dimensions: volume.dimensions,
       spacing: volume.spacing,
       locked: Boolean(object.locked),
+      ...(object.kind === 'keyview' ? { look: object.look } : {}),
+      ...(object.kind === 'arch' ? { midline_mm: object.midline ?? null } : {}),
     },
     review_status: object.reviewStatus || 'draft',
     confidence_score: 0.95,
@@ -73,30 +82,25 @@ export function toMeasurementRecord(object, volume) {
 
 const isPoint = (point) => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
 
-/** Inverse of `toMeasurementRecord`; returns `null` for records it cannot represent. */
-export function fromMeasurementRecord(record) {
+/** Inverse of `toRecord`; returns `null` for records it cannot represent. */
+export function fromRecord(record) {
   const kind = OBJECT_KIND[record?.metadata?.measurement_kind];
   if (!kind) return null;
-  const { world_start: start, world_end: end, world_points: many } = record.coordinates || {};
-  const points = kind === 'distance' ? [start, end] : (many || []).slice(0, POINTS_NEEDED[kind]);
-  if (points.length !== POINTS_NEEDED[kind] || !points.every(isPoint)) return null;
+  const { world_start: start, world_end: end, world_points: many = [] } = record.coordinates || {};
+  const all = kind === 'distance' ? [start, end] : many;
+  const points = kind === 'arch' ? all : all.slice(0, POINTS_NEEDED[kind] || 1);
+  if (points.length < (kind === 'arch' ? 3 : POINTS_NEEDED[kind] || 1) || !points.every(isPoint)) return null;
+  const { metadata } = record;
   const prefixed = String(record.id || '');
   return {
-    id: record.metadata.measurement_source_id
-      || (prefixed.startsWith(RECORD_PREFIX) ? prefixed.slice(RECORD_PREFIX.length) : prefixed),
+    id: metadata.measurement_source_id || (prefixed.startsWith(RECORD_PREFIX) ? prefixed.slice(RECORD_PREFIX.length) : prefixed),
     kind,
-    planeId: record.slice_axis || record.metadata.axis,
+    planeId: record.slice_axis || metadata.axis,
     points,
     label: /^[\d.,]+\s*(mm|deg)$/.test(record.label || '') ? '' : record.label || '',
-    locked: Boolean(record.metadata.locked),
+    locked: Boolean(metadata.locked),
     reviewStatus: record.review_status || 'draft',
+    ...(kind === 'keyview' ? { look: metadata.look } : {}),
+    ...(kind === 'arch' ? { midline: metadata.midline_mm ?? null } : {}),
   };
 }
-
-/** True when an object belongs to the slice being shown (within half a slice). */
-export function isOnSlice(object, volume, plane, n) {
-  return object.planeId === plane.id
-    && object.points.some((point) => Math.abs(worldToIndex(volume, point)[plane.n.axis] - n) <= 0.5);
-}
-
-export const pointToWorld = indexToWorld;

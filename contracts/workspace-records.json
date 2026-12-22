@@ -1,0 +1,469 @@
+[
+  {
+    "id": "measurement-slice-c0",
+    "type": "measurement",
+    "coordinates": {
+      "world_start": [
+        1,
+        2,
+        3
+      ],
+      "world_end": [
+        4,
+        2,
+        3
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "distance_slice",
+      "measurement_source_id": "c0",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "axial",
+      "slice_index": 6,
+      "coordinate_system": "world_mm",
+      "unit": "mm",
+      "distance_mm": 3,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "axial",
+    "slice_index": 6,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c1",
+    "type": "measurement",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "angle_slice",
+      "measurement_source_id": "c1",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "coronal",
+      "slice_index": 4,
+      "coordinate_system": "world_mm",
+      "unit": "degree",
+      "distance_mm": null,
+      "angle_degrees": 90,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "coronal",
+    "slice_index": 4,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c2",
+    "type": "measurement",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "probe_slice",
+      "measurement_source_id": "c2",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "sagittal",
+      "slice_index": 2,
+      "coordinate_system": "world_mm",
+      "unit": "grey_value",
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": 549.3247882810712,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "sagittal",
+    "slice_index": 2,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c3",
+    "type": "measurement",
+    "coordinates": {
+      "world_start": [
+        1,
+        2,
+        3
+      ],
+      "world_end": [
+        4,
+        2,
+        3
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "distance_slice",
+      "measurement_source_id": "c3",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "axis": "sections",
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": "mm",
+      "distance_mm": 3,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c4",
+    "type": "arrow",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "note_arrow",
+      "measurement_source_id": "c4",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "across",
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c5",
+    "type": "text",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": "catatan",
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "note_text",
+      "measurement_source_id": "c5",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "sections",
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c6",
+    "type": "freehand",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "arch_curve",
+      "measurement_source_id": "c6",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "axial",
+      "slice_index": 6,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "midline_mm": null
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "axial",
+    "slice_index": 6,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c7",
+    "type": "region",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "key_view",
+      "measurement_source_id": "c7",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": null,
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "look": {
+        "layout": "arch"
+      }
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  }
+]

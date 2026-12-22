@@ -17,6 +17,8 @@ const ANNOTATION_SAVE: &str = include_str!("../../../../contracts/annotation-sav
 const ANNOTATION_SNAPSHOT: &str = include_str!("../../../../contracts/annotation-snapshot.json");
 const CASE_CREATE: &str = include_str!("../../../../contracts/analysis-case-create.json");
 
+const WORKSPACE_RECORDS: &str = include_str!("../../../../contracts/workspace-records.json");
+
 struct Ctx {
     app: axum::Router,
     pool: sqlx::PgPool,
@@ -280,4 +282,30 @@ async fn read_access_to_a_study_does_not_allow_passing_it_on() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(res["stillSharedByCases"][0], "Kasus uji");
+}
+
+#[tokio::test]
+async fn workspace_records_survive_a_round_trip() {
+    let Some(ctx) = Ctx::new().await else { return };
+    let owner = ctx.user("rekaman", &["dentist"]).await;
+    let patient = ctx.patient(&owner).await;
+    let study = ctx.study(&owner, patient).await;
+    let mut records: Value = serde_json::from_str(WORKSPACE_RECORDS).unwrap();
+    for record in records.as_array_mut().unwrap() {
+        // Ids are global in the database and this test may run more than once.
+        record["id"] = json!(format!("{}-{study}", record["id"].as_str().unwrap()));
+    }
+    let uri = format!("/api/v1/x-core/studies/{study}/annotations");
+    let body = json!({ "series_uid": "r", "viewer_type": "slice", "annotations": records, "deleted_annotation_ids": [] });
+    let (st, res) = ctx.post(&uri, &owner.token, body).await;
+    assert!(st.is_success(), "{st} {res}");
+    let (st, saved) = ctx.get(&format!("{uri}?series_uid=r&viewer_type=slice"), &owner.token).await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    let list = saved["annotations"].as_array().or_else(|| saved.as_array()).unwrap();
+    assert_eq!(list.len(), records.as_array().unwrap().len());
+    for record in records.as_array().unwrap() {
+        let found = list.iter().find(|row| row["id"] == record["id"]).unwrap();
+        assert_eq!(found["coordinates"], record["coordinates"]);
+        assert_eq!(found["metadata"]["measurement_kind"], record["metadata"]["measurement_kind"]);
+    }
 }

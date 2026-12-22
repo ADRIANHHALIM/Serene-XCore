@@ -1,164 +1,134 @@
 import React from 'react';
-import AppIcon from '../../../../../components/AppIcon';
+import Glyph from './Glyph';
+import WindowControl from './WindowControl';
 import { measure } from '../state/measurements.mjs';
 import { worldToIndex } from '../volume/sourceVolume.mjs';
-import { getCommand } from '../toolRegistry.mjs';
 import { formatMeasurement, formatNumber, t } from '../strings.id.mjs';
 
 const SLAB_MAX_MM = 30;
 const copy = t.inspector;
-const kindIcon = (kind) => getCommand(kind).icon;
 const displayName = (object, index) => object.label || `${t.kinds[object.kind]} ${index + 1}`;
 
-export default function Inspector({ state, dispatch, readOnly, startMeasuring }) {
-  const tab = state.inspectorTab;
-  if (state.task === 'plan' || state.task === 'report') {
-    return (
-      <aside className="ws-inspector" aria-label="Panel detail">
-        <div className="ws-empty"><h3>{t.tasks[state.task]}</h3><p className="ws-note">{t.taskSoon}</p></div>
-      </aside>
-    );
-  }
+/** One column, no tabs: what was measured, how the image is shown, what was scanned. */
+export default function Inspector({ state, dispatch, lut, readOnly, startMeasuring }) {
   return (
-    <aside className="ws-inspector" aria-label="Panel detail">
-      <div className="ws-tabs" role="tablist">
-        {['properties', 'objects'].map((id) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} className="ws-btn" onClick={() => dispatch({ type: 'inspector', open: true, tab: id })}>
-            {copy[id]}{id === 'objects' && state.objects.length > 0 && ` (${state.objects.length})`}
-          </button>
-        ))}
-      </div>
-      <div className="ws-inspector-body" role="tabpanel">
-        {tab === 'objects'
-          ? <ObjectList state={state} dispatch={dispatch} readOnly={readOnly} startMeasuring={startMeasuring} />
-          : <Properties state={state} dispatch={dispatch} readOnly={readOnly} />}
-      </div>
+    <aside className="ws-inspector" aria-label={copy.label}>
+      <Objects state={state} dispatch={dispatch} readOnly={readOnly} startMeasuring={startMeasuring} />
+      <Window state={state} dispatch={dispatch} lut={lut} />
+      <Slab slab={state.slab} dispatch={dispatch} />
+      <Scan volume={state.volume} />
     </aside>
   );
 }
 
-function Properties({ state, dispatch, readOnly }) {
-  const index = state.objects.findIndex((object) => object.id === state.selectedId);
+function Objects({ state, dispatch, readOnly, startMeasuring }) {
+  const { objects, hiddenIds, selectedId, volume } = state;
   return (
-    <>
-      {index >= 0 && <ObjectProperties object={state.objects[index]} index={index} state={state} dispatch={dispatch} readOnly={readOnly} />}
-      <WindowBlock state={state} dispatch={dispatch} />
-      <SlabBlock state={state} dispatch={dispatch} />
-      <ScanBlock volume={state.volume} />
-    </>
+    <section className="ws-group">
+      <h2>{copy.objects}{objects.length > 0 && <span>{objects.length}</span>}</h2>
+      {objects.length === 0 && (
+        <p className="ws-note">
+          {copy.empty}
+          {!readOnly && <> <button type="button" className="ws-link" onClick={startMeasuring}>{copy.emptyAction}</button></>}
+        </p>
+      )}
+      <ul className="ws-list">
+        {objects.map((object, index) => {
+          const hidden = hiddenIds.includes(object.id);
+          const selected = object.id === selectedId;
+          const name = displayName(object, index);
+          return (
+            <li key={object.id} className={`${selected ? 'is-selected' : ''}${hidden ? ' is-hidden' : ''}`}>
+              <div className="ws-row">
+                <button type="button" className="ws-row-main" title={copy.goTo} aria-expanded={selected} onClick={() => dispatch({ type: 'focus', id: object.id, index: worldToIndex(volume, object.points[0]) })}>
+                  <Glyph of={object.kind} size={16} /><span>{name}</span><output>{formatMeasurement(measure(object, volume))}</output>
+                </button>
+                {object.locked && <Glyph of="lock" size={14} />}
+                <button type="button" className="ws-btn is-icon is-quiet" aria-pressed={hidden} aria-label={`${hidden ? copy.show : copy.hide}: ${name}`} title={hidden ? copy.show : copy.hide} onClick={() => dispatch({ type: 'toggleHidden', id: object.id })}>
+                  <Glyph of={hidden ? 'eyeOff' : 'eye'} size={16} />
+                </button>
+              </div>
+              {selected && <ObjectDetail object={object} dispatch={dispatch} readOnly={readOnly} />}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
-function ObjectProperties({ object, index, state, dispatch, readOnly }) {
+function ObjectDetail({ object, dispatch, readOnly }) {
   const { id, locked } = object;
   return (
-    <section className="ws-block">
-      <h2>{displayName(object, index)}</h2>
-      <p className="ws-result">{formatMeasurement(measure(object, state.volume))}</p>
-      <dl className="ws-facts">
-        <dt>{copy.planeOf}</dt><dd>{t.planes[object.planeId]}</dd>
-        <dt>{copy.method}</dt><dd>{copy.methodSource}</dd>
-      </dl>
-      <label className="ws-field">
-        {copy.note}
-        <input type="text" value={object.label} placeholder={copy.notePlaceholder} disabled={readOnly || locked} maxLength={120} onChange={(event) => dispatch({ type: 'update', id, patch: { label: event.target.value } })} />
-      </label>
+    <div className="ws-detail">
+      <p className="ws-note">{copy.onPlane(t.planes[object.planeId])}</p>
+      <input type="text" className="ws-line-input" aria-label={copy.note} value={object.label} placeholder={copy.notePlaceholder} disabled={readOnly || locked} maxLength={120} onChange={(event) => dispatch({ type: 'update', id, patch: { label: event.target.value } })} />
       {!readOnly && (
-        <div className="ws-segments">
-          <button type="button" className="ws-btn" aria-pressed={locked} title={copy.lockHint} onClick={() => dispatch({ type: 'update', id, patch: { locked: !locked } })}>
-            <AppIcon name={locked ? 'Lock' : 'LockOpen'} size={14} />{locked ? copy.unlock : copy.lock}
-          </button>
-          <button type="button" className="ws-btn is-danger" disabled={locked} onClick={() => dispatch({ type: 'delete', id })}><AppIcon name="Trash2" size={14} />{copy.remove}</button>
+        <div className="ws-choices">
+          <button type="button" className="ws-btn" aria-pressed={locked} title={copy.lockHint} onClick={() => dispatch({ type: 'update', id, patch: { locked: !locked } })}>{locked ? copy.unlock : copy.lock}</button>
+          <button type="button" className="ws-btn" disabled={locked} onClick={() => dispatch({ type: 'delete', id })}>{copy.remove}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Window({ state, dispatch, lut }) {
+  const { window: win, presets, volume } = state;
+  const step = Math.max(1, Math.round((volume.valueRange[1] - volume.valueRange[0]) / 200));
+  const field = (key, label, min) => (
+    <label className="ws-number">
+      {label}
+      <input type="number" step={step} min={min} value={Math.round(win[key])} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value) && (min === undefined || value >= min)) dispatch({ type: 'window', patch: { [key]: value } }); }} />
+    </label>
+  );
+  return (
+    <section className="ws-group">
+      <h2>{copy.window}</h2>
+      <WindowControl volume={volume} window={win} lut={lut} dispatch={dispatch} />
+      <div className="ws-numbers">{field('width', copy.width, 1)}{field('center', copy.center)}</div>
+      <div className="ws-choices" role="radiogroup" aria-label={copy.window}>
+        {Object.keys(presets).map((preset) => (
+          <button key={preset} type="button" role="radio" aria-checked={win.preset === preset} className="ws-btn" onClick={() => dispatch({ type: 'windowPreset', preset })}>{t.presets[preset]}</button>
+        ))}
+        <button type="button" className="ws-btn" aria-pressed={win.invert} onClick={() => dispatch({ type: 'invert' })}><Glyph of="invert" size={14} />{copy.invert}</button>
+      </div>
+    </section>
+  );
+}
+
+function Slab({ slab: { thicknessMm, mode }, dispatch }) {
+  return (
+    <section className="ws-group">
+      <h2>{copy.slab}<span>{thicknessMm > 0 ? `${formatNumber(thicknessMm, 1)} mm` : copy.slabSingle}</span></h2>
+      <input type="range" className="ws-scale-input" aria-label={copy.slab} aria-valuetext={thicknessMm > 0 ? `${formatNumber(thicknessMm, 1)} mm` : copy.slabSingle} min={0} max={SLAB_MAX_MM} step={0.5} value={thicknessMm} onChange={(event) => dispatch({ type: 'slab', patch: { thicknessMm: Number(event.target.value) } })} />
+      <div className="ws-scale-numbers" aria-hidden="true">{[0, 10, 20, 30].map((mm) => <span key={mm}>{mm}</span>)}</div>
+      {thicknessMm > 0 && (
+        <div className="ws-choices" role="radiogroup" aria-label={copy.slab}>
+          {[['mean', copy.slabMean], ['max', copy.slabMax]].map(([id, label]) => (
+            <button key={id} type="button" role="radio" aria-checked={mode === id} className="ws-btn" onClick={() => dispatch({ type: 'slab', patch: { mode: id } })}>{label}</button>
+          ))}
         </div>
       )}
     </section>
   );
 }
 
-function WindowBlock({ state, dispatch }) {
-  const { window: win, presets, volume } = state;
-  const range = volume.valueRange[1] - volume.valueRange[0];
-  const field = (key, label, min) => (
-    <label className="ws-field">
-      {label}
-      <input type="number" step={Math.max(1, Math.round(range / 200))} min={min} value={Math.round(win[key])} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value) && (min === undefined || value >= min)) dispatch({ type: 'window', patch: { [key]: value } }); }} />
-    </label>
-  );
-  return (
-    <section className="ws-block">
-      <h2>{copy.windowTitle}</h2>
-      <div className="ws-segments" role="radiogroup" aria-label={copy.windowTitle}>
-        {Object.keys(presets).map((preset) => (
-          <button key={preset} type="button" role="radio" aria-checked={win.preset === preset} className="ws-btn" onClick={() => dispatch({ type: 'windowPreset', preset })}>{t.presets[preset]}</button>
-        ))}
-      </div>
-      <div className="ws-pair">{field('width', copy.width, 1)}{field('center', copy.center)}</div>
-      <label className="ws-check"><input type="checkbox" checked={win.invert} onChange={() => dispatch({ type: 'invert' })} />{copy.invert}</label>
-    </section>
-  );
-}
-
-function SlabBlock({ state, dispatch }) {
-  const { thicknessMm, mode } = state.slab;
-  return (
-    <section className="ws-block">
-      <h2>{copy.slabTitle}</h2>
-      <label className="ws-field">
-        {thicknessMm > 0 ? `${formatNumber(thicknessMm, 1)} mm` : copy.slabSingle}
-        <input type="range" min={0} max={SLAB_MAX_MM} step={0.5} value={thicknessMm} onChange={(event) => dispatch({ type: 'slab', patch: { thicknessMm: Number(event.target.value) } })} />
-      </label>
-      <div className="ws-segments" role="radiogroup" aria-label={copy.slabTitle}>
-        {[['mean', copy.slabMean], ['max', copy.slabMax]].map(([id, label]) => (
-          <button key={id} type="button" role="radio" aria-checked={mode === id} disabled={thicknessMm === 0} className="ws-btn" onClick={() => dispatch({ type: 'slab', patch: { mode: id } })}>{label}</button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function ScanBlock({ volume }) {
+function Scan({ volume }) {
   const trueHu = Boolean(volume.scalarStats?.is_true_hu);
+  const cubic = new Set(volume.spacing.map((value) => value.toFixed(3))).size === 1;
+  const voxel = (cubic ? volume.spacing.slice(0, 1) : volume.spacing).map((value) => formatNumber(value, 2)).join(' × ');
+  const size = volume.dimensions.map((count, axis) => formatNumber(count * volume.spacing[axis], 0)).join(' × ');
   return (
-    <section className="ws-block">
+    <section className="ws-group">
       <h2>{copy.scan}</h2>
       <dl className="ws-facts">
-        <dt>{copy.voxel}</dt><dd>{volume.spacing.map((value) => formatNumber(value, 2)).join(' × ')} mm</dd>
-        <dt>{copy.matrix}</dt><dd>{volume.dimensions.join(' × ')}</dd>
-        <dt>{copy.orientation}</dt><dd>{volume.orientationKnown ? copy.orientationKnown : 'Tidak diketahui'}</dd>
-        <dt>{copy.greyScale}</dt><dd>{trueHu ? copy.trueHu : copy.relative}</dd>
+        <div><dt>{copy.voxel}</dt><dd>{voxel} mm</dd></div>
+        <div><dt>{copy.coverage}</dt><dd>{size} mm</dd></div>
+        <div><dt>{copy.orientation}</dt><dd>{volume.orientationKnown ? copy.orientationKnown : copy.orientationUnknown}</dd></div>
+        <div><dt>{copy.greyScale}</dt><dd>{trueHu ? copy.trueHu : copy.relative}</dd></div>
       </dl>
       {!trueHu && <p className="ws-note">{copy.relativeNote}</p>}
     </section>
-  );
-}
-
-function ObjectList({ state, dispatch, readOnly, startMeasuring }) {
-  if (state.objects.length === 0) {
-    return (
-      <div className="ws-empty">
-        <h3>{copy.emptyTitle}</h3>
-        <p className="ws-note">{copy.emptyBody}</p>
-        {!readOnly && <button type="button" className="ws-btn is-primary" onClick={startMeasuring}><AppIcon name="Ruler" size={15} />{copy.emptyAction}</button>}
-      </div>
-    );
-  }
-  return (
-    <ul className="ws-list">
-      {state.objects.map((object, index) => {
-        const hidden = state.hiddenIds.includes(object.id);
-        const name = displayName(object, index);
-        return (
-          <li key={object.id} className={`ws-row${object.id === state.selectedId ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`}>
-            <button type="button" className="ws-btn ws-row-main" title={copy.goTo} onClick={() => dispatch({ type: 'focus', id: object.id, index: worldToIndex(state.volume, object.points[0]) })}>
-              <AppIcon name={kindIcon(object.kind)} size={15} /><span>{name}</span><span>{formatMeasurement(measure(object, state.volume))}</span>
-            </button>
-            {object.locked && <AppIcon name="Lock" size={13} aria-label={copy.lock} />}
-            <button type="button" className="ws-btn is-icon" aria-pressed={hidden} aria-label={`${hidden ? copy.show : copy.hide}: ${name}`} title={hidden ? copy.show : copy.hide} onClick={() => dispatch({ type: 'toggleHidden', id: object.id })}>
-              <AppIcon name={hidden ? 'EyeOff' : 'Eye'} size={15} />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
   );
 }

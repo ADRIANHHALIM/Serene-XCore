@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import AppIcon from '../../../../components/AppIcon';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
@@ -8,10 +7,14 @@ import { createWorkspaceState, visiblePanes, workspaceReducer } from './state/wo
 import { fromMeasurementRecord, toMeasurementRecord } from './state/measurements.mjs';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
 import { formatNumber, t } from './strings.id.mjs';
+import { arrangePanes } from './volume/arrange.mjs';
+import Glyph from './components/Glyph';
 import SlicePane from './components/SlicePane';
 import VolumePane from './components/VolumePane';
 import Inspector from './components/Inspector';
-import { CommandPalette, createHoverStore, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
+import { CommandPalette, createHoverStore, Identity, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
+import '@fontsource/b612/latin-400.css';
+import '@fontsource/b612/latin-700.css';
 import './workspace.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
@@ -28,15 +31,12 @@ export default function AnalysisWorkspace({ study, onBack }) {
   return (
     <div className="ws">
       <header className="ws-top">
-        <div className="ws-identity">
-          <button type="button" className="ws-btn is-icon" aria-label={t.back} onClick={onBack}><AppIcon name="ArrowLeft" size={18} /></button>
-          <div className="ws-identity-text"><h1>{study.patient?.name || study.patientName || t.noPatient}</h1><p>{study.originalName}</p></div>
-        </div>
+        <Identity study={study} onBack={onBack} />
       </header>
       <main className="ws-message">
         {error ? (
           <>
-            <AppIcon name="TriangleAlert" size={24} />
+            <Glyph of="warn" size={28} />
             <h2>{t.loadFailed}</h2>
             <p>{error.message}</p>
             <button type="button" className="ws-btn is-primary" onClick={retry}>{t.tryAgain}</button>
@@ -113,17 +113,28 @@ function LoadedWorkspace({ study, volume, onBack }) {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const stageRef = useRef(null);
+  const [stage, setStage] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setStage({ width, height }));
+    observer.observe(stageRef.current);
+    return () => observer.disconnect();
+  }, []);
+
   const panes = visiblePanes(state);
+  const arrangement = arrangePanes(volume.planes, panes, stage);
+  const toTracks = (sizes) => (sizes ? sizes.map((size) => `${Math.max(0, size)}px`).join(' ') : 'minmax(0, 1fr)');
+  const tracks = { gridTemplateColumns: toTracks(arrangement.columns), gridTemplateRows: toTracks(arrangement.rows) };
   return (
     <div className="ws">
-      <TopBar study={study} state={state} dispatch={dispatch} save={save} readOnly={readOnly} onBack={onBack} onSearch={() => setDialog('palette')} />
+      <TopBar study={study} state={state} run={run} save={save} readOnly={readOnly} onBack={onBack} />
       <ToolRail state={state} run={run} readOnly={readOnly} />
-      <main className={`ws-stage${panes.length > 1 ? ' is-mpr' : ''}`}>
+      <main ref={stageRef} className="ws-stage" style={tracks}>
         {panes.map((pane) => (pane === 'volume'
           ? <VolumePane key={pane} state={state} dispatch={dispatch} />
-          : <SlicePane key={pane} planeId={pane} state={state} dispatch={dispatch} lut={lut} readOnly={readOnly} spaceHeld={spaceHeld} onHover={hover.set} />))}
+          : <SlicePane key={pane} planeId={pane} state={state} dispatch={dispatch} lut={lut} fitScale={arrangement.scale} readOnly={readOnly} spaceHeld={spaceHeld} onHover={hover.set} />))}
       </main>
-      {state.inspectorOpen && <Inspector state={state} dispatch={dispatch} readOnly={readOnly} startMeasuring={() => run(getCommand('distance'))} />}
+      {state.inspectorOpen && <Inspector state={state} dispatch={dispatch} lut={lut} readOnly={readOnly} startMeasuring={() => run(getCommand('distance'))} />}
       <StatusBar state={state} dispatch={dispatch} hover={hover} />
       {dialog === 'palette' && <CommandPalette run={run} readOnly={readOnly} onClose={() => setDialog(null)} />}
       {dialog === 'help' && <ShortcutHelp onClose={() => setDialog(null)} />}

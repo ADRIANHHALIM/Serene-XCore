@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import AppIcon from '../../../../../components/AppIcon';
+import Glyph from './Glyph';
 import { COMMANDS, formatKey, getCommand, isAvailable, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { hiddenCount } from '../state/workspaceState.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
@@ -8,115 +8,73 @@ import { formatNumber, t } from '../strings.id.mjs';
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
 const Key = ({ of }) => <kbd className="ws-key">{formatKey(of, isMac)}</kbd>;
 const nameOf = (id) => t.commands[id][0];
-const TASKS = Object.keys(t.tasks);
+const LAYOUT_COMMANDS = COMMANDS.filter(({ action }) => action?.type === 'layout');
 
-export function TopBar({ study, state, dispatch, save, readOnly, onBack, onSearch }) {
+export function Identity({ study, onBack }) {
   const patient = study.patient?.name || study.patientName || t.noPatient;
-  const detail = [study.originalName || study.description, study.seriesDescription].filter(Boolean).join(' · ');
+  const detail = [study.originalName || study.description, study.seriesDescription].filter(Boolean).join(', ');
+  return (
+    <div className="ws-identity">
+      <button type="button" className="ws-btn is-icon" aria-label={t.back} title={t.back} onClick={onBack}><Glyph of="back" /></button>
+      <h1>{patient}</h1>
+      <p>{detail}</p>
+    </div>
+  );
+}
+
+export function TopBar({ study, state, run, save, readOnly, onBack }) {
   return (
     <header className="ws-top">
-      <div className="ws-identity">
-        <button type="button" className="ws-btn is-icon" aria-label={t.back} title={t.back} onClick={onBack}><AppIcon name="ArrowLeft" size={18} /></button>
-        <div className="ws-identity-text"><h1>{patient}</h1><p>{detail}</p></div>
-        {readOnly && <span className="ws-key">{t.readOnly}</span>}
-      </div>
-      <div className="ws-tasks" role="tablist" aria-label="Tugas">
-        {TASKS.map((task) => (
-          <button key={task} type="button" role="tab" aria-selected={state.task === task} className="ws-btn" onClick={() => dispatch({ type: 'task', task })}>{t.tasks[task]}</button>
+      <Identity study={study} onBack={onBack} />
+      <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
+        {LAYOUT_COMMANDS.map((command) => (
+          <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} className="ws-btn is-icon" aria-label={nameOf(command.id)} title={`${nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} /></button>
         ))}
       </div>
       <div className="ws-top-end">
-        {!readOnly && (
+        {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
-            <AppIcon name={{ saving: 'LoaderCircle', saved: 'Check', failed: 'TriangleAlert', idle: 'Check' }[save.status]} size={15} />
+            {save.status === 'failed' && <Glyph of="warn" size={16} />}
             {t.save[save.status]}
-            {save.status === 'failed' && <button type="button" className="ws-btn is-outline" onClick={save.retry}>{t.save.retry}</button>}
+            {save.status === 'failed' && <button type="button" className="ws-link" onClick={save.retry}>{t.save.retry}</button>}
           </span>
         )}
-        <button type="button" className="ws-btn is-outline" onClick={onSearch}><AppIcon name="Search" size={15} />{nameOf('palette')}<Key of={getCommand('palette').key} /></button>
+        <button type="button" className="ws-btn" onClick={() => run(getCommand('palette'))}><Glyph of="palette" size={16} />{nameOf('palette')}<Key of={getCommand('palette').key} /></button>
       </div>
     </header>
   );
 }
 
+/** Every tool is on show with its name: nothing to unfold, nothing to guess. */
 export function ToolRail({ state, run, readOnly }) {
-  const [openGroup, setOpenGroup] = useState(null);
-  const [lastUsed, setLastUsed] = useState({});
-  const railRef = useRef(null);
-
-  useEffect(() => {
-    const group = TOOL_GROUPS.find(({ tools }) => tools.includes(state.tool));
-    if (group) setLastUsed((current) => ({ ...current, [group.id]: state.tool }));
-  }, [state.tool]);
-
-  useEffect(() => {
-    if (!openGroup) return undefined;
-    const close = (event) => {
-      if (event.type === 'keydown' ? event.key === 'Escape' : !railRef.current.contains(event.target)) {
-        event.stopPropagation?.();
-        setOpenGroup(null);
-      }
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('keydown', close, true);
-    return () => {
-      window.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('keydown', close, true);
-    };
-  }, [openGroup]);
-
-  const tip = (command) => {
-    if (!command.ready) return t.notReady;
-    return isAvailable(command, { readOnly }) ? t.commands[command.id][1] : t.lockedReadOnly;
-  };
-  const action = (id, pressed) => {
+  const item = (id, { pressed, disabled = false } = {}) => {
     const command = getCommand(id);
+    const [name, hint] = t.commands[id];
     return (
-      <div className="ws-tool">
-        <button type="button" className="ws-btn" aria-label={nameOf(id)} aria-pressed={pressed} disabled={!isAvailable(command, { readOnly }) || pressed === null} onClick={() => run(command)}>
-          <AppIcon name={command.icon} size={19} />
+      <div key={id} className="ws-tool">
+        <button type="button" className="ws-btn" aria-label={name} aria-pressed={pressed} disabled={disabled} onClick={() => run(command)}>
+          <Glyph of={id} />{t.short[id] && <span>{t.short[id]}</span>}
         </button>
-        <span className="ws-tip">{nameOf(id)} <Key of={command.key} /><span>{t.commands[id][1]}</span></span>
+        <span className="ws-tip" role="tooltip">{name}<Key of={command.key} />{hint && <small>{hint}</small>}</span>
       </div>
     );
   };
-
+  const groups = TOOL_GROUPS
+    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly })) }))
+    .filter(({ tools }) => tools.length > 0);
   return (
-    <nav className="ws-rail" aria-label={t.status.tool} ref={railRef}>
-      {TOOL_GROUPS.map((group) => {
-        const command = getCommand(group.tools.includes(state.tool) ? state.tool : lastUsed[group.id] || group.tools[0]);
-        const active = state.tool === command.id;
-        return (
-          <div key={group.id} className={`ws-tool${openGroup === group.id ? ' is-open' : ''}`}>
-            <button type="button" className="ws-btn" aria-label={nameOf(command.id)} aria-pressed={active} disabled={!isAvailable(command, { readOnly })} onClick={() => { setOpenGroup(null); run(command); }}>
-              <AppIcon name={command.icon} size={19} />
-            </button>
-            {group.tools.length > 1 && command.ready && (
-              <button type="button" className="ws-tool-more" aria-label={`Alat ${t.groups[group.id]} lainnya`} aria-expanded={openGroup === group.id} onClick={() => setOpenGroup(openGroup === group.id ? null : group.id)}>
-                <svg width="6" height="6" aria-hidden="true"><path d="M6 0v6H0z" fill="currentColor" /></svg>
-              </button>
-            )}
-            <span className="ws-tip">{nameOf(command.id)} {command.ready && <Key of={command.key} />}<span>{tip(command)}</span></span>
-            {openGroup === group.id && (
-              <div className="ws-menu" role="menu" aria-label={t.groups[group.id]}>
-                {group.tools.map(getCommand).map((item) => (
-                  <button key={item.id} type="button" role="menuitemradio" aria-checked={state.tool === item.id} className="ws-btn" disabled={!isAvailable(item, { readOnly })} onClick={() => { setOpenGroup(null); run(item); }}>
-                    <AppIcon name={item.icon} size={17} />{nameOf(item.id)}<Key of={item.key} />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-      <hr />
-      {action('keepTool', state.keepTool)}
-      {action('crosshairVisible', state.crosshairVisible)}
-      <div className="ws-rail-gap" />
-      {action('undo', state.past.length ? undefined : null)}
-      {action('redo', state.future.length ? undefined : null)}
-      {action('resetViews', undefined)}
-      {action('help', undefined)}
+    <nav className="ws-rail" aria-label={t.rail}>
+      {groups.map(({ id, tools }) => (
+        <div key={id} role="group" aria-label={t.groups[id]}>{tools.map((tool) => item(tool, { pressed: state.tool === tool }))}</div>
+      ))}
+      <div className="ws-rail-end">
+        {item('keepTool', { pressed: state.keepTool })}
+        {item('crosshairVisible', { pressed: state.crosshairVisible })}
+        {!readOnly && item('undo', { disabled: !state.past.length })}
+        {!readOnly && item('redo', { disabled: !state.future.length })}
+        {item('resetViews')}
+        {item('help')}
+      </div>
     </nav>
   );
 }
@@ -131,27 +89,27 @@ export function createHoverStore() {
   };
 }
 
+/** Reads as one sentence about now: what the tool expects, what needs care, what is under the cursor. */
 export function StatusBar({ state, dispatch, hover }) {
-  const { volume, tool, draft, keepTool } = state;
+  const { volume, tool, draft, keepTool, window: win, slab } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
   const needed = POINTS_NEEDED[tool] ? POINTS_NEEDED[tool] - (draft?.points.length || 0) : 0;
-  const sizes = [...new Set(volume.spacing.map((value) => formatNumber(value, 2)))].join(' × ');
   return (
     <footer className="ws-status">
-      <span><AppIcon name={getCommand(tool).icon} size={14} /><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{needed > 0 && `: ${t.status.pointsLeft(needed)}`}</span>
-      <span>{t.status.source(sizes)}</span>
-      {!volume.orientationKnown && <span className="is-warn"><AppIcon name="TriangleAlert" size={14} />{t.status.orientationUnknown}</span>}
-      {!volume.uniformSliceSpacing && <span className="is-warn"><AppIcon name="TriangleAlert" size={14} />{t.status.unevenSlices}</span>}
+      <span><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{needed > 0 && `: ${t.status.pointsLeft(needed)}`}</span>
+      {!volume.orientationKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.orientationUnknown}</span>}
+      {!volume.uniformSliceSpacing && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.unevenSlices}</span>}
       {hidden > 0 && (
-        <span className="is-warn"><AppIcon name="EyeOff" size={14} />{t.status.hidden(hidden)}
-          <button type="button" className="ws-btn" onClick={() => dispatch({ type: 'showAll' })}>{t.inspector.showAll}</button>
+        <span className="is-warn"><Glyph of="eyeOff" size={16} />{t.status.hidden(hidden)}
+          <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.inspector.showAll}</button>
         </span>
       )}
-      <span className="ws-status-end is-optional">
-        {reading && (reading.outside ? t.status.outside : `${volume.scalarStats?.is_true_hu ? t.inspector.trueHu : t.kinds.probe} ${formatNumber(reading.value, 0)}`)}
+      <span className="ws-status-end">
+        {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.inspector.slabMean.toLowerCase()}</span>}
+        <span>W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
+        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : `${volume.scalarStats?.is_true_hu ? t.inspector.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
-      <span className="is-optional">{t.simulation}</span>
     </footer>
   );
 }
@@ -180,16 +138,15 @@ export function CommandPalette({ run, readOnly, onClose }) {
   const listRef = useRef(null);
   const matches = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return COMMANDS.filter(({ id }) => id !== 'palette')
-      .filter(({ id }) => words.every((word) => t.commands[id].join(' ').toLowerCase().includes(word)))
-      .sort((a, b) => Number(isAvailable(b, { readOnly })) - Number(isAvailable(a, { readOnly })));
+    return COMMANDS.filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly }))
+      .filter(({ id }) => words.every((word) => t.commands[id].join(' ').toLowerCase().includes(word)));
   }, [query, readOnly]);
   const current = matches[Math.min(active, matches.length - 1)];
 
   useEffect(() => { listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [active, query]);
 
   const choose = (command) => {
-    if (!command || !isAvailable(command, { readOnly })) return;
+    if (!command) return;
     onClose();
     run(command);
   };
@@ -211,9 +168,8 @@ export function CommandPalette({ run, readOnly, onClose }) {
       </div>
       <ul id="ws-commands" role="listbox" aria-label={nameOf('palette')} className="ws-options" ref={listRef}>
         {matches.map((command) => (
-          <li key={command.id} id={`ws-command-${command.id}`} role="option" aria-selected={command === current} aria-disabled={!isAvailable(command, { readOnly })} onClick={() => choose(command)}>
-            <AppIcon name={command.icon} size={16} />{nameOf(command.id)}
-            {command.ready ? <Key of={command.key} /> : <span className="ws-note" style={{ marginLeft: 'auto' }}>{t.notReady}</span>}
+          <li key={command.id} id={`ws-command-${command.id}`} role="option" aria-selected={command === current} onClick={() => choose(command)}>
+            <Glyph of={command.id} size={18} />{nameOf(command.id)}<Key of={command.key} />
           </li>
         ))}
         {matches.length === 0 && <li aria-disabled="true" role="option" aria-selected="false">{t.palette.empty}</li>}
@@ -234,7 +190,7 @@ export function ShortcutHelp({ onClose }) {
     <Dialog label={t.help.title} onClose={onClose}>
       <div className="ws-dialog-head">
         <h2>{t.help.title}</h2>
-        <form method="dialog"><button className="ws-btn is-icon" aria-label={t.help.close}><AppIcon name="X" size={16} /></button></form>
+        <form method="dialog"><button className="ws-btn is-icon" aria-label={t.help.close}><Glyph of="close" size={16} /></button></form>
       </div>
       <div className="ws-help">
         {section(t.help.tools, ready.filter(({ kind }) => kind === 'tool'))}

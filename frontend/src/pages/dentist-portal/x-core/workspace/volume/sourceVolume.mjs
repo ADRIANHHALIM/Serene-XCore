@@ -91,16 +91,18 @@ export function extractSlice(volume, plane, n, { thickness = 1, mode = 'mean', o
   return target;
 }
 
-/** Percentiles of the stored values from an even sample; ignores padding at exactly 0. */
-export function storedPercentiles({ data }, fractions, maxSamples = 400000) {
-  const bins = new Uint32Array(4096);
+const HISTOGRAM_BINS = 4096;
+
+/** Counts of stored values from an even sample; ignores padding at exactly 0. */
+export function storedHistogram({ data }, maxSamples = 400000) {
+  const bins = new Uint32Array(HISTOGRAM_BINS);
   const stride = Math.max(1, Math.floor(data.length / maxSamples));
-  let total = 0;
-  for (let i = 0; i < data.length; i += stride) {
-    if (data[i] === 0) continue;
-    bins[data[i] >> 4] += 1;
-    total += 1;
-  }
+  for (let i = 0; i < data.length; i += stride) if (data[i] !== 0) bins[data[i] >> 4] += 1;
+  return bins;
+}
+
+export function storedPercentiles(volume, fractions, bins = storedHistogram(volume)) {
+  const total = bins.reduce((sum, count) => sum + count, 0);
   if (total === 0) return fractions.map((fraction) => fraction * STORED_MAX);
   return fractions.map((fraction) => {
     let remaining = fraction * total;
@@ -110,4 +112,26 @@ export function storedPercentiles({ data }, fractions, maxSamples = 400000) {
     }
     return STORED_MAX;
   });
+}
+
+/**
+ * Which slices of a plane hold the most dense material: 0 for the emptiest slice, 1 for
+ * the fullest. Index 0 is slice number 1. A guide for finding teeth, not a measurement.
+ */
+export function denseProfile(volume, plane, threshold, step = 4) {
+  const { data, strides } = volume;
+  const [su, sv, sn] = [plane.u, plane.v, plane.n].map(({ axis }) => strides[axis]);
+  const counts = new Float32Array(plane.depth);
+  let most = 0;
+  let least = Infinity;
+  for (let n = 0; n < plane.depth; n += 1) {
+    let count = 0;
+    for (let v = 0; v < plane.height; v += step) {
+      for (let u = 0, o = (n * sn) + (v * sv); u < plane.width; u += step, o += su * step) if (data[o] >= threshold) count += 1;
+    }
+    counts[plane.n.sign > 0 ? n : plane.depth - 1 - n] = count;
+    most = Math.max(most, count);
+    least = Math.min(least, count);
+  }
+  return most > least ? counts.map((count) => (count - least) / (most - least)) : counts.fill(0);
 }

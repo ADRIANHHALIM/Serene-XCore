@@ -127,3 +127,13 @@ test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () 
   assert.equal(commandForEvent({ key: 'n' }, {}), null, 'alat yang belum ada tidak punya pintasan');
   assert.equal(formatKey('mod+shift+z'), 'Ctrl+Shift+Z');
 });
+
+test('memilih ukuran saat diperbesar membawa semua bidang ke sana', () => {
+  const far = [18, 2, 15];
+  let state = run(drawDistance(start()), { type: 'focus', id: 'm1', index: far });
+  assert.notDeepEqual(state.view.centre, far, 'tanpa zoom, tampilan tidak melompat');
+  state = run(state, { type: 'view', zoom: 4 }, { type: 'focus', id: 'm1', index: far });
+  assert.deepEqual(state.view.centre, far);
+  assert.equal(run(state, { type: 'view', zoom: 900 }).view.zoom, 20);
+  assert.equal(run(state, { type: 'resetViews' }).view.zoom, 1);
+});

@@ -12,7 +12,7 @@ import { resolvePresetTransferFunction } from '../../config/volumePresets';
 import { computeSolidOpacityUnitDistance } from '../../utils/volumeScalarStats.mjs';
 import { STORED_MAX } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
-import { PaneTools } from './SlicePane';
+import { PaneHead, PaneTools } from './SlicePane';
 
 const MAX_RENDER_VOXELS = 32e6;
 const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
@@ -175,15 +175,16 @@ export default function VolumePane({ state, dispatch }) {
   }, [volume]);
 
   return (
-    <section className="ws-pane" aria-label={t.planes.volume}>
+    <section className="ws-pane is-volume" aria-label={t.planes.volume}>
       <div ref={hostRef} className="ws-volume-host" />
       {failed && <div className="ws-message"><p>{t.volumeFailed}</p></div>}
-      <div className="ws-pane-head"><h2>{t.planes.volume}</h2></div>
-      <PaneTools paneId="volume" state={state} dispatch={dispatch}>
+      <PaneHead name={t.planes.volume} known={volume.orientationKnown} />
+      <PaneTools paneId="volume" state={state} dispatch={dispatch} />
+      <div className="ws-views">
         {!failed && Object.entries(VIEWS).map(([id, view]) => (
           <button key={id} type="button" className="ws-btn" onClick={() => sceneRef.current?.look(view)}>{(!volume.orientationKnown && view.unsure) || view.label}</button>
         ))}
-      </PaneTools>
+      </div>
     </section>
   );
 }

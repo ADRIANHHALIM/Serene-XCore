@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { arrangePanes, paneProjection } from './arrange.mjs';
 import { buildPlanes, directionLetters, indexToPlane, PLANE_IDS, planeToIndex, scaleBarFor, sliceNumber, stepSlice } from './planes.mjs';
 import {
-  createSourceVolume, extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex,
+  createSourceVolume, denseProfile, extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex,
 } from './sourceVolume.mjs';
 import { applyLut, buildWindowLut, buildWindowPresets } from './windowing.mjs';
 
@@ -154,4 +155,37 @@ test('panjang batang skala selalu benar, juga saat sangat diperbesar', () => {
     const { lengthMm, widthPx } = scaleBarFor(pxPerMm);
     assert.ok(Math.abs((widthPx / pxPerMm) - lengthMm) < 1e-9);
   }
+});
+
+test('tiga bidang memakai satu skala dan sumbu bersamanya sejajar', () => {
+  const planes = buildPlanes({ dimensions: [400, 300, 80], spacing: [0.25, 0.25, 0.5], direction: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] });
+  const { columns, rows, scale } = arrangePanes(planes, ['axial', 'volume', 'coronal', 'sagittal'], { width: 1301, height: 801 });
+  assert.ok(Math.abs(columns[0] + columns[1] - 1300) < 1e-9 && Math.abs(rows[0] + rows[1] - 800) < 1e-9);
+  const centre = [120, 90, 33];
+  const [axial, coronal, sagittal] = [['axial', 0, 0], ['coronal', 0, 1], ['sagittal', 1, 1]].map(([id, column, row]) => (
+    paneProjection(planes[id], { width: columns[column], height: rows[row] }, scale * 3, centre)));
+  const point = [201, 44, 60];
+  assert.ok(Math.abs(axial.toScreen(point)[0] - coronal.toScreen(point)[0]) < 1e-9, 'aksial dan koronal: kiri-kanan segaris');
+  assert.ok(Math.abs(coronal.toScreen(point)[1] - sagittal.toScreen(point)[1]) < 1e-9, 'koronal dan sagital: tinggi segaris');
+  axial.toIndex(...axial.toScreen(point), point[2]).forEach((value, axis) => assert.ok(Math.abs(value - point[axis]) < 1e-9));
+});
+
+test('seluruh pemindaian muat di panelnya, juga saat sangat pipih', () => {
+  [[401, 401, 160], [401, 401, 20], [200, 200, 600]].forEach((dimensions) => {
+    const planes = buildPlanes({ dimensions, spacing: [0.25, 0.25, 0.25], direction: null });
+    const { columns, rows, scale } = arrangePanes(planes, ['axial', 'volume', 'coronal', 'sagittal'], { width: 1300, height: 760 });
+    [['axial', 0, 0], ['coronal', 0, 1], ['sagittal', 1, 1]].forEach(([id, column, row]) => {
+      assert.ok(planes[id].width * planes[id].uSpacing * scale <= columns[column], id);
+      assert.ok(planes[id].height * planes[id].vSpacing * scale <= rows[row], id);
+    });
+  });
+});
+
+test('profil irisan mengikuti nomor irisan walau urutan simpannya terbalik', () => {
+  const data = new Uint16Array(4 * 4 * 5);
+  data.fill(60000, 4 * 4 * 4); // irisan simpan terakhir padat
+  const make = (z) => createSourceVolume({ seriesUid: 'p', dimensions: [4, 4, 5], spacing: [1, 1, 1], origin: [0, 0, 0], direction: [[1, 0, 0], [0, 1, 0], [0, 0, z]], valueRange: [0, 1] }, data);
+  const [up, down] = [make(1), make(-1)];
+  assert.deepEqual([...denseProfile(up, up.planes.axial, 50000, 1)], [0, 0, 0, 0, 1]);
+  assert.deepEqual([...denseProfile(down, down.planes.axial, 50000, 1)], [1, 0, 0, 0, 0]);
 });

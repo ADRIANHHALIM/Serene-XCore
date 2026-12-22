@@ -1,10 +1,11 @@
 /**
- * The only list of tools. Rail, menus, tooltips, shortcut help, command search and key
- * handling are generated from it, so a shortcut cannot mean two things in two places.
+ * The only list of tools. Rail, tooltips, shortcut help, command search and key handling
+ * are generated from it, so a shortcut cannot mean two things in two places. The sign for
+ * each command is drawn in `components/Glyph.jsx` under the same id.
  *
  * `kind`     tool   = becomes the active tool; action = dispatches once
  * `writes`   creates or changes clinical data, so it is off in read-only studies
- * `ready`    false until the tool exists; shown disabled so the layout stays honest
+ * `ready`    false until the tool exists; it then appears nowhere in the interface
  */
 
 export const TOOL_GROUPS = Object.freeze([
@@ -20,35 +21,35 @@ export const TOOL_GROUPS = Object.freeze([
 ]);
 
 export const COMMANDS = Object.freeze([
-  { id: 'select', kind: 'tool', icon: 'MousePointer2', key: 'v', ready: true },
-  { id: 'window', kind: 'tool', icon: 'Contrast', key: 'w', ready: true },
-  { id: 'pan', kind: 'tool', icon: 'Hand', key: 'h', ready: true },
-  { id: 'zoom', kind: 'tool', icon: 'ZoomIn', key: 'z', ready: true },
-  { id: 'distance', kind: 'tool', icon: 'Ruler', key: 'd', writes: true, ready: true },
-  { id: 'angle', kind: 'tool', icon: 'TriangleRight', key: 'a', writes: true, ready: true },
-  { id: 'probe', kind: 'tool', icon: 'Pipette', key: 'g', writes: true, ready: true },
-  { id: 'arrow', kind: 'tool', icon: 'MoveUpRight', key: 'p', writes: true, ready: false },
-  { id: 'freehand', kind: 'tool', icon: 'PenLine', key: 'b', writes: true, ready: false },
-  { id: 'text', kind: 'tool', icon: 'Type', key: 't', writes: true, ready: false },
-  { id: 'arch', kind: 'tool', icon: 'Spline', key: 'l', writes: true, ready: false },
-  { id: 'nerve', kind: 'tool', icon: 'Waypoints', key: 'n', writes: true, ready: false },
-  { id: 'implant', kind: 'tool', icon: 'Bolt', key: 'm', writes: true, ready: false },
-  { id: 'capture', kind: 'tool', icon: 'Camera', key: 's', writes: true, ready: false },
+  { id: 'select', kind: 'tool', key: 'v', ready: true },
+  { id: 'window', kind: 'tool', key: 'w', ready: true },
+  { id: 'pan', kind: 'tool', key: 'h', ready: true },
+  { id: 'zoom', kind: 'tool', key: 'z', ready: true },
+  { id: 'distance', kind: 'tool', key: 'd', writes: true, ready: true },
+  { id: 'angle', kind: 'tool', key: 'a', writes: true, ready: true },
+  { id: 'probe', kind: 'tool', key: 'g', writes: true, ready: true },
+  { id: 'arrow', kind: 'tool', key: 'p', writes: true, ready: false },
+  { id: 'freehand', kind: 'tool', key: 'b', writes: true, ready: false },
+  { id: 'text', kind: 'tool', key: 't', writes: true, ready: false },
+  { id: 'arch', kind: 'tool', key: 'l', writes: true, ready: false },
+  { id: 'nerve', kind: 'tool', key: 'n', writes: true, ready: false },
+  { id: 'implant', kind: 'tool', key: 'm', writes: true, ready: false },
+  { id: 'capture', kind: 'tool', key: 's', writes: true, ready: false },
 
-  { id: 'undo', kind: 'action', icon: 'Undo2', key: 'mod+z', writes: true, ready: true, action: { type: 'undo' } },
-  { id: 'redo', kind: 'action', icon: 'Redo2', key: 'mod+shift+z', writes: true, ready: true, action: { type: 'redo' } },
-  { id: 'keepTool', kind: 'action', icon: 'Repeat', key: 'k', ready: true, action: { type: 'keepTool' } },
-  { id: 'invert', kind: 'action', icon: 'SunMoon', key: 'i', ready: true, action: { type: 'invert' } },
-  { id: 'crosshairVisible', kind: 'action', icon: 'Crosshair', key: 'x', ready: true, action: { type: 'crosshairVisible' } },
-  { id: 'resetViews', kind: 'action', icon: 'RotateCcw', key: 'r', ready: true, action: { type: 'resetViews' } },
-  { id: 'layoutMpr', kind: 'action', icon: 'LayoutGrid', key: '1', ready: true, action: { type: 'layout', layout: 'mpr' } },
-  { id: 'layoutAxial', kind: 'action', icon: 'Square', key: '2', ready: true, action: { type: 'layout', layout: 'axial' } },
-  { id: 'layoutCoronal', kind: 'action', icon: 'Square', key: '3', ready: true, action: { type: 'layout', layout: 'coronal' } },
-  { id: 'layoutSagittal', kind: 'action', icon: 'Square', key: '4', ready: true, action: { type: 'layout', layout: 'sagittal' } },
-  { id: 'layoutVolume', kind: 'action', icon: 'Box', key: '5', ready: true, action: { type: 'layout', layout: 'volume' } },
-  { id: 'inspector', kind: 'action', icon: 'PanelRight', key: '\\', ready: true, action: { type: 'inspector' } },
-  { id: 'palette', kind: 'ui', icon: 'Search', key: 'mod+k', ready: true },
-  { id: 'help', kind: 'ui', icon: 'Keyboard', key: '?', ready: true },
+  { id: 'undo', kind: 'action', key: 'mod+z', writes: true, ready: true, action: { type: 'undo' } },
+  { id: 'redo', kind: 'action', key: 'mod+shift+z', writes: true, ready: true, action: { type: 'redo' } },
+  { id: 'keepTool', kind: 'action', key: 'k', ready: true, action: { type: 'keepTool' } },
+  { id: 'invert', kind: 'action', key: 'i', ready: true, action: { type: 'invert' } },
+  { id: 'crosshairVisible', kind: 'action', key: 'x', ready: true, action: { type: 'crosshairVisible' } },
+  { id: 'resetViews', kind: 'action', key: 'r', ready: true, action: { type: 'resetViews' } },
+  { id: 'layoutMpr', kind: 'action', key: '1', ready: true, action: { type: 'layout', layout: 'mpr' } },
+  { id: 'layoutAxial', kind: 'action', key: '2', ready: true, action: { type: 'layout', layout: 'axial' } },
+  { id: 'layoutCoronal', kind: 'action', key: '3', ready: true, action: { type: 'layout', layout: 'coronal' } },
+  { id: 'layoutSagittal', kind: 'action', key: '4', ready: true, action: { type: 'layout', layout: 'sagittal' } },
+  { id: 'layoutVolume', kind: 'action', key: '5', ready: true, action: { type: 'layout', layout: 'volume' } },
+  { id: 'inspector', kind: 'action', key: '\\', ready: true, action: { type: 'inspector' } },
+  { id: 'palette', kind: 'ui', key: 'mod+k', ready: true },
+  { id: 'help', kind: 'ui', key: '?', ready: true },
 ]);
 
 const BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));

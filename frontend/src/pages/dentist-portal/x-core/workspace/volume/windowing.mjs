@@ -1,4 +1,4 @@
-import { STORED_MAX, nativeToStored, storedPercentiles, storedToNative } from './sourceVolume.mjs';
+import { STORED_MAX, nativeToStored, storedHistogram, storedPercentiles, storedToNative } from './sourceVolume.mjs';
 
 /**
  * Window presets. Scans on a true Hounsfield scale use the usual CT windows. Dental
@@ -49,4 +49,22 @@ export function buildWindowLut(volume, { center, width, invert = false }, out = 
 export function applyLut(slice, lut, rgba) {
   for (let i = 0; i < slice.length; i += 1) rgba[i] = lut[slice[i]];
   return rgba;
+}
+
+/**
+ * Histogram for the window control, in the scan's own values. The domain leaves out the
+ * empty tails; heights are logarithmic because soft tissue outnumbers enamel by far.
+ */
+export function buildWindowScale(volume, columns = 256) {
+  const bins = storedHistogram(volume);
+  const [low, high] = storedPercentiles(volume, [0.0005, 0.9998], bins);
+  const span = Math.max(1, high - low);
+  const counts = new Float32Array(columns);
+  bins.forEach((count, bin) => {
+    const column = Math.floor((((bin * 16) + 8 - low) / span) * columns);
+    if (column >= 0 && column < columns) counts[column] += count;
+  });
+  const logs = counts.map((count) => Math.log1p(count));
+  const most = logs.reduce((a, b) => Math.max(a, b), 0) || 1;
+  return { domain: [storedToNative(volume, low), storedToNative(volume, high)], heights: logs.map((value) => value / most) };
 }

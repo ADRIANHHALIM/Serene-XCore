@@ -17,13 +17,17 @@ export const LAYOUTS = Object.freeze({
 
 const HISTORY_LIMIT = 50;
 const RESTING_TOOL = 'select';
+const ZOOM_RANGE = [0.5, 20];
+
+/** One view for all planes: a zoom and the voxel at the middle of every pane. */
+const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
+export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
 
 export function createWorkspaceState({ volume, presets, prefs = {} }) {
   const centre = volume.dimensions.map((size) => Math.floor(size / 2));
   return {
     volume,
     presets,
-    task: 'review',
     layout: LAYOUTS[prefs.layout] ? prefs.layout : 'mpr',
     maximized: null,
     tool: RESTING_TOOL,
@@ -32,7 +36,7 @@ export function createWorkspaceState({ volume, presets, prefs = {} }) {
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
-    views: { axial: { zoom: 1, pan: [0, 0] }, coronal: { zoom: 1, pan: [0, 0] }, sagittal: { zoom: 1, pan: [0, 0] } },
+    view: wholeScan(volume),
     objects: [],
     hiddenIds: [],
     selectedId: null,
@@ -40,7 +44,6 @@ export function createWorkspaceState({ volume, presets, prefs = {} }) {
     past: [],
     future: [],
     inspectorOpen: prefs.inspectorOpen !== false,
-    inspectorTab: 'properties',
   };
 }
 
@@ -71,9 +74,6 @@ export function workspaceReducer(state, action) {
       if (state.selectedId) return { ...state, selectedId: null };
       return state.maximized ? { ...state, maximized: null } : state;
     }
-    case 'task':
-      // Measuring starts from the list of what has been measured; reviewing from the image.
-      return { ...state, task: action.task, inspectorOpen: true, inspectorTab: action.task === 'measure' ? 'objects' : 'properties' };
     case 'layout':
       return { ...state, layout: action.layout, maximized: null };
     case 'maximize':
@@ -100,11 +100,17 @@ export function workspaceReducer(state, action) {
     case 'slab':
       return { ...state, slab: { ...state.slab, ...action.patch } };
     case 'view':
-      return { ...state, views: { ...state.views, [action.planeId]: { ...state.views[action.planeId], ...action.patch } } };
+      return {
+        ...state,
+        view: {
+          zoom: clampZoom(action.zoom ?? state.view.zoom),
+          centre: clampIndex(state.volume, action.centre ?? state.view.centre),
+        },
+      };
     case 'resetViews':
       return {
         ...state,
-        views: createWorkspaceState(state).views,
+        view: wholeScan(state.volume),
         window: { ...state.presets.auto, preset: 'auto', invert: false },
         slab: { thicknessMm: 0, mode: 'mean' },
       };
@@ -156,9 +162,10 @@ export function workspaceReducer(state, action) {
       return { ...state, hiddenIds: [] };
     case 'focus': {
       const object = state.objects.find((o) => o.id === action.id);
-      return object
-        ? { ...state, selectedId: object.id, crosshair: clampIndex(state.volume, action.index) }
-        : state;
+      if (!object) return state;
+      const crosshair = clampIndex(state.volume, action.index);
+      // When zoomed in, the object may be outside the panes: bring it to the middle.
+      return { ...state, selectedId: object.id, crosshair, view: state.view.zoom > 1 ? { ...state.view, centre: crosshair } : state.view };
     }
     case 'hydrate':
       return { ...state, objects: action.objects, past: [], future: [], selectedId: null, draft: null };
@@ -176,7 +183,7 @@ export function workspaceReducer(state, action) {
     }
 
     case 'inspector':
-      return { ...state, inspectorOpen: action.open ?? !state.inspectorOpen, inspectorTab: action.tab ?? state.inspectorTab };
+      return { ...state, inspectorOpen: action.open ?? !state.inspectorOpen };
     default:
       return state;
   }

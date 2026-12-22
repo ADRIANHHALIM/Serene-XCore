@@ -11,6 +11,7 @@
     "test": "node --test $(find src -name '*.test.mjs')"
   },
   "dependencies": {
+    "@fontsource/b612": "^5.3.1",
     "@kitware/vtk.js": "^34.16.3",
     "axios": "^1.8.4",
     "clsx": "^2.1.1",

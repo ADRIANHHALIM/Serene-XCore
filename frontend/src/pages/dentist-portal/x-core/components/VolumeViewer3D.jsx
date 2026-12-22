@@ -10918,7 +10918,7 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                     }}
                 >
                     {/* Dedicated VTK WebGL canvas host so native VTK interactor pointer capture never hijacks overlay UI buttons */}
-                    <div ref={vtkCanvasContainerRef} className="absolute inset-0 z-0" />
+                    <div data-testid="volume-viewport" ref={vtkCanvasContainerRef} className="absolute inset-0 z-0" />
 
                     <Volume3DInteractionLayer
                         active={!loading && !error && viewportInteractionLocked}

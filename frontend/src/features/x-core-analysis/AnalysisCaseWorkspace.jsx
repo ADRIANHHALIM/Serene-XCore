@@ -268,8 +268,8 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
 
     return {
       id: newId(),
-      study_id: String(selectedSourceObj.study.id),
-      series_id: selectedSourceObj.series.id ? String(selectedSourceObj.series.id) : null,
+      study_id: Number(selectedSourceObj.study.id),
+      series_id: Number.isSafeInteger(Number(selectedSourceObj.series.id)) && Number(selectedSourceObj.series.id) > 0 ? Number(selectedSourceObj.series.id) : null,
       series_uid: seriesUid,
       sop_instance_uid: sopInstanceUid,
       instance_number: instanceNumber,
@@ -296,7 +296,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     try {
       const itemToCreate = buildItem(source, selectedInstance);
       const created = await createAnalysisCase({
-        patient_id: String(patientId), title: `Analisis X-Core — ${source.study.patient?.name || source.study.patientName || 'Pasien'}`,
+        patient_id: Number(patientId), title: `Analisis X-Core — ${source.study.patient?.name || source.study.patientName || 'Pasien'}`,
         clinical_data: {}, conclusion: '', items: [itemToCreate],
       });
       setActiveCase(created); await refreshCases(); setSelectedSource(''); setNewTeeth('');

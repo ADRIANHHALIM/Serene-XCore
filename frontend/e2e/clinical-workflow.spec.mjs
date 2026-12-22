@@ -1,3 +1,5 @@
+import { uploadPhantom } from './phantom.mjs';
+import { openVolume, waitForSave, place } from './viewer.mjs';
 import { test, expect } from '@playwright/test';
 import { API_BASE, psql, runId } from './fixtures.mjs';
 
@@ -20,56 +22,84 @@ async function loginViaUi(page, email, password) {
 }
 
 test('Clinical Workflow: Implant & Nerve Persistence, Share Complete Case UI, and 4-Way Authorization Matrix', async ({ browser, request }) => {
+  test.setTimeout(1_200_000);
   const tag = runId();
   const rad = await registerAndLogin(request, `e2e-rad-${tag}@xcore.test`, `Dr. Rad E2E ${tag}`);
   const rec = await registerAndLogin(request, `e2e-rec-${tag}@xcore.test`, `Dr. Rec E2E ${tag}`);
 
   const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${rad.id}, ${'Clinical Patient ' + tag}) RETURNING id;`, 10);
-  const studyId = parseInt(psql`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${rad.id}, CURRENT_DATE, ${'Clinical CBCT ' + tag}, 'CBCT', ${'e2e_clin_' + tag}, 'ready') RETURNING id;`, 10);
-
-  const caseId = psql`INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, conclusion) VALUES (gen_random_uuid(), ${patId}, ${rad.id}, ${'Clinical Case ' + tag}, 'FINALIZED', 'Ready') RETURNING id;`.split(/\r?\n/)[0].trim();
-  psql`INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), ${caseId}, ${studyId}, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0);`;
-
-  // Save canonical implant + nerve plan to server
-  const canonicalImplant = { id: `imp-${tag}`, toothNumber: '36', diameterMm: 4.1, lengthMm: 10.0, position: [10.5, 20.25, 30.75] };
-  const canonicalNerve = { id: 'ian-left', side: 'left', points: [[12.0, 22.0, 32.0], [14.0, 24.0, 34.0]] };
-  const savePlan = await request.put(`${API_BASE}/x-core/studies/${studyId}/implant-plan`, {
-    headers: { Authorization: `Bearer ${rad.token}` },
-    data: { seriesUid: 'series_1', expectedVersion: 0, implants: [canonicalImplant], nerveCanals: [canonicalNerve] },
-  });
-  expect(savePlan.status()).toBe(200);
+  const { studyId, uid } = await uploadPhantom(request, rad, patId);
 
   // T103-T105: Radiologist shares complete case via UI in AnalysisCaseWorkspace
   const radCtx = await browser.newContext();
   const radPage = await radCtx.newPage();
   await loginViaUi(radPage, rad.email, rad.password);
+  await expect(radPage.getByRole('heading', { name: 'Clinical Patient ' + tag })).toBeVisible();
   await radPage.getByRole('button', { name: /Analysis Cases/i }).click();
-  await radPage.getByText(`Clinical Case ${tag}`).first().click();
-  const shareBtn = radPage.getByRole('button', { name: /Share Complete Case/i });
+  const source = radPage.getByLabel('Studi / series');
+  await source.selectOption({ index: 1 });
+  const creation = radPage.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/analysis-cases'));
+  await radPage.getByRole('button', { name: 'Buat kasus', exact: true }).click();
+  const created = await creation;
+  expect(created.status(), created.ok() ? '' : await created.text()).toBe(201);
+  const { id: caseId, title, items } = (await created.json()).case;
+  expect(Number(items[0].study_id)).toBe(studyId);
+  expect(items[0].series_uid).toBe(uid);
+  await radCtx.close();
+  const owner = await browser.newContext({ viewport: { width: 1440, height: 1080 }, deviceScaleFactor: 0.6 });
+  const page = await owner.newPage();
+  page.setDefaultTimeout(240_000);
+  page.on("pageerror", error => console.error(error.name, error.message));
+  await loginViaUi(page, rad.email, rad.password);
+  const canvas = await openVolume(page, 'Clinical Patient ' + tag, uid);
+  await page.getByRole('button', { name: 'Virtual implant planner' }).click({ timeout: 240_000 });
+  const first = await place(page, canvas, studyId, 1, 0.47);
+  expect(first.seriesUid).toBe(uid);
+  await place(page, canvas, studyId, 2, 0.53);
+  await page.getByRole('button', { name: /Nerve Canal .*tracing panel/ }).click();
+  await page.getByRole('button', { name: /^Trace / }).first().click();
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  const traced = waitForSave(page, studyId, plan => plan.nerveCanals.some(c => c.points.length >= 3));
+  for (const x of [0.46, 0.50, 0.54]) await page.mouse.click(box.x + x * box.width, box.y + 0.53 * box.height);
+  await page.keyboard.press('Enter');
+  const saved = await traced;
+  expect(saved.status()).toBe(200);
+  const canonical = await saved.json();
+  expect(canonical.implants).toHaveLength(2);
+  expect(canonical.nerveCanals.some(c => c.points.length === 3)).toBeTruthy();
+  await owner.close();
+
+  const fresh = await browser.newContext();
+  const freshPage = await fresh.newPage();
+  await loginViaUi(freshPage, rad.email, rad.password);
+  await freshPage.getByRole('button', { name: /Analysis Cases/i }).click();
+  await freshPage.getByText(title).first().click();
+  const shareBtn = freshPage.getByRole('button', { name: /Share Complete Case/i });
   await expect(shareBtn).toBeVisible({ timeout: 15_000 });
   await shareBtn.click();
-  await radPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
-  await radPage.getByRole('button', { name: /^Bagikan$/i }).click();
-  await expect(radPage.getByText(rec.email)).toBeVisible();
-  await radCtx.close();
+  await freshPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
+  await freshPage.getByRole('button', { name: /^Bagikan$/i }).click();
+  await expect(freshPage.getByText(rec.email)).toBeVisible();
+  await fresh.close();
 
   // T106-T116: Recipient logs in on independent context, sees Shared With Me (Read-Only), and verifies exact geometry
   const recCtx = await browser.newContext();
   const recPage = await recCtx.newPage();
   await loginViaUi(recPage, rec.email, rec.password);
   await recPage.getByRole('button', { name: /Analysis Cases/i }).click();
-  await recPage.getByText(`Clinical Case ${tag}`).first().click();
+  await recPage.getByText(title).first().click();
   await expect(recPage.getByText(/Shared With Me \(Read-Only\)/i)).toBeVisible({ timeout: 15_000 });
 
   // Verify exact implant & nerve geometry from server
-  const recPlanRes = await request.get(`${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=series_1`, {
+  const recPlanRes = await request.get(`${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=${uid}`, {
     headers: { Authorization: `Bearer ${rec.token}` },
   });
   expect(recPlanRes.status()).toBe(200);
   const recPlan = await recPlanRes.json();
   expect(recPlan.readOnly).toBe(true);
-  expect(recPlan.implants[0]).toEqual(canonicalImplant);
-  expect(recPlan.nerveCanals[0]).toEqual(canonicalNerve);
+  expect(recPlan.implants).toEqual(canonical.implants);
+  expect(recPlan.nerveCanals).toEqual(canonical.nerveCanals);
 
   // T117-T120: 4-way Authorization Matrix via API
   for (const [incImp, incRep] of [[true, true], [true, false], [false, true], [false, false]]) {
@@ -79,7 +109,7 @@ test('Clinical Workflow: Implant & Nerve Persistence, Share Complete Case UI, an
     });
     expect(upd.status()).toBe(201);
 
-    const pRes = await request.get(`${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=series_1`, {
+    const pRes = await request.get(`${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=${uid}`, {
       headers: { Authorization: `Bearer ${rec.token}` },
     });
     expect(pRes.status()).toBe(incImp ? 200 : 403);
@@ -91,4 +121,57 @@ test('Clinical Workflow: Implant & Nerve Persistence, Share Complete Case UI, an
   }
 
   await recCtx.close();
+});
+
+test('Clinical PDF: capture a synthetic slice and enforce report permission on the PDF bytes', async ({ browser, request }) => {
+  const tag = runId();
+  const rad = await registerAndLogin(request, `e2e-rad-${tag}@xcore.test`, `Dr. Rad E2E ${tag}`);
+  const rec = await registerAndLogin(request, `e2e-rec-${tag}@xcore.test`, `Dr. Rec E2E ${tag}`);
+
+  const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${rad.id}, ${'Clinical Patient ' + tag}) RETURNING id;`, 10);
+  const { studyId, uid } = await uploadPhantom(request, rad, patId);
+
+  // T103-T105: Radiologist shares complete case via UI in AnalysisCaseWorkspace
+  const radCtx = await browser.newContext();
+  const radPage = await radCtx.newPage();
+  await loginViaUi(radPage, rad.email, rad.password);
+  await expect(radPage.getByRole('heading', { name: 'Clinical Patient ' + tag })).toBeVisible();
+  await radPage.getByRole('button', { name: /Analysis Cases/i }).click();
+  const source = radPage.getByLabel('Studi / series');
+  await source.selectOption({ index: 1 });
+  const creation = radPage.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/analysis-cases'));
+  await radPage.getByRole('button', { name: 'Buat kasus', exact: true }).click();
+  const created = await creation;
+  expect(created.status(), created.ok() ? '' : await created.text()).toBe(201);
+  const { id: caseId, title, items } = (await created.json()).case;
+  expect(Number(items[0].study_id)).toBe(studyId);
+  expect(items[0].series_uid).toBe(uid);
+
+  await radPage.getByRole('button', { name: /Buka di Viewer/ }).click();
+  await expect(radPage.getByText(/MPR Slice Viewer/)).toBeVisible();
+  await expect(radPage.locator('canvas').first()).toBeVisible();
+  await radPage.getByRole('button', { name: 'Simpan Gambar Laporan' }).click();
+  await expect(radPage.getByText('Siap untuk laporan')).toBeVisible();
+  await radPage.getByRole('button', { name: 'Back to case' }).click();
+  await radPage.getByText(title, { exact: true }).first().click();
+  await radPage.getByRole('button', { name: 'Buat Laporan PDF' }).click();
+  await expect(radPage.getByText(/PDF versi 1 berhasil/)).toBeVisible();
+  const pdf = radPage.waitForResponse(r => r.url().endsWith('/pdf'));
+  await radPage.getByRole('button', { name: /Versi 1 .*DRAFT/ }).click();
+  const report = await pdf;
+  expect(report.status()).toBe(200);
+  const bytes = await report.body();
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(bytes.subarray(-64).toString()).toContain('%%EOF');
+  for (const [includeImplantPlan, includeReports] of [[true,true], [true,false], [false,true], [false,false]]) {
+    const changed = await request.post(API_BASE + '/x-core/analysis-cases/' + caseId + '/shares', {
+      headers: { Authorization: 'Bearer ' + rad.token },
+      data: { email: rec.email, includeImplantPlan, includeReports },
+    });
+    expect(changed.status()).toBe(201);
+    const result = await request.get(report.url(), { headers: { Authorization: 'Bearer ' + rec.token } });
+    expect(result.status()).toBe(includeReports ? 200 : 403);
+    if (includeReports) expect((await result.body()).equals(bytes)).toBeTruthy();
+  }
+  await radCtx.close();
 });

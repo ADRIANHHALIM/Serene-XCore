@@ -164,9 +164,15 @@ fn mmap_volume_slices_all_axes_preview_png_and_bone_density_histogram() {
         voxels[i] = hu_to_normalized(1500.0);
     }
 
-    let (_raw, meta_path) =
-        write_volume_cache(tmp.path(), "test_series", &voxels, dims, [0.5, 0.5, 0.5], [0.0; 3])
-            .unwrap();
+    let (_raw, meta_path) = write_volume_cache(
+        tmp.path(),
+        "test_series",
+        &voxels,
+        dims,
+        [0.5, 0.5, 0.5],
+        [0.0; 3],
+    )
+    .unwrap();
     let vol = MmapVolume::open(&meta_path).unwrap();
 
     // Axial JPEG (4x3)
@@ -243,9 +249,15 @@ fn bone_density_roi_subvolume_validation_and_cbct_relative_calibration() {
         }
     }
 
-    let (_raw, meta_path) =
-        write_volume_cache(tmp.path(), "roi_series", &voxels, dims, [1.0, 1.0, 1.0], [0.0; 3])
-            .unwrap();
+    let (_raw, meta_path) = write_volume_cache(
+        tmp.path(),
+        "roi_series",
+        &voxels,
+        dims,
+        [1.0, 1.0, 1.0],
+        [0.0; 3],
+    )
+    .unwrap();
     let vol = MmapVolume::open(&meta_path).unwrap();
 
     // Full volume in True-HU mode: 32 D1 + 32 D4

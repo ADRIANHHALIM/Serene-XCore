@@ -136,8 +136,14 @@ async fn register_solo_dentist_login_and_me() {
     let login_token = login_body["accessToken"].as_str().unwrap();
 
     // /auth/me with valid token
-    let (me_status, me_body) =
-        send_json(&app, Method::GET, "/api/v1/auth/me", Some(login_token), None).await;
+    let (me_status, me_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(login_token),
+        None,
+    )
+    .await;
     assert_eq!(me_status, StatusCode::OK);
     assert_eq!(me_body["user"]["email"], email);
     assert_eq!(me_body["storageQuota"]["plan_code"], "free");

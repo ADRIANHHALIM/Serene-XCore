@@ -113,14 +113,24 @@ fn default_true() -> bool {
     true
 }
 
-fn validate_vec3_if_present(obj: &serde_json::Map<String, Value>, key: &str) -> Result<(), ApiError> {
+fn validate_vec3_if_present(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<(), ApiError> {
     let Some(val) = obj.get(key) else {
         return Ok(());
     };
     let arr = val.as_array().ok_or_else(|| {
-        ApiError::bad_request("invalid_provenance", format!("provenance.{key} must be a 3-element array"))
+        ApiError::bad_request(
+            "invalid_provenance",
+            format!("provenance.{key} must be a 3-element array"),
+        )
     })?;
-    if arr.len() != 3 || !arr.iter().all(|v| v.as_f64().is_some_and(|n| n.is_finite())) {
+    if arr.len() != 3
+        || !arr
+            .iter()
+            .all(|v| v.as_f64().is_some_and(|n| n.is_finite()))
+    {
         return Err(ApiError::bad_request(
             "invalid_provenance",
             format!("provenance.{key} must contain 3 finite numbers"),
@@ -180,15 +190,16 @@ pub async fn create_study_capture(
     let mut image_bytes: Option<Vec<u8>> = None;
     let mut payload_raw: Option<String> = None;
 
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|err| ApiError::bad_request("invalid_multipart", format!("Multipart error: {err}")))?
-    {
+    while let Some(field) = multipart.next_field().await.map_err(|err| {
+        ApiError::bad_request("invalid_multipart", format!("Multipart error: {err}"))
+    })? {
         let name = field.name().unwrap_or("").to_string();
         if name == "image" || name == "file" {
             let data = field.bytes().await.map_err(|err| {
-                ApiError::bad_request("invalid_image_field", format!("Failed reading image: {err}"))
+                ApiError::bad_request(
+                    "invalid_image_field",
+                    format!("Failed reading image: {err}"),
+                )
             })?;
             image_bytes = Some(data.to_vec());
         } else if name == "payload" || name == "metadata" {
@@ -202,14 +213,18 @@ pub async fn create_study_capture(
         }
     }
 
-    let raw_img = image_bytes
-        .ok_or_else(|| ApiError::bad_request("missing_image", "Multipart field 'image' is required"))?;
+    let raw_img = image_bytes.ok_or_else(|| {
+        ApiError::bad_request("missing_image", "Multipart field 'image' is required")
+    })?;
     let raw_json = payload_raw.ok_or_else(|| {
         ApiError::bad_request("missing_payload", "Multipart field 'payload' is required")
     })?;
 
     let payload: CreateCapturePayload = serde_json::from_str(&raw_json).map_err(|err| {
-        ApiError::bad_request("invalid_payload", format!("Invalid capture payload JSON: {err}"))
+        ApiError::bad_request(
+            "invalid_payload",
+            format!("Invalid capture payload JSON: {err}"),
+        )
     })?;
     let provenance_json = validate_capture_payload(&payload)?;
 
@@ -519,7 +534,10 @@ pub async fn update_capture(
     let next_title = match payload.title.as_deref().map(str::trim) {
         Some(t) if !t.is_empty() => t.chars().take(140).collect::<String>(),
         Some(_) => {
-            return Err(ApiError::bad_request("invalid_title", "Capture title cannot be empty"));
+            return Err(ApiError::bad_request(
+                "invalid_title",
+                "Capture title cannot be empty",
+            ));
         }
         None => row.title.clone(),
     };

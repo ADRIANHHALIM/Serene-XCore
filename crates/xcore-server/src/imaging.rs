@@ -308,7 +308,11 @@ pub async fn stream_slice(
         let vol = MmapVolume::open(&meta_path)?;
         let jpeg = vol.render_slice_jpeg(axis, idx_usize, wl)?;
         touch_volume_cache_files(&touch_dir, touch_uid.as_deref());
-        Ok::<_, xcore_imaging::error::ImagingError>((jpeg, vol.meta.spacing[0], vol.meta.spacing[2]))
+        Ok::<_, xcore_imaging::error::ImagingError>((
+            jpeg,
+            vol.meta.spacing[0],
+            vol.meta.spacing[2],
+        ))
     })
     .await
     .map_err(|e| ApiError::internal(format!("Slice task failed: {e}")))?
@@ -337,7 +341,10 @@ pub async fn stream_slice(
     Ok((StatusCode::OK, headers, jpeg_bytes).into_response())
 }
 
-fn find_existing_volume_meta(study_dir: &Path, requested_series_uid: Option<&str>) -> Option<PathBuf> {
+fn find_existing_volume_meta(
+    study_dir: &Path,
+    requested_series_uid: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(uid) = requested_series_uid {
         let meta_path = volume_meta_path(study_dir, uid);
         if meta_path.exists() {
@@ -660,9 +667,7 @@ pub async fn get_study_gallery(
             let has_vti = has_volume_cache(&study_dir, &s.series_uid);
             let series_type = s.classification.series_type_label();
             let thumbnail_url = match s.classification {
-                SeriesClassification::TwoD => {
-                    Some(format!("/image/{study_key}/{}", s.series_uid))
-                }
+                SeriesClassification::TwoD => Some(format!("/image/{study_key}/{}", s.series_uid)),
                 SeriesClassification::ThreeD => {
                     Some(format!("/thumbnail/{study_key}/{}", s.series_uid))
                 }
@@ -855,7 +860,12 @@ async fn resolve_source_volume(
         touch_volume_cache_files(&study_dir, Some(&touch_uid));
     })
     .await;
-    Ok(SourceVolume { meta, meta_path, raw_path, series_uid })
+    Ok(SourceVolume {
+        meta,
+        meta_path,
+        raw_path,
+        series_uid,
+    })
 }
 
 /// Geometry of the unprocessed volume that slices, reformats and measurements use.
@@ -874,10 +884,11 @@ pub async fn get_volume_source(
     .map_err(|e| ApiError::internal(format!("Scalar stats task failed: {e}")))?
     .unwrap_or(None);
     let meta = source.meta;
-    let value_range = scalar_stats.as_ref().map_or(
-        [f64::from(meta.hu_min), f64::from(meta.hu_max)],
-        |s| [s.norm_low, s.norm_high],
-    );
+    let value_range = scalar_stats
+        .as_ref()
+        .map_or([f64::from(meta.hu_min), f64::from(meta.hu_max)], |s| {
+            [s.norm_low, s.norm_high]
+        });
     let [nx, ny, nz] = meta.dimensions;
     Ok(Json(VolumeSourceResponse {
         series_uid: source.series_uid,
@@ -902,7 +913,9 @@ pub async fn get_volume_source_data(
 ) -> Result<Response, ApiError> {
     let source = resolve_source_volume(&state, &study_key, auth_user.as_ref(), &query).await?;
     if source.meta.raw_dtype.as_deref() != Some(xcore_imaging::vti::RAW_DTYPE_U16) {
-        return Err(ApiError::internal("Volume cache has an unsupported voxel type"));
+        return Err(ApiError::internal(
+            "Volume cache has an unsupported voxel type",
+        ));
     }
     let served = ServeFile::new(&source.raw_path)
         .try_call(req)
@@ -910,8 +923,14 @@ pub async fn get_volume_source_data(
         .map_err(|_| ApiError::not_found("volume_not_found", "Volume data not found"))?;
     let mut response = served.map(Body::new);
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
     Ok(response)
 }
 
@@ -924,7 +943,10 @@ fn compute_file_etag(len: u64, modified: Option<std::time::SystemTime>) -> Strin
 }
 
 fn if_none_match_matches(req_headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+    let Some(raw) = req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
         return false;
     };
     let clean_target = etag.trim_start_matches("W/");
@@ -1002,7 +1024,10 @@ pub async fn get_volume_vti(
                 None => quality == QualityPreset::Standard,
             };
             let vti = meta_path.with_file_name(
-                meta_path.file_name()?.to_str()?.replace(".meta.json", ".vti"),
+                meta_path
+                    .file_name()?
+                    .to_str()?
+                    .replace(".meta.json", ".vti"),
             );
             (quality_ok && vti.is_file()).then_some(vti)
         }),
@@ -1162,7 +1187,10 @@ pub async fn get_2d_image(
                 .find(|i| i.sop_instance_uid.as_deref() == Some(sop.as_str()))
                 .or_else(|| series.instances.first())
         } else if let Some(idx) = idx_filter {
-            series.instances.get(idx).or_else(|| series.instances.first())
+            series
+                .instances
+                .get(idx)
+                .or_else(|| series.instances.first())
         } else {
             series.instances.first()
         }
@@ -1170,8 +1198,7 @@ pub async fn get_2d_image(
             xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
         })?;
 
-        let frame_idx = frame_override
-            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let frame_idx = frame_override.or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
         let png = render_2d_instance_png_with_options(
             &instance.file_path,
             frame_idx,

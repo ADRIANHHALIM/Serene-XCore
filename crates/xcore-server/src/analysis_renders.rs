@@ -144,7 +144,8 @@ pub async fn save_case_item_render(
     };
 
     let storage = ReportStorage::from_storage_root(&state.config.storage_root);
-    let annotated_path = storage.write_render(case_id, item.id, "ANNOTATED", &validated_annotated)?;
+    let annotated_path =
+        storage.write_render(case_id, item.id, "ANNOTATED", &validated_annotated)?;
     let clean_stored = match clean_bundle {
         Some((meta, validated)) => {
             let path = storage.write_render(case_id, item.id, "CLEAN", &validated)?;

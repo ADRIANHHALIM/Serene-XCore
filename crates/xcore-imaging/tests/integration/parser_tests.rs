@@ -120,8 +120,16 @@ fn write_synthetic_dicom(
 
     if with_pixels {
         let frames = num_frames.unwrap_or(1) as usize;
-        obj.put(DataElement::new(tags::ROWS, VR::US, PrimitiveValue::from(4u16)));
-        obj.put(DataElement::new(tags::COLUMNS, VR::US, PrimitiveValue::from(4u16)));
+        obj.put(DataElement::new(
+            tags::ROWS,
+            VR::US,
+            PrimitiveValue::from(4u16),
+        ));
+        obj.put(DataElement::new(
+            tags::COLUMNS,
+            VR::US,
+            PrimitiveValue::from(4u16),
+        ));
         obj.put(DataElement::new(
             tags::BITS_ALLOCATED,
             VR::US,
@@ -364,7 +372,10 @@ fn morita_volume_discovery_normalization_and_photo_proc_parity() {
 
     let scanned = scan_study_directory(tmp.path()).unwrap();
     assert_eq!(scanned.series.len(), 1);
-    assert_eq!(scanned.series[0].classification, SeriesClassification::ThreeD);
+    assert_eq!(
+        scanned.series[0].classification,
+        SeriesClassification::ThreeD
+    );
 }
 
 #[test]
@@ -398,11 +409,18 @@ fn morita_source_volume_keeps_scanner_resolution_at_every_render_quality() {
     write_synthetic_morita_vol(tmp.path());
     let scanned = scan_study_directory(tmp.path()).unwrap();
     // Fast rendering asks for 0.85 mm; the volume clinicians measure on must not follow it.
-    for quality in [QualityPreset::Fast, QualityPreset::Standard, QualityPreset::Native] {
+    for quality in [
+        QualityPreset::Fast,
+        QualityPreset::Standard,
+        QualityPreset::Native,
+    ] {
         let converted =
             convert_series_to_vti(tmp.path(), &scanned.series[0], quality, |_, _| {}).unwrap();
         assert_eq!(converted.dimensions, [3, 3, 4], "{quality:?}");
         assert_eq!(converted.spacing, [0.25, 0.25, 0.25], "{quality:?}");
-        assert_eq!(fs::metadata(&converted.raw_path).unwrap().len(), 3 * 3 * 4 * 2);
+        assert_eq!(
+            fs::metadata(&converted.raw_path).unwrap().len(),
+            3 * 3 * 4 * 2
+        );
     }
 }

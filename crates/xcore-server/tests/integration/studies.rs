@@ -436,7 +436,10 @@ async fn upload_failures_clean_up_disk_and_preserve_quota_atomically() {
     let garbage_body = build_multipart_body(
         boundary,
         "NotMedical",
-        &[("NotMedical/notes.txt", b"plain text not a dicom or radiograph")],
+        &[(
+            "NotMedical/notes.txt",
+            b"plain text not a dicom or radiograph",
+        )],
     );
     let resp2 = app
         .clone()

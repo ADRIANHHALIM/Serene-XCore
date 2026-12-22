@@ -60,7 +60,10 @@ async fn ensure_quota_row(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn fetch_quota_detail(pool: &PgPool, user_id: i64) -> Result<StorageQuotaDetail, ApiError> {
+pub async fn fetch_quota_detail(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<StorageQuotaDetail, ApiError> {
     ensure_quota_row(pool, user_id).await?;
 
     let row = sqlx::query_as::<_, QuotaDetailRow>(

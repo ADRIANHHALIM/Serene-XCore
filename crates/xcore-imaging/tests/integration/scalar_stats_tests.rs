@@ -131,7 +131,11 @@ fn empty_and_non_finite_input_yield_no_stats() {
 #[test]
 fn legacy_cache_fallback_reconstructs_native_scale_from_normalized_samples() {
     let hu = synth(
-        &[(0.4, -1000.0, 10.0), (0.4, 50.0, 40.0), (0.2, 1200.0, 300.0)],
+        &[
+            (0.4, -1000.0, 10.0),
+            (0.4, 50.0, 40.0),
+            (0.2, 1200.0, 300.0),
+        ],
         200_000,
         3,
     );
@@ -209,7 +213,9 @@ fn rsgm_p0193_export_reports_pseudo_hu_stats_when_available() {
         serde_json::from_slice(&std::fs::read(&converted.meta_path).unwrap()).unwrap();
     std::fs::remove_dir_all(&tmp).ok();
 
-    let stats = meta.scalar_stats.expect("conversion must record scalar stats");
+    let stats = meta
+        .scalar_stats
+        .expect("conversion must record scalar stats");
     println!(
         "RSGM_P0193 cache sizes: vti={:.2} MB ({} B), raw={:.2} MB ({} B)",
         vti_bytes as f64 / 1_048_576.0,

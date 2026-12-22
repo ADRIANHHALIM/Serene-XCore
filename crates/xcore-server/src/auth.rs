@@ -183,7 +183,10 @@ impl AuthenticatedUser {
     }
 
     pub fn is_embed_readonly(&self) -> bool {
-        self.embed_scope.as_ref().map(|s| s.readonly).unwrap_or(false)
+        self.embed_scope
+            .as_ref()
+            .map(|s| s.readonly)
+            .unwrap_or(false)
     }
 
     pub fn enforce_embed_write(&self) -> Result<(), ApiError> {
@@ -374,7 +377,10 @@ pub fn decode_access_token(secret: &str, token: &str) -> Result<JwtClaims, ApiEr
     .map_err(|_| ApiError::unauthorized("invalid_token", "Invalid or expired access token"))
 }
 
-async fn load_memberships(pool: &PgPool, user_id: i64) -> Result<Vec<ClinicMembershipView>, ApiError> {
+async fn load_memberships(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<Vec<ClinicMembershipView>, ApiError> {
     let rows = sqlx::query_as::<_, MembershipRow>(
         r#"
         SELECT m.id, m.clinic_id, c.name AS clinic_name, m.role, m.is_active
@@ -476,7 +482,12 @@ pub async fn authenticate_token_str(
         .and_then(|s| s.clinic_id)
         .or(claims.clinic_id);
     let active_membership = scoped_clinic
-        .and_then(|cid| memberships.iter().find(|m| m.clinic_id == cid && m.is_active).cloned())
+        .and_then(|cid| {
+            memberships
+                .iter()
+                .find(|m| m.clinic_id == cid && m.is_active)
+                .cloned()
+        })
         .or_else(|| memberships.into_iter().find(|m| m.is_active));
 
     let embed_scope = if claims.token_type.as_deref() == Some("embed") {
@@ -544,7 +555,10 @@ pub async fn register(
         .map(ToString::to_string);
 
     if email.is_empty() || !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
-        return Err(ApiError::bad_request("invalid_email", "A valid email address is required"));
+        return Err(ApiError::bad_request(
+            "invalid_email",
+            "A valid email address is required",
+        ));
     }
     if payload.password.len() < 8 {
         return Err(ApiError::bad_request(
@@ -553,7 +567,10 @@ pub async fn register(
         ));
     }
     if full_name.is_empty() {
-        return Err(ApiError::bad_request("invalid_full_name", "Full name is required"));
+        return Err(ApiError::bad_request(
+            "invalid_full_name",
+            "Full name is required",
+        ));
     }
 
     let pool = state.require_db()?;
@@ -702,9 +719,7 @@ pub async fn login(
     .bind(&email)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| {
-        ApiError::unauthorized("invalid_credentials", "Invalid email or password")
-    })?;
+    .ok_or_else(|| ApiError::unauthorized("invalid_credentials", "Invalid email or password"))?;
 
     if !user.is_active || !verify_password(&payload.password, &user.password_hash) {
         return Err(ApiError::unauthorized(
@@ -719,7 +734,10 @@ pub async fn login(
         .await?;
 
     let memberships = load_memberships(pool, user.id).await?;
-    let clinic_id = memberships.iter().find(|m| m.is_active).map(|m| m.clinic_id);
+    let clinic_id = memberships
+        .iter()
+        .find(|m| m.is_active)
+        .map(|m| m.clinic_id);
     let storage_quota = load_storage_quota_summary(pool, user.id).await?;
     let token = sign_access_token(&state.config.jwt_secret, user.id, &user.roles, clinic_id)?;
 
@@ -811,7 +829,10 @@ pub async fn create_embed_token(
     let memberships = load_memberships(pool, auth_user.id).await?;
     let clinic_id = match payload.clinic_id {
         Some(cid) => {
-            if !memberships.iter().any(|m| m.clinic_id == cid && m.is_active) {
+            if !memberships
+                .iter()
+                .any(|m| m.clinic_id == cid && m.is_active)
+            {
                 return Err(ApiError::forbidden(
                     "clinic_membership_required",
                     "User does not belong to the requested clinic",

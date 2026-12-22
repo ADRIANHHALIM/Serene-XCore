@@ -237,12 +237,11 @@ pub async fn create_student_supervisor(
 
     // Verify ownership of study if provided
     if let Some(study_id) = payload.study_id {
-        let study_row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT dentist_id, patient_id FROM imaging_studies WHERE id = $1",
-        )
-        .bind(study_id)
-        .fetch_optional(pool)
-        .await?;
+        let study_row: Option<(Option<i64>, Option<i64>)> =
+            sqlx::query_as("SELECT dentist_id, patient_id FROM imaging_studies WHERE id = $1")
+                .bind(study_id)
+                .fetch_optional(pool)
+                .await?;
 
         let Some((owner_id, study_patient_id)) = study_row else {
             return Err(ApiError::not_found("study_not_found", "Study not found"));
@@ -260,12 +259,11 @@ pub async fn create_student_supervisor(
 
     // Verify ownership of analysis case if provided
     if let Some(case_id) = payload.analysis_case_id {
-        let case_row: Option<(i64, i64)> = sqlx::query_as(
-            "SELECT created_by, patient_id FROM xcore_analysis_cases WHERE id = $1",
-        )
-        .bind(case_id)
-        .fetch_optional(pool)
-        .await?;
+        let case_row: Option<(i64, i64)> =
+            sqlx::query_as("SELECT created_by, patient_id FROM xcore_analysis_cases WHERE id = $1")
+                .bind(case_id)
+                .fetch_optional(pool)
+                .await?;
 
         let Some((created_by, case_patient_id)) = case_row else {
             return Err(ApiError::not_found(
@@ -365,7 +363,8 @@ pub async fn create_student_supervisor(
         .await?;
     }
 
-    let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(inserted_id.0), None).await?;
+    let mut rows =
+        fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(inserted_id.0), None).await?;
     let assignment = rows.pop().ok_or_else(|| {
         ApiError::not_found(
             "approval_not_found",
@@ -373,7 +372,10 @@ pub async fn create_student_supervisor(
         )
     })?;
 
-    Ok((StatusCode::CREATED, Json(json!({ "assignment": assignment }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "assignment": assignment })),
+    ))
 }
 
 pub async fn list_dpjp_approvals(

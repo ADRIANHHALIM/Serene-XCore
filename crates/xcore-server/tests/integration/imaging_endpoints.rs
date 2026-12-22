@@ -48,7 +48,13 @@ async fn request_bytes(
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -220,8 +226,7 @@ async fn streaming_preview_histogram_sr_and_share_token_work_end_to_end() {
     let roi_json: Value = serde_json::from_slice(&roi_bytes).unwrap();
     assert!(roi_json["density_voxel_count"].as_u64().unwrap() < full_voxels);
     assert!(
-        roi_json["roi_volume_ml"].as_f64().unwrap()
-            < hist_json["roi_volume_ml"].as_f64().unwrap()
+        roi_json["roi_volume_ml"].as_f64().unwrap() < hist_json["roi_volume_ml"].as_f64().unwrap()
     );
     assert_eq!(roi_json["roi_normalized"]["x_max"], 0.5);
 

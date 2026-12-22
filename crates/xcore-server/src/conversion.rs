@@ -233,9 +233,10 @@ impl ConversionManager {
             .await;
 
         if outcome.is_ok() {
-            if let (Some(max_bytes), Some(storage_root)) =
-                (volume_cache_max_bytes(), budget_study_dir.parent().map(PathBuf::from))
-            {
+            if let (Some(max_bytes), Some(storage_root)) = (
+                volume_cache_max_bytes(),
+                budget_study_dir.parent().map(PathBuf::from),
+            ) {
                 let _ = tokio::task::spawn_blocking(move || {
                     enforce_volume_cache_budget(&storage_root, max_bytes, Some(&budget_study_dir))
                 })
@@ -247,10 +248,7 @@ impl ConversionManager {
     }
 }
 
-pub async fn ws_conversion_status(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-) -> Response {
+pub async fn ws_conversion_status(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     ws.on_upgrade(move |socket| handle_conversion_socket(socket, state.conversions))
 }
 

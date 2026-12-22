@@ -15,10 +15,10 @@ use xcore_domain::models::{SourceInstanceKey, SourceKind};
 use crate::error::ImagingError;
 use crate::morita::{discover_jm_volumes, parse_morita_photo_proc};
 use crate::storage_io::{read_bytes_transparent, read_prefix_transparent};
-use crate::vti::VOLUME_CACHE_DIR_NAME;
 use crate::types::{
     InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, StudyMetadata,
 };
+use crate::vti::VOLUME_CACHE_DIR_NAME;
 
 const NATIVE_2D_MODALITIES: &[&str] = &[
     "DX", "PX", "CR", "IO", "RG", "MG", "XA", "XC", "OT", "SC", "OP", "RF",
@@ -466,16 +466,25 @@ fn measure_slice_geometry(files: &[ParsedDicomFile], normal: [f64; 3]) -> SliceG
         .filter_map(|f| f.image_position_patient.map(|p| dot(p, normal)))
         .collect();
     if positions.len() < 2 || positions.len() != files.len() {
-        return SliceGeometry { spacing: None, uniform: true };
+        return SliceGeometry {
+            spacing: None,
+            uniform: true,
+        };
     }
     let mut gaps: Vec<f64> = positions.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
     gaps.sort_by(f64::total_cmp);
     let median = gaps[gaps.len() / 2];
     if median <= 1e-4 {
-        return SliceGeometry { spacing: None, uniform: false };
+        return SliceGeometry {
+            spacing: None,
+            uniform: false,
+        };
     }
     let uniform = gaps.iter().all(|gap| (gap - median).abs() <= median * 0.05);
-    SliceGeometry { spacing: Some(median), uniform }
+    SliceGeometry {
+        spacing: Some(median),
+        uniform,
+    }
 }
 
 pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingError> {
@@ -602,7 +611,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
 
         let raw_desc = first.series_description.clone().unwrap_or_default();
         let proto = first.protocol_name.as_deref().unwrap_or("");
-        let dental_modality = detect_dental_modality(&first.modality, &raw_desc, proto, total_frames);
+        let dental_modality =
+            detect_dental_modality(&first.modality, &raw_desc, proto, total_frames);
         let desc = if !raw_desc.is_empty() {
             raw_desc
         } else if classification == SeriesClassification::ThreeD {

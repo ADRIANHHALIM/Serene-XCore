@@ -15,7 +15,10 @@ use xcore_report::pixel_validator::decode_and_validate_data_url;
 fn encode_png_data_url(img: &ImageBuffer<Luma<u8>, Vec<u8>>) -> String {
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, ImageFormat::Png).unwrap();
-    format!("data:image/png;base64,{}", STANDARD.encode(buf.into_inner()))
+    format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(buf.into_inner())
+    )
 }
 
 fn synthetic_radiograph(width: u32, height: u32) -> ImageBuffer<Luma<u8>, Vec<u8>> {
@@ -49,7 +52,10 @@ fn all_black_and_all_white_renders_are_rejected() {
     let err_black = decode_and_validate_data_url(&encode_png_data_url(&black)).unwrap_err();
     assert_eq!(err_black.status, 400);
     assert!(
-        matches!(err_black.code, "render_nearly_uniform" | "render_file_too_small"),
+        matches!(
+            err_black.code,
+            "render_nearly_uniform" | "render_file_too_small"
+        ),
         "unexpected error code: {}",
         err_black.code
     );
@@ -58,7 +64,10 @@ fn all_black_and_all_white_renders_are_rejected() {
     let err_white = decode_and_validate_data_url(&encode_png_data_url(&white)).unwrap_err();
     assert_eq!(err_white.status, 400);
     assert!(
-        matches!(err_white.code, "render_nearly_uniform" | "render_file_too_small"),
+        matches!(
+            err_white.code,
+            "render_nearly_uniform" | "render_file_too_small"
+        ),
         "unexpected error code: {}",
         err_white.code
     );
@@ -93,7 +102,10 @@ fn empty_black_area_dominant_render_is_rejected() {
     });
     let mut buf = Cursor::new(Vec::new());
     img.write_to(&mut buf, ImageFormat::Png).unwrap();
-    let data_url = format!("data:image/png;base64,{}", STANDARD.encode(buf.into_inner()));
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(buf.into_inner())
+    );
 
     let err = decode_and_validate_data_url(&data_url).unwrap_err();
     assert_eq!(err.status, 400);

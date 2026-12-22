@@ -2,6 +2,8 @@
 mod capture_store_tests;
 #[path = "integration/dicom_2d_rendering.rs"]
 mod dicom_2d_rendering;
+#[path = "integration/geometry_tests.rs"]
+mod geometry_tests;
 #[path = "integration/parser_tests.rs"]
 mod parser_tests;
 #[path = "integration/scalar_stats_tests.rs"]
@@ -12,5 +14,3 @@ mod slice_and_sr_tests;
 mod storage_io_tests;
 #[path = "integration/vti_tests.rs"]
 mod vti_tests;
-#[path = "integration/geometry_tests.rs"]
-mod geometry_tests;

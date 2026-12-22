@@ -56,15 +56,15 @@ pub fn evaluate_study_access(
     if facts.has_active_dentist_share {
         return match action {
             StudyAction::Read | StudyAction::Annotate => Ok(AccessScope::SharedWithMe),
-            StudyAction::Write | StudyAction::ManageShares | StudyAction::Delete => Err(
-                DomainError {
+            StudyAction::Write | StudyAction::ManageShares | StudyAction::Delete => {
+                Err(DomainError {
                     code: "study_owner_required",
                     status: 403,
                     message: "Only the study owner can modify, share, or delete this study"
                         .to_string(),
                     details: Vec::new(),
-                },
-            ),
+                })
+            }
         };
     }
 
@@ -176,8 +176,9 @@ pub fn evaluate_same_clinic_share_eligibility(
         return Err(DomainError {
             code: "clinic_membership_required",
             status: 403,
-            message: "Only active clinic dentists can share X-Core studies with same-clinic dentists"
-                .to_string(),
+            message:
+                "Only active clinic dentists can share X-Core studies with same-clinic dentists"
+                    .to_string(),
             details: Vec::new(),
         });
     };

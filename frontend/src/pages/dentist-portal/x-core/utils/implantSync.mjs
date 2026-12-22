@@ -1,83 +1,78 @@
-/**
- * Serialized optimistic-concurrency sync controller for implant & nerve plans.
- * Ensures only one save is in-flight at a time, queues rapid edits without self-conflict,
- * and halts autosave on HTTP 409 conflict until the user explicitly reloads.
- */
-export function createImplantSyncController({ saveFn, onStateChange }) {
-  let version = 0;
-  let inFlight = false;
-  let conflictLocked = false;
-  let dirty = false;
-  let pendingPayload = null;
-  let activeKey = null;
-
-  const emit = (state, extra = {}) => {
-    onStateChange?.({ state, version, dirty, conflictLocked, ...extra });
-  };
-
-  const reset = ({ key, initialVersion = 0, initialState = 'idle' }) => {
-    activeKey = key;
-    version = Number(initialVersion || 0);
-    inFlight = false;
-    conflictLocked = false;
-    dirty = false;
-    pendingPayload = null;
-    emit(initialState);
-  };
-
-  const flushNext = async () => {
-    if (inFlight || conflictLocked || !pendingPayload) return;
-    const job = pendingPayload;
-    pendingPayload = null;
-    inFlight = true;
-    emit('saving');
-    try {
-      const res = await saveFn({
-        ...job,
-        expectedVersion: version,
-      });
-      if (job.key !== activeKey) {
-        inFlight = false;
-        return;
-      }
-      version = Number(res?.version ?? version + 1);
-      inFlight = false;
-      if (!pendingPayload) {
-        dirty = false;
-        emit('saved');
-      } else {
-        await flushNext();
-      }
-    } catch (err) {
-      inFlight = false;
-      if (job.key !== activeKey) return;
-      if (err?.status === 409 || err?.response?.status === 409) {
-        conflictLocked = true;
-        pendingPayload = null;
-        emit('conflict');
-      } else {
-        emit('failed');
-      }
-    }
-  };
-
-  const enqueueSave = (payload) => {
-    if (conflictLocked || payload.key !== activeKey) return;
-    dirty = true;
-    pendingPayload = payload;
-    if (!inFlight) {
-      flushNext();
-    }
-  };
-
+// One instance per mounted resource. A reset invalidates every outstanding callback.
+export function createImplantSyncController({ saveFn, readFn, onStateChange, delay = 0 }) {
+  let generation = 0, activeKey, version, timer, pending, inFlight, state, readOnly;
   const getSnapshot = () => ({
-    activeKey,
-    version,
-    inFlight,
-    conflictLocked,
-    dirty,
-    hasPending: !!pendingPayload,
+    activeKey, version, state, inFlight, dirty: Boolean(pending || inFlight),
+    conflictLocked: state === 'conflict', hasPending: Boolean(pending),
   });
-
-  return { reset, enqueueSave, flushNext, getSnapshot };
+  function emit(next) {
+    state = next;
+    onStateChange?.(getSnapshot());
+  }
+  function reset({ key, initialVersion = 0, initialState = 'idle', locked = false }) {
+    generation++;
+    clearTimeout(timer);
+    activeKey = key;
+    version = initialVersion;
+    pending = null;
+    inFlight = false;
+    readOnly = locked;
+    emit(initialState);
+  }
+  function fail(error, job) {
+    inFlight = false;
+    pending ??= job;
+    const code = error?.response?.status ?? error?.status;
+    if (code === 401 || code === 403) {
+      pending = null;
+      readOnly = true;
+      emit('denied');
+    } else emit(code === 409 ? 'conflict' : 'failed');
+  }
+  async function flushNext(keepalive = false) {
+    if (readOnly || inFlight || !pending || state !== 'saving') return;
+    clearTimeout(timer);
+    const id = generation;
+    const job = pending;
+    pending = null;
+    inFlight = true;
+    try {
+      const result = await saveFn({ ...job, expectedVersion: version }, keepalive);
+      if (id !== generation) return;
+      if (!Number.isSafeInteger(result?.version) || result.version !== version + 1)
+        throw Error('Unconfirmed plan version');
+      version = result.version;
+      inFlight = false;
+      emit(pending ? 'saving' : 'saved');
+      if (pending) await flushNext(keepalive);
+    } catch (error) {
+      if (id === generation) fail(error, job);
+    }
+  }
+  function enqueueSave(job) {
+    if (readOnly || job.key !== activeKey || state === 'conflict') return;
+    pending = job;
+    if (state === 'failed') return;
+    emit('saving');
+    clearTimeout(timer);
+    if (delay) timer = setTimeout(flushNext, delay);
+    else void flushNext();
+  }
+  async function retry() {
+    if (inFlight || !pending || state !== 'failed') return;
+    const id = generation;
+    inFlight = true;
+    try {
+      const plan = await readFn();
+      if (id !== generation) return;
+      if (plan.readOnly) throw { status: 403 };
+      if (plan.version !== version) throw { status: 409 };
+      inFlight = false;
+      emit('saving');
+      await flushNext();
+    } catch (error) {
+      if (id === generation) fail(error);
+    }
+  }
+  return { reset, enqueueSave, flushNext, retry, getSnapshot };
 }

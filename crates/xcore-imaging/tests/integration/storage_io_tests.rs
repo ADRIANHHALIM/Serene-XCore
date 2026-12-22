@@ -13,7 +13,9 @@ use xcore_imaging::storage_io::{
     compress_file_in_place_lossless, is_zstd_bytes, read_bytes_transparent,
     read_prefix_transparent, write_lossless_clinical_file, ZSTD_MAGIC,
 };
-use xcore_imaging::vti::{enforce_volume_cache_budget, safe_series_uid, touch_volume_cache_files, volume_cache_dir};
+use xcore_imaging::vti::{
+    enforce_volume_cache_budget, safe_series_uid, touch_volume_cache_files, volume_cache_dir,
+};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -132,8 +134,14 @@ fn dicom_pipeline_reads_both_legacy_uncompressed_and_zstd_identically() {
         assert!(outcome.compressed);
         assert!(is_zstd_bytes(&fs::read(&p_zst).unwrap()));
 
-        assert_eq!(&read_prefix_transparent(&p_raw, 132).unwrap()[128..132], b"DICM");
-        assert_eq!(&read_prefix_transparent(&p_zst, 132).unwrap()[128..132], b"DICM");
+        assert_eq!(
+            &read_prefix_transparent(&p_raw, 132).unwrap()[128..132],
+            b"DICM"
+        );
+        assert_eq!(
+            &read_prefix_transparent(&p_zst, 132).unwrap()[128..132],
+            b"DICM"
+        );
         assert!(open_dicom_robust(&p_raw).is_ok());
         assert!(open_dicom_robust(&p_zst).is_ok());
     }
@@ -232,10 +240,19 @@ fn touch_volume_cache_updates_meta_and_raw_without_changing_vti_etag_mtime() {
     let meta_after = fs::metadata(&meta).unwrap().modified().unwrap();
     let other_after = fs::metadata(&other_raw).unwrap().modified().unwrap();
 
-    assert_eq!(vti_after, vti_before, ".vti mtime must stay unchanged so ETag stays stable");
+    assert_eq!(
+        vti_after, vti_before,
+        ".vti mtime must stay unchanged so ETag stays stable"
+    );
     assert!(raw_after > old_time, ".raw mtime must refresh on read");
-    assert!(meta_after > old_time, ".meta.json mtime must refresh on read");
-    assert_eq!(other_after, other_before, "unrelated series s10 must not be touched");
+    assert!(
+        meta_after > old_time,
+        ".meta.json mtime must refresh on read"
+    );
+    assert_eq!(
+        other_after, other_before,
+        "unrelated series s10 must not be touched"
+    );
 
     fs::remove_dir_all(dir).ok();
 }
@@ -278,12 +295,23 @@ fn enforce_volume_cache_budget_evicts_oldest_group_and_keeps_zstd_sources_intact
     assert_eq!(freed, 3 * 4096);
 
     for p in &old_files {
-        assert!(!p.exists(), "evicted cache file should be removed: {}", p.display());
+        assert!(
+            !p.exists(),
+            "evicted cache file should be removed: {}",
+            p.display()
+        );
     }
     for p in &new_files {
-        assert!(p.exists(), "newer/protected cache file should remain: {}", p.display());
+        assert!(
+            p.exists(),
+            "newer/protected cache file should remain: {}",
+            p.display()
+        );
     }
-    assert!(src_old.exists(), "source clinical DICOM must never be evicted");
+    assert!(
+        src_old.exists(),
+        "source clinical DICOM must never be evicted"
+    );
     assert_eq!(read_bytes_transparent(&src_old).unwrap(), raw_dcm);
 
     fs::remove_dir_all(root).ok();

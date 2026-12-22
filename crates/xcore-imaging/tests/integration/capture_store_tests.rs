@@ -13,7 +13,8 @@ fn build_synthetic_radiograph_png(width: u32, height: u32) -> (RgbaImage, Vec<u8
         for x in 0..width {
             // Smooth dental cortical gradient + sharp enamel band + bone trabeculae
             let base = ((x * 180 / width.max(1)) + (y * 60 / height.max(1))) as u8;
-            let crown = if x > width / 3 && x < (2 * width) / 3 && y > height / 4 && y < height / 2 {
+            let crown = if x > width / 3 && x < (2 * width) / 3 && y > height / 4 && y < height / 2
+            {
                 235
             } else {
                 base.saturating_add(((x ^ y) & 0x07) as u8)

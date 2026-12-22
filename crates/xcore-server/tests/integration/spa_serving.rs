@@ -39,7 +39,13 @@ async fn spa_static_serving_handles_assets_fallback_csp_and_api_404() {
     // 1. Root serves index.html with CSP frame-ancestors
     let resp = app
         .clone()
-        .oneshot(Request::builder().method(Method::GET).uri("/").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);

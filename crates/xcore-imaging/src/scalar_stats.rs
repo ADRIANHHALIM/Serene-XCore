@@ -86,11 +86,12 @@ impl Histogram {
             }
         }
         let spike = bins[0];
-        let padding = if min < PADDING_CEILING_HU && spike as f64 / total as f64 >= PADDING_MIN_FRACTION {
-            spike
-        } else {
-            0
-        };
+        let padding =
+            if min < PADDING_CEILING_HU && spike as f64 / total as f64 >= PADDING_MIN_FRACTION {
+                spike
+            } else {
+                0
+            };
         Some(Self {
             min,
             bin_width,
@@ -207,7 +208,11 @@ fn detect_true_hu(hist: &Histogram) -> bool {
     (-1150.0..=-800.0).contains(&mode_value)
 }
 
-fn suggest_pseudo_thresholds(hist: &Histogram, p: &Percentiles, ctx: &ScalarStatsContext) -> (f64, f64) {
+fn suggest_pseudo_thresholds(
+    hist: &Histogram,
+    p: &Percentiles,
+    ctx: &ScalarStatsContext,
+) -> (f64, f64) {
     let lo_edge = hist.foreground_percentile(0.0);
     let hi_edge = hist.foreground_percentile(99.5);
     let step = (hi_edge + hist.bin_width - lo_edge) / COARSE_BINS as f64;

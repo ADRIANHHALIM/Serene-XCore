@@ -10,7 +10,8 @@ use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::ClinicRole;
 
 use crate::access_policy::{
-    require_case_studies_owned, require_eligible_share_recipient, require_study_access, validate_public_share_token,
+    require_case_studies_owned, require_eligible_share_recipient, require_study_access,
+    validate_public_share_token,
 };
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -476,7 +477,9 @@ pub async fn revoke_case_share(
 
     tx.commit().await?;
 
-    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
+    Ok(Json(
+        json!({ "revoked": true, "recipientDentistId": recipient_id }),
+    ))
 }
 
 pub async fn list_dentist_shares(
@@ -635,13 +638,12 @@ pub async fn revoke_public_share(
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
 
-    let deleted: Option<i64> = sqlx::query_scalar(
-        "DELETE FROM study_shares WHERE id = $1 AND study_id = $2 RETURNING id",
-    )
-    .bind(share_id)
-    .bind(study_id)
-    .fetch_optional(pool)
-    .await?;
+    let deleted: Option<i64> =
+        sqlx::query_scalar("DELETE FROM study_shares WHERE id = $1 AND study_id = $2 RETURNING id")
+            .bind(share_id)
+            .bind(study_id)
+            .fetch_optional(pool)
+            .await?;
 
     if deleted.is_none() {
         return Err(ApiError::not_found(

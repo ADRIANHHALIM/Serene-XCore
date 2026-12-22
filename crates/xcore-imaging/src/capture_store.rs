@@ -117,9 +117,12 @@ impl LocalCaptureBlobStore {
     fn resolve_safe_path(&self, storage_key: &str) -> Result<PathBuf, ImagingError> {
         let rel = Path::new(storage_key);
         if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return Err(ImagingError::InvalidInput(
                 "Invalid capture storage key".to_string(),
@@ -154,10 +157,7 @@ impl CaptureBlobStore for LocalCaptureBlobStore {
         }
 
         let tmp_name = format!(".{}.{}.tmp", webp.sha256, Uuid::new_v4());
-        let tmp_path = target_path
-            .parent()
-            .unwrap_or(&self.root)
-            .join(tmp_name);
+        let tmp_path = target_path.parent().unwrap_or(&self.root).join(tmp_name);
 
         let write_result = (|| -> std::io::Result<()> {
             let mut file = fs::File::create(&tmp_path)?;

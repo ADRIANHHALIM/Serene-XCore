@@ -32,8 +32,14 @@ struct User {
 
 impl Ctx {
     async fn new() -> Option<Self> {
-        let url = std::env::var("DATABASE_URL").ok().filter(|u| !u.trim().is_empty())?;
-        let pool = PgPoolOptions::new().max_connections(5).connect(&url).await.expect("connect");
+        let url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())?;
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .expect("connect");
         run_migrations(&pool).await.expect("migrate");
         let config = ServerConfig {
             port: 8080,
@@ -44,10 +50,19 @@ impl Ctx {
             allowed_origins: vec![],
             embed_frame_ancestors: String::new(),
         };
-        Some(Self { app: build_router(AppState::new(config, Some(pool.clone()))), pool })
+        Some(Self {
+            app: build_router(AppState::new(config, Some(pool.clone()))),
+            pool,
+        })
     }
 
-    async fn raw(&self, method: Method, uri: &str, token: &str, body: String) -> (StatusCode, Value) {
+    async fn raw(
+        &self,
+        method: Method,
+        uri: &str,
+        token: &str,
+        body: String,
+    ) -> (StatusCode, Value) {
         let req = Request::builder()
             .method(method)
             .uri(uri)
@@ -74,9 +89,13 @@ impl Ctx {
     async fn user(&self, label: &str, roles: &[&str]) -> User {
         let email = format!("{label}-{}@xcore.test", Uuid::new_v4());
         let (st, res) = self
-            .post("/api/v1/auth/register", "-", json!({
-                "email": email, "password": "Password123!", "full_name": label
-            }))
+            .post(
+                "/api/v1/auth/register",
+                "-",
+                json!({
+                    "email": email, "password": "Password123!", "full_name": label
+                }),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED, "{res}");
         let id = res["user"]["id"].as_i64().unwrap();
@@ -86,15 +105,26 @@ impl Ctx {
             .execute(&self.pool)
             .await
             .unwrap();
-        User { id, token: res["accessToken"].as_str().unwrap().to_string(), email }
+        User {
+            id,
+            token: res["accessToken"].as_str().unwrap().to_string(),
+            email,
+        }
     }
 
     async fn patient(&self, owner: &User) -> i64 {
         let (st, res) = self
-            .post("/api/v1/patients", &owner.token, json!({ "full_name": "Pasien Kontrak" }))
+            .post(
+                "/api/v1/patients",
+                &owner.token,
+                json!({ "full_name": "Pasien Kontrak" }),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED, "{res}");
-        res["id"].as_i64().or_else(|| res["patient"]["id"].as_i64()).unwrap()
+        res["id"]
+            .as_i64()
+            .or_else(|| res["patient"]["id"].as_i64())
+            .unwrap()
     }
 
     async fn study(&self, owner: &User, patient_id: i64) -> i64 {
@@ -120,7 +150,9 @@ impl Ctx {
     }
 
     async fn embed(&self, user: &User, scope: Value) -> String {
-        let (st, res) = self.post("/api/v1/auth/embed-token", &user.token, scope).await;
+        let (st, res) = self
+            .post("/api/v1/auth/embed-token", &user.token, scope)
+            .await;
         assert_eq!(st, StatusCode::CREATED, "{res}");
         res["embed_token"].as_str().unwrap().to_string()
     }
@@ -137,7 +169,12 @@ async fn ui_annotation_payloads_are_accepted_verbatim() {
     let unique = format!("annotation-{}", Uuid::new_v4());
     let body = ANNOTATION_SAVE.replace("annotation-kontrak-1", &unique);
     let (st, res) = ctx
-        .raw(Method::POST, &format!("/api/v1/x-core/studies/{study}/annotations"), &owner.token, body)
+        .raw(
+            Method::POST,
+            &format!("/api/v1/x-core/studies/{study}/annotations"),
+            &owner.token,
+            body,
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{res}");
     assert_eq!(res["annotations"][0]["type"], "circle");
@@ -173,9 +210,17 @@ async fn ui_case_create_payload_is_accepted_verbatim() {
     let body = CASE_CREATE
         .replace("900000001", &patient.to_string())
         .replace("900000002", &study.to_string())
-        .replace("551961c9-3a64-4ab9-abad-f20df31487e4", &Uuid::new_v4().to_string());
+        .replace(
+            "551961c9-3a64-4ab9-abad-f20df31487e4",
+            &Uuid::new_v4().to_string(),
+        );
     let (st, res) = ctx
-        .raw(Method::POST, "/api/v1/x-core/analysis-cases", &owner.token, body)
+        .raw(
+            Method::POST,
+            "/api/v1/x-core/analysis-cases",
+            &owner.token,
+            body,
+        )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{res}");
     assert_eq!(res["case"]["items"][0]["study_id"].as_i64(), Some(study));
@@ -189,7 +234,11 @@ async fn embed_tokens_cannot_use_the_approval_workflow() {
     let patient = ctx.patient(&student).await;
     let study = ctx.study(&student, patient).await;
     let (st, res) = ctx
-        .post("/api/v1/student-supervisors", &student.token, json!({ "supervisorDentistId": dpjp.id, "studyId": study }))
+        .post(
+            "/api/v1/student-supervisors",
+            &student.token,
+            json!({ "supervisorDentistId": dpjp.id, "studyId": study }),
+        )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{res}");
     let approval = res["assignment"]["id"].as_i64().unwrap();
@@ -197,20 +246,32 @@ async fn embed_tokens_cannot_use_the_approval_workflow() {
     for readonly in [true, false] {
         let embed = ctx.embed(&dpjp, json!({ "readonly": readonly })).await;
         let (st, _) = ctx
-            .post(&format!("/api/v1/student-approvals/{approval}/decision"), &embed, json!({ "decision": "approve" }))
+            .post(
+                &format!("/api/v1/student-approvals/{approval}/decision"),
+                &embed,
+                json!({ "decision": "approve" }),
+            )
             .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        assert_eq!(ctx.get("/api/v1/student-approvals", &embed).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            ctx.get("/api/v1/student-approvals", &embed).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
-    let status: String = sqlx::query_scalar("SELECT status FROM student_supervisor_approvals WHERE id = $1")
-        .bind(approval)
-        .fetch_one(&ctx.pool)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM student_supervisor_approvals WHERE id = $1")
+            .bind(approval)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
     assert_eq!(status, "pending");
 
     let (st, _) = ctx
-        .post(&format!("/api/v1/student-approvals/{approval}/decision"), &dpjp.token, json!({ "decision": "approve" }))
+        .post(
+            &format!("/api/v1/student-approvals/{approval}/decision"),
+            &dpjp.token,
+            json!({ "decision": "approve" }),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
 }
@@ -224,20 +285,34 @@ async fn embed_case_scope_is_not_widened_by_a_share() {
     let study = ctx.study(&owner, patient).await;
     let shared = ctx.case(&owner, patient, study).await;
     let (st, res) = ctx
-        .post(&format!("/api/v1/x-core/analysis-cases/{shared}/shares"), &owner.token, json!({ "email": recipient.email }))
+        .post(
+            &format!("/api/v1/x-core/analysis-cases/{shared}/shares"),
+            &owner.token,
+            json!({ "email": recipient.email }),
+        )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{res}");
 
     let uri = format!("/api/v1/x-core/analysis-cases/{shared}");
     assert_eq!(ctx.get(&uri, &recipient.token).await.0, StatusCode::OK);
 
-    let other_scope = ctx.embed(&recipient, json!({ "case_id": Uuid::new_v4(), "readonly": true })).await;
+    let other_scope = ctx
+        .embed(
+            &recipient,
+            json!({ "case_id": Uuid::new_v4(), "readonly": true }),
+        )
+        .await;
     assert_eq!(ctx.get(&uri, &other_scope).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(ctx.get(&format!("{uri}/reports"), &other_scope).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        ctx.get(&format!("{uri}/reports"), &other_scope).await.0,
+        StatusCode::FORBIDDEN
+    );
     let (_, list) = ctx.get("/api/v1/x-core/analysis-cases", &other_scope).await;
     assert_eq!(list["cases"].as_array().unwrap().len(), 0);
 
-    let right_scope = ctx.embed(&recipient, json!({ "case_id": shared, "readonly": true })).await;
+    let right_scope = ctx
+        .embed(&recipient, json!({ "case_id": shared, "readonly": true }))
+        .await;
     assert_eq!(ctx.get(&uri, &right_scope).await.0, StatusCode::OK);
 }
 
@@ -254,7 +329,11 @@ async fn read_access_to_a_study_does_not_allow_passing_it_on() {
 
     let foreign_case = ctx.case(&colleague, patient, study).await;
     let (st, res) = ctx
-        .post(&format!("/api/v1/x-core/analysis-cases/{foreign_case}/shares"), &colleague.token, json!({ "email": outsider.email }))
+        .post(
+            &format!("/api/v1/x-core/analysis-cases/{foreign_case}/shares"),
+            &colleague.token,
+            json!({ "email": outsider.email }),
+        )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert_eq!(res["code"], "case_contains_foreign_study");
@@ -262,23 +341,39 @@ async fn read_access_to_a_study_does_not_allow_passing_it_on() {
     // Even a share row created before this rule existed must not open the study.
     sqlx::query("INSERT INTO analysis_case_shares (case_id, owner_dentist_id, recipient_dentist_id, created_by) VALUES ($1, $2, $3, $2)")
         .bind(foreign_case).bind(colleague.id).bind(outsider.id).execute(&ctx.pool).await.unwrap();
-    assert_eq!(ctx.get(&study_uri, &outsider.token).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        ctx.get(&study_uri, &outsider.token).await.0,
+        StatusCode::FORBIDDEN
+    );
 
     let student_case = ctx.case(&student, ctx.patient(&student).await, study).await;
     let (st, res) = ctx
-        .post("/api/v1/student-supervisors", &student.token, json!({ "supervisorDentistId": outsider.id, "analysisCaseId": student_case }))
+        .post(
+            "/api/v1/student-supervisors",
+            &student.token,
+            json!({ "supervisorDentistId": outsider.id, "analysisCaseId": student_case }),
+        )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{res}");
 
     // The owner can share, and is told when a case still exposes a revoked study.
     let own_case = ctx.case(&owner, patient, study).await;
     let (st, _) = ctx
-        .post(&format!("/api/v1/x-core/analysis-cases/{own_case}/shares"), &owner.token, json!({ "email": outsider.email }))
+        .post(
+            &format!("/api/v1/x-core/analysis-cases/{own_case}/shares"),
+            &owner.token,
+            json!({ "email": outsider.email }),
+        )
         .await;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(ctx.get(&study_uri, &outsider.token).await.0, StatusCode::OK);
     let (st, res) = ctx
-        .raw(Method::DELETE, &format!("{study_uri}/shares/dentists/{}", outsider.id), &owner.token, String::new())
+        .raw(
+            Method::DELETE,
+            &format!("{study_uri}/shares/dentists/{}", outsider.id),
+            &owner.token,
+            String::new(),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(res["stillSharedByCases"][0], "Kasus uji");
@@ -299,13 +394,24 @@ async fn workspace_records_survive_a_round_trip() {
     let body = json!({ "series_uid": "r", "viewer_type": "slice", "annotations": records, "deleted_annotation_ids": [] });
     let (st, res) = ctx.post(&uri, &owner.token, body).await;
     assert!(st.is_success(), "{st} {res}");
-    let (st, saved) = ctx.get(&format!("{uri}?series_uid=r&viewer_type=slice"), &owner.token).await;
+    let (st, saved) = ctx
+        .get(
+            &format!("{uri}?series_uid=r&viewer_type=slice"),
+            &owner.token,
+        )
+        .await;
     assert_eq!(st, StatusCode::OK, "{saved}");
-    let list = saved["annotations"].as_array().or_else(|| saved.as_array()).unwrap();
+    let list = saved["annotations"]
+        .as_array()
+        .or_else(|| saved.as_array())
+        .unwrap();
     assert_eq!(list.len(), records.as_array().unwrap().len());
     for record in records.as_array().unwrap() {
         let found = list.iter().find(|row| row["id"] == record["id"]).unwrap();
         assert_eq!(found["coordinates"], record["coordinates"]);
-        assert_eq!(found["metadata"]["measurement_kind"], record["metadata"]["measurement_kind"]);
+        assert_eq!(
+            found["metadata"]["measurement_kind"],
+            record["metadata"]["measurement_kind"]
+        );
     }
 }

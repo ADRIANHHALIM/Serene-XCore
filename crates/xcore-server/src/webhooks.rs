@@ -90,7 +90,8 @@ pub fn compute_hmac_signature(secret: &str, body: &[u8]) -> String {
 
 fn validate_target_url(raw: &str) -> Result<String, ApiError> {
     let trimmed = raw.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) || trimmed.len() > 2048 {
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) || trimmed.len() > 2048
+    {
         return Err(ApiError::bad_request(
             "invalid_webhook_url",
             "target_url must start with http:// or https://",
@@ -112,7 +113,10 @@ fn validate_events(raw: &[String]) -> Result<Vec<String>, ApiError> {
                 ),
             ));
         }
-        if !normalized.iter().any(|existing: &String| existing == trimmed) {
+        if !normalized
+            .iter()
+            .any(|existing: &String| existing == trimmed)
+        {
             normalized.push(trimmed.to_string());
         }
     }
@@ -137,7 +141,11 @@ fn validate_secret(raw: Option<&str>) -> Result<String, ApiError> {
             }
             Ok(trimmed.to_string())
         }
-        None => Ok(format!("whsec_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())),
+        None => Ok(format!(
+            "whsec_{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        )),
     }
 }
 
@@ -281,13 +289,12 @@ pub async fn delete_webhook(
 ) -> Result<StatusCode, ApiError> {
     user.enforce_embed_write()?;
     let pool = state.require_db()?;
-    let res = sqlx::query(
-        "DELETE FROM xcore_webhook_subscriptions WHERE id = $1 AND owner_user_id = $2",
-    )
-    .bind(webhook_id)
-    .bind(user.id)
-    .execute(pool)
-    .await?;
+    let res =
+        sqlx::query("DELETE FROM xcore_webhook_subscriptions WHERE id = $1 AND owner_user_id = $2")
+            .bind(webhook_id)
+            .bind(user.id)
+            .execute(pool)
+            .await?;
 
     if res.rows_affected() == 0 {
         return Err(ApiError::not_found(
@@ -446,11 +453,27 @@ pub async fn dispatch_due_batch(
             Ok(resp) => {
                 let code = resp.status().as_u16() as i32;
                 let err_msg = format!("HTTP {code}");
-                record_delivery_failure(pool, row.id, next_attempts, row.max_attempts, Some(code), &err_msg).await?;
+                record_delivery_failure(
+                    pool,
+                    row.id,
+                    next_attempts,
+                    row.max_attempts,
+                    Some(code),
+                    &err_msg,
+                )
+                .await?;
             }
             Err(err) => {
                 let err_msg = err.to_string();
-                record_delivery_failure(pool, row.id, next_attempts, row.max_attempts, None, &err_msg).await?;
+                record_delivery_failure(
+                    pool,
+                    row.id,
+                    next_attempts,
+                    row.max_attempts,
+                    None,
+                    &err_msg,
+                )
+                .await?;
             }
         }
     }

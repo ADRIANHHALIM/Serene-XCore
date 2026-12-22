@@ -24,13 +24,7 @@ const FINDING_TYPES: &[&str] = &[
 ];
 const SEVERITIES: &[&str] = &["S1", "S2", "S3"];
 const SURFACES: &[&str] = &[
-    "mesial",
-    "distal",
-    "occlusal",
-    "buccal",
-    "lingual",
-    "cervical",
-    "root",
+    "mesial", "distal", "occlusal", "buccal", "lingual", "cervical", "root",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,7 +154,11 @@ const WORKSPACE_SCHEMA: &str = "workspace/1";
 
 fn is_workspace_record(annotation: &AnnotationPayloadInput) -> bool {
     annotation.viewer_type == "slice"
-        && annotation.metadata.get("record_schema").and_then(Value::as_str) == Some(WORKSPACE_SCHEMA)
+        && annotation
+            .metadata
+            .get("record_schema")
+            .and_then(Value::as_str)
+            == Some(WORKSPACE_SCHEMA)
 }
 
 /// Fewest points each kind of workspace record needs to mean anything.
@@ -174,7 +172,11 @@ fn workspace_points_needed(kind: &str) -> Option<usize> {
 }
 
 fn validate_workspace_geometry(annotation: &AnnotationPayloadInput, errors: &mut Vec<String>) {
-    let kind = annotation.metadata.get("measurement_kind").and_then(Value::as_str).unwrap_or_default();
+    let kind = annotation
+        .metadata
+        .get("measurement_kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let Some(needed) = workspace_points_needed(kind) else {
         errors.push("metadata.measurement_kind is not a known workspace record".to_string());
         return;
@@ -182,7 +184,9 @@ fn validate_workspace_geometry(annotation: &AnnotationPayloadInput, errors: &mut
     let complete = has_world_point_path(&annotation.coordinates, needed)
         || (needed == 2 && is_world_line_3d(&annotation.coordinates));
     if !complete {
-        errors.push(format!("{kind} needs at least {needed} world point(s) in millimetres"));
+        errors.push(format!(
+            "{kind} needs at least {needed} world point(s) in millimetres"
+        ));
     }
 }
 
@@ -201,17 +205,22 @@ pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> Valid
 
     let is_workspace = is_workspace_record(annotation);
     // Panoramic sections and implant planes have no scan axis; both fields are then absent.
-    let is_free_plane = is_workspace && annotation.slice_axis.is_none() && annotation.slice_index.is_none();
+    let is_free_plane =
+        is_workspace && annotation.slice_axis.is_none() && annotation.slice_index.is_none();
     if annotation.viewer_type == "slice" && !is_free_plane {
         if !annotation
             .slice_axis
             .as_deref()
             .is_some_and(|axis| SLICE_AXES.contains(&axis))
         {
-            errors.push("slice_axis must be axial, coronal, or sagittal for slice annotations".to_string());
+            errors.push(
+                "slice_axis must be axial, coronal, or sagittal for slice annotations".to_string(),
+            );
         }
         if !annotation.slice_index.is_some_and(|idx| idx >= 0) {
-            errors.push("slice_index must be a non-negative integer for slice annotations".to_string());
+            errors.push(
+                "slice_index must be a non-negative integer for slice annotations".to_string(),
+            );
         }
 
         if let Some(meta) = annotation.metadata.as_object() {

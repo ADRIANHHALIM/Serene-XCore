@@ -82,17 +82,32 @@ fn pdf_generator_produces_valid_multipage_pdf_with_embedded_image() {
     };
 
     let bytes = build_analysis_report_pdf(&input).expect("pdf generation must succeed");
-    assert!(bytes.starts_with(b"%PDF-"), "PDF must start with %PDF- header");
-    assert!(bytes.len() > 1000, "PDF should contain pages and embedded image");
+    assert!(
+        bytes.starts_with(b"%PDF-"),
+        "PDF must start with %PDF- header"
+    );
+    assert!(
+        bytes.len() > 1000,
+        "PDF should contain pages and embedded image"
+    );
     let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(64)..]);
     assert!(tail.contains("%%EOF"), "PDF must end with %%EOF");
 
     let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("0123456789abcdef"), "PDF must embed SHA-256 checksum prefix");
+    assert!(
+        text.contains("0123456789abcdef"),
+        "PDF must embed SHA-256 checksum prefix"
+    );
     assert!(text.contains("FDI 36"), "PDF must include FDI tooth badge");
     assert!(text.contains("S2"), "PDF must include severity badge");
-    assert!(text.contains("Page 1 of 2"), "PDF must stamp accurate Page 1 of 2 footer");
-    assert!(text.contains("Page 2 of 2"), "PDF must stamp accurate Page 2 of 2 footer");
+    assert!(
+        text.contains("Page 1 of 2"),
+        "PDF must stamp accurate Page 1 of 2 footer"
+    );
+    assert!(
+        text.contains("Page 2 of 2"),
+        "PDF must stamp accurate Page 2 of 2 footer"
+    );
 }
 
 #[test]
@@ -104,14 +119,20 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
     assert!(pano_rect.y >= 100.0 - 1e-3);
     assert!(pano_rect.y + pano_rect.height <= 300.0 + 1e-3);
     let pano_ratio = pano_rect.width / pano_rect.height;
-    assert!((pano_ratio - (2400.0 / 1100.0)).abs() < 0.02, "panoramic aspect ratio must be preserved");
+    assert!(
+        (pano_ratio - (2400.0 / 1100.0)).abs() < 0.02,
+        "panoramic aspect ratio must be preserved"
+    );
 
     let pa_rect = fit_image_rect(600, 900, MARGIN_X, 100.0, CONTENT_WIDTH * 0.48, 245.0);
     assert!(pa_rect.x >= MARGIN_X - 1e-3);
     assert!(pa_rect.x + pa_rect.width <= A4_WIDTH - MARGIN_X + 1e-3);
     assert!(pa_rect.height <= 245.0 + 1e-3);
     let pa_ratio = pa_rect.width / pa_rect.height;
-    assert!((pa_ratio - (600.0 / 900.0)).abs() < 0.02, "periapical aspect ratio must be preserved");
+    assert!(
+        (pa_ratio - (600.0 / 900.0)).abs() < 0.02,
+        "periapical aspect ratio must be preserved"
+    );
 
     // 2. Wrapping safely splits long descriptions and unbroken tokens
     let wrapped = wrap_text_to_width(
@@ -120,7 +141,10 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
         8.5,
         false,
     );
-    assert!(wrapped.len() >= 3, "long text and unbroken UID must wrap onto multiple lines");
+    assert!(
+        wrapped.len() >= 3,
+        "long text and unbroken UID must wrap onto multiple lines"
+    );
 
     // 3. Multi-item report with panoramic + portrait + 12 verbose findings forcing multi-page overflow
     let pano_png = make_png(640, 280, 3);
@@ -231,11 +255,26 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
         "expected >= 4 pages with continuation pages for 12 findings, got {page_count}"
     );
     let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("fedcba9876543210"), "SHA-256 footer must be present");
-    assert!(text.contains("FDI 36, 46"), "panoramic FDI badges must appear");
-    assert!(text.contains("FDI 11, 21"), "periapical FDI badges must appear");
-    assert!(text.contains("Temuan klinis terperinci nomor 12"), "12th finding must NOT be truncated");
-    assert!(text.contains("19.45 mm"), "measurements after long findings must NOT be truncated");
+    assert!(
+        text.contains("fedcba9876543210"),
+        "SHA-256 footer must be present"
+    );
+    assert!(
+        text.contains("FDI 36, 46"),
+        "panoramic FDI badges must appear"
+    );
+    assert!(
+        text.contains("FDI 11, 21"),
+        "periapical FDI badges must appear"
+    );
+    assert!(
+        text.contains("Temuan klinis terperinci nomor 12"),
+        "12th finding must NOT be truncated"
+    );
+    assert!(
+        text.contains("19.45 mm"),
+        "measurements after long findings must NOT be truncated"
+    );
     assert!(
         text.contains(&format!("Page {page_count} of {page_count}")),
         "last page footer must match total page count"
@@ -267,7 +306,8 @@ fn pdf_generator_and_pixel_validator_support_lossless_webp_directly() {
         .expect("lossless webp encode");
 
     let data_url = format!("data:image/webp;base64,{}", STANDARD.encode(&webp_bytes));
-    let validated = decode_and_validate_data_url(&data_url).expect("webp render must pass validation");
+    let validated =
+        decode_and_validate_data_url(&data_url).expect("webp render must pass validation");
     assert_eq!(validated.mime_type, "image/webp");
     assert_eq!(validated.width, 320);
     assert_eq!(validated.height, 256);

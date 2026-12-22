@@ -141,7 +141,9 @@ fn parse_content_sequence(
     nodes
 }
 
-pub fn extract_structured_reports(study_dir: &Path) -> Result<StructuredReportResponse, ImagingError> {
+pub fn extract_structured_reports(
+    study_dir: &Path,
+) -> Result<StructuredReportResponse, ImagingError> {
     let scanned = scan_study_directory(study_dir)?;
     let mut findings = Vec::new();
     let mut measurements = Vec::new();

@@ -399,7 +399,8 @@ fn draw_header_and_footer(
     content.stroke();
 
     let short_hash = &checksum[..checksum.len().min(16)];
-    let left_footer = format!("X-Core Analysis Report v{version} ({status}) | SHA-256: {short_hash}");
+    let left_footer =
+        format!("X-Core Analysis Report v{version} ({status}) | SHA-256: {short_hash}");
     let right_footer = format!("Page {page_num} of {total_pages}");
     content.set_fill_rgb(0.36, 0.43, 0.52);
     draw_text(content, FONT_REGULAR, 7.5, MARGIN_X, 27.0, &left_footer);
@@ -430,7 +431,12 @@ fn radiograph_label(radiograph_type: &str, teeth: &[String], idx: usize) -> Stri
     }
 }
 
-fn draw_section_heading(builder: &mut ReportLayoutBuilder, title: &str, continuation: &str, min_follow_h: f32) {
+fn draw_section_heading(
+    builder: &mut ReportLayoutBuilder,
+    title: &str,
+    continuation: &str,
+    min_follow_h: f32,
+) {
     builder.ensure_space(22.0 + min_follow_h, continuation);
     let y = builder.y;
     let content = builder.current_content();
@@ -463,7 +469,8 @@ fn draw_framed_image(
     let inner_h = max_img_h.max(40.0);
 
     // Compute exact aspect-preserving draw rect anchored to top of frame so short wide images don't waste vertical height
-    let natural_scale = (inner_w / encoded.width.max(1) as f32).min(inner_h / encoded.height.max(1) as f32);
+    let natural_scale =
+        (inner_w / encoded.width.max(1) as f32).min(inner_h / encoded.height.max(1) as f32);
     let actual_img_h = (encoded.height.max(1) as f32 * natural_scale).min(inner_h);
     let box_h = actual_img_h + pad * 2.0 + caption_h;
     let frame_bottom_y = frame_top_y - box_h;
@@ -531,9 +538,23 @@ fn draw_findings_table_header(builder: &mut ReportLayoutBuilder) {
 
     content.set_fill_rgb(0.24, 0.32, 0.42);
     draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 6.0, y - 12.0, "MARKER");
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 48.0, y - 12.0, "GIGI / REGIO");
+    draw_text(
+        content,
+        FONT_BOLD,
+        7.5,
+        MARGIN_X + 48.0,
+        y - 12.0,
+        "GIGI / REGIO",
+    );
     draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 150.0, y - 12.0, "SEV");
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 188.0, y - 12.0, "TEMUAN & URAIAN KLINIS");
+    draw_text(
+        content,
+        FONT_BOLD,
+        7.5,
+        MARGIN_X + 188.0,
+        y - 12.0,
+        "TEMUAN & URAIAN KLINIS",
+    );
     builder.y -= header_h;
 }
 
@@ -548,9 +569,23 @@ fn draw_measurements_table_header(builder: &mut ReportLayoutBuilder) {
     content.fill_nonzero_and_stroke();
 
     content.set_fill_rgb(0.24, 0.32, 0.42);
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 8.0, y - 12.0, "LABEL PENGUKURAN");
+    draw_text(
+        content,
+        FONT_BOLD,
+        7.5,
+        MARGIN_X + 8.0,
+        y - 12.0,
+        "LABEL PENGUKURAN",
+    );
     draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 250.0, y - 12.0, "TIPE");
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 380.0, y - 12.0, "NILAI TERUKUR");
+    draw_text(
+        content,
+        FONT_BOLD,
+        7.5,
+        MARGIN_X + 380.0,
+        y - 12.0,
+        "NILAI TERUKUR",
+    );
     builder.y -= header_h;
 }
 
@@ -620,7 +655,11 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
                 pill_colors.0,
                 pill_colors.1,
                 pill_colors.2,
-                &format!("{} v{}", input.report_status.to_uppercase(), input.report_version),
+                &format!(
+                    "{} v{}",
+                    input.report_status.to_uppercase(),
+                    input.report_version
+                ),
                 7.5,
             );
         }
@@ -674,8 +713,22 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
             content.set_fill_rgb(0.36, 0.43, 0.52);
             draw_text(content, FONT_BOLD, 7.2, MARGIN_X + 12.0, row1, "PASIEN");
             draw_text(content, FONT_BOLD, 7.2, col2, row1, "DOKTER / PEMERIKSA");
-            draw_text(content, FONT_BOLD, 7.2, MARGIN_X + 12.0, row2, "FASILITAS KLINIK");
-            draw_text(content, FONT_BOLD, 7.2, col2, row2, "JUMLAH RADIOGRAFI & TEMUAN");
+            draw_text(
+                content,
+                FONT_BOLD,
+                7.2,
+                MARGIN_X + 12.0,
+                row2,
+                "FASILITAS KLINIK",
+            );
+            draw_text(
+                content,
+                FONT_BOLD,
+                7.2,
+                col2,
+                row2,
+                "JUMLAH RADIOGRAFI & TEMUAN",
+            );
 
             let total_findings: usize = input
                 .items
@@ -699,18 +752,41 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
                 .into_iter()
                 .next()
                 .unwrap_or_default();
-            let count_line = format!("{} citra radiografi, {} temuan bernomor", input.items.len(), total_findings);
+            let count_line = format!(
+                "{} citra radiografi, {} temuan bernomor",
+                input.items.len(),
+                total_findings
+            );
 
             content.set_fill_rgb(0.07, 0.11, 0.16);
-            draw_text(content, FONT_BOLD, 10.0, MARGIN_X + 12.0, row1 - 14.0, &patient_line);
+            draw_text(
+                content,
+                FONT_BOLD,
+                10.0,
+                MARGIN_X + 12.0,
+                row1 - 14.0,
+                &patient_line,
+            );
             draw_text(content, FONT_BOLD, 10.0, col2, row1 - 14.0, &creator_line);
-            draw_text(content, FONT_REGULAR, 9.5, MARGIN_X + 12.0, row2 - 14.0, &facility_line);
+            draw_text(
+                content,
+                FONT_REGULAR,
+                9.5,
+                MARGIN_X + 12.0,
+                row2 - 14.0,
+                &facility_line,
+            );
             draw_text(content, FONT_REGULAR, 9.5, col2, row2 - 14.0, &count_line);
         }
         builder.y -= box_h + 22.0;
 
         // Clinical Context
-        draw_section_heading(&mut builder, "Konteks Klinis", "Ringkasan Kasus (lanjutan)", 28.0);
+        draw_section_heading(
+            &mut builder,
+            "Konteks Klinis",
+            "Ringkasan Kasus (lanjutan)",
+            28.0,
+        );
         let clinical_fields = [
             ("chief_complaint", "Keluhan Utama"),
             ("clinical_indication", "Indikasi Klinis"),
@@ -760,7 +836,12 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
 
         // Radiograph index summary
         builder.y -= 6.0;
-        draw_section_heading(&mut builder, "Daftar Radiografi", "Ringkasan Kasus (lanjutan)", 24.0);
+        draw_section_heading(
+            &mut builder,
+            "Daftar Radiografi",
+            "Ringkasan Kasus (lanjutan)",
+            24.0,
+        );
         for (idx, item) in input.items.iter().enumerate() {
             let lbl = radiograph_label(&item.radiograph_type, &item.tooth_numbers, idx);
             let title_suffix = item
@@ -799,7 +880,12 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
         // Clinical conclusion (full multi-page wrapping, never truncated)
         if let Some(conclusion) = input.conclusion.as_deref().filter(|c| !c.trim().is_empty()) {
             builder.y -= 10.0;
-            draw_section_heading(&mut builder, "Kesimpulan Klinis", "Kesimpulan (lanjutan)", 28.0);
+            draw_section_heading(
+                &mut builder,
+                "Kesimpulan Klinis",
+                "Kesimpulan (lanjutan)",
+                28.0,
+            );
             let lines = wrap_text_to_width(conclusion.trim(), CONTENT_WIDTH - 16.0, 9.4, false);
             for line in lines {
                 builder.ensure_space(14.0, "Kesimpulan (lanjutan)");
@@ -979,7 +1065,8 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
                 let title_lines = title_opt
                     .map(|t| wrap_text_to_width(t, desc_col_w, 8.8, true))
                     .unwrap_or_default();
-                let desc_lines = wrap_text_to_width(finding.description.trim(), desc_col_w, 8.5, false);
+                let desc_lines =
+                    wrap_text_to_width(finding.description.trim(), desc_col_w, 8.5, false);
 
                 let text_lines_count = title_lines.len() + desc_lines.len();
                 let content_lines = text_lines_count.max(loc_lines.len()).max(1);
@@ -1072,7 +1159,11 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
                 let label_lines = wrap_text_to_width(&m.label, 232.0, 8.5, false);
                 let type_lines = wrap_text_to_width(&m.measurement_type, 120.0, 8.5, false);
                 let val_lines = wrap_text_to_width(&m.value, 124.0, 8.5, true);
-                let line_cnt = label_lines.len().max(type_lines.len()).max(val_lines.len()).max(1);
+                let line_cnt = label_lines
+                    .len()
+                    .max(type_lines.len())
+                    .max(val_lines.len())
+                    .max(1);
                 let row_h = (line_cnt as f32 * 11.5) + 10.0;
 
                 if builder.ensure_space(row_h, &continuation_label) {
@@ -1135,7 +1226,8 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
         .kids(page_ids.iter().copied())
         .count(total_pages as i32);
 
-    pdf.type1_font(font_regular_id).base_font(Name(b"Helvetica"));
+    pdf.type1_font(font_regular_id)
+        .base_font(Name(b"Helvetica"));
     pdf.type1_font(font_bold_id)
         .base_font(Name(b"Helvetica-Bold"));
 

@@ -363,7 +363,12 @@ fn headerless_implicit_vr_little_endian_dicom_parses_and_renders() {
 
     let opened = open_dicom_robust(&dcm_path).expect("open headerless dicom");
     assert_eq!(
-        opened.element(tags::MODALITY).unwrap().to_str().unwrap().trim(),
+        opened
+            .element(tags::MODALITY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim(),
         "DX"
     );
 
@@ -500,5 +505,8 @@ fn real_rsgm_p0193_dataset_scans_and_renders_when_present() {
     );
     assert_eq!(img.dimensions(), (401, 401));
     assert!(png_bytes.len() > 1024);
-    assert!(var > 100.0, "real RSGM DICOM slice render must not be blank");
+    assert!(
+        var > 100.0,
+        "real RSGM DICOM slice render must not be blank"
+    );
 }

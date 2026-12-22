@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tsconfigPaths from 'vite-tsconfig-paths';
 
-const backendTarget = process.env.VITE_API_BASE_URL || 'http://localhost:8080';
+const backendTarget = process.env.E2E_PROXY || process.env.VITE_API_BASE_URL || 'http://localhost:8080';
 
 export default defineConfig({
   build: {

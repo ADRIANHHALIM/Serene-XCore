@@ -3,6 +3,10 @@
  * are generated from it, so a shortcut cannot mean two things in two places. The sign for
  * each command is drawn in `components/Glyph.jsx` under the same id.
  *
+ * The rail has groups with a line between them, and in a group families that share one
+ * place. A family shows the member used last; the others unfold beside it. Only what is
+ * chosen between shares a place: whatever a case is built from has a place of its own.
+ *
  * `kind`     tool   = becomes the active tool; action = dispatches once;
  *            hold   = lasts as long as the key is down
  * `writes`   creates or changes clinical data, so it is off in read-only studies
@@ -10,12 +14,16 @@
  */
 
 export const TOOL_GROUPS = Object.freeze([
-  { id: 'select', tools: ['select'] },
-  { id: 'navigate', tools: ['window', 'pan', 'zoom'] },
-  { id: 'measure', tools: ['distance', 'angle', 'perio', 'probe', 'calibrate'] },
-  { id: 'annotate', tools: ['arrow', 'text'] },
-  { id: 'plan', tools: ['arch', 'nerve', 'implant'] },
+  { id: 'look', families: [['select'], ['window', 'pan', 'zoom']] },
+  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['calibrate']] },
+  { id: 'plan', families: [['arch'], ['nerve'], ['implant']] },
 ]);
+
+/** Ways of working rather than tools: each is simply on or off. */
+export const RAIL_MODES = Object.freeze(['keepTool', 'crosshairVisible', 'peek']);
+
+/** Members of the family a tool shares its place with, or null when it stands alone. */
+export const familyOf = (kind) => TOOL_GROUPS.flatMap(({ families }) => families).find((family) => family.length > 1 && family.includes(kind)) || null;
 
 export const COMMANDS = Object.freeze([
   { id: 'select', kind: 'tool', key: 'v' },

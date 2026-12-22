@@ -15,11 +15,14 @@ export const t = Object.freeze({
     reload: 'Muat ulang',
   },
 
-  groups: { select: 'Pilih', navigate: 'Tampilan', measure: 'Ukur', annotate: 'Catatan', plan: 'Rencana' },
+  groups: { look: 'Lihat', measure: 'Ukur dan tandai', plan: 'Rencana', modes: 'Cara kerja' },
 
-  // Printed under the signs in the rail, so they must fit in about eight letters.
-  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', capture: 'Simpan' },
+  // Beside the signs when the rail shows names, so they must fit in about twelve letters.
+  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Dua garis', keepTool: 'Tetap aktif', crosshairVisible: 'Garis bidik', peek: 'Tanpa coretan' },
   rail: 'Alat',
+  showNames: 'Tampilkan nama alat',
+  hideNames: 'Sembunyikan nama alat',
+  moreLike: (name) => `Pilihan lain untuk ${name}`,
   layouts: 'Tata letak',
 
   commands: {
@@ -98,16 +101,35 @@ export const t = Object.freeze({
   presets: { contrast: 'Kontras tinggi', auto: 'Otomatis', bone: 'Tulang', teeth: 'Gigi', soft: 'Jaringan lunak', full: 'Rentang penuh' },
   custom: 'Diatur sendiri',
 
-  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info' },
-  panelHints: { case: 'Isi kasus', view: 'Cara citra ditampilkan', info: 'Asal ukuran dan data citra' },
+  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info', assistant: 'Asisten AI' },
+  soon: 'Segera hadir',
   sideRail: 'Panel',
   closePanel: 'Tutup panel',
+  openPanel: (name) => `Buka panel ${name}`,
+  panelEdge: 'Lebar panel',
   badge: (count) => (count ? `${count} melewati batas` : 'ada yang belum dinilai'),
 
   casePanel: {
     empty: 'Belum ada isi.',
     start: { distance: 'Ukur jarak', implant: 'Tempatkan implan' },
     general: { scale: 'Foto tanpa skala', local: 'Rencana lama di browser', arch: 'Kurva usulan' },
+  },
+
+  // A preview: what it will be for and how it will behave, never an invented answer.
+  assistant: {
+    seeing: 'Sedang dilihat',
+    region: (tooth) => `Regio ${tooth}`,
+    scan: 'Pemindaian ini',
+    plannedTitle: 'Nanti bisa diminta',
+    planned: ({ subject, flat, implant }) => [
+      `Jelaskan yang terlihat di ${subject}`,
+      implant ? 'Periksa ulang rencana implanku' : flat ? 'Tandai yang perlu kulihat lagi' : 'Tunjukkan regio yang perlu dilihat lagi',
+      flat ? 'Bandingkan dengan foto sebelumnya' : 'Bandingkan dengan pemindaian sebelumnya',
+      'Susun penjelasan untuk pasien',
+    ],
+    rule: 'Jawabannya nanti berupa usulan. Dokter yang memutuskan.',
+    ask: (subject) => `Tanya tentang ${subject}`,
+    nothingSent: 'Panel ini belum mengirim apa pun.',
   },
 
   // Beside the selected object.
@@ -169,7 +191,7 @@ export const t = Object.freeze({
     windowHigh: 'Batas putih',
     center: 'Tengah',
     width: 'Lebar',
-    invert: 'Balik',
+    adjust: 'Atur di histogram',
     pano: 'Tebal panoramik',
     sectionGap: 'Jarak potongan',
     sectionThickness: 'Tebal potongan',
@@ -248,7 +270,7 @@ export const t = Object.freeze({
     implantFail_edge: ({ name }) => `${name} keluar dari area pemindaian.`,
   },
   settle: { calibrate: 'Kalibrasi', adoptLocalPlan: 'Pindahkan ke kasus', acceptArch: 'Pakai kurva ini', editArch: 'Ubah', nextNervePoint: 'Cek titiknya', traceNerve: 'Lacak saraf', showImplant: 'Lihat' },
-  menu: { calibrate: 'Kalibrasi dari sini', aim: 'Arahkan semua ke sini', distance: 'Ukur dari sini', text: 'Catatan di sini', nerve: 'Titik saraf di sini', implant: 'Leher implan di sini', capture: 'Simpan tampilan ini', reset: 'Kembalikan tampilan' },
+  menu: { title: 'Di titik ini', calibrate: 'Kalibrasi dari sini', aim: 'Arahkan semua ke sini', distance: 'Ukur dari sini', text: 'Catatan di sini', nerve: 'Titik saraf di sini', implant: 'Leher implan di sini', capture: 'Simpan tampilan ini', reset: 'Kembalikan tampilan' },
 
   report: {
     title: 'Ringkasan kasus',
@@ -288,6 +310,7 @@ export const t = Object.freeze({
     noScaleHint: 'Ukuran ditulis dalam piksel dan persen.',
     notRemembered: 'Skala foto ini tersimpan, tetapi tidak bisa diingat untuk alatnya',
     more: (count) => `+${count} lainnya`,
+    bare: 'Semua coretan disembunyikan',
     showAll: 'Tampilkan semua',
     mirrored: 'Foto dicerminkan: kiri dan kanan tertukar dari aslinya',
     placeholderScale: 'Ukuran voxel tidak tercatat: angka mm tidak bisa dipercaya',

@@ -4,7 +4,7 @@ import { extentOf, placeBar, surfaceOrder } from './barPlace.mjs';
 import { createWorkspaceState, workspaceReducer } from './workspaceState.mjs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
-import { PANELS, panelFromPrefs } from '../panelRegistry.mjs';
+import { PANEL_WIDTH, PANELS, panelFromPrefs } from '../panelRegistry.mjs';
 import { COMMANDS } from '../toolRegistry.mjs';
 import { nameOf } from '../describe.mjs';
 import { t } from '../strings.id.mjs';
@@ -36,10 +36,20 @@ test('panel yang ditutup tidak dibuka paksa oleh apa pun', () => {
 });
 
 test('pilihan panel yang tersimpan, juga dari versi sebelumnya', () => {
-  assert.deepEqual(panelFromPrefs({}), { panel: 'case', lastPanel: 'case' });
-  assert.deepEqual(panelFromPrefs({ inspectorOpen: false }), { panel: null, lastPanel: 'case' });
-  assert.deepEqual(panelFromPrefs({ inspectorOpen: false, panel: 'info', lastPanel: 'info' }), { panel: 'info', lastPanel: 'info' });
-  assert.deepEqual(panelFromPrefs({ panel: 'sudah-tidak-ada', lastPanel: 'juga' }), { panel: null, lastPanel: 'case' });
+  assert.deepEqual(panelFromPrefs({}), { panel: 'case', lastPanel: 'case', panelWidth: 280 });
+  assert.deepEqual(panelFromPrefs({ inspectorOpen: false }), { panel: null, lastPanel: 'case', panelWidth: 280 });
+  assert.deepEqual(panelFromPrefs({ inspectorOpen: false, panel: 'info', lastPanel: 'info' }), { panel: 'info', lastPanel: 'info', panelWidth: 280 });
+  assert.deepEqual(panelFromPrefs({ panel: 'sudah-tidak-ada', lastPanel: 'juga' }), { panel: null, lastPanel: 'case', panelWidth: 280 });
+});
+
+test('lebar panel punya batas, dan panel yang diseret terlalu sempit menutup', () => {
+  const open = start({ panelWidth: 320 });
+  assert.equal(open.panelWidth, 320);
+  assert.equal(start({ panelWidth: 'lebar' }).panelWidth, PANEL_WIDTH.start);
+  assert.equal(run(open, { type: 'panelWidth', width: 9000 }).panelWidth, PANEL_WIDTH.most);
+  assert.equal(run(open, { type: 'panelWidth', width: 200 }).panelWidth, PANEL_WIDTH.least);
+  const closed = run(open, { type: 'panelWidth', width: 200, from: 320 }, { type: 'panelWidth', width: 90, from: 320 });
+  assert.deepEqual([closed.panel, closed.panelWidth], [null, 320], 'dibuka lagi dengan lebar semula');
 });
 
 test('lencana: angka untuk batas yang dilanggar, titik untuk yang belum dinilai, hilang kalau tidak ada', () => {
@@ -52,7 +62,7 @@ test('lencana: angka untuk batas yang dilanggar, titik untuk yang belum dinilai,
 });
 
 test('setiap panel dan perintah punya nama', () => {
-  PANELS.forEach(({ id }) => assert.ok(t.panels[id] && t.panelHints[id], id));
+  PANELS.forEach(({ id }) => assert.ok(t.panels[id], id));
   COMMANDS.forEach(({ id }) => assert.ok(t.commands[id]?.[0], id));
   const keys = COMMANDS.map(({ key }) => key);
   assert.equal(new Set(keys).size, keys.length, 'satu tombol, satu arti');

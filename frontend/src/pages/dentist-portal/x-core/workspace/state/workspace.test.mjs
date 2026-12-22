@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
-import { fromRecord, measure, toRecord } from './measurements.mjs';
+import { fromRecord, kindDrawn, measure, toolFor, toRecord, variantByKey } from './measurements.mjs';
 import { archPosition, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
 import { COMMANDS, commandForEvent, formatKey, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
@@ -117,14 +117,35 @@ test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () 
   const keys = COMMANDS.map((command) => command.key);
   assert.equal(new Set(keys).size, keys.length);
   COMMANDS.forEach(({ id }) => assert.ok(t.commands[id]?.[0], id));
-  TOOL_GROUPS.forEach(({ id, tools }) => {
+  TOOL_GROUPS.forEach(({ id, families }) => {
     assert.ok(t.groups[id]);
-    tools.forEach((tool) => assert.ok(COMMANDS.some((command) => command.id === tool), tool));
+    families.flat().forEach((kind) => {
+      assert.ok(COMMANDS.some((command) => command.id === toolFor(kind).tool), kind);
+      assert.ok(t.short[kind], kind);
+    });
   });
+  const onRail = TOOL_GROUPS.flatMap(({ families }) => families.flat()).map((kind) => toolFor(kind).tool);
+  COMMANDS.filter(({ kind }) => kind === 'tool').forEach(({ id }) => assert.ok(onRail.includes(id), `${id} bisa dicapai dari rel`));
   assert.equal(commandForEvent({ key: 'd' }, {}).id, 'distance');
   assert.equal(commandForEvent({ key: 'd' }, { readOnly: true }), null);
   assert.equal(commandForEvent({ key: 'Z', ctrlKey: true, shiftKey: true }, {}).id, 'redo');
   assert.equal(formatKey('mod+shift+z'), 'Ctrl+Shift+Z');
+});
+
+test('satu tempat di rel mengingat alat terakhir di keluarganya', () => {
+  const later = run(start(), { type: 'tool', tool: 'distance', variant: 'curve' }, { type: 'tool', tool: 'zoom' }, { type: 'tool', tool: 'arch' });
+  assert.deepEqual(later.lastUsed, { distance: 'path', window: 'zoom' });
+  assert.equal(run(later, { type: 'variant', tool: 'distance', variant: 'straight' }).lastUsed.distance, 'distance');
+  const again = createWorkspaceState({ volume, presets: later.presets, prefs: { lastUsed: later.lastUsed } });
+  assert.equal(again.lastUsed.window, 'zoom');
+});
+
+test('pintasan selalu mulai dengan cara yang sama; ditekan lagi, ganti cara', () => {
+  let state = run(start(), { type: 'tool', tool: 'distance', variant: 'curve' }, { type: 'tool', tool: 'select' });
+  const press = () => { state = run(state, { type: 'tool', tool: 'distance', variant: variantByKey(state, 'distance') }); return kindDrawn(state); };
+  assert.deepEqual([press(), press(), press()], ['distance', 'path', 'distance']);
+  assert.equal(variantByKey(state, 'arrow'), undefined);
+  assert.deepEqual([toolFor('axes'), toolFor('arrow')], [{ tool: 'angle', variant: 'lines' }, { tool: 'arrow', variant: undefined }]);
 });
 
 test('memilih ukuran saat diperbesar membawa semua bidang ke sana', () => {

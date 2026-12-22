@@ -1,90 +1,99 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Glyph from './Glyph';
-import { COMMANDS, formatKey, getCommand, isAvailable, TOOL_GROUPS } from '../toolRegistry.mjs';
-import { hiddenCount } from '../state/workspaceState.mjs';
+import Menu, { DropButton, Key, Tip } from './Menu';
+import { PLAN_TOOLS } from './ToolRail';
+import { COMMANDS, formatKey, getCommand, isAvailable } from '../toolRegistry.mjs';
+import { hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
-import { toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
 import { matterText, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
 import { openMatters } from '../state/guidance.mjs';
+import { FILTERS } from '../volume/radiograph.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
-export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
-const Key = ({ of }) => <kbd className="ws-key">{formatKey(of, isMac)}</kbd>;
 const nameOf = (id) => t.commands[id][0];
 const LAYOUT_COMMANDS = COMMANDS.filter(({ action }) => action?.type === 'layout');
+const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
 export function Identity({ study, onBack }) {
   const patient = study.patient?.name || study.patientName || t.noPatient;
   const detail = [study.originalName || study.description, study.seriesDescription].filter(Boolean).join(', ');
   return (
-    <div className="ws-identity">
-      <button type="button" className="ws-btn is-icon" aria-label={t.back} title={t.back} onClick={onBack}><Glyph of="back" /></button>
-      <h1>{patient}</h1>
-      <p>{detail}</p>
-    </div>
+    <>
+      <button type="button" className="ws-cell" aria-label={t.back} title={t.back} onClick={onBack}><Glyph of="back" /></button>
+      <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
+        <h1>{patient}</h1>
+        <p>{detail}</p>
+      </div>
+    </>
   );
 }
 
-export function TopBar({ study, state, run, save, readOnly, onBack }) {
+/**
+ * From left to right: whose picture, which arrangement, how it is shown, one step back.
+ * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
+ * control is in the same spot for every patient.
+ */
+export function TopBar({ study, state, dispatch, run, save, readOnly, onBack }) {
+  const { volume, window: win, presets, filter } = state;
+  const [darkest, brightest] = volume.valueRange;
+  const share = (value) => (value - darkest) / (brightest - darkest);
+  const icon = (id, props = {}) => (
+    <div className="ws-tool">
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} onClick={() => run(id)} {...props}><Glyph of={id} /></button>
+      <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>
+    </div>
+  );
   return (
-    <header className="ws-top">
+    <header className="ws-top ws-tips">
       <Identity study={study} onBack={onBack} />
-      {state.volume.flat ? <span /> : <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
-        {LAYOUT_COMMANDS.map((command) => (
-          <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} />{nameOf(command.id)}</button>
-        ))}
-      </div>}
+      <Line />
+      {!volume.flat && (
+        <>
+          <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
+            {LAYOUT_COMMANDS.map((command) => (
+              <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} /><span>{nameOf(command.id)}</span></button>
+            ))}
+          </div>
+          <Line />
+        </>
+      )}
+      <DropButton
+        glyph="window"
+        label={t.view.window}
+        text={win.preset ? t.presets[win.preset] : t.custom}
+        items={[
+          ...Object.keys(presets).map((id) => ({ id, swatch: [-1, 1].map((side) => share(presets[id].center + ((side * presets[id].width) / 2))), name: t.presets[id], checked: win.preset === id, onPress: () => dispatch({ type: 'windowPreset', preset: id }) })),
+          null,
+          { id: 'invert', glyph: 'invert', name: nameOf('invert'), keys: getCommand('invert').key, onPress: () => run('invert') },
+          { id: 'adjust', glyph: 'view', name: t.view.adjust, onPress: () => { if (state.panel !== 'view') dispatch({ type: 'panel', panel: 'view' }); } },
+        ]}
+      />
+      {volume.flat && (
+        <DropButton
+          glyph="filter"
+          label={t.view.filter}
+          hint={t.view.filterHint}
+          text={t.view.filters[filter]}
+          items={FILTERS.map((id) => ({ id, name: t.view.filters[id], checked: filter === id, onPress: () => dispatch({ type: 'filter', filter: id }) }))}
+        />
+      )}
+      {!readOnly && <><Line />{icon('undo', { disabled: !state.past.length })}{icon('redo', { disabled: !state.future.length })}</>}
       <div className="ws-top-end">
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
             {['failed', 'conflict'].includes(save.status) && <Glyph of="warn" size={16} />}
-            {t.save[save.status]}
+            <span>{t.save[save.status]}</span>
             {save.status === 'failed' && <button type="button" className="ws-link" onClick={save.retry}>{t.save.retry}</button>}
             {save.status === 'conflict' && <button type="button" className="ws-link" onClick={save.reload}>{t.save.reload}</button>}
           </span>
         )}
-        <button type="button" className="ws-btn" title={t.commands.report[1]} onClick={() => run('report')}><Glyph of="report" size={16} />{nameOf('report')}</button>
-        <button type="button" className="ws-btn" onClick={() => run('palette')}><Glyph of="palette" size={16} />{nameOf('palette')}<Key of={getCommand('palette').key} /></button>
+        <Line />
+        {icon('palette')}
+        {!readOnly && icon('capture')}
+        <button type="button" className="ws-btn is-plate ws-report-open" title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>
     </header>
-  );
-}
-
-const PLAN_TOOLS = ['nerve', 'implant'];
-
-/** Every tool is on show with its name: nothing to unfold, nothing to guess. */
-export function ToolRail({ state, run, readOnly, canPlan }) {
-  const item = (id, { pressed, disabled = false } = {}) => {
-    const command = getCommand(id);
-    const [name, hint] = t.commands[id];
-    return (
-      <div key={id} className="ws-tool">
-        <button type="button" className="ws-btn" aria-label={name} aria-pressed={pressed} disabled={disabled} onClick={() => run(command)}>
-          <Glyph of={id} />{t.short[id] && <span>{t.short[id]}</span>}
-        </button>
-        <span className="ws-tip" role="tooltip">{name}<Key of={command.key} />{hint && <small>{hint}</small>}</span>
-      </div>
-    );
-  };
-  const groups = TOOL_GROUPS
-    .map(({ id, tools }) => ({ id, tools: tools.filter((tool) => isAvailable(getCommand(tool), { readOnly, flat: state.volume.flat }) && (canPlan || !PLAN_TOOLS.includes(tool))) }))
-    .filter(({ tools }) => tools.length > 0);
-  return (
-    <nav className="ws-rail" aria-label={t.rail}>
-      {groups.map(({ id, tools }) => (
-        <div key={id} role="group" aria-label={t.groups[id]}>{tools.map((tool) => item(tool, { pressed: state.tool === tool }))}</div>
-      ))}
-      {!readOnly && <div role="group" aria-label={nameOf('capture')}>{item('capture')}</div>}
-      <div className="ws-rail-end">
-        {item('keepTool', { pressed: state.keepTool })}
-        {!state.volume.flat && item('crosshairVisible', { pressed: state.crosshairVisible })}
-        {!readOnly && item('undo', { disabled: !state.past.length })}
-        {!readOnly && item('redo', { disabled: !state.future.length })}
-        {item('resetViews')}
-        {item('help')}
-      </div>
-    </nav>
   );
 }
 
@@ -102,7 +111,7 @@ export function createHoverStore() {
  * What has to be known with every panel closed: what the tool expects, the most serious
  * open matter in words, and anything about this picture that changes how to read it.
  */
-export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, message, bare }) {
+export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, hint: pointed, message, bare, onShow }) {
   const { volume, tool, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
@@ -113,9 +122,11 @@ export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, me
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
-      {reading?.refusal
+      {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
+      {!pointed && (reading?.refusal
         ? warn(reading.refusal)
-        : <span role="status"><strong>{nameOf(bare ? 'peek' : tool)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>}
+        : <span role="status"><strong>{nameOf(bare ? 'peek' : tool)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>)}
+      {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
       {orientation.mirrored && warn(t.status.mirrored)}
       {!volume.spacingKnown && warn(t.status.placeholderScale)}
@@ -163,17 +174,6 @@ function ScaleState({ volume, readOnly, run, saveScale }) {
 
 /** What can start at this very spot. Opened with a right click that does not move. */
 export function PlaceMenu({ menu, run, state, dispatch, canPlan, readOnly, onClose }) {
-  const ref = useRef(null);
-  const [at, setAt] = useState({ left: menu.x, top: menu.y });
-  useEffect(() => {
-    const { width, height } = ref.current.getBoundingClientRect();
-    setAt({ left: Math.min(menu.x, window.innerWidth - width - 8), top: Math.min(menu.y, window.innerHeight - height - 8) });
-    ref.current.querySelector('button')?.focus();
-    const close = (event) => { if (!ref.current?.contains(event.target)) onClose(); };
-    window.addEventListener('pointerdown', close, true);
-    return () => window.removeEventListener('pointerdown', close, true);
-  }, [menu, onClose]);
-
   const { point, surface, surfaceId } = menu;
   const begin = (tool) => () => {
     dispatch({ type: 'tool', tool, stay: true });
@@ -189,21 +189,8 @@ export function PlaceMenu({ menu, run, state, dispatch, canPlan, readOnly, onClo
     canPlan && works('implant') && ['implant', begin('implant')],
     !readOnly && ['capture', () => run('capture')],
     ['reset', () => run('resetViews')],
-  ].filter(Boolean);
-  const onKeyDown = (event) => {
-    event.stopPropagation();
-    if (event.key === 'Escape') onClose();
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const buttons = [...ref.current.querySelectorAll('button')];
-    buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
-  };
-  return (
-    <div ref={ref} className="ws-menu" role="menu" style={at} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()} data-tool={state.tool}>
-      {items.map(([id, action]) => <button key={id} type="button" role="menuitem" className="ws-btn" onClick={() => { onClose(); action(); }}><Glyph of={{ aim: 'crosshairVisible', reset: 'resetViews' }[id] || id} size={16} />{t.menu[id]}</button>)}
-    </div>
-  );
+  ].filter(Boolean).map(([id, onPress]) => ({ id, name: t.menu[id], glyph: { aim: 'crosshairVisible', reset: 'resetViews' }[id] || id, onPress }));
+  return <Menu label={t.menu.title} items={items} left={menu.x} top={menu.y} onClose={onClose} />;
 }
 
 /** Native <dialog>: focus trap, Escape and focus return come from the browser. */
@@ -241,7 +228,7 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
       : [];
     const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
     const commands = COMMANDS
-      .filter((command) => command.id !== 'palette' && command.kind !== 'hold' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
+      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
       .filter(({ id }) => fits(t.commands[id].join(' ')))
       .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
     return [...teeth, ...things, ...commands];

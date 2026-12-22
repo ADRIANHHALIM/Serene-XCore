@@ -6,7 +6,8 @@ import { kindDrawn, POINTS_NEEDED, VARIANTS } from './measurements.mjs';
 import {
   activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, refitImplants, resizeImplant, sideOf, toothAt, toothSites,
 } from './plan.mjs';
-import { panelFromPrefs } from '../panelRegistry.mjs';
+import { panelFromPrefs, resizePanel } from '../panelRegistry.mjs';
+import { familyOf } from '../toolRegistry.mjs';
 
 /**
  * One reducer for the whole workspace. There is one active tool, one position in the
@@ -52,6 +53,8 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     tool: RESTING_TOOL,
     keepTool: false,
     variants: { distance: 'straight', angle: 'corner' },
+    lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
+    railNames: Boolean(prefs.railNames),
     crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
@@ -204,11 +207,19 @@ function dragged(state, object, { pointIndex, delta, checked }) {
   return object.kind === 'nerve' && checked ? { ...next, unchecked: object.unchecked.filter((n) => n !== pointIndex) } : next;
 }
 
+/** The rail keeps showing the member of a family that was used last. */
+function remember(state, tool = state.tool) {
+  const kind = kindDrawn({ ...state, tool });
+  const family = familyOf(kind);
+  return family && state.lastUsed[family[0]] !== kind ? { ...state, lastUsed: { ...state.lastUsed, [family[0]]: kind } } : state;
+}
+
 export function workspaceReducer(state, action) {
   switch (action.type) {
     case 'tool': {
       const elsewhere = !action.stay && !state.volume.flat && NEEDS_ARCH_VIEW.has(action.tool) && !['arch', 'implant'].includes(state.layout);
-      const next = { ...state, tool: action.tool, draft: null, calibrating: null };
+      const variants = VARIANTS[action.tool]?.[action.variant] ? { ...state.variants, [action.tool]: action.variant } : state.variants;
+      const next = remember({ ...state, tool: action.tool, variants, draft: null, calibrating: null });
       return elsewhere ? intoJaw({ ...next, layout: 'arch', maximized: null }) : next;
     }
     case 'keepTool':
@@ -326,7 +337,7 @@ export function workspaceReducer(state, action) {
       return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, selectedOn: action.surfaceId, tool: afterDrawing(state) };
     }
     case 'variant':
-      return VARIANTS[action.tool]?.[action.variant] ? { ...state, variants: { ...state.variants, [action.tool]: action.variant }, draft: null } : state;
+      return VARIANTS[action.tool]?.[action.variant] ? remember({ ...state, variants: { ...state.variants, [action.tool]: action.variant }, draft: null }, action.tool) : state;
     case 'finishDraft': {
       // A path ends when the person says so; one point is not a length yet.
       const { draft } = state;
@@ -425,6 +436,10 @@ export function workspaceReducer(state, action) {
       const panel = action.panel ?? state.panel ?? state.lastPanel;
       return state.panel === panel ? { ...state, panel: null } : { ...state, panel, lastPanel: panel };
     }
+    case 'panelWidth':
+      return resizePanel(state, action);
+    case 'railNames':
+      return { ...state, railNames: !state.railNames };
     default:
       return state;
   }

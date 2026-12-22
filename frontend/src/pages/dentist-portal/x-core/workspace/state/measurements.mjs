@@ -14,6 +14,18 @@ export const VARIANTS = Object.freeze({
 });
 export const kindDrawn = ({ tool, variants }) => VARIANTS[tool]?.[variants[tool]] || tool;
 
+/** The tool, and the way of using it, that draws a kind: the reverse of `kindDrawn`. */
+export function toolFor(kind) {
+  const [tool, ways] = Object.entries(VARIANTS).find(([, kinds]) => Object.values(kinds).includes(kind)) || [kind, {}];
+  return { tool, variant: Object.keys(ways).find((variant) => ways[variant] === kind) };
+}
+
+/** A shortcut always starts the same way; pressed again, it goes on to the next one. */
+export function variantByKey({ tool, variants }, pressed) {
+  const ways = Object.keys(VARIANTS[pressed] || {});
+  return tool === pressed ? ways[(ways.indexOf(variants[pressed]) + 1) % ways.length] : ways[0];
+}
+
 /** Crest up to this far below the enamel edge is found at healthy teeth as well. */
 export const HEALTHY_CREST_MM = 2;
 

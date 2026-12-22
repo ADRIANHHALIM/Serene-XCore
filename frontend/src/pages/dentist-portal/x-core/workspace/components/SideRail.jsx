@@ -1,61 +1,93 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import Glyph from './Glyph';
+import { Tip } from './Menu';
 import CasePanel from './panels/CasePanel';
 import ViewPanel from './panels/ViewPanel';
 import InfoPanel from './panels/InfoPanel';
-import { PANELS } from '../panelRegistry.mjs';
+import AssistantPanel from './panels/AssistantPanel';
+import { PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
+import { getCommand } from '../toolRegistry.mjs';
 import { t } from '../strings.id.mjs';
 
-const CONTENT = { case: CasePanel, view: ViewPanel, info: InfoPanel };
+const CONTENT = { case: CasePanel, view: ViewPanel, info: InfoPanel, assistant: AssistantPanel };
 
 /**
- * The right side: a rail of signs and at most one open panel. Pressing the open one again
- * closes it and gives the room back to the pictures. Nothing here opens by itself.
+ * The right side: a rail that never moves and at most one panel beside it. The sign that
+ * opened a panel closes it, and so do the notch at its edge and dragging it shut. Nothing
+ * here opens by itself, and nothing slides: a panel is there or it is not.
  */
 export default function SideRail(props) {
-  const { state, dispatch } = props;
-  const { panel } = state;
+  const { state, dispatch, run } = props;
+  const { panel, panelWidth } = state;
   const Content = CONTENT[panel];
-  const groups = [...new Set(PANELS.map(({ group }) => group))];
+  const { soon } = PANELS.find(({ id }) => id === panel) || {};
+  const group = (name) => PANELS.filter((item) => item.group === name).map((item) => <RailItem key={item.id} item={item} state={state} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />);
+  const toggle = Content ? t.closePanel : t.openPanel(t.panels[state.lastPanel]);
   return (
-    <>
+    <div className="ws-dock">
       {Content && (
-        <aside id="ws-panel" className="ws-panel" aria-label={t.panels[panel]}>
-          <header>
-            <h2>{t.panels[panel]}</h2>
-            <button type="button" className="ws-btn is-icon is-quiet" aria-label={t.closePanel} title={t.closePanel} onClick={() => dispatch({ type: 'panel', panel })}><Glyph of="close" size={14} /></button>
-          </header>
-          <Content {...props} />
+        <aside id="ws-panel" className="ws-panel" aria-label={t.panels[panel]} style={{ width: panelWidth }}>
+          <header><h2>{t.panels[panel]}</h2>{soon && <span className="ws-soon">{t.soon}</span>}</header>
+          <div className="ws-panel-body"><Content {...props} /></div>
         </aside>
       )}
-      <nav className="ws-rail is-end" aria-label={t.sideRail}>
-        {groups.map((group) => (
-          <div key={group} role="group">
-            {PANELS.filter((item) => item.group === group).map((item) => <RailItem key={item.id} item={item} state={state} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />)}
+      {Content && <Edge width={panelWidth} dispatch={dispatch} />}
+      <button type="button" className="ws-notch" aria-label={toggle} title={toggle} aria-expanded={Boolean(Content)} onClick={() => dispatch({ type: 'panel' })}><Glyph of="more" size={9} /></button>
+      <nav className="ws-rail is-end ws-tips" aria-label={t.sideRail}>
+        <div role="group">{group('case')}</div>
+        <div role="group">
+          {group('help')}
+          <div className="ws-tool">
+            <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} /></button>
+            <Tip keys={getCommand('help').key}>{t.commands.help[0]}</Tip>
           </div>
-        ))}
+        </div>
       </nav>
-    </>
+    </div>
   );
 }
 
-function RailItem({ item: { id, badge }, state, open, onPress }) {
+/** The line between pictures and panel: drag for another width, double-click for the usual one. */
+function Edge({ width, dispatch }) {
+  const dragRef = useRef(null);
+  const end = () => { dragRef.current = null; };
+  return (
+    <div
+      className="ws-edge"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t.panelEdge}
+      aria-valuenow={width}
+      aria-valuemin={PANEL_WIDTH.least}
+      aria-valuemax={PANEL_WIDTH.most}
+      tabIndex={0}
+      onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x: event.clientX, width }; }}
+      onPointerMove={(event) => { const drag = dragRef.current; if (drag) dispatch({ type: 'panelWidth', width: drag.width + drag.x - event.clientX, from: drag.width }); }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => dispatch({ type: 'panelWidth', width: PANEL_WIDTH.start })}
+      onKeyDown={(event) => {
+        const step = { ArrowLeft: 16, ArrowRight: -16 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dispatch({ type: 'panelWidth', width: width + step });
+      }}
+    />
+  );
+}
+
+function RailItem({ item: { id, badge, soon }, state, open, onPress }) {
   const count = useMemo(() => badge?.(state) ?? null, [badge, state]);
-  const meaning = count === null ? '' : t.badge(count);
-  // Keeps the keyboard where it was when the close button inside the panel disappears.
-  const ref = useRef(null);
-  const wasOpen = useRef(open);
-  useEffect(() => {
-    if (wasOpen.current && !open && document.activeElement === document.body) ref.current?.focus({ preventScroll: true });
-    wasOpen.current = open;
-  }, [open]);
+  const meaning = soon ? t.soon : count !== null && t.badge(count);
+  const name = [t.panels[id], meaning && meaning.toLowerCase()].filter(Boolean).join(', ');
   return (
     <div className="ws-tool">
-      <button ref={ref} type="button" className="ws-btn" aria-expanded={open} aria-controls={open ? 'ws-panel' : undefined} aria-label={[t.panels[id], meaning].filter(Boolean).join(', ')} onClick={onPress}>
-        <Glyph of={id} /><span>{t.panels[id]}</span>
+      <button type="button" className="ws-cell" data-panel={id} aria-expanded={open} aria-controls={open ? 'ws-panel' : undefined} aria-label={name} onClick={onPress}>
+        <Glyph of={id} size={22} />
         {count !== null && <i className={`ws-badge${count ? ' is-count' : ''}`}>{count || ''}</i>}
       </button>
-      <span className="ws-tip" role="tooltip">{t.panelHints[id]}{meaning && <small>{meaning}</small>}</span>
+      <Tip>{name}</Tip>
     </div>
   );
 }

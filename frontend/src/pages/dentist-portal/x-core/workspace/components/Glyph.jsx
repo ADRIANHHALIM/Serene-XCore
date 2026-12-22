@@ -37,6 +37,7 @@ const GLYPHS = {
   crosshairVisible: <path d="M10 1.5V7M10 13v5.5M1.5 10H7M13 10h5.5" />,
   resetViews: <><path d="M2.5 6.5v-4h4M13.5 2.5h4v4M17.5 13.5v4h-4M6.5 17.5h-4v-4" /><rect x="6.5" y="6.5" width="7" height="7" /></>,
   help: <><path d="M6.5 7a3.5 3.5 0 1 1 5.2 3.1c-1.1.6-1.7 1.3-1.7 2.6" />{dot(10, 16.5)}</>,
+  filter: <path d="M2.5 4h15M5 8.5h10M7.5 13h5M9 17h2" />,
   invert: <><circle cx="10" cy="10" r="7" /><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" stroke="none" /></>,
   layoutMpr: <>{pane}<path d="M10 3.5v13M2.5 11.5h15" /></>,
   layoutArch: <>{pane}<path d="M2.5 10.5h15M7.5 3.5v7M6.5 10.5v6M10 10.5v6M13.5 10.5v6" /></>,
@@ -61,6 +62,10 @@ const GLYPHS = {
   case: <><path d="M7 5h10M7 10h10M7 15h10" />{dot(3.5, 5)}{dot(3.5, 10)}{dot(3.5, 15)}</>,
   view: <><path d="M2.5 5.5h5M12.5 5.5h5M2.5 14.5h9M16.5 14.5h1" /><circle cx="10" cy="5.5" r="2.5" /><circle cx="14" cy="14.5" r="2.5" /></>,
   info: <><circle cx="10" cy="10" r="7.5" /><path d="M10 9v5" />{dot(10, 6)}</>,
+  // Four points around one dot: many looks at the same spot.
+  assistant: <><path d="M10 1.8c.9 5 3.2 7.3 8.2 8.2-5 .9-7.3 3.2-8.2 8.2-.9-5-3.2-7.3-8.2-8.2 5-.9 7.3-3.2 8.2-8.2z" />{dot(10, 10)}</>,
+  send: <path d="M10 16.5v-13M4.5 9 10 3.5 15.5 9" />,
+  more: <path d="m6 2 8 8-8 8" strokeWidth="2.4" />,
   trash: <path d="M3 5.5h14M7.5 5.5v-3h5v3M5 5.5l.8 12h8.4l.8-12M8.3 9v5M11.7 9v5" />,
   peek: <><path d="M1.5 10S4.5 4.5 10 4.5 18.5 10 18.5 10 15.5 15.5 10 15.5 1.5 10 1.5 10z" /><path d="m4 17 12-14" /></>,
   palette: <><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.7 12.7 5 5" /></>,

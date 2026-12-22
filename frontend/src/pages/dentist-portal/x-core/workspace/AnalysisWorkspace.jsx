@@ -4,7 +4,7 @@ import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
 import { buildWindowLut, buildWindowPresets } from './volume/windowing.mjs';
 import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from './state/workspaceState.mjs';
-import { fromRecord, toRecord } from './state/measurements.mjs';
+import { fromRecord, toRecord, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
@@ -19,7 +19,8 @@ import Report from './components/Report';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
 import SideRail from './components/SideRail';
-import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
+import ToolRail from './components/ToolRail';
+import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, TopBar } from './components/Chrome';
 import '@fontsource/b612/latin-400.css';
 import '@fontsource/b612/latin-700.css';
 import './workspace.css';
@@ -62,23 +63,25 @@ export default function AnalysisWorkspace({ study, flat = false, onBack }) {
       <header className="ws-top">
         <Identity study={study} onBack={onBack} />
       </header>
-      <main className="ws-message">
-        {error ? (
-          <>
-            <Glyph of="warn" size={28} />
-            <h2>{t.loadFailed}</h2>
-            <p>{error.message}</p>
-            <button type="button" className="ws-btn is-primary" onClick={retry}>{t.tryAgain}</button>
-          </>
-        ) : (
-          <>
-            <h2>{image?.flat || flat ? t.loading.picture : t.loading.title}</h2>
-            <div className="ws-progress" role="progressbar" aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100} aria-label={t.loading.title}><i style={{ width: `${share}%` }} /></div>
-            <p>{progress?.total ? t.loading.of(toMegabytes(progress.done), toMegabytes(progress.total)) : '\u00a0'}</p>
-          </>
-        )}
-      </main>
-      {strip}
+      <div className="ws-center is-alone">
+        <main className="ws-message">
+          {error ? (
+            <>
+              <Glyph of="warn" size={28} />
+              <h2>{t.loadFailed}</h2>
+              <p>{error.message}</p>
+              <button type="button" className="ws-btn is-primary" onClick={retry}>{t.tryAgain}</button>
+            </>
+          ) : (
+            <>
+              <h2>{image?.flat || flat ? t.loading.picture : t.loading.title}</h2>
+              <div className="ws-progress" role="progressbar" aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100} aria-label={t.loading.title}><i style={{ width: `${share}%` }} /></div>
+              <p>{progress?.total ? t.loading.of(toMegabytes(progress.done), toMegabytes(progress.total)) : '\u00a0'}</p>
+            </>
+          )}
+        </main>
+        {strip}
+      </div>
     </div>
   );
 }
@@ -100,7 +103,10 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   const [menu, setMenu] = useState(null);
   const [message, setMessage] = useState(resume ? t.status.resumed : null);
   const [spaceHeld, setSpaceHeld] = useState(false);
-  const [bare, setBare] = useState(false);
+  const [peeking, setPeeking] = useState(false); // as long as the key is down
+  const [covered, setCovered] = useState(false); // until it is switched back
+  const bare = peeking || covered;
+  const [pointed, setPointed] = useState(null); // the tool under the pointer, explained in the status bar
   const snapshotRef = useRef(null);
   const hover = useMemo(createHoverStore, []);
   const lut = useMemo(() => buildWindowLut(volume, state.window), [state.window, volume]);
@@ -166,8 +172,8 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, splits: state.splits });
-  }, [flat, state.lastPanel, state.layout, state.panel, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames });
+  }, [flat, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -183,10 +189,13 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
     return () => clearTimeout(timer);
   }, [message]);
 
-  const run = useCallback((given) => {
+  const run = useCallback((given, variant) => {
     const command = typeof given === 'string' ? getCommand(given) : given;
     if (command.id === 'imageBack' || command.id === 'imageNext') go(command.id === 'imageNext' ? 1 : -1);
-    else if (command.kind === 'tool') dispatch({ type: 'tool', tool: command.id });
+    else if (command.kind === 'tool') {
+      if (command.writes) setCovered(false); // nobody draws on what they cannot see
+      dispatch({ type: 'tool', tool: command.id, variant: variant ?? variantByKey({}, command.id) });
+    } else if (command.id === 'peek') setCovered((now) => !now);
     else if (command.kind === 'action') dispatch(command.action);
     else if (command.id === 'capture') {
       const now = stateRef.current;
@@ -226,13 +235,13 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
         return;
       }
       const command = commandForEvent(event, { readOnly, flat });
-      if (command?.id === 'peek') { event.preventDefault(); setBare(true); return; }
+      if (command?.id === 'peek') { event.preventDefault(); setPeeking(true); return; }
       if (command && (canPlan || !['nerve', 'implant'].includes(command.id))) {
         event.preventDefault();
-        run(command);
+        run(command, variantByKey(stateRef.current, command.id));
       }
     };
-    const release = () => { setSpaceHeld(false); setBare(false); };
+    const release = () => { setSpaceHeld(false); setPeeking(false); };
     const onKeyUp = (event) => { if (event.key === ' ' || event.key.toLowerCase() === getCommand('peek').key) release(); };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -255,13 +264,15 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
 
   const shared = { state, dispatch, run, readOnly, canPlan };
   return (
-    <div className="ws">
-      <TopBar study={study} state={state} run={run} save={save} readOnly={readOnly} onBack={onBack} />
-      <ToolRail {...shared} />
-      <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
-      {strip}
+    <div className={`ws${state.railNames ? ' has-names' : ''}`}>
+      <TopBar study={study} state={state} dispatch={dispatch} run={run} save={save} readOnly={readOnly} onBack={onBack} />
+      <ToolRail {...shared} bare={bare} onHint={setPointed} />
+      <div className="ws-center">
+        <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
+        {strip}
+        <StatusBar {...shared} saveScale={saveScale} hover={hover} hint={pointed} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
+      </div>
       <SideRail {...shared} lut={lut} saveScale={saveScale} />
-      <StatusBar {...shared} saveScale={saveScale} hover={hover} message={message} bare={bare} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}

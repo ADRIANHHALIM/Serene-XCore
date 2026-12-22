@@ -3,6 +3,7 @@ import { arrangePanes, sectionCells } from '../volume/arrange.mjs';
 import { visiblePanes } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
 import { AlignedPane, PanoPane, PicturePane, SectionsPane, SlicePane } from './Panes';
+import ObjectBar, { createPlaces } from './ObjectBar';
 import VolumePane from './VolumePane';
 
 const silent = { set: () => {} };
@@ -11,8 +12,11 @@ const silent = { set: () => {} };
  * All pictures of the current layout. With `still` it is a picture of a saved view for
  * the report: the same drawing code on the same data, without anything to operate.
  */
-export default function Stage({ state, dispatch, lut, readOnly, spaceHeld = false, hover = silent, run, onMenu, snapshotRef, still = false }) {
+export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, bare = false, hover = silent, run, onMenu, snapshotRef, still = false }) {
   const stageRef = useRef(null);
+  const [places] = useState(createPlaces);
+  // Held down for a look at the picture alone; nothing is really switched off.
+  const state = useMemo(() => (bare ? { ...full, hiddenIds: full.objects.map(({ id }) => id), crosshairVisible: false, bare } : full), [bare, full]);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
@@ -36,7 +40,7 @@ export default function Stage({ state, dispatch, lut, readOnly, spaceHeld = fals
     return { offsets: Array.from({ length: count }, (_, i) => (i - ((count - 1) / 2)) * gapMm), sectionScale: scale };
   }, [gapMm, rects.sections, volume]);
 
-  const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu };
+  const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {
     image: (rect) => <PicturePane {...common} pane={rect} />,
     volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
@@ -56,6 +60,7 @@ export default function Stage({ state, dispatch, lut, readOnly, spaceHeld = fals
         </div>
       ))}
       {split && !still && <Borders size={size} split={split} linked={layout === 'mpr'} onSplit={(next) => dispatch({ type: 'split', split: next })} />}
+      {!still && !bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
     </main>
   );
 }

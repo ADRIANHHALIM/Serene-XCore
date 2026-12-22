@@ -69,7 +69,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
   const name = t.planes[planeId];
   const marks = [...new Set(objects.filter((o) => o.planeId === planeId && o.kind !== 'arch' && !hiddenIds.includes(o.id))
     .map((o) => sliceNumber(plane, worldToIndex(volume, o.points[0])[plane.n.axis])))];
-  const showsArch = planeId === 'axial' && (layout !== 'mpr' || tool === 'arch');
+  const showsArch = planeId === 'axial' && !state.bare && (layout !== 'mpr' || tool === 'arch');
 
   return (
     <ImagePane
@@ -191,7 +191,7 @@ export function PicturePane({ pane, ...common }) {
     >
       {({ perMm }) => (
         <>
-          <div className="ws-pane-head"><span>{[filter !== 'none' && `${t.inspector.filter}: ${t.inspector.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
+          <div className="ws-pane-head"><span>{[filter !== 'none' && `${t.view.filter}: ${t.view.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
           {volume.scale && <ScaleBar perMm={perMm / mmPerUnit(volume)} />}
         </>
       )}

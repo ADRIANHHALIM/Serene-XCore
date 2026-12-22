@@ -12,7 +12,8 @@ export function openMatters(state) {
   const nerves = objects.filter((o) => o.kind === 'nerve');
   const planning = implants.length > 0 || nerves.length > 0;
 
-  if (volume.flat && !volume.scale && (planning || objects.some((o) => o.kind === 'distance'))) {
+  // Pixels and percentages are honest without a scale; only a plan cannot do without one.
+  if (volume.flat && !volume.scale && planning) {
     matters.push({ id: 'scale', about: null, text: 'noScaleYet', actions: ['calibrate'] });
   }
   if (localPlan) matters.push({ id: 'local', about: null, text: 'localPlan', count: localPlan.length, actions: ['adoptLocalPlan'] });
@@ -35,6 +36,7 @@ export function openMatters(state) {
       });
     });
   });
-  const rank = { fail: 0, open: 1 };
-  return matters.sort((a, b) => (rank[a.tone] ?? 1) - (rank[b.tone] ?? 1));
+  // Broken limits first, then what is not assessed, then what only makes the work nicer.
+  const rank = ({ tone, id }) => { if (tone === 'fail') return 0; return id === 'arch' || id === 'local' ? 2 : 1; };
+  return matters.sort((a, b) => rank(a) - rank(b));
 }

@@ -25,7 +25,7 @@ export const newId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-$
  */
 export default function ImagePane({
   id, surface, view, onView, scale, state, dispatch, lut, readOnly, spaceHeld, hover, label,
-  onAim, onStep, onEnlarge, onMenu, underlay = null, children = null, className = '',
+  onAim, onStep, onEnlarge, onMenu, places = null, underlay = null, children = null, className = '',
 }) {
   const { tool, draft } = state;
   const { image, pixel } = surface;
@@ -48,6 +48,13 @@ export default function ImagePane({
     const [x, y, off] = surface.project(point);
     return [(size.width / 2) + ((x - view.x) * perMm), (size.height / 2) + ((y - view.y) * perMm), off];
   }, [perMm, size, surface, view.x, view.y]);
+  // Tells the bar of the selected object how to find it on this picture.
+  useLayoutEffect(() => {
+    if (!places) return undefined;
+    places.surfaces.set(id, { element: paneRef.current, surface, toScreen, size });
+    places.moved?.();
+    return () => { places.surfaces.delete(id); };
+  }, [id, places, size, surface, toScreen]);
   const toMm = (x, y) => [((x - (size.width / 2)) / perMm) + view.x, ((y - (size.height / 2)) / perMm) + view.y];
   const inside = ([x, y]) => Math.abs(x) <= halfX + (pixel[0] / 2) && Math.abs(y) <= halfY + (pixel[1] / 2);
 
@@ -117,7 +124,7 @@ export default function ImagePane({
     const { object: hitId, handle } = event.target.dataset || {};
     const mayGrab = mode === 'select' || (mode === 'nerve' && handle !== undefined) || (mode === 'arch' && handle !== undefined);
     if (mayGrab && hitId) {
-      dispatch({ type: 'select', id: hitId });
+      dispatch({ type: 'select', id: hitId, on: id });
       const object = state.objects.find((item) => item.id === hitId);
       const movable = handle !== undefined || object?.kind === 'implant';
       if (!movable || readOnly || object?.locked) return;

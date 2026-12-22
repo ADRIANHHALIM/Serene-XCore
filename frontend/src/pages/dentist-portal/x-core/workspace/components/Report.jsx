@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import Stage from './Stage';
-import { matterText, nameOf, valueOf } from './Inspector';
+import { matterText, nameOf, valueOf } from '../describe.mjs';
 import { isTextual } from '../state/measurements.mjs';
 import { assessImplant } from '../state/plan.mjs';
 import { openMatters } from '../state/guidance.mjs';
@@ -54,7 +54,7 @@ export default function Report({ study, state, onClose }) {
             <div><dt>{copy.patient}</dt><dd>{study.patient?.name || study.patientName || t.noPatient}</dd></div>
             <div><dt>{copy.study}</dt><dd>{study.originalName || study.description}</dd></div>
             <div><dt>{copy.made}</dt><dd>{new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeStyle: 'short' }).format(new Date())}</dd></div>
-            {volume.flat && <div><dt>{copy.scale}</dt><dd>{volume.scale ? `${t.inspector.scaleOf(volume.scale.mm[0])}. ${volume.scale.source === 'manual' ? t.inspector.scaleManual(volume.scale.label) : t.inspector.scaleFrom[volume.scale.source]}` : copy.scaleNone}</dd></div>}
+            {volume.flat && <div><dt>{copy.scale}</dt><dd>{volume.scale ? `${t.info.scaleOf(volume.scale.mm[0])}. ${volume.scale.source === 'manual' ? t.info.scaleManual(volume.scale.label) : t.info.scaleFrom[volume.scale.source]}` : copy.scaleNone}</dd></div>}
           </dl>
           <p>{t.simulation}</p>
         </header>
@@ -67,7 +67,7 @@ export default function Report({ study, state, onClose }) {
           <section>
             <h2>{copy.implants}</h2>
             <table>
-              <thead><tr><th>{t.inspector.tooth}</th><th>{copy.size}</th><th>{copy.toNerve}</th><th>{copy.toImplant}</th><th>{copy.byEye}</th><th>{t.inspector.note}</th></tr></thead>
+              <thead><tr><th>{t.bar.tooth}</th><th>{copy.size}</th><th>{copy.toNerve}</th><th>{copy.toImplant}</th><th>{copy.byEye}</th><th>{t.bar.note}</th></tr></thead>
               <tbody>
                 {implants.map(({ implant, checks }) => (
                   <tr key={implant.id}>
@@ -95,7 +95,7 @@ export default function Report({ study, state, onClose }) {
         )}
         <footer>
           {hidden.length > 0 && <p>{copy.hiddenNote(hidden.join(', '))}</p>}
-          <p>{volume.flat ? copy.pictureMethod : copy.method}{!volume.flat && !volume.scalarStats?.is_true_hu && ` ${t.inspector.relativeNote}`}</p>
+          <p>{volume.flat ? copy.pictureMethod : copy.method}{!volume.flat && !volume.scalarStats?.is_true_hu && ` ${t.info.relativeNote}`}</p>
           {volume.scale?.source === 'detector' && <p><strong>{t.status.detectorScale}.</strong></p>}
           {!volume.flat && !volume.orientationKnown && <p><strong>{t.status.orientationUnknown}.</strong></p>}
         </footer>

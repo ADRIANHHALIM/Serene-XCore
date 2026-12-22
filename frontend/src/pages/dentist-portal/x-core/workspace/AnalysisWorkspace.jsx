@@ -19,7 +19,7 @@ import { newId } from './components/ImagePane';
 import Report from './components/Report';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
-import Inspector from './components/Inspector';
+import SideRail from './components/SideRail';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, ToolRail, TopBar } from './components/Chrome';
 import '@fontsource/b612/latin-400.css';
 import '@fontsource/b612/latin-700.css';
@@ -101,6 +101,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   const [menu, setMenu] = useState(null);
   const [message, setMessage] = useState(resume ? t.status.resumed : null);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [bare, setBare] = useState(false);
   const snapshotRef = useRef(null);
   const hover = useMemo(createHoverStore, []);
   const lut = useMemo(() => buildWindowLut(volume, state.window), [state.window, volume]);
@@ -130,7 +131,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
       return true;
     } catch (error) {
       console.warn('[Workspace] Skala tidak tersimpan:', error);
-      setMessage(t.inspector.scaleProblem.server);
+      setMessage(t.bar.scaleProblem.server);
       return false;
     }
   }, [study.id, volume]);
@@ -142,8 +143,8 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), inspectorOpen: state.inspectorOpen, splits: state.splits });
-  }, [flat, state.inspectorOpen, state.layout, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, splits: state.splits });
+  }, [flat, state.lastPanel, state.layout, state.panel, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -197,13 +198,14 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
         return;
       }
       const command = commandForEvent(event, { readOnly, flat });
+      if (command?.id === 'peek') { event.preventDefault(); setBare(true); return; }
       if (command && (canPlan || !['nerve', 'implant'].includes(command.id))) {
         event.preventDefault();
         run(command);
       }
     };
-    const release = () => setSpaceHeld(false);
-    const onKeyUp = (event) => { if (event.key === ' ') release(); };
+    const release = () => { setSpaceHeld(false); setBare(false); };
+    const onKeyUp = (event) => { if (event.key === ' ' || event.key.toLowerCase() === getCommand('peek').key) release(); };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', release);
@@ -228,10 +230,10 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
     <div className="ws">
       <TopBar study={study} state={state} run={run} save={save} readOnly={readOnly} onBack={onBack} />
       <ToolRail {...shared} />
-      <Stage {...shared} lut={lut} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
-      {state.inspectorOpen && <Inspector {...shared} lut={lut} saveScale={saveScale} />}
+      <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
       {strip}
-      <StatusBar state={state} dispatch={dispatch} hover={hover} message={message} />
+      <SideRail {...shared} lut={lut} saveScale={saveScale} />
+      <StatusBar {...shared} hover={hover} message={message} bare={bare} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}

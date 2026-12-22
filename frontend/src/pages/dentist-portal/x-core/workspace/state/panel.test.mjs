@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extentOf, placeBar, surfaceOrder } from './barPlace.mjs';
+import { createWorkspaceState, workspaceReducer } from './workspaceState.mjs';
+import { createSourceVolume } from '../volume/sourceVolume.mjs';
+import { buildWindowPresets } from '../volume/windowing.mjs';
+import { PANELS, panelFromPrefs } from '../panelRegistry.mjs';
+import { COMMANDS } from '../toolRegistry.mjs';
+import { nameOf } from '../describe.mjs';
+import { t } from '../strings.id.mjs';
+
+const volume = createSourceVolume({
+  seriesUid: 'seri', dimensions: [40, 40, 40], spacing: [1, 1, 1], origin: [0, 0, 0], direction: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], valueRange: [0, 1000],
+}, new Uint16Array(64000).fill(20000));
+const start = (prefs) => createWorkspaceState({ volume, presets: buildWindowPresets(volume), prefs });
+const run = (state, ...actions) => actions.reduce(workspaceReducer, state);
+const implant = (id, x) => ({ id, kind: 'implant', tooth: '', points: [[x, 20, 30], [x, 20, 20]], diameter: 4, length: 10, label: '', locked: false, boneChecked: true });
+
+test('satu panel terbuka pada satu waktu; tombol yang sama menutupnya', () => {
+  const open = start();
+  assert.equal(open.panel, 'case');
+  const view = run(open, { type: 'panel', panel: 'view' });
+  assert.equal(view.panel, 'view');
+  const closed = run(view, { type: 'panel', panel: 'view' });
+  assert.equal(closed.panel, null);
+  assert.equal(run(closed, { type: 'panel' }).panel, 'view', 'pintasan membuka yang terakhir dipakai');
+  assert.equal(run(view, { type: 'panel' }).panel, null);
+});
+
+test('panel yang ditutup tidak dibuka paksa oleh apa pun', () => {
+  const closed = start({ panel: null, lastPanel: 'info' });
+  const objects = [implant('a', 20)];
+  const later = run({ ...closed, objects }, { type: 'select', id: 'a', on: 'axial' }, { type: 'focus', id: 'a' }, { type: 'layout', layout: 'arch' });
+  assert.equal(later.panel, null);
+  assert.equal(run(later, { type: 'panel' }).panel, 'info');
+});
+
+test('pilihan panel yang tersimpan, juga dari versi sebelumnya', () => {
+  assert.deepEqual(panelFromPrefs({}), { panel: 'case', lastPanel: 'case' });
+  assert.deepEqual(panelFromPrefs({ inspectorOpen: false }), { panel: null, lastPanel: 'case' });
+  assert.deepEqual(panelFromPrefs({ inspectorOpen: false, panel: 'info', lastPanel: 'info' }), { panel: 'info', lastPanel: 'info' });
+  assert.deepEqual(panelFromPrefs({ panel: 'sudah-tidak-ada', lastPanel: 'juga' }), { panel: null, lastPanel: 'case' });
+});
+
+test('lencana: angka untuk batas yang dilanggar, titik untuk yang belum dinilai, hilang kalau tidak ada', () => {
+  const { badge } = PANELS.find(({ id }) => id === 'case');
+  const upper = (object) => ({ ...object, points: [object.points[1], object.points[0]] }); // no nerve to assess in the upper jaw
+  assert.equal(badge(start()), null);
+  assert.equal(badge({ ...start(), layout: 'mpr', proposal: null, objects: [upper(implant('a', 10))] }), null);
+  assert.equal(badge({ ...start(), proposal: null, objects: [{ ...upper(implant('a', 10)), boneChecked: false }] }), 0);
+  assert.equal(badge({ ...start(), proposal: null, objects: [upper(implant('a', 10)), upper(implant('b', 15))] }), 2);
+});
+
+test('setiap panel dan perintah punya nama', () => {
+  PANELS.forEach(({ id }) => assert.ok(t.panels[id] && t.panelHints[id], id));
+  COMMANDS.forEach(({ id }) => assert.ok(t.commands[id]?.[0], id));
+  const keys = COMMANDS.map(({ key }) => key);
+  assert.equal(new Set(keys).size, keys.length, 'satu tombol, satu arti');
+});
+
+test('nama objek tidak bergantung pada salinan mana yang ditanyakan', () => {
+  const objects = [{ id: '1', kind: 'distance' }, { id: '2', kind: 'distance' }];
+  assert.equal(nameOf({ ...objects[1] }, objects), 'Jarak 2');
+});
+
+/* ---- where the bar goes ---- */
+
+const stage = { width: 1000, height: 600 };
+const bar = { width: 300, height: 60 };
+const overlaps = (at, box) => at.left < box.right && at.left + bar.width > box.left && at.top < box.bottom && at.top + bar.height > box.top;
+const inside = (at) => at.left >= 0 && at.top >= 0 && at.left + bar.width <= stage.width && at.top + bar.height <= stage.height;
+
+test('bar tidak pernah menutupi objeknya dan tidak keluar dari citra', () => {
+  for (let x = 0; x <= 1000; x += 50) {
+    for (let y = 0; y <= 600; y += 50) {
+      for (const [w, h] of [[10, 10], [60, 200], [400, 20]]) {
+        const box = { left: x, top: y, right: x + w, bottom: y + h };
+        const at = placeBar({ box, pane: { top: 0, bottom: 600 }, stage, bar });
+        assert.ok(inside(at), `${x},${y}`);
+        assert.ok(at.docked || !overlaps(at, box), `${x},${y} ${w}x${h}`);
+      }
+    }
+  }
+});
+
+test('bar tetap di citra objeknya selama muat, baru pindah ke samping', () => {
+  const lower = { top: 300, bottom: 600 };
+  const box = { left: 500, top: 320, right: 520, bottom: 380 };
+  assert.ok(placeBar({ box, pane: lower, stage, bar }).top >= 380, 'di bawah objek, bukan di citra atasnya');
+  const tall = { left: 500, top: 310, right: 540, bottom: 590 };
+  assert.ok(placeBar({ box: tall, pane: lower, stage, bar }).left >= 540);
+  assert.equal(placeBar({ box: null, stage, bar }).docked, true);
+});
+
+test('citra tempat objek diklik didahulukan', () => {
+  assert.deepEqual(surfaceOrder(['axial', 'pano', 'section0'], 'pano'), ['pano', 'section0', 'axial']);
+  assert.deepEqual(surfaceOrder(['axial', 'pano', 'section-1', 'section0'], null)[0], 'section0');
+});
+
+test('luas objek di citra: hanya kalau memang ada di irisan itu', () => {
+  const view = { surface: { near: 0.5 }, toScreen: ([x, y, z]) => [x * 10, y * 10, z], size: { width: 400, height: 400 } };
+  const line = { kind: 'distance', points: [[2, 3, 0], [6, 9, 0]] };
+  assert.deepEqual(extentOf(line, view), { left: 20, top: 30, right: 60, bottom: 90 });
+  assert.equal(extentOf({ ...line, points: [[2, 3, 4], [6, 9, 4]] }, view), null, 'irisan lain');
+  assert.equal(extentOf({ ...line, points: [[52, 3, 0], [56, 9, 0]] }, view), null, 'di luar layar');
+  assert.equal(extentOf(line, { ...view, surface: { curved: true } }), null, 'panoramik tidak menampilkan ukuran');
+  const across = extentOf({ kind: 'implant', diameter: 4, points: [[20, 20, 5], [20, 20, -5]] }, view);
+  assert.ok(Math.abs(across.right - across.left - 40) < 1, 'potongan melintang implan 4 mm');
+  const nerve = { kind: 'nerve', points: [[5, 5, 0], [30, 30, 0], [35, 5, 9]] };
+  const seen = extentOf(nerve, { ...view, here: [31, 31, 0] });
+  assert.ok(seen.left < 300 && seen.right > 300 && seen.right - seen.left < 60, 'hanya titik yang sedang dilihat');
+});

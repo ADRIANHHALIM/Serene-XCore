@@ -6,6 +6,7 @@ import { POINTS_NEEDED } from './measurements.mjs';
 import {
   activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, refitImplants, resizeImplant, sideOf, toothAt, toothSites,
 } from './plan.mjs';
+import { panelFromPrefs } from '../panelRegistry.mjs';
 
 /**
  * One reducer for the whole workspace. There is one active tool, one position in the
@@ -65,12 +66,13 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     objects: [],
     hiddenIds: [],
     selectedId: null,
+    selectedOn: null, // the picture it was picked in, so its bar appears there
     draft: null,
     drag: null,
     dragging: false,
     past: [],
     future: [],
-    inspectorOpen: prefs.inspectorOpen !== false,
+    ...panelFromPrefs(prefs),
   };
   return resume ? applyLook(state, resume) : state;
 }
@@ -310,16 +312,16 @@ export function workspaceReducer(state, action) {
       const points = [...base.points, action.point];
       if (points.length < POINTS_NEEDED[state.tool]) return { ...state, draft: { ...base, points } };
       const object = { id: action.id, kind: base.kind, planeId: base.planeId, points, label: '', locked: false };
-      if (base.kind === 'calibrate') return { ...state, draft: null, tool: RESTING_TOOL, calibrating: points, inspectorOpen: true };
+      if (base.kind === 'calibrate') return { ...state, draft: null, tool: RESTING_TOOL, calibrating: points };
       if (base.kind === 'implant') {
         const placed = implantFrom(points[0], points[1], { ...state.nextImplant, mm: mmPerUnit(state.volume) ?? 1 });
         if (!placed) return state;
         Object.assign(object, placed, { boneChecked: false });
         const jaw = jawOf(state.volume, object);
         object.tooth = toothOfPoint(state, object.points[0], jaw);
-        return { ...withObjects(state, [...state.objects, object]), jaw, draft: null, selectedId: object.id, tool: afterDrawing(state) };
+        return { ...withObjects(state, [...state.objects, object]), jaw, draft: null, selectedId: object.id, selectedOn: action.surfaceId, tool: afterDrawing(state) };
       }
-      return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, tool: afterDrawing(state) };
+      return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, selectedOn: action.surfaceId, tool: afterDrawing(state) };
     }
     case 'nervePoint': {
       const next = addNervePoint(state, action);
@@ -347,7 +349,7 @@ export function workspaceReducer(state, action) {
     }
 
     case 'select':
-      return { ...state, selectedId: action.id };
+      return { ...state, selectedId: action.id, selectedOn: action.on ?? null };
     case 'update': {
       const object = find(state, action.id);
       if (!object || (object.locked && !('locked' in action.patch))) return state;
@@ -407,8 +409,11 @@ export function workspaceReducer(state, action) {
       return { ...state, objects, past: [...state.past, state.objects], future, selectedId: keepSelection(state, objects) };
     }
 
-    case 'inspector':
-      return { ...state, inspectorOpen: action.open ?? !state.inspectorOpen };
+    case 'panel': {
+      // The same sign opens and closes; without a name it is the panel used last.
+      const panel = action.panel ?? state.panel ?? state.lastPanel;
+      return state.panel === panel ? { ...state, panel: null } : { ...state, panel, lastPanel: panel };
+    }
     default:
       return state;
   }
@@ -418,7 +423,7 @@ const middleOf = (points) => points[0].map((_, axis) => points.reduce((sum, poin
 
 /** Goes to an object, in a layout that can show it. The current layout stays if it can. */
 function focusOn(state, object, pointIndex = null) {
-  const chosen = { ...state, selectedId: object.id };
+  const chosen = { ...state, selectedId: object.id, selectedOn: null };
   if (object.kind === 'keyview') return object.look ? { ...applyLook(chosen, object.look), selectedId: object.id } : lookAt(chosen, object.points[0]);
   if (state.volume.flat) return lookAt(chosen, middleOf(object.points));
   const within = (...layouts) => (layouts.includes(state.layout) ? { maximized: null } : { layout: layouts[0], maximized: null });

@@ -5,7 +5,8 @@ import { hiddenCount } from '../state/workspaceState.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
 import { toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from './ImagePane';
-import { nameOf as objectName, valueOf } from './Inspector';
+import { matterText, nameOf as objectName, settle, valueOf } from '../describe.mjs';
+import { openMatters } from '../state/guidance.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
@@ -97,36 +98,62 @@ export function createHoverStore() {
   };
 }
 
-/** Reads as one sentence about now: what the tool expects, what needs care, what is under the cursor. */
-export function StatusBar({ state, dispatch, hover, message }) {
-  const { volume, tool, draft, keepTool, window: win, slab } = state;
+/**
+ * What has to be known with every panel closed: what the tool expects, the most serious
+ * open matter in words, and anything about this picture that changes how to read it.
+ */
+export function StatusBar({ state, dispatch, run, readOnly, hover, message, bare }) {
+  const { volume, tool, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
   const drawn = draft?.points.length || 0;
   const needed = POINTS_NEEDED[tool] ? POINTS_NEEDED[tool] - drawn : 0;
   const hint = t.status.hints[tool]?.[drawn] || (needed > 0 && t.status.pointsLeft(needed));
+  const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
       {reading?.refusal
-        ? <span className="is-warn"><Glyph of="warn" size={16} />{reading.refusal}</span>
-        : <span role="status"><strong>{nameOf(tool)}</strong>{keepTool && ` (${t.status.keep})`}{hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>}</span>}
-      {volume.flat && !volume.scale && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.noScale}</span>}
-      {volume.scale?.source === 'detector' && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.detectorScale}</span>}
-      {state.orientation.mirrored && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.mirrored}</span>}
-      {!volume.spacingKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.placeholderScale}</span>}
-      {!volume.flat && !volume.orientationKnown && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.orientationUnknown}</span>}
-      {!volume.uniformSliceSpacing && <span className="is-warn"><Glyph of="warn" size={16} />{t.status.unevenSlices}</span>}
-      {hidden > 0 && (
-        <span className="is-warn"><Glyph of="eyeOff" size={16} />{t.status.hidden(hidden)}
-          <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.inspector.showAll}</button>
-        </span>
-      )}
+        ? warn(reading.refusal)
+        : <span role="status"><strong>{nameOf(bare ? 'peek' : tool)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>}
+      <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
+      {orientation.mirrored && warn(t.status.mirrored)}
+      {!volume.spacingKnown && warn(t.status.placeholderScale)}
+      {!volume.flat && !volume.orientationKnown && warn(t.status.orientationUnknown)}
+      {!volume.uniformSliceSpacing && warn(t.status.unevenSlices)}
+      {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
       <span className="ws-status-end">
-        {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.inspector.slabMean.toLowerCase()}</span>}
-        <span>W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
-        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.inspector.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
+        {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} />}
+        {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.view.slabMean.toLowerCase()}</span>}
+        <span className="ws-levels">W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
+        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.info.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
     </footer>
+  );
+}
+
+/** One sentence, the worst one; the others are a press away. */
+function TopMatter({ state, dispatch, run, readOnly }) {
+  const matters = useMemo(() => openMatters(state).filter(({ tone }) => !readOnly || tone === 'fail'), [readOnly, state]);
+  if (!matters.length) return null;
+  const [first, ...others] = matters;
+  const failing = first.tone === 'fail';
+  const [action] = first.actions;
+  return (
+    <span className={`ws-top-matter${failing ? ' is-warn' : ''}`}>
+      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterText(first, state.objects)}>{matterText(first, state.objects)}</span>
+      {!readOnly && action && <button type="button" className="ws-link" onClick={() => settle(first, action, { dispatch, run, flat: state.volume.flat })}>{t.settle[action]}</button>}
+      {others.length > 0 && <button type="button" className="ws-link" onClick={() => { if (state.panel !== 'case') dispatch({ type: 'panel', panel: 'case' }); }}>{t.status.more(others.length)}</button>}
+    </span>
+  );
+}
+
+/** How far a length on this picture can be trusted, in a few words. */
+function ScaleState({ volume: { scale }, readOnly, run }) {
+  return (
+    <span className="ws-scale-state" title={t.status.scaleHint[scale?.source || 'none']}>
+      {t.status.scale[scale?.source || 'none']}
+      {!scale && !readOnly && <button type="button" className="ws-link" onClick={() => run('calibrate')}>{t.settle.calibrate}</button>}
+    </span>
   );
 }
 
@@ -210,7 +237,7 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
       : [];
     const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
     const commands = COMMANDS
-      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
+      .filter((command) => command.id !== 'palette' && command.kind !== 'hold' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
       .filter(({ id }) => fits(t.commands[id].join(' ')))
       .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
     return [...teeth, ...things, ...commands];

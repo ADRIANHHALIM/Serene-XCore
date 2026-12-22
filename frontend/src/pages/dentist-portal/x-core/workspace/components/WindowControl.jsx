@@ -4,7 +4,7 @@ import { nativeToStored } from '../volume/sourceVolume.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
 const HEIGHT = 92;
-const copy = t.inspector;
+const copy = t.view;
 
 /**
  * The window is set on the scan's own histogram. Every column is painted in the grey it

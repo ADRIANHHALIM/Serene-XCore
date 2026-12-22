@@ -163,7 +163,10 @@ test('alur kalibrasi: dua klik, lalu menunggu panjangnya; Esc membatalkan', () =
   assert.deepEqual([asked.calibrating.length, asked.objects.length, asked.tool], [2, 0, 'select']);
   assert.equal(run(asked, { type: 'cancel' }).calibrating, null);
   assert.deepEqual(openMatters(start(picture())), []);
-  assert.equal(openMatters({ ...start(picture()), objects: [line] })[0].text, 'noScaleYet');
+  // A length in pixels is honest and asks for nothing; a plan cannot do without a scale.
+  assert.deepEqual(openMatters({ ...start(picture()), objects: [line] }), []);
+  const nerve = { id: 'n', kind: 'nerve', side: 'picture', points: [[10, 80, 0], [90, 80, 0]], diameter: 2.5, unchecked: [] };
+  assert.equal(openMatters({ ...start(picture()), objects: [line, nerve] })[0].text, 'noScaleYet');
 });
 
 test('tampilan foto dan CBCT tidak saling tertukar saat dibuka lagi', () => {

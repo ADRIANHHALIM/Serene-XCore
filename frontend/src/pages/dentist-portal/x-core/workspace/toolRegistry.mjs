@@ -3,7 +3,8 @@
  * are generated from it, so a shortcut cannot mean two things in two places. The sign for
  * each command is drawn in `components/Glyph.jsx` under the same id.
  *
- * `kind`     tool   = becomes the active tool; action = dispatches once
+ * `kind`     tool   = becomes the active tool; action = dispatches once;
+ *            hold   = lasts as long as the key is down
  * `writes`   creates or changes clinical data, so it is off in read-only studies
  * `only`     'scan' (CBCT) or 'picture' (radiograph) when it means nothing in the other
  */
@@ -51,7 +52,8 @@ export const COMMANDS = Object.freeze([
   { id: 'crosshairVisible', kind: 'action', key: 'x', only: 'scan', action: { type: 'crosshairVisible' } },
   { id: 'resetViews', kind: 'action', key: 'r', action: { type: 'resetViews' } },
   { id: 'seeThrough', kind: 'action', key: 'o', only: 'scan', action: { type: 'seeThrough' } },
-  { id: 'inspector', kind: 'action', key: '\\', action: { type: 'inspector' } },
+  { id: 'peek', kind: 'hold', key: 'q' },
+  { id: 'panel', kind: 'action', key: '\\', action: { type: 'panel' } },
   { id: 'report', kind: 'ui', key: 'mod+p' },
   { id: 'palette', kind: 'ui', key: 'mod+k' },
   { id: 'help', kind: 'ui', key: '?' },

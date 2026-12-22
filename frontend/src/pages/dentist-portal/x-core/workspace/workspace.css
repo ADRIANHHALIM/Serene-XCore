@@ -185,7 +185,7 @@
 
 /* ---- inspector ---- */
 .ws-inspector { grid-area: inspector; width: 288px; min-height: 0; padding: 14px 16px 24px 18px; overflow: hidden auto; border-left: 1px solid var(--ws-line); }
-.ws-group { display: grid; gap: 8px; }
+.ws-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ws-group + .ws-group { margin-top: 30px; }
 .ws-group h2 { display: flex; justify-content: space-between; color: var(--ws-dim); }
 .ws-group h2 span { color: var(--ws-text); }
@@ -311,7 +311,9 @@
   .ws-top-end .ws-key, .ws-identity p { display: none; }
 }
 @media (max-width: 1100px) {
-  .ws-inspector { width: 236px; padding-inline: 12px; }
+  .ws-inspector { width: 252px; padding-inline: 12px; }
+  .is-selected .ws-row-main output { font-size: inherit; }
+  .ws-detail { padding-left: 8px; }
   .ws-layouts .ws-btn, .ws-top-end > .ws-btn { gap: 0; font-size: 0; }
   .ws-status .ws-status-end { display: none; }
 }

@@ -21,8 +21,8 @@ const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const VIEWS = {
   front: { label: 'Depan', from: [0, -1, 0], up: [0, 0, 1] },
   back: { label: 'Belakang', from: [0, 1, 0], up: [0, 0, 1] },
-  right: { label: 'Kanan', from: [-1, 0, 0], up: [0, 0, 1] },
-  left: { label: 'Kiri', from: [1, 0, 0], up: [0, 0, 1] },
+  right: { label: 'Kanan', unsure: 'Sisi 1', from: [-1, 0, 0], up: [0, 0, 1] },
+  left: { label: 'Kiri', unsure: 'Sisi 2', from: [1, 0, 0], up: [0, 0, 1] },
   top: { label: 'Atas', from: [0, 0, 1], up: [0, -1, 0] },
   bottom: { label: 'Bawah', from: [0, 0, -1], up: [0, -1, 0] },
 };
@@ -181,7 +181,7 @@ export default function VolumePane({ state, dispatch }) {
       <div className="ws-pane-head"><h2>{t.planes.volume}</h2></div>
       <PaneTools paneId="volume" state={state} dispatch={dispatch}>
         {!failed && Object.entries(VIEWS).map(([id, view]) => (
-          <button key={id} type="button" className="ws-btn" onClick={() => sceneRef.current?.look(view)}>{view.label}</button>
+          <button key={id} type="button" className="ws-btn" onClick={() => sceneRef.current?.look(view)}>{(!volume.orientationKnown && view.unsure) || view.label}</button>
         ))}
       </PaneTools>
     </section>

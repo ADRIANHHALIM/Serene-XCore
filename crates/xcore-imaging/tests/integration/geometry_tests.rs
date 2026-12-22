@@ -183,3 +183,28 @@ fn uploaded_sidecars_are_never_trusted() {
     }
     fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn overlapping_conversions_of_one_series_both_succeed() {
+    let dir = temp_study("overlap");
+    let positions: Vec<_> = (0..12).map(|i| [0.0, 0.0, 0.4 * f64::from(i)]).collect();
+    write_series(&dir, "1.2.3.77", Some(AXIAL), &positions);
+    let series = scan_study_directory(&dir).unwrap().series.remove(0);
+    let (dir_ref, series_ref) = (dir.as_path(), &series);
+    for _ in 0..40 {
+        fs::remove_dir_all(volume_cache_dir(&dir)).ok();
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = [QualityPreset::Standard, QualityPreset::High, QualityPreset::Standard]
+                .into_iter()
+                .map(|quality| scope.spawn(move || convert_series_to_vti(dir_ref, series_ref, quality, |_, _| {}).map(|_| ())))
+                .collect();
+            for job in jobs {
+                job.join().unwrap().expect("a conversion failed because another one was running");
+            }
+        });
+    }
+    let left: Vec<_> = fs::read_dir(volume_cache_dir(&dir)).unwrap().filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert!(left.is_empty(), "no temporary files stay behind");
+    fs::remove_dir_all(dir).ok();
+}

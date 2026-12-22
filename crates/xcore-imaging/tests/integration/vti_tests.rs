@@ -242,6 +242,10 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     let orphan_tmp = volume_cache_dir(tmp.path()).join(format!("volume_{safe}.vti.tmp"));
     fs::write(&stale_vti, b"stale").unwrap();
     fs::write(&orphan_tmp, b"partial").unwrap();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    fs::File::options().write(true).open(&orphan_tmp).unwrap().set_modified(hours_ago).unwrap();
+    let busy_tmp = volume_cache_dir(tmp.path()).join(format!("volume_{safe}.vti.other.tmp"));
+    fs::write(&busy_tmp, b"being written by another conversion").unwrap();
 
     let scanned = scan_study_directory(tmp.path()).unwrap();
     let first = convert_series_to_vti(tmp.path(), &scanned.series[0], QualityPreset::Standard, |_, _| {})
@@ -252,6 +256,7 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     assert_eq!(raw_len, (4 * 4 * 3 * 2) as u64);
     assert!(!stale_vti.exists(), "stale tier vti must be pruned");
     assert!(!orphan_tmp.exists(), "orphan tmp must be pruned");
+    assert!(busy_tmp.exists(), "a conversion still running must keep its file");
 
     let meta: VolumeCacheMeta = serde_json::from_slice(&fs::read(&first.meta_path).unwrap()).unwrap();
     assert_eq!(meta.raw_dtype.as_deref(), Some(RAW_DTYPE_U16));

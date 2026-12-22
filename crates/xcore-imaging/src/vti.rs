@@ -58,6 +58,24 @@ pub(crate) fn sidecar_sibling(meta_path: &Path, file_name: &str) -> Result<PathB
     }
 }
 
+/// Two conversions of one series can overlap: one started by the upload, one by the first
+/// person to open it. Each writes to a file of its own; the last rename wins, whole.
+fn unique_temp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("volume");
+    path.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()))
+}
+
+/// Unfinished files older than this were left by a process that died.
+const ORPHAN_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+fn is_abandoned(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age > ORPHAN_TEMP_AGE)
+}
+
 /// Removes a temporary file automatically if dropped before being renamed into place.
 struct TempFileGuard {
     path: PathBuf,
@@ -441,7 +459,7 @@ pub fn write_vti_zlib(
         fs::create_dir_all(parent)?;
     }
 
-    let tmp_path = path.with_extension("vti.tmp");
+    let tmp_path = unique_temp_path(path);
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
         let mut out = File::create(&tmp_path)?;
@@ -636,7 +654,7 @@ pub fn write_volume_cache_with_quality(
             });
 
     if !can_reuse_canonical_raw {
-        let tmp_raw = cache_dir.join(format!("volume_{safe_uid}.raw.tmp"));
+        let tmp_raw = unique_temp_path(&raw_path);
         let mut raw_guard = TempFileGuard::new(tmp_raw.clone());
         {
             let mut out = File::create(&tmp_raw)?;
@@ -673,7 +691,7 @@ pub fn write_volume_cache_with_quality(
 
 /// Atomically rewrites a `.meta.json` sidecar.
 pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(), ImagingError> {
-    let tmp = meta_path.with_extension("json.tmp");
+    let tmp = unique_temp_path(meta_path);
     let mut guard = TempFileGuard::new(tmp.clone());
     let bytes = serde_json::to_vec_pretty(meta)
         .map_err(|e| ImagingError::InvalidInput(format!("Cannot serialize volume meta: {e}")))?;
@@ -683,7 +701,7 @@ pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(),
     Ok(())
 }
 
-/// Removes stale multi-tier `.vti` or orphan `.tmp` files for one series so only
+/// Removes stale multi-tier `.vti` or abandoned `.tmp` files for one series so only
 /// the active `.vti` and canonical `.raw` remain on disk.
 pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
     let Ok(entries) = fs::read_dir(volume_cache_dir(study_dir)) else {
@@ -704,7 +722,8 @@ pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
         let is_stale_tier = name.starts_with(&tier_prefix)
             && (name.ends_with(".vti") || name.ends_with(".raw") || name.ends_with(".meta.json"));
         let is_orphan_tmp = (name.starts_with(&base_prefix) || name.starts_with(&tier_prefix))
-            && name.ends_with(".tmp");
+            && name.ends_with(".tmp")
+            && is_abandoned(&path);
 
         if (is_stale_tier || is_orphan_tmp)
             && name != active_vti

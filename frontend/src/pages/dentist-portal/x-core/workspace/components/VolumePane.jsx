@@ -7,14 +7,15 @@ import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
 import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor';
 import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
-import vtkCylinderSource from '@kitware/vtk.js/Filters/Sources/CylinderSource';
 import vtkLight from '@kitware/vtk.js/Rendering/Core/Light';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
 import { resolvePresetTransferFunction } from '../../config/volumePresets';
 import { computeSolidOpacityUnitDistance } from '../../utils/volumeScalarStats.mjs';
+import { buildImplantVtkPolyData } from '../../utils/implantGeometry.mjs';
 import { buildNerveCanalVtkPolyData } from '../../utils/nerveCanalGeometry.mjs';
 import { assessImplant } from '../state/plan.mjs';
+import { GENERIC_SHAPE } from '../volume/implantShape.mjs';
 import { STORED_MAX, worldToIndex } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
 import { PaneHead, PaneTools } from './Panes';
@@ -125,9 +126,10 @@ function planActors(objects, toScene, failing) {
     const actor = vtkActor.newInstance();
     if (object.kind === 'implant') {
       const [a, b] = object.points.map(toScene);
-      const direction = b.map((value, axis) => value - a[axis]);
-      const source = vtkCylinderSource.newInstance({ radius: object.diameter / 2, height: object.length, resolution: 40, center: a.map((value, axis) => (value + b[axis]) / 2), direction });
-      mapper.setInputConnection(source.getOutputPort());
+      mapper.setInputData(buildImplantVtkPolyData(
+        { diameter: object.diameter, length: object.length, geometryType: GENERIC_SHAPE },
+        { center: a.map((value, axis) => (value + b[axis]) / 2), axis: b.map((value, axis) => value - a[axis]), radialSegments: 48 },
+      ));
       actor.getProperty().setColor(...(failing.has(object.id) ? WARN : METAL));
     } else {
       mapper.setInputData(buildNerveCanalVtkPolyData({ ...object, diameterMm: object.diameter, points: object.points.map(toScene) }));

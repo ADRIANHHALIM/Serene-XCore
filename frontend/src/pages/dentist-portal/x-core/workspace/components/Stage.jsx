@@ -22,8 +22,8 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   useLayoutEffect(() => {
     // At once, not a frame later: otherwise the old picture is seen stretched to the new size.
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-      const panel = still ? null : document.getElementById('ws-panel');
-      flushSync(() => setSize({ width, height, beside: panel?.offsetWidth ?? 0 }));
+      const beside = still ? 0 : ['ws-panel', 'ws-copilot'].reduce((sum, id) => sum + (document.getElementById(id)?.offsetWidth ?? 0), 0);
+      flushSync(() => setSize({ width, height, beside }));
     });
     observer.observe(stageRef.current);
     return () => observer.disconnect();

@@ -1,87 +1,103 @@
 import React from 'react';
 
 /**
- * The workspace's own signs, drawn on a 20-unit grid with one 1.4 stroke and square
- * ends. One rule carries the drawing tools: a solid dot is a click. Distance shows two
- * dots, angle three, grey value one, so the sign already says how the tool is used.
+ * The workspace's own signs, on a 24-unit grid with one thin round stroke. Drawing tools
+ * share a grammar: an open ring is a point that is clicked, so the sign already says how
+ * the tool is used. Things of the jaw are drawn as they look on a radiograph.
  */
-const dot = (x, y) => <circle key={`${x}-${y}`} cx={x} cy={y} r="2" fill="currentColor" stroke="none" />;
-const pane = <rect x="2.5" y="3.5" width="15" height="13" />;
+const ring = (x, y, r = 1.9) => <circle key={`${x}-${y}`} cx={x} cy={y} r={r} fill="var(--glyph-paper, none)" />;
+const dot = (x, y, r = 1.3) => <circle key={`d${x}-${y}`} cx={x} cy={y} r={r} fill="currentColor" stroke="none" />;
+const frame = <rect x="3.5" y="4.5" width="17" height="15" rx="1.5" />;
+const star = 'M12 3c.9 5.6 3.4 8.1 9 9-5.6.9-8.1 3.4-9 9-.9-5.6-3.4-8.1-9-9 5.6-.9 8.1-3.4 9-9z';
+const cube = 'm12 3.5 7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5z';
+const molar = 'M6.2 4.2c2.3-1.1 3.6.4 5.8.4s3.5-1.5 5.8-.4c2.4 1.2 2.3 4.6 1.3 7.3-.7 2-.9 8.7-3 8.7-1.9 0-1.6-5.7-4.1-5.7s-2.2 5.7-4.1 5.7c-2.1 0-2.3-6.7-3-8.7-1-2.7-1.1-6.1 1.3-7.3z';
+const eye = 'M2.5 12s3.5-6.2 9.5-6.2 9.5 6.2 9.5 6.2-3.5 6.2-9.5 6.2S2.5 12 2.5 12z';
 
 const GLYPHS = {
-  select: <path d="M5 2.5v13l3.4-3.2 2.2 5 2.2-1-2.2-4.8h4.7z" />,
-  window: (
-    <>
-      <path d="M2.5 16.5v-3h3.75v-3H10v-3h3.75v-4h3.75v13z" />
-      <path d="M10 16.5v-9h3.75v-4h3.75v13z" fill="currentColor" stroke="none" />
-    </>
-  ),
-  pan: <path d="M10 2v16M2 10h16M7.5 4.5 10 2l2.5 2.5M7.5 15.5 10 18l2.5-2.5M4.5 7.5 2 10l2.5 2.5M15.5 7.5 18 10l-2.5 2.5" />,
-  zoom: <><circle cx="8.5" cy="8.5" r="6" /><path d="m13 13 5 5M8.5 6v5M6 8.5h5" /></>,
-  distance: <><path d="M4 16 16 4" />{dot(4, 16)}{dot(16, 4)}</>,
-  angle: <><path d="M14.5 3.5 4 16h13" /><path d="M8 11.3a6 6 0 0 1 2.2 4.7" />{dot(14.5, 3.5)}{dot(4, 16)}{dot(17, 16)}</>,
-  path: <><path d="M3.5 16.5c0-6 3-5 6-7s4-3 6.5-6" />{dot(3.5, 16.5)}{dot(9.5, 9.5)}{dot(16, 3.5)}</>,
-  axes: <><path d="M4.5 3v11M9.5 16.5 17 8" />{dot(4.5, 3)}{dot(4.5, 14)}{dot(9.5, 16.5)}{dot(17, 8)}</>,
-  probe: <><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" />{dot(10, 10)}</>,
-  perio: <><path d="M10 3v14M5 9.5h10" />{dot(10, 3)}{dot(10, 9.5)}{dot(10, 17)}</>,
-  calibrate: <><path d="M3 13.5h14M3 10v7M17 10v7M6.5 13.5v-2M10 13.5v-3M13.5 13.5v-2" />{dot(3, 6)}{dot(17, 6)}</>,
-  shape: <path d="M4 7l5-3.5 7 3-1 7.5-7 2.5-4.5-4z" strokeDasharray="3 2" />,
-  rotateLeft: <><path d="M4.5 3.5v4.5H9" /><path d="M4.8 8a6.5 6.5 0 1 1-1 4.5" /></>,
-  rotateRight: <><path d="M15.5 3.5v4.5H11" /><path d="M15.2 8a6.5 6.5 0 1 0 1 4.5" /></>,
-  mirror: <><path d="M10 2.5v15" strokeDasharray="2.5 2" /><path d="M7.5 5.5v9h-5zM12.5 5.5v9h5z" /></>,
-  imageBack: <>{pane}<path d="M11.5 7 8.5 10l3 3" /></>,
-  imageNext: <>{pane}<path d="m8.5 7 3 3-3 3" /></>,
-  undo: <path d="M6.5 3 2.5 7l4 4M2.5 7h9a5 5 0 0 1 0 10H7" />,
-  redo: <path d="m13.5 3 4 4-4 4M17.5 7h-9a5 5 0 0 0 0 10H13" />,
-  keepTool: <path d="M6.5 2.5h7M8 2.5v6l-3 3.5h10l-3-3.5v-6M10 12v6" />,
-  crosshairVisible: <path d="M10 1.5V7M10 13v5.5M1.5 10H7M13 10h5.5" />,
-  resetViews: <><path d="M2.5 6.5v-4h4M13.5 2.5h4v4M17.5 13.5v4h-4M6.5 17.5h-4v-4" /><rect x="6.5" y="6.5" width="7" height="7" /></>,
-  help: <><path d="M6.5 7a3.5 3.5 0 1 1 5.2 3.1c-1.1.6-1.7 1.3-1.7 2.6" />{dot(10, 16.5)}</>,
-  filter: <path d="M2.5 4h15M5 8.5h10M7.5 13h5M9 17h2" />,
-  invert: <><circle cx="10" cy="10" r="7" /><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" stroke="none" /></>,
-  layoutMpr: <>{pane}<path d="M10 3.5v13M2.5 11.5h15" /></>,
-  layoutArch: <>{pane}<path d="M2.5 10.5h15M7.5 3.5v7M6.5 10.5v6M10 10.5v6M13.5 10.5v6" /></>,
-  layoutImplant: <>{pane}<path d="M10 3.5v13M5 6.5h2.5v7H5M12.5 6.5H15v7h-2.5" /></>,
-  arrow: <><path d="M4 16 15.5 4.5M9 4h7v7" />{dot(4, 16)}</>,
-  text: <><path d="M3 5h14M3 9h14M3 13h7" />{dot(15, 14.5)}</>,
-  arch: <><path d="M3.5 16C3.5 8 5.5 4 10 4s6.5 4 6.5 12" />{dot(3.5, 16)}{dot(10, 4)}{dot(16.5, 16)}</>,
-  nerve: <><path d="M2.5 6c4 0 5 8 9 8s3-4 6-4" /><path d="M2.5 9.5c2.5 0 4.5 8 9 8 4 0 4-4 6-4" /></>,
-  implant: <><path d="M6 5.5h8M7 5.5l.5 9L10 18l2.5-3.5.5-9M7 8.5h6M7.2 11.5h5.6" />{dot(10, 3)}</>,
-  capture: <><path d="M2.5 6.5v-4h4M13.5 2.5h4v4M17.5 13.5v4h-4M6.5 17.5h-4v-4" /><path d="M6.5 6.5h7v7.5L10 11.5 6.5 14z" /></>,
-  seeThrough: <><path d="m10 2 7 4v8l-7 4-7-4V6z" />{dot(10, 10)}</>,
-  report: <><path d="M4.5 2.5h11v15h-11zM7.5 6.5h5M7.5 10h5M7.5 13.5h3" /></>,
-  archBack: <path d="M12.5 4.5 7 10l5.5 5.5" />,
-  archNext: <path d="M7.5 4.5 13 10l-5.5 5.5" />,
-  keyview: <path d="M5.5 3h9v14L10 13.5 5.5 17z" />,
-  tooth: <path d="M5 3.5c2-1 3 .5 5 .5s3-1.5 5-.5 1.5 5 .5 7-1 6-2.5 6-1.5-4.5-3-4.5S8.5 16.5 7 16.5s-1.5-4-2.5-6-1.5-6 .5-7z" />,
-  pass: <path d="m4 10.5 4 4 8-9" />,
-  open: <circle cx="10" cy="10" r="6.5" strokeDasharray="3 2.8" />,
-  review: <><circle cx="10" cy="10" r="6.5" />{dot(10, 10)}</>,
-  layoutVolume: <path d="m10 2 7 4v8l-7 4-7-4V6zM3 6l7 4 7-4M10 10v8" />,
-  panel: <>{pane}<path d="M12 3.5v13" /></>,
-  case: <><path d="M7 5h10M7 10h10M7 15h10" />{dot(3.5, 5)}{dot(3.5, 10)}{dot(3.5, 15)}</>,
-  view: <><path d="M2.5 5.5h5M12.5 5.5h5M2.5 14.5h9M16.5 14.5h1" /><circle cx="10" cy="5.5" r="2.5" /><circle cx="14" cy="14.5" r="2.5" /></>,
-  info: <><circle cx="10" cy="10" r="7.5" /><path d="M10 9v5" />{dot(10, 6)}</>,
-  // Four points around one dot: many looks at the same spot.
-  assistant: <><path d="M10 1.8c.9 5 3.2 7.3 8.2 8.2-5 .9-7.3 3.2-8.2 8.2-.9-5-3.2-7.3-8.2-8.2 5-.9 7.3-3.2 8.2-8.2z" />{dot(10, 10)}</>,
-  send: <path d="M10 16.5v-13M4.5 9 10 3.5 15.5 9" />,
-  more: <path d="m6 2 8 8-8 8" strokeWidth="2.4" />,
-  trash: <path d="M3 5.5h14M7.5 5.5v-3h5v3M5 5.5l.8 12h8.4l.8-12M8.3 9v5M11.7 9v5" />,
-  peek: <><path d="M1.5 10S4.5 4.5 10 4.5 18.5 10 18.5 10 15.5 15.5 10 15.5 1.5 10 1.5 10z" /><path d="m4 17 12-14" /></>,
-  palette: <><circle cx="8.5" cy="8.5" r="5.5" /><path d="m12.7 12.7 5 5" /></>,
-  back: <path d="M12.5 3.5 6 10l6.5 6.5" />,
-  close: <path d="m4.5 4.5 11 11M15.5 4.5l-11 11" />,
-  warn: <><path d="M10 2.5 18.5 17h-17zM10 8v4.5" />{dot(10, 14.8)}</>,
-  eye: <><path d="M1.5 10S4.5 4.5 10 4.5 18.5 10 18.5 10 15.5 15.5 10 15.5 1.5 10 1.5 10z" />{dot(10, 10)}</>,
-  eyeOff: <path d="M1.5 8.5S4.5 13 10 13s8.5-4.5 8.5-4.5M10 13v3M4.7 11.5 3 14M15.3 11.5 17 14" />,
-  lock: <><rect x="4" y="9" width="12" height="8.5" /><path d="M6.5 9V6a3.5 3.5 0 0 1 7 0v3" /></>,
-  maximize: <path d="M11.5 3.5h5v5M8.5 16.5h-5v-5" />,
-  restore: <path d="M16.5 8.5h-5v-5M3.5 11.5h5v5" />,
+  select: <path d="M6.5 3.8v14.4l3.7-3.4 2.5 5.4 2.3-1.1-2.5-5.3h5.2z" />,
+  // Contrast, the sign radiology viewers use for window and level.
+  window: <><circle cx="12" cy="12" r="7.5" /><path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none" /></>,
+  invert: <><path d="M4.5 4.5h10v5h-5v5h-5z" /><path d="M9.5 9.5h10v10h-10z" fill="currentColor" /></>,
+  filter: <path d="M4 5.5h16l-6.2 7.3v5.4l-3.6 1.8v-7.2z" />,
+  pan: <path d="M12 3v18M3 12h18M9.3 5.6 12 3l2.7 2.6M9.3 18.4 12 21l2.7-2.6M5.6 9.3 3 12l2.6 2.7M18.4 9.3 21 12l-2.6 2.7" />,
+  zoom: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.3 15.3 5.2 5.2M10.5 7.8v5.4M7.8 10.5h5.4" /></>,
+
+  distance: <><path d="M6.4 17.6 17.6 6.4" />{ring(5, 19)}{ring(19, 5)}</>,
+  path: <><path d="M5.2 17.1C5.6 9.8 9.7 14 12.3 11.3M14.4 9.1c2-1.2 3.6-.6 4.4-2.4" />{ring(5, 19)}{ring(13.3, 10.2)}{ring(19, 5)}</>,
+  angle: <><path d="M6.1 17.4 15.9 5.6M6.9 19H18" /><path d="M10.6 12.3c2 1.3 3.2 3.6 3.2 6.5" />{ring(5, 19)}</>,
+  axes: <><path d="M6 3.500v17M10 20.5 19.5 5" /><path d="M6 9.300c4.2-.6 7.5.5 9.8 2.3" /></>,
+  probe: <><path d="m13.2 7.2 3.6 3.6L8.7 19l-4.2.6.6-4.2z" /><path d="m11.7 5.7 6.6 6.6M15 9l3.3-3.3a1.9 1.9 0 0 1 2.7 0 1.9 1.9 0 0 1 0 2.7L17.7 11.7" transform="translate(-1.2 -.3)" /></>,
+  // A root in bone that no longer reaches the neck of the tooth.
+  perio: <><path d="M8 3.8c1.4-.7 2.4.2 4 .2s2.6-.9 4-.2c1.9 1 1.7 3.6 1.1 5.6-.6 2.2-1.6 10.8-5.1 10.8S7.5 11.6 6.9 9.400C6.3 7.4 6.1 4.8 8 3.800z" /><path d="M2.5 14.500h4.600M16.9 14.500h4.6" /><path d="M2.5 9.500h2M19.5 9.500h2" strokeDasharray="1 1.6" /></>,
+  calibrate: <><path d="m3.2 15.8 12.6-12.6 5 5L8.2 20.800z" /><path d="m6.7 12.3 2 2M9.5 9.500l2.9 2.900M12.3 6.700l2 2" /></>,
+  arrow: <path d="M5 19 18.5 5.500M10.5 5h8.500v8.5" />,
+  text: <><path d="M4 5h16v11h-8.500L7.5 19.500V16H4z" /><path d="M7.5 8.800h9M7.5 12.200h6" /></>,
+  ellipse: <><path d="M3.9 10.170A8.5 6 0 0 1 20.1 10.170M3.9 13.830A8.5 6 0 0 0 20.1 13.83" />{ring(3.5, 12)}{ring(20.5, 12)}</>,
+  region: <><path d="M8.2 6.300C10.5 4.7 13.7 5.7 16.5 5c3-.7 4.6 2.8 3.2 5.6-1.3 2.5.7 5-1.7 7.2-2.3 2.1-5 .3-8 1.2-3.3 1-6.5-1.2-5.7-4.7.6-2.4.3-4.2 1.4-6" fill="currentColor" fillOpacity=".16" />{ring(6.5, 6.7, 1.7)}</>,
+  brush: <><path d="M20.3 3.700c-3.6 1.2-8 5-10.2 8.600l1.6 1.600c3.6-2.2 7.4-6.6 8.6-10.200z" /><path d="M9.6 12.900c-2.6-.4-4 1.4-4.2 3.5-.1 1.5-.8 2.5-1.9 3.1 3 1 7.5.5 7.7-3.5 0-.6-.1-1-.2-1.500z" /></>,
+  shape: <path d="M5 8.5 11.5 4l8 3.5-1 9-8.5 3-5.5-5z" strokeDasharray="3 2.2" />,
+
+  arch: <><path d="M5 17.800C4.9 9.5 6.6 5 10.3 4.600M13.7 4.600C17.4 5 19.1 9.5 19 17.8" />{ring(5, 19.5, 1.7)}{ring(12, 4.5, 1.7)}{ring(19, 19.5, 1.7)}</>,
+  nerve: <><path d="M2.5 7.500c6-.4 6.6 7.8 12 8.3 2.7.2 3.8-1.7 3.9-4.3" /><path d="M2.5 11.300c4.3 0 5.5 7.7 11.7 8.3 5 .4 7.7-3 7.8-8.1" /><ellipse cx="20.2" cy="10" rx="1.9" ry="1.5" /></>,
+  implant: <><path d="M7.7 3.500h8.600v2.700H7.700z" /><path d="M8.5 6.2 7.7 8l1.2 1.1-1 1.5 1.3 1.1-.9 1.5 1.4 1.1-.8 1.5 1.5 1.1-.5 1.300c.4 1.7 1.1 2.3 2.1 2.300s1.7-.6 2.1-2.300l-.5-1.3 1.5-1.1-.8-1.5 1.4-1.1-.9-1.5 1.3-1.1-1-1.500L16.3 8l-.8-1.8" /><path d="m8.9 9.1 6.2 1.500M9.2 11.700l5.5 1.500M9.7 14.300l4.5 1.5" /></>,
+  tooth: <path d={molar} />,
+
+  capture: <><path d="M3.5 8a1.5 1.5 0 0 1 1.5-1.500h2.800L9.3 4.500h5.400l1.5 2H19A1.5 1.5 0 0 1 20.5 8v9.500A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.500z" /><circle cx="12" cy="12.5" r="3.7" /></>,
+  keyview: <path d="M6.5 4h11v16.500L12 16.300l-5.5 4.200z" />,
+  report: <><path d="M6 3.500h8l4.5 4.500v12.500H6z" /><path d="M14 3.500V8h4.500M9 12h6.500M9 15h6.500M9 18h4" /></>,
+  palette: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.3 15.3 5.2 5.2" /></>,
+  undo: <path d="M8.5 4.5 4 9l4.5 4.500M4 9h10a5.5 5.5 0 0 1 0 11H9" />,
+  redo: <path d="M15.5 4.5 20 9l-4.5 4.500M20 9H10a5.5 5.5 0 0 0 0 11h5" />,
+  keepTool: <path d="M8.5 3.500h7M9.7 3.500v6.200L6.5 13.500v1.500h11v-1.500l-3.2-3.800V3.500M12 15v6" />,
+  crosshairVisible: <><path d="M12 2.500v6.300M12 15.200v6.300M2.5 12h6.300M15.2 12h6.3" />{dot(12, 12, 1)}</>,
+  peek: <><path d={eye} /><circle cx="12" cy="12" r="2.8" /><path d="m4.5 19.5 15-15" /></>,
+  resetViews: <><path d="M4 8.500V4h4.500M15.5 4H20v4.500M20 15.500V20h-4.500M8.5 20H4v-4.5" /><rect x="8" y="8" width="8" height="8" rx=".5" /></>,
+  rotateLeft: <path d="M5 4.500V10h5.500M5.4 9.700a7.7 7.7 0 1 1-1.1 4.8" />,
+  rotateRight: <path d="M19 4.500V10h-5.500M18.6 9.700a7.7 7.7 0 1 0 1.1 4.8" />,
+  mirror: <><path d="M12 3v18" strokeDasharray="2.5 2.2" /><path d="M9 6.500v11H3.500zM15 6.500v11h5.500z" /></>,
+  imageBack: <>{frame}<path d="m13.5 8.5-3.5 3.5 3.5 3.5" /></>,
+  imageNext: <>{frame}<path d="m10.5 8.5 3.5 3.5-3.5 3.5" /></>,
+  archBack: <path d="m14.5 5.5-6.5 6.5 6.5 6.5" />,
+  archNext: <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />,
+  seeThrough: <><path d={cube} strokeDasharray="2.6 2" />{dot(12, 12, 2)}</>,
+
+  layoutMpr: <>{frame}<path d="M12 4.500v15M3.5 12h17" /></>,
+  layoutArch: <>{frame}<path d="M3.5 12.500h17M7.75 12.500v7M12 12.500v7M16.25 12.500v7M7 9.800c.8-3.2 9.2-3.2 10 0" /></>,
+  layoutImplant: <>{frame}<path d="M12 4.500v15M6.3 8h3M6.7 8l.5 6.5.6 1 .6-1 .5-6.500M14.7 8h3M15.1 8l.5 6.5.6 1 .6-1 .5-6.5" /></>,
+  layoutVolume: <path d={`${cube}M4.5 7.75 12 12l7.5-4.250M12 12v8.5`} />,
+
+  case: <><path d="M9 6.500h11M9 12h11M9 17.500h11" />{dot(5, 6.5)}{dot(5, 12)}{dot(5, 17.5)}</>,
+  view: <><path d="M3.5 7.500h8M16.5 7.500h4M3.5 16.500h3M11.5 16.500h9" /><circle cx="14" cy="7.5" r="2.5" /><circle cx="9" cy="16.5" r="2.5" /></>,
+  info: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5.5" />{dot(12, 7.8, 1)}</>,
+  help: <><circle cx="12" cy="12" r="8.5" /><path d="M9.3 9.600a2.7 2.7 0 1 1 4 2.400c-.9.5-1.3 1-1.3 2" />{dot(12, 16.7, .95)}</>,
+  assistant: <path d={star} />,
+  panel: <>{frame}<path d="M14.5 4.500v15" /></>,
+  dockOut: <>{frame}<path d="M9 4.500v15M17.5 12h-5M14.5 9.5 12 12l2.5 2.5" /></>,
+  minimize: <path d="M6 17.500h12" />,
+
+  pass: <path d="m5 12.5 4.7 4.700L19 7.5" />,
+  open: <circle cx="12" cy="12" r="7.5" strokeDasharray="3 2.9" />,
+  review: <><circle cx="12" cy="12" r="7.5" />{dot(12, 12, 2)}</>,
+  warn: <><path d="M12 4 21 19.500H3z" /><path d="M12 10v4.5" />{dot(12, 17, .95)}</>,
+  eye: <><path d={eye} /><circle cx="12" cy="12" r="2.8" /></>,
+  eyeOff: <path d="M3 10.500s3.3 5 9 5 9-5 9-5M12 15.500V19M6.3 14l-2 2.800M17.7 14l2 2.8" />,
+  lock: <><rect x="5.5" y="10.5" width="13" height="9.5" rx="1.5" /><path d="M8.5 10.500V8a3.5 3.5 0 0 1 7 0v2.5" /></>,
+  unlock: <><rect x="5.5" y="10.5" width="13" height="9.5" rx="1.5" /><path d="M8.5 10.500V7.500a3.5 3.5 0 0 1 6.8-1.2" /></>,
+  trash: <path d="M4 6.500h16M9 6.500V4h6v2.500M6 6.500l.9 13.500h10.200L18 6.500M10 10.500v6M14 10.500v6" />,
+  maximize: <path d="M14 4.500h5.500V10M10 19.500H4.500V14M19.5 4.5 13.5 10.500M4.5 19.500l6-6" />,
+  restore: <path d="M19.5 10H14V4.500M4.5 14H10v5.500M14 10l6-6M10 14l-6 6" />,
+  back: <path d="m14.5 5-7 7 7 7" />,
+  close: <path d="m5.5 5.5 13 13M18.5 5.500l-13 13" />,
+  send: <path d="M12 19.500v-15M6 10.500l6-6 6 6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  more: <path d="m8 4 8 8-8 8" strokeWidth="2.6" />,
 };
+
+export const SIGNS = Object.freeze(Object.keys(GLYPHS));
 
 export default function Glyph({ of, size = 20, ...rest }) {
   return (
-    <svg viewBox="0 0 20 20" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true" {...rest}>
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={size < 18 ? 1.7 : 1.35} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>
       {GLYPHS[of]}
     </svg>
   );

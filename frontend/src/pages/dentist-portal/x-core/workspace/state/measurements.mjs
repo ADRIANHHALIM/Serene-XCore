@@ -30,7 +30,46 @@ export function variantByKey({ tool, variants }, pressed) {
 export const HEALTHY_CREST_MM = 2;
 
 /** Points a kind needs before it is complete; a path has as many as the person wants. */
-export const POINTS_NEEDED = Object.freeze({ path: Infinity, axes: 4, distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2 });
+export const POINTS_NEEDED = Object.freeze({ path: Infinity, region: Infinity, brush: Infinity, ellipse: 2, axes: 4, distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2 });
+
+/** Kinds with as many points as the person wants, and the fewest that mean something. */
+export const FEWEST = Object.freeze({ path: 2, region: 3, brush: 2 });
+/** Drawn in one stroke with the button held down. An outline can also be clicked point by point. */
+export const isStroke = (kind) => kind === 'brush' || kind === 'region';
+
+/** An ellipse is kept as the ends of its two axes: [left, right, top, bottom]. */
+export const ellipseEnds = ([x0, y0], [x1, y1]) => [[Math.min(x0, x1), (y0 + y1) / 2], [Math.max(x0, x1), (y0 + y1) / 2], [(x0 + x1) / 2, Math.min(y0, y1)], [(x0 + x1) / 2, Math.max(y0, y1)]];
+
+/** Moving one end of an axis leaves the opposite end where it is and re-centres the other axis. */
+export function reshapeEllipse(points, index, delta) {
+  const across = points[index ^ 1];
+  const axis = subtract(points[index], across);
+  const long = length(axis) || 1;
+  const by = axis.reduce((sum, value, i) => sum + (value * delta[i]), 0) / long;
+  const reach = Math.max(0.5, long + by);
+  const shift = axis.map((value) => (value / long) * (reach - long));
+  const others = index < 2 ? [2, 3] : [0, 1];
+  return points.map((point, i) => {
+    if (i === index) return point.map((value, k) => value + shift[k]);
+    return others.includes(i) ? point.map((value, k) => value + (shift[k] / 2)) : point;
+  });
+}
+
+/** Fewer points, same line: a stroke has one every few pixels of the hand's way. */
+export function thinned(points, tolerance) {
+  if (points.length < 3) return points;
+  const [a, b] = [points[0], points.at(-1)];
+  const along = subtract(b, a);
+  const long = length(along);
+  let [far, at] = [0, 0];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const d = subtract(points[i], a);
+    const t = long ? Math.max(0, Math.min(1, d.reduce((sum, value, k) => sum + (value * along[k]), 0) / (long * long))) : 0;
+    const off = length(d.map((value, k) => value - (along[k] * t)));
+    if (off > far) [far, at] = [off, i];
+  }
+  return far <= tolerance ? [a, b] : [...thinned(points.slice(0, at + 1), tolerance).slice(0, -1), ...thinned(points.slice(at), tolerance)];
+}
 
 /** Notes say something in words; they have no value to compute. */
 export const isTextual = (kind) => kind === 'arrow' || kind === 'text';
@@ -48,10 +87,30 @@ function angleBetween(u, w) {
   return (Math.acos(Math.max(-1, Math.min(1, cosine))) * 180) / Math.PI;
 }
 
+/** Area inside a closed outline that lies in any plane. */
+function areaOf(points) {
+  const sum = [0, 0, 0];
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length];
+    for (let k = 0; k < 3; k += 1) sum[k] += ((p[(k + 1) % 3] || 0) * (q[(k + 2) % 3] || 0)) - ((p[(k + 2) % 3] || 0) * (q[(k + 1) % 3] || 0));
+  });
+  return length(sum) / 2;
+}
+
 /** Value of a measurement from its points; never stored without them. */
 export function measure(object, volume = null) {
   const [a, b, c] = object.points;
   const about = isAbout(volume);
+  if (object.kind === 'ellipse' || object.kind === 'region') {
+    // An area needs a scale that holds in both directions; a panoramic often has it in one.
+    const known = !volume?.flat || Boolean(volume.scale && !volume.scale.upright);
+    const points = known ? object.points.map((point) => scaled(volume, point)) : object.points;
+    const unit = known ? 'mm²' : 'px²';
+    const sign = known && about ? { about } : {};
+    if (object.kind === 'region') return { value: areaOf(points), unit, ...sign };
+    const size = [length(subtract(points[1], points[0])), length(subtract(points[3], points[2]))];
+    return { value: (Math.PI * size[0] * size[1]) / 4, unit, size, ...sign };
+  }
   if (object.kind === 'distance') {
     return knowsLength(volume, [a, b])
       ? { value: length(scaled(volume, subtract(b, a))), unit: 'mm', ...(about ? { about } : {}) }
@@ -83,11 +142,12 @@ export function measure(object, volume = null) {
   return { value: null, unit: '' };
 }
 
-const RECORD_KIND = { path: 'path_slice', axes: 'axes_slice', distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice', arrow: 'note_arrow', text: 'note_text', arch: 'arch_curve', keyview: 'key_view' };
+const RECORD_KIND = { ellipse: 'ellipse_slice', region: 'region_slice', brush: 'brush_slice', path: 'path_slice', axes: 'axes_slice', distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice', arrow: 'note_arrow', text: 'note_text', arch: 'arch_curve', keyview: 'key_view' };
 const OBJECT_KIND = Object.fromEntries(Object.entries(RECORD_KIND).map(([kind, record]) => [record, kind]));
 // The database accepts a fixed set of types; what the record means is in its metadata.
-const RECORD_TYPE = { arrow: 'arrow', text: 'text', arch: 'freehand', keyview: 'region' };
+const RECORD_TYPE = { ellipse: 'circle', region: 'region', brush: 'brush', arrow: 'arrow', text: 'text', arch: 'freehand', keyview: 'region' };
 const RECORD_PREFIX = 'measurement-slice-';
+export const BRUSH_MM = 1.5;
 
 /**
  * Record ids are unique in the whole database, not in a study. Drawn objects have their
@@ -134,6 +194,8 @@ export function toRecord(object, volume, studyId = null) {
       spacing: volume.spacing,
       locked: Boolean(object.locked),
       ...codesFor(object),
+      ...(unit === 'mm²' ? { lesion_area_mm2: value } : {}),
+      ...(object.kind === 'brush' ? { brush_width_mm: object.width } : {}),
       ...(object.kind === 'keyview' ? { look: object.look } : {}),
       ...(object.kind === 'arch' ? { midline_mm: object.midline ?? null } : {}),
     },
@@ -156,8 +218,8 @@ export function fromRecord(record) {
   if (!kind) return null;
   const { world_start: start, world_end: end, world_points: many = [] } = record.coordinates || {};
   const all = kind === 'distance' ? [start, end] : many;
-  const fewest = { arch: 3, path: 2 }[kind] || POINTS_NEEDED[kind] || 1;
-  const points = kind === 'arch' || kind === 'path' ? all : all.slice(0, fewest);
+  const fewest = { arch: 3, ellipse: 4, ...FEWEST }[kind] || POINTS_NEEDED[kind] || 1;
+  const points = kind === 'arch' || FEWEST[kind] ? all : all.slice(0, fewest);
   if (points.length < fewest || !points.every(isPoint)) return null;
   const { metadata } = record;
   const prefixed = String(record.id || '');
@@ -171,6 +233,7 @@ export function fromRecord(record) {
     ...codesIn(metadata),
     reviewStatus: record.review_status || 'draft',
     ...(kind === 'keyview' ? { look: metadata.look } : {}),
+    ...(kind === 'brush' ? { width: Number(metadata.brush_width_mm) || BRUSH_MM } : {}),
     ...(kind === 'arch' ? { midline: metadata.midline_mm ?? null } : {}),
   };
 }

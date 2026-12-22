@@ -15,7 +15,7 @@
 
 export const TOOL_GROUPS = Object.freeze([
   { id: 'look', families: [['select'], ['window', 'pan', 'zoom']] },
-  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['calibrate']] },
+  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['ellipse', 'region', 'brush'], ['calibrate']] },
   { id: 'plan', families: [['arch'], ['nerve'], ['implant']] },
 ]);
 
@@ -37,6 +37,9 @@ export const COMMANDS = Object.freeze([
   { id: 'calibrate', kind: 'tool', key: 'c', writes: true, only: 'picture' },
   { id: 'arrow', kind: 'tool', key: 'p', writes: true },
   { id: 'text', kind: 'tool', key: 't', writes: true },
+  { id: 'ellipse', kind: 'tool', key: 'e', writes: true },
+  { id: 'region', kind: 'tool', key: 'j', writes: true },
+  { id: 'brush', kind: 'tool', key: 'u', writes: true },
   { id: 'arch', kind: 'tool', key: 'l', writes: true, only: 'scan' },
   { id: 'nerve', kind: 'tool', key: 'n', writes: true },
   { id: 'implant', kind: 'tool', key: 'm', writes: true },

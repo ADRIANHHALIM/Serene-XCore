@@ -4,22 +4,24 @@ import { openMatters } from './state/guidance.mjs';
  * What the rail on the right can open, one at a time. A new panel is one line here, its
  * name in the strings file and its component in `components/SideRail.jsx`.
  *
- * `group`   'case' stands at the top of the rail, 'help' at the bottom
  * `badge`   what the sign shows while the panel is closed: a number for broken limits,
  *           a dot (0) for things not assessed, or nothing (null)
- * `soon`    a preview: it says so in its name and in the panel, and nothing in it can be
- *           pressed. Anything else that does nothing yet is not listed.
+ *
+ * These open toward the pictures. The assistant is not one of them: it opens on the outer
+ * side of the rail and may stand next to an open panel.
  */
 export const PANELS = Object.freeze([
-  { id: 'case', group: 'case', badge: caseBadge },
-  { id: 'view', group: 'case' },
-  { id: 'info', group: 'case' },
-  { id: 'assistant', group: 'help', soon: true },
+  { id: 'case', badge: caseBadge },
+  { id: 'view' },
+  { id: 'info' },
 ]);
 
 /** Dragged narrower than half of `least`, the panel closes. */
 export const PANEL_WIDTH = Object.freeze({ least: 240, start: 280, most: 480 });
-const clampWidth = (width) => Math.round(Math.max(PANEL_WIDTH.least, Math.min(PANEL_WIDTH.most, width)));
+export const COPILOT_WIDTH = Object.freeze({ least: 320, start: 420, most: 760 });
+const within = ({ least, most }) => (width) => Math.round(Math.max(least, Math.min(most, width)));
+const clampWidth = within(PANEL_WIDTH);
+export const clampCopilot = within(COPILOT_WIDTH);
 
 /** `from`: the width the drag began with, which is the one to come back to after closing. */
 export const resizePanel = (state, { width, from }) => (width < PANEL_WIDTH.least / 2
@@ -42,6 +44,9 @@ export function panelFromPrefs(prefs = {}) {
   const kept = {
     lastPanel: isPanel(prefs.lastPanel) ? prefs.lastPanel : FIRST_PANEL,
     panelWidth: Number.isFinite(prefs.panelWidth) ? clampWidth(prefs.panelWidth) : PANEL_WIDTH.start,
+    copilot: prefs.copilot === true,
+    copilotWide: false,
+    copilotWidth: Number.isFinite(prefs.copilotWidth) ? clampCopilot(prefs.copilotWidth) : COPILOT_WIDTH.start,
   };
   if ('panel' in prefs) return { panel: isPanel(prefs.panel) ? prefs.panel : null, ...kept };
   return { panel: prefs.inspectorOpen === false ? null : FIRST_PANEL, ...kept };

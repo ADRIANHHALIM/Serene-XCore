@@ -4,12 +4,12 @@ import { Tip } from './Menu';
 import CasePanel from './panels/CasePanel';
 import ViewPanel from './panels/ViewPanel';
 import InfoPanel from './panels/InfoPanel';
-import AssistantPanel from './panels/AssistantPanel';
+import Copilot from './Copilot';
 import { PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
 import { getCommand } from '../toolRegistry.mjs';
 import { t } from '../strings.id.mjs';
 
-const CONTENT = { case: CasePanel, view: ViewPanel, info: InfoPanel, assistant: AssistantPanel };
+const CONTENT = { case: CasePanel, view: ViewPanel, info: InfoPanel };
 
 /**
  * The right side: a rail that never moves and at most one panel beside it. The sign that
@@ -20,30 +20,35 @@ export default function SideRail(props) {
   const { state, dispatch, run } = props;
   const { panel, panelWidth } = state;
   const Content = CONTENT[panel];
-  const { soon } = PANELS.find(({ id }) => id === panel) || {};
-  const group = (name) => PANELS.filter((item) => item.group === name).map((item) => <RailItem key={item.id} item={item} state={state} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />);
   const toggle = Content ? t.closePanel : t.openPanel(t.panels[state.lastPanel]);
   return (
-    <div className="ws-dock">
-      {Content && (
-        <aside id="ws-panel" className="ws-panel" aria-label={t.panels[panel]} style={{ width: panelWidth }}>
-          <header><h2>{t.panels[panel]}</h2>{soon && <span className="ws-soon">{t.soon}</span>}</header>
-          <div className="ws-panel-body"><Content {...props} /></div>
-        </aside>
-      )}
-      {Content && <Edge width={panelWidth} dispatch={dispatch} />}
-      <button type="button" className="ws-notch" aria-label={toggle} title={toggle} aria-expanded={Boolean(Content)} onClick={() => dispatch({ type: 'panel' })}><Glyph of="more" size={9} /></button>
-      <nav className="ws-rail is-end ws-tips" aria-label={t.sideRail}>
-        <div role="group">{group('case')}</div>
-        <div role="group">
-          {group('help')}
-          <div className="ws-tool">
-            <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} /></button>
-            <Tip keys={getCommand('help').key}>{t.commands.help[0]}</Tip>
+    <>
+      <div className="ws-dock">
+        {Content && (
+          <aside id="ws-panel" className="ws-panel" aria-label={t.panels[panel]} style={{ width: panelWidth }}>
+            <header><h2>{t.panels[panel]}</h2></header>
+            <div className="ws-panel-body"><Content {...props} /></div>
+          </aside>
+        )}
+        {Content && <Edge width={panelWidth} dispatch={dispatch} />}
+        <button type="button" className="ws-notch" aria-label={toggle} title={toggle} aria-expanded={Boolean(Content)} onClick={() => dispatch({ type: 'panel' })}><Glyph of="more" size={9} /></button>
+        <nav className="ws-rail is-end ws-tips" aria-label={t.sideRail}>
+          <div role="group">{PANELS.map((item) => <RailItem key={item.id} item={item} state={state} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />)}</div>
+          <div role="group">
+            <div className="ws-tool">
+              <button type="button" className="ws-cell" data-panel="copilot" aria-expanded={state.copilot} aria-controls={state.copilot ? 'ws-copilot' : undefined} aria-label={t.copilot.title} onClick={() => dispatch({ type: 'copilot' })}><Glyph of="assistant" size={22} /></button>
+              <Tip>{t.copilot.title}</Tip>
+            </div>
+            <hr />
+            <div className="ws-tool">
+              <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} /></button>
+              <Tip keys={getCommand('help').key}>{t.commands.help[0]}</Tip>
+            </div>
           </div>
-        </div>
-      </nav>
-    </div>
+        </nav>
+      </div>
+      {state.copilot && <Copilot state={state} dispatch={dispatch} />}
+    </>
   );
 }
 
@@ -77,9 +82,9 @@ function Edge({ width, dispatch }) {
   );
 }
 
-function RailItem({ item: { id, badge, soon }, state, open, onPress }) {
+function RailItem({ item: { id, badge }, state, open, onPress }) {
   const count = useMemo(() => badge?.(state) ?? null, [badge, state]);
-  const meaning = soon ? t.soon : count !== null && t.badge(count);
+  const meaning = count !== null && t.badge(count);
   const name = [t.panels[id], meaning && meaning.toLowerCase()].filter(Boolean).join(', ');
   return (
     <div className="ws-tool">

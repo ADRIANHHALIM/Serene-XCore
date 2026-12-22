@@ -4,7 +4,7 @@ import { extentOf, placeBar, surfaceOrder } from './barPlace.mjs';
 import { createWorkspaceState, workspaceReducer } from './workspaceState.mjs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
-import { PANEL_WIDTH, PANELS, panelFromPrefs } from '../panelRegistry.mjs';
+import { COPILOT_WIDTH, PANEL_WIDTH, PANELS, panelFromPrefs } from '../panelRegistry.mjs';
 import { COMMANDS } from '../toolRegistry.mjs';
 import { nameOf } from '../describe.mjs';
 import { t } from '../strings.id.mjs';
@@ -36,10 +36,22 @@ test('panel yang ditutup tidak dibuka paksa oleh apa pun', () => {
 });
 
 test('pilihan panel yang tersimpan, juga dari versi sebelumnya', () => {
-  assert.deepEqual(panelFromPrefs({}), { panel: 'case', lastPanel: 'case', panelWidth: 280 });
-  assert.deepEqual(panelFromPrefs({ inspectorOpen: false }), { panel: null, lastPanel: 'case', panelWidth: 280 });
-  assert.deepEqual(panelFromPrefs({ inspectorOpen: false, panel: 'info', lastPanel: 'info' }), { panel: 'info', lastPanel: 'info', panelWidth: 280 });
-  assert.deepEqual(panelFromPrefs({ panel: 'sudah-tidak-ada', lastPanel: 'juga' }), { panel: null, lastPanel: 'case', panelWidth: 280 });
+  const read = (prefs) => { const { panel, lastPanel, panelWidth } = panelFromPrefs(prefs); return [panel, lastPanel, panelWidth]; };
+  assert.deepEqual(read({}), ['case', 'case', 280]);
+  assert.deepEqual(read({ inspectorOpen: false }), [null, 'case', 280]);
+  assert.deepEqual(read({ inspectorOpen: false, panel: 'info', lastPanel: 'info' }), ['info', 'info', 280]);
+  assert.deepEqual(read({ panel: 'assistant', lastPanel: 'assistant' }), [null, 'case', 280], 'panel yang sudah pindah tidak meninggalkan rel kosong');
+});
+
+test('copilot berdiri sendiri: tidak menutup panel, dan punya batas lebarnya sendiri', () => {
+  const open = run(start(), { type: 'copilot' });
+  assert.deepEqual([open.panel, open.copilot, open.copilotWidth], ['case', true, COPILOT_WIDTH.start]);
+  assert.equal(run(open, { type: 'copilotWidth', width: 9000 }).copilotWidth, COPILOT_WIDTH.most);
+  assert.equal(run(open, { type: 'copilotWidth', width: 300 }).copilotWidth, COPILOT_WIDTH.least);
+  assert.equal(run(open, { type: 'copilotWidth', width: 90 }).copilot, false, 'diseret sampai habis: tertutup');
+  const wide = run(open, { type: 'copilotWide' });
+  assert.deepEqual([wide.copilotWide, run(wide, { type: 'copilot' }, { type: 'copilot' }).copilotWide], [true, false]);
+  assert.equal(start({ copilot: true, copilotWidth: 500 }).copilotWidth, 500);
 });
 
 test('lebar panel punya batas, dan panel yang diseret terlalu sempit menutup', () => {
@@ -111,7 +123,9 @@ test('luas objek di citra: hanya kalau memang ada di irisan itu', () => {
   const view = { surface: { near: 0.5 }, toScreen: ([x, y, z]) => [x * 10, y * 10, z], size: { width: 400, height: 400 } };
   const line = { kind: 'distance', points: [[2, 3, 0], [6, 9, 0]] };
   assert.deepEqual(extentOf({ ...line, kind: 'line' }, view), { left: 20 - Math.hypot(40, 60) / 2, top: 30 - Math.hypot(40, 60) / 2, right: 60 + Math.hypot(40, 60) / 2, bottom: 90 + Math.hypot(40, 60) / 2 }, 'acuan kalibrasi sering berupa bola');
-  assert.deepEqual(extentOf(line, view), { left: 20, top: 30, right: 156, bottom: 90 }, 'angkanya ikut dihitung');
+  const measured = extentOf(line, view);
+  assert.deepEqual([measured.left, measured.top, measured.bottom], [20, 30, 90]);
+  assert.ok(measured.right > 100 && measured.right < 120, 'angkanya ikut dihitung');
   assert.equal(extentOf({ ...line, points: [[2, 3, 4], [6, 9, 4]] }, view), null, 'irisan lain');
   assert.equal(extentOf({ ...line, points: [[52, 3, 0], [56, 9, 0]] }, view), null, 'di luar layar');
   assert.equal(extentOf(line, { ...view, surface: { curved: true } }), null, 'panoramik tidak menampilkan ukuran');

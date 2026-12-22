@@ -19,7 +19,7 @@ export function nameOf(object, objects) {
 export function valueOf(object, volume) {
   if (object.kind === 'implant') return t.implantSize(object.diameter, object.length);
   if (object.kind === 'nerve') return t.bar.nervePoints(object.points.length);
-  if (object.kind === 'arch' || object.kind === 'keyview' || object.kind === 'shape' || isTextual(object.kind)) return '';
+  if (object.kind === 'arch' || object.kind === 'keyview' || object.kind === 'shape' || object.kind === 'brush' || isTextual(object.kind)) return '';
   return formatMeasurement(measure(object, volume));
 }
 

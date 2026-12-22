@@ -2,11 +2,11 @@ import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.m
 import { stepSlice } from '../volume/planes.mjs';
 import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
 import { FILTERS, mmPerUnit, scaleFrom, UPRIGHT } from '../volume/radiograph.mjs';
-import { kindDrawn, POINTS_NEEDED, VARIANTS } from './measurements.mjs';
+import { FEWEST, kindDrawn, POINTS_NEEDED, reshapeEllipse, VARIANTS } from './measurements.mjs';
 import {
   activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, refitImplants, resizeImplant, sideOf, toothAt, toothSites,
 } from './plan.mjs';
-import { panelFromPrefs, resizePanel } from '../panelRegistry.mjs';
+import { clampCopilot, COPILOT_WIDTH, panelFromPrefs, resizePanel } from '../panelRegistry.mjs';
 import { familyOf } from '../toolRegistry.mjs';
 
 /**
@@ -203,8 +203,15 @@ function dragged(state, object, { pointIndex, delta, checked }) {
     const next = implantFrom(collar, apex, { ...object, mm: mmPerUnit(state.volume) ?? 1 });
     return next ? { ...object, points: next.points } : object;
   }
+  if (object.kind === 'ellipse' && pointIndex !== null) return { ...object, points: reshapeEllipse(points, pointIndex, delta) };
   const next = { ...object, points: points.map((point, i) => (pointIndex === null || i === pointIndex ? plus(point, delta) : point)) };
   return object.kind === 'nerve' && checked ? { ...next, unchecked: object.unchecked.filter((n) => n !== pointIndex) } : next;
+}
+
+/** A finished drawing: selected, so its bar appears, and the hand is free again. */
+function drawn(state, { kind, planeId, surfaceId }, { id, points, width }) {
+  const object = { id, kind, planeId, points, label: '', locked: false, ...(width ? { width } : {}) };
+  return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: id, selectedOn: surfaceId, tool: afterDrawing(state) };
 }
 
 /** The rail keeps showing the member of a family that was used last. */
@@ -342,12 +349,16 @@ export function workspaceReducer(state, action) {
     case 'variant':
       return VARIANTS[action.tool]?.[action.variant] ? remember({ ...state, variants: { ...state.variants, [action.tool]: action.variant }, draft: null }, action.tool) : state;
     case 'finishDraft': {
-      // A path ends when the person says so; one point is not a length yet.
+      // Ends when the person says so; too few points are not a thing yet.
       const { draft } = state;
-      if (draft?.kind !== 'path' || draft.points.length < 2) return state;
-      const object = { id: action.id, kind: 'path', planeId: draft.planeId, points: draft.points, label: '', locked: false };
-      return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: object.id, selectedOn: draft.surfaceId, tool: afterDrawing(state) };
+      if (!draft || !(draft.points.length >= FEWEST[draft.kind])) return state;
+      return drawn(state, draft, { id: action.id, points: draft.points });
     }
+    case 'drawn':
+      // Finished in one go: a stroke, or an ellipse between two corners.
+      return drawn(state, action, action);
+    case 'stopDrawing':
+      return { ...state, draft: null, calibrating: null, tool: RESTING_TOOL };
     case 'nervePoint': {
       const next = addNervePoint(state, action);
       return next === state ? state : lookAt(next, action.point);
@@ -441,6 +452,12 @@ export function workspaceReducer(state, action) {
     }
     case 'panelWidth':
       return resizePanel(state, action);
+    case 'copilot':
+      return { ...state, copilot: !state.copilot, copilotWide: false };
+    case 'copilotWide':
+      return { ...state, copilotWide: !state.copilotWide };
+    case 'copilotWidth':
+      return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
     case 'railNames':
       return { ...state, railNames: !state.railNames };
     default:

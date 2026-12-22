@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Glyph from './Glyph';
+import Menu from './Menu';
 import { nameOf, valueOf } from '../describe.mjs';
 import { extentOf, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
-import { HEALTHY_CREST_MM, isTextual, measure, VARIANTS } from '../state/measurements.mjs';
+import { HEALTHY_CREST_MM, isTextual, measure } from '../state/measurements.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
 import { crosshairWorld, toothOfPoint } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
@@ -12,7 +13,7 @@ import { formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const copy = t.bar;
 const RESTING_TOOL = 'select';
-const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'arrow', 'text'];
+const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'ellipse', 'region', 'arrow', 'text'];
 
 /** Pictures report here how to find a point on them, so the bar can follow what is drawn. */
 export const createPlaces = () => ({ surfaces: new Map(), moved: null });
@@ -26,7 +27,6 @@ export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, sav
   const { selectedId, objects, calibrating, tool, draft, dragging, hiddenIds } = state;
   const object = objects.find(({ id }) => id === selectedId);
   const asking = Boolean(calibrating);
-  if (VARIANTS[tool]) return <Floating key={tool} state={state} target={null} places={places} stageRef={stageRef} label={t.commands[tool][0]}><ToolOptions state={state} dispatch={dispatch} /></Floating>;
   if (!asking && (!object || draft || dragging)) return null;
   const target = asking ? { kind: 'line', points: calibrating } : object;
   const loose = !asking && (tool !== RESTING_TOOL || hiddenIds.includes(object.id));
@@ -41,6 +41,7 @@ export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, sav
 
 function Floating({ state, target, places, stageRef, label, children }) {
   const ref = useRef(null);
+  const keptRef = useRef(null);
   // Runs after every change and is written straight to the element: position is not state.
   useLayoutEffect(() => {
     const position = () => {
@@ -63,7 +64,13 @@ function Floating({ state, target, places, stageRef, label, children }) {
           return true;
         });
       }
-      const { left, top } = placeBar({ box, pane, stage, bar: { width: bar.offsetWidth, height: bar.offsetHeight } });
+      const placed = placeBar({ box, pane, stage, bar: { width: bar.offsetWidth, height: bar.offsetHeight } });
+      const top = placed.docked && state.layout === 'volume' ? 10 : placed.top; // the views of 3D are along its lower edge
+      let { left } = placed;
+      // While only its own content changes, buttons must not walk away from under the hand.
+      const where = JSON.stringify([box, stage.width, stage.height]);
+      if (keptRef.current?.where === where) left = Math.min(keptRef.current.left, stage.width - bar.offsetWidth - 8);
+      else keptRef.current = { where, left };
       bar.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     };
     position();
@@ -71,18 +78,6 @@ function Floating({ state, target, places, stageRef, label, children }) {
     return () => { places.moved = null; };
   });
   return <div ref={ref} className="ws-bar" role="group" aria-label={label} onContextMenu={(event) => event.preventDefault()}>{children}</div>;
-}
-
-/** Ways of drawing with the tool in hand; out of the way at the lower edge. */
-function ToolOptions({ state: { tool, variants, draft }, dispatch }) {
-  return (
-    <div className="ws-bar-row" role="radiogroup" aria-label={t.commands[tool][0]}>
-      {Object.entries(VARIANTS[tool]).map(([variant, kind]) => (
-        <button key={variant} type="button" role="radio" aria-checked={variants[tool] === variant} className="ws-btn" title={copy.variantHints[variant]} onClick={() => dispatch({ type: 'variant', tool, variant })}><Glyph of={kind} size={16} />{copy.variants[tool][variant]}</button>
-      ))}
-      {draft?.kind === 'path' && <button type="button" className="ws-btn is-outline" disabled={draft.points.length < 2} onClick={() => dispatch({ type: 'finishDraft', id: newId() })}>{copy.finish}</button>}
-    </div>
-  );
 }
 
 function Settings({ object, state, dispatch, run, fixed: notMine }) {
@@ -102,35 +97,43 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
   const act = (glyph, label, onClick, props = {}) => <button type="button" className="ws-btn is-icon" aria-label={label} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>;
   const plane = !volume.flat && ['distance', 'path', 'angle', 'axes', 'probe'].includes(kind) && t.planes[object.planeId];
 
+  const { lossMm = null, about } = kind === 'perio' ? measure(object, volume) : {};
   return (
     <>
       <div className="ws-bar-row">
-        {kind === 'implant' ? <ImplantSize implant={object} state={state} fixed={fixed} update={update} /> : (
-          <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}><Glyph of={kind} size={16} />{inWords ? null : value || nameOf(object, state.objects)}</strong>
+        {kind === 'implant' && <ImplantSize implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
+        {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
+        {!['implant', 'nerve'].includes(kind) && (
+          <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}>
+            <Glyph of={kind} size={18} />{!inWords && (value || nameOf(object, state.objects))}
+            {lossMm !== null && <small title={lossMm < HEALTHY_CREST_MM ? copy.lossHealthy : undefined}>{copy.lossMm(lossMm, about)}</small>}
+          </strong>
         )}
         {inWords && note}
-        {ON_A_TOOTH.includes(kind) && !isTextual(kind) && <ToothField object={object} state={state} fixed={fixed} update={update} />}
+        {ON_A_TOOTH.includes(kind) && <ToothField object={object} state={state} fixed={fixed} update={update} />}
+        {(isTextual(kind) || kind === 'region' || kind === 'ellipse') && <Condition value={object.condition} fixed={fixed} onChange={(condition) => update({ condition })} />}
         <span className="ws-bar-acts">
           {kind === 'implant' && !volume.flat && state.layout !== 'implant' && act('layoutImplant', copy.align, () => dispatch({ type: 'layout', layout: 'implant' }))}
-          {!inWords && !fixed && !['arch', 'shape'].includes(kind) && act('text', copy.note, () => setWriting((open) => !open), { 'aria-expanded': writing || Boolean(object.label) })}
-          {!notMine && kind !== 'shape' && act('lock', locked ? copy.unlock : `${copy.lock}. ${copy.lockHint}`, () => update({ locked: !locked }), { 'aria-pressed': locked, 'aria-label': locked ? copy.unlock : copy.lock })}
+          {!inWords && !fixed && !['arch', 'shape'].includes(kind) && act('text', copy.note, () => setWriting((open) => !open), { 'aria-expanded': writing })}
+          {!notMine && kind !== 'shape' && act(locked ? 'lock' : 'unlock', locked ? copy.unlock : `${copy.lock}. ${copy.lockHint}`, () => update({ locked: !locked }), { 'aria-pressed': locked, 'aria-label': locked ? copy.unlock : copy.lock })}
           {!['arch', 'keyview'].includes(kind) && act('eye', copy.hide, () => { dispatch({ type: 'toggleHidden', id }); dispatch({ type: 'select', id: null }); })}
           {!notMine && kind !== 'shape' && act('trash', copy.remove, () => dispatch({ type: 'delete', id }), { disabled: locked })}
         </span>
       </div>
-      {isTextual(kind) && (
-        <div className="ws-bar-row">
-          <ToothField object={object} state={state} fixed={fixed} update={update} />
-          <select className="ws-select" aria-label={copy.condition} value={object.condition || ''} disabled={fixed} onChange={(event) => update({ condition: event.target.value })}>
-            <option value="">{copy.noCondition}</option>
-            {CONDITIONS.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
-          </select>
-        </div>
-      )}
-      {!inWords && (writing || object.label) && kind !== 'arch' && <div className="ws-bar-row">{note}</div>}
-      {kind === 'implant' && <ImplantChecks implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
-      {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
-      {kind === 'perio' && <BoneLoss object={object} volume={volume} />}
+      {!inWords && writing && <div className="ws-bar-row">{note}</div>}
+    </>
+  );
+}
+
+/** What a radiograph can show at a tooth, in the words of SATUSEHAT. */
+function Condition({ value, fixed, onChange }) {
+  const [anchor, setAnchor] = useState(null);
+  const box = anchor?.getBoundingClientRect();
+  const chosen = CONDITIONS.find(({ code }) => code === value);
+  return (
+    <>
+      <button type="button" className={`ws-btn ws-bar-condition${chosen ? '' : ' is-quiet'}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} disabled={fixed} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>{chosen?.name || copy.condition}<Glyph of="more" size={9} /></button>
+      {anchor && <Menu label={copy.condition} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} items={[{ id: 'none', name: copy.noCondition, checked: !chosen, onPress: () => onChange('') }, null, ...CONDITIONS.map(({ code, name }) => ({ id: code, name, checked: code === value, onPress: () => onChange(code) }))]} />}
     </>
   );
 }
@@ -154,12 +157,13 @@ function ToothField({ object, state, fixed, update }) {
   );
 }
 
-function ImplantSize({ implant, state, fixed, update }) {
+function ImplantSize({ implant, state, dispatch, run, fixed, update }) {
   return (
     <>
       <ToothField object={implant} state={state} fixed={fixed} update={update} />
       <Stepper label={copy.diameter} sign="Ø" sizes={DIAMETERS} value={implant.diameter} digits={Number.isInteger(Math.round(implant.diameter * 1000) / 100) ? 1 : 2} disabled={fixed} onChange={(diameter) => update({ diameter })} />
       <Stepper label={copy.length} sign="↕" sizes={LENGTHS} value={implant.length} digits={Number.isInteger(implant.length) ? 0 : 1} disabled={fixed} onChange={(length) => update({ length })} />
+      <ImplantChecks implant={implant} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />
     </>
   );
 }
@@ -182,19 +186,19 @@ function ImplantChecks({ implant, state, dispatch, run, fixed, update }) {
   const { limits, volume } = state;
   const limitOf = { nerve: limits.nerveMm, implant: limits.implantMm };
   const trace = () => { if (!volume.flat && state.layout !== 'arch') dispatch({ type: 'layout', layout: 'arch' }); run('nerve'); };
+  const seen = jaw === 'upper' ? copy.sinusChecked : copy.boneChecked;
   return (
-    <>
-      <div className="ws-bar-row ws-checks">
-        <label className="ws-check" title={jaw === 'upper' ? copy.sinusChecked : copy.boneChecked}><input type="checkbox" checked={Boolean(implant.boneChecked)} disabled={fixed} onChange={(event) => update({ boneChecked: event.target.checked })} />{jaw === 'upper' ? copy.sinusSeen : copy.boneSeen}</label>
-        {checks.filter(({ id }) => id !== 'bone').map(({ id, verdict, value, reason, side }) => (
-          <span key={id} className={`is-${verdict}`} title={[limitOf[id] && t.limit(limitOf[id]), reason && t.reasons[reason]?.(t.sides[side]), volume.flat && copy.projection].filter(Boolean).join('. ') || undefined}>
-            <Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} />{t.checks[id]} <b>{value !== null && verdict !== 'open' ? formatMm(value, isAbout(volume)) : t.verdicts[verdict]}</b>
-            {id === 'nerve' && verdict === 'open' && !fixed && ['nerveMissing', 'nerveShort'].includes(reason) && <button type="button" className="ws-link" onClick={trace}>{t.settle.traceNerve}</button>}
-          </span>
-        ))}
-        {volume.flat && <small>{copy.inPicture}</small>}
-      </div>
-    </>
+    <span className="ws-checks">
+      {checks.filter(({ id }) => id !== 'bone').map(({ id, verdict, value, reason, side }) => (
+        <span key={id} className={`is-${verdict}`} title={[t.checks[id], limitOf[id] && t.limit(limitOf[id]), reason && t.reasons[reason]?.(t.sides[side]), volume.flat && copy.projection].filter(Boolean).join('. ')}>
+          <Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} /><i>{t.checks[id]}</i>
+          {id === 'nerve' && verdict === 'open' && !fixed && ['nerveMissing', 'nerveShort'].includes(reason)
+            ? <button type="button" className="ws-link" onClick={trace}>{t.settle.traceNerve}</button>
+            : <b>{value !== null && verdict !== 'open' ? formatMm(value, isAbout(volume)) : t.verdicts[verdict]}</b>}
+        </span>
+      ))}
+      <button type="button" className="ws-btn is-icon" aria-pressed={Boolean(implant.boneChecked)} aria-label={seen} title={seen} disabled={fixed} onClick={() => update({ boneChecked: !implant.boneChecked })}><Glyph of={implant.boneChecked ? 'pass' : 'tooth'} size={16} /></button>
+    </span>
   );
 }
 
@@ -202,7 +206,8 @@ function ImplantChecks({ implant, state, dispatch, run, fixed, update }) {
 function NerveCheck({ nerve, state, dispatch, fixed }) {
   const here = crosshairWorld(state);
   const { unchecked, points } = nerve;
-  if (!unchecked.length || fixed || points.length < 2) return null;
+  const name = <strong className="ws-bar-name"><Glyph of="nerve" size={18} />{copy.nervePoints(points.length)}</strong>;
+  if (!unchecked.length || fixed || points.length < 2) return name;
   const gap = (n) => Math.hypot(...points[n].map((value, axis) => value - here[axis]));
   const current = [...unchecked].sort((a, b) => gap(a) - gap(b))[0];
   const confirm = () => {
@@ -210,25 +215,23 @@ function NerveCheck({ nerve, state, dispatch, fixed }) {
     const next = unchecked.filter((n) => n !== current).sort((a, b) => a - b)[0];
     if (next !== undefined) dispatch({ type: 'focus', id: nerve.id, pointIndex: next });
   };
-  return <p className="ws-bar-row" title={copy.nerveHint}>{copy.nerveOpen(current + 1, points.length)}<button type="button" className="ws-btn is-plate" onClick={confirm}>{copy.nerveRight}</button></p>;
-}
-
-function BoneLoss({ object, volume }) {
-  const { lossMm, about } = measure(object, volume);
-  return lossMm === null ? null : <p className="ws-bar-row ws-note">{copy.lossMm(lossMm, about)}{lossMm < HEALTHY_CREST_MM && `, ${copy.lossHealthy}`}</p>;
+  return (
+    <>
+      <strong className="ws-bar-name" title={copy.nerveOpen(current + 1, points.length)}><Glyph of="nerve" size={18} />{current + 1}/{points.length}</strong>
+      <button type="button" className="ws-btn is-plate" title={copy.nerveHint} onClick={confirm}>{copy.nerveRight}</button>
+    </>
+  );
 }
 
 /** Two points are drawn; only the person knows how far apart they really are. */
 function AskLength({ line, volume, dispatch, saveScale }) {
   const [text, setText] = useState('');
-  const [label, setLabel] = useState('');
   const [problem, setProblem] = useState(null);
   const [saving, setSaving] = useState(false);
-  // A panoramic stretches sideways differently at every tooth: only an upright length says
-  // something about its other pictures.
-  const { device, mayRemember } = volume.scaleInfo || {};
+  // One calibration serves every picture of the machine, without a question about it. Not on
+  // a panoramic along a level line: it stretches sideways differently at every tooth.
+  const { mayRemember } = volume.scaleInfo || {};
   const holdsElsewhere = !isPanoramic(volume.scaleInfo) || isUprightLine(line);
-  const [remember, setRemember] = useState(true);
   const inputRef = useRef(null);
   useEffect(() => { inputRef.current?.focus({ preventScroll: true }); }, []);
   const submit = async (event) => {
@@ -237,27 +240,18 @@ function AskLength({ line, volume, dispatch, saveScale }) {
     const found = calibrate(line, lengthMm);
     if (found.problem) { setProblem(found.problem); return; }
     setSaving(true);
-    const done = await saveScale({ mm: found.mm, label: label || `${text} mm`, lengthMm, remember: Boolean(mayRemember && holdsElsewhere && remember) });
+    const done = await saveScale({ mm: found.mm, label: copy.reference(text), lengthMm, remember: Boolean(mayRemember && holdsElsewhere) });
     if (!done) { setSaving(false); setProblem('server'); }
   };
   return (
     <form className="ws-ask" onSubmit={submit}>
       <div className="ws-bar-row">
-        <label htmlFor="ws-length">{copy.askLength}</label>
-        <input id="ws-length" ref={inputRef} type="text" inputMode="decimal" className="ws-line-input" value={text} aria-describedby={problem ? 'ws-length-problem' : undefined} aria-invalid={Boolean(problem)} onChange={(event) => { setText(event.target.value); setLabel(''); setProblem(null); }} />
+        <span className="ws-bar-name"><Glyph of="calibrate" size={18} /></span>
+        <input ref={inputRef} type="text" inputMode="decimal" className="ws-line-input" aria-label={copy.askLength} title={copy.askLength} placeholder="5" value={text} aria-describedby={problem ? 'ws-length-problem' : undefined} aria-invalid={Boolean(problem)} onChange={(event) => { setText(event.target.value); setProblem(null); }} />
         <span>mm</span>
-        <button type="submit" className="ws-btn is-plate" disabled={saving}>{copy.useScale}</button>
+        <button type="submit" className="ws-btn is-icon is-plate" aria-label={copy.useScale} title={copy.useScale} disabled={saving}><Glyph of="pass" size={16} /></button>
         <button type="button" className="ws-btn is-icon" aria-label={copy.cancel} title={copy.cancel} onClick={() => dispatch({ type: 'cancelCalibration' })}><Glyph of="close" size={14} /></button>
       </div>
-      <div className="ws-choices">
-        {copy.references.map(([name, mm]) => <button key={name} type="button" className="ws-btn" onClick={() => { setText(String(mm)); setLabel(name); setProblem(null); inputRef.current?.focus(); }}>{name}</button>)}
-      </div>
-      {mayRemember && (
-        <label className="ws-bar-row ws-check">
-          <input type="checkbox" checked={holdsElsewhere && remember} disabled={!holdsElsewhere} onChange={(event) => setRemember(event.target.checked)} />
-          {holdsElsewhere ? (device ? copy.rememberDevice(device) : copy.rememberSize) : copy.rememberUpright}
-        </label>
-      )}
       {problem && <p id="ws-length-problem" className="ws-bar-row ws-problem" role="alert"><Glyph of="warn" size={16} />{copy.scaleProblem[problem]}</p>}
     </form>
   );

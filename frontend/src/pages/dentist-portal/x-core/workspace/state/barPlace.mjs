@@ -12,12 +12,44 @@ export const surfaceOrder = (ids, chosen) => {
   return [...ids].sort((a, b) => rank(a) - rank(b));
 };
 
-const LABEL_WIDTH = 96;
-/** The point of an object that its words are written next to. */
-export const labelPoint = (kind, points) => {
-  if (kind === 'angle' || kind === 'perio') return points[1];
-  return kind === 'arrow' ? points[0] : points[points.length - 1];
-};
+const LABEL = { width: 72, height: 20 };
+/**
+ * Middle of the words that belong to an object: beside it, clear of its own lines, and on
+ * the side where the thing that was measured is not.
+ */
+export function labelAt(kind, points) {
+  const [a, b, c] = points;
+  const last = points.at(-1);
+  const middle = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+  if (kind === 'distance') {
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    // Across the line, always toward the upper right so two lines side by side read alike.
+    let [nx, ny] = [(b[1] - a[1]) / long, -(b[0] - a[0]) / long];
+    if (nx < -0.2 || (Math.abs(nx) <= 0.2 && ny > 0)) [nx, ny] = [-nx, -ny];
+    const [x, y] = middle(a, b);
+    return [x + (nx * (16 + (Math.abs(nx) * 28))), y + (ny * 18)];
+  }
+  if (kind === 'angle') {
+    const unit = (p) => { const long = Math.hypot(p[0] - b[0], p[1] - b[1]) || 1; return [(p[0] - b[0]) / long, (p[1] - b[1]) / long]; };
+    const [u, w] = [unit(a), unit(c)];
+    const open = Math.hypot(u[0] + w[0], u[1] + w[1]);
+    const way = open > 0.05 ? [(u[0] + w[0]) / open, (u[1] + w[1]) / open] : [-u[1], u[0]];
+    return [b[0] + (way[0] * 62), b[1] + (way[1] * 46)];
+  }
+  if (kind === 'axes') return middle(middle(a, b), middle(c, points[3]));
+  if (kind === 'perio') return [b[0] + 44, b[1]];
+  if (kind === 'ellipse') return [points[3][0], Math.max(...points.map(([, y]) => y)) + 16];
+  if (kind === 'region' || kind === 'brush' || kind === 'shape') {
+    const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 16];
+  }
+  if (kind === 'arrow') {
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [a[0] - (((b[0] - a[0]) / long) * 52), a[1] - (((b[1] - a[1]) / long) * 18)];
+  }
+  if (kind === 'text') return [a[0], a[1] - 18];
+  return [last[0] + 46, last[1] - 12];
+}
 
 const around = (points, by = 0) => {
   const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
@@ -46,8 +78,12 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
     if (points.every(([, , off]) => Math.abs(off) <= surface.near)) {
       box = around(points, room);
       // Its value or words stand beside it, and belong to it.
-      const beside = object.kind === 'line' ? null : labelPoint(object.kind, points);
-      if (beside) box = { ...box, top: Math.min(box.top, beside[1] - 26), right: Math.max(box.right, beside[0] + LABEL_WIDTH) };
+      const words = object.kind === 'line' ? null : labelAt(object.kind, points);
+      if (words) {
+        const [x, y] = words;
+        const own = around([[x - (LABEL.width / 2), y - (LABEL.height / 2)], [x + (LABEL.width / 2), y + (LABEL.height / 2)]]);
+        box = { left: Math.min(box.left, own.left), top: Math.min(box.top, own.top), right: Math.max(box.right, own.right), bottom: Math.max(box.bottom, own.bottom) };
+      }
     }
   }
   if (!box || box.right < 0 || box.bottom < 0 || box.left > size.width || box.top > size.height) return null;

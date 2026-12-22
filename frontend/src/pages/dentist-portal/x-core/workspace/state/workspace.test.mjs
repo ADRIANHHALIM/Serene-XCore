@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
-import { fromRecord, kindDrawn, measure, toolFor, toRecord, variantByKey } from './measurements.mjs';
+import { ellipseEnds, fromRecord, kindDrawn, measure, reshapeEllipse, thinned, toolFor, toRecord, variantByKey } from './measurements.mjs';
 import { archPosition, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
 import { COMMANDS, commandForEvent, formatKey, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
@@ -241,11 +241,40 @@ test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
   const made = [
     ['distance', 'axial', 2], ['angle', 'coronal', 3], ['probe', 'sagittal', 1], ['distance', 'sections', 2],
     ['arrow', 'across', 2], ['text', 'sections', 1], ['arch', 'axial', 3], ['keyview', null, 1],
-    ['path', 'sections', 4], ['axes', 'coronal', 4],
+    ['path', 'sections', 4], ['axes', 'coronal', 4], ['ellipse', 'axial', 4], ['region', 'coronal', 4], ['brush', 'sections', 3],
   ].map(([kind, planeId, count], i) => toWireAnnotation(toRecord({
-    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}),
+    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}), ...(kind === 'brush' ? { width: 1.5 } : {}),
   }, jaw)));
   const url = new URL('../../../../../../../contracts/workspace-records.json', import.meta.url);
   if (process.env.WRITE_CONTRACTS) fs.writeFileSync(url, `${JSON.stringify(made, null, 2)}\n`);
   assert.deepEqual(JSON.parse(JSON.stringify(made)), JSON.parse(fs.readFileSync(url, 'utf8')));
+});
+
+test('lingkaran: dua sudut kotaknya, luasnya dihitung, dan menarik satu sisi menjaga bentuknya', () => {
+  const flat = ellipseEnds([10, 10], [30, 20]);
+  assert.deepEqual(flat, [[10, 15], [30, 15], [20, 10], [20, 20]]);
+  const corners = flat.map((point_) => [...point_, 5]);
+  const { value, unit } = measure({ kind: 'ellipse', planeId: 'axial', points: corners }, jaw);
+  assert.equal(unit, 'mm²');
+  assert.ok(Math.abs(value - (Math.PI * 10 * 5)) < 0.01, String(value));
+  const [left, right, top, bottom] = reshapeEllipse(corners, 1, [10, 0, 0]);
+  assert.deepEqual([left, right], [[10, 15, 5], [40, 15, 5]]);
+  assert.deepEqual([top[0], bottom[0]], [25, 25], 'sumbu lainnya tetap di tengah');
+});
+
+test('batas lesi: luas daerah tertutup, dan titik yang rapat dijarangkan tanpa mengubah bentuk', () => {
+  const square = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]];
+  assert.ok(Math.abs(measure({ kind: 'region', planeId: 'axial', points: square }, jaw).value - 100) < 1e-9);
+  const dense = Array.from({ length: 101 }, (_, i) => [i / 10, i % 2 ? 0.001 : 0, 0]);
+  const few = thinned(dense, 0.05);
+  assert.ok(few.length < 5);
+  assert.deepEqual([few[0], few.at(-1)], [dense[0], dense.at(-1)]);
+});
+
+test('klik kanan membuang gambar yang belum selesai dan melepas alatnya; yang sudah jadi tidak tersentuh', () => {
+  const state = run(drawDistance(start()), { type: 'tool', tool: 'region' }, point([0, 0, 5]), point([3, 0, 5]));
+  assert.equal(state.draft.points.length, 2);
+  const stopped = run(state, { type: 'stopDrawing' });
+  assert.deepEqual([stopped.draft, stopped.tool, stopped.objects.length], [null, 'select', 1]);
+  assert.equal(stopped.objects, state.objects);
 });

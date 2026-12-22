@@ -649,5 +649,222 @@
     "source_instance_key": null,
     "review_status": "draft",
     "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c10",
+    "type": "circle",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ],
+        [
+          1,
+          6,
+          4
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "ellipse_slice",
+      "measurement_source_id": "c10",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "axial",
+      "slice_index": 6,
+      "coordinate_system": "world_mm",
+      "unit": "mm²",
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
+      "lesion_area_mm2": 7.450941199347076
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "axial",
+    "slice_index": 6,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c11",
+    "type": "region",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ],
+        [
+          1,
+          6,
+          4
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "region_slice",
+      "measurement_source_id": "c11",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "coronal",
+      "slice_index": 4,
+      "coordinate_system": "world_mm",
+      "unit": "mm²",
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
+      "lesion_area_mm2": 12.257650672131263
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": "coronal",
+    "slice_index": 4,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c12",
+    "type": "brush",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "brush_slice",
+      "measurement_source_id": "c12",
+      "finding_type": "other",
+      "severity": "S1",
+      "axis": "sections",
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
+      "brush_width_mm": 1.5
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
   }
 ]

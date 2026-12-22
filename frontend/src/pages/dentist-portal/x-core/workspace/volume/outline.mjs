@@ -50,3 +50,20 @@ function hull(points) {
   }, []);
   return [...half(sorted).slice(0, -1), ...half([...sorted].reverse()).slice(0, -1)];
 }
+
+/** Both walls of a tube along a line on the screen, closed with a round end on each side. */
+export function tubeOutline(points, radius) {
+  const line = points.filter((p, i) => i === 0 || Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) > 0.01);
+  if (line.length < 2) return [];
+  const normals = line.map((_, i) => {
+    const [a, b] = [line[Math.max(0, i - 1)], line[Math.min(line.length - 1, i + 1)]];
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [-(b[1] - a[1]) / long, (b[0] - a[0]) / long];
+  });
+  const wall = (side) => line.map(([x, y], i) => [x + (normals[i][0] * radius * side), y + (normals[i][1] * radius * side)]);
+  const cap = ([x, y], [nx, ny], turn) => Array.from({ length: 7 }, (_, i) => {
+    const angle = Math.atan2(ny, nx) - ((Math.PI * (i + 1)) / 8) * turn;
+    return [x + (Math.cos(angle) * radius), y + (Math.sin(angle) * radius)];
+  });
+  return [...wall(1), ...cap(line.at(-1), normals.at(-1), 1), ...wall(-1).reverse(), ...cap(line[0], normals[0].map((v) => -v), 1)];
+}

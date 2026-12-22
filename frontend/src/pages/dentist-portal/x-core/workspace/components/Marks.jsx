@@ -1,27 +1,34 @@
 import React from 'react';
 import { nameOf } from '../describe.mjs';
 import { isTextual, measure } from '../state/measurements.mjs';
-import { labelPoint } from '../state/barPlace.mjs';
+import { labelAt } from '../state/barPlace.mjs';
 import { assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
-import { cylinderOutline, runsWithin } from '../volume/outline.mjs';
+import { implantShape } from '../volume/implantShape.mjs';
+import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 
 /** A long note would lie across the anatomy; in full it is in the list and in the report. */
 const onPicture = (text = '') => (text.length > 26 ? `${text.slice(0, 24).trimEnd()}…` : text);
-const TICK = 5;
+const flat = (points) => points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+const line = (points) => `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join('L')}`;
+const toward = ([x, y], [u, v], by) => { const long = Math.hypot(u - x, v - y) || 1; return [x + (((u - x) / long) * by), y + (((v - y) / long) * by)]; };
+
 /** Everything people drew that this picture passes through. */
-export default function Marks({ id, state, surface, toScreen, perMm, pointer, readOnly }) {
-  const { objects, hiddenIds, selectedId, draft, tool } = state;
+export default function Marks({ id, state, surface, toScreen, perMm, pointer, stroke = null, readOnly }) {
+  const { objects, hiddenIds, selectedId, draft, tool, numbers = null } = state;
   const shown = objects.filter((object) => !hiddenIds.includes(object.id));
   const draftPoints = draft?.surfaceId === id ? [...draft.points.map(toScreen), ...(pointer ? [pointer] : [])] : null;
   // Sizes given in millimetres (canals, implants) in the units of the picture.
   const mm = mmPerUnit(state.volume);
   const units = mm ? 1 / mm : null;
+  // Neighbouring sections show the same objects again; names and handles are on the middle one.
+  const aside = id.startsWith('section') && id !== 'section0';
   const common = (object) => ({
-    key: object.id, object, toScreen, perMm, units, surface, selected: object.id === selectedId,
+    key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, number: numbers?.[object.id],
     grab: !readOnly && !object.locked && (tool === 'select' || (tool === 'nerve' && object.kind === 'nerve')), pick: tool === 'select' || (tool === 'nerve' && object.kind === 'nerve'),
   });
+  const size = { mm, perMm, diameter: state.nextImplant.diameter };
   return (
     <>
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
@@ -31,98 +38,167 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, re
         // A mark belongs to a picture only when all of it lies in that plane.
         if (surface.curved || points.some(([, , off]) => Math.abs(off) > surface.near)) return null;
         const { key, ...rest } = common(o);
-        if (o.kind === 'shape') return <ShapeMark key={key} {...rest} points={points} />;
         return <PlainMark key={key} {...rest} points={points} volume={state.volume} />;
       })}
-      {state.calibrating && surface.planeId === 'image' && (
-        <>
-          <polyline className="ws-mark-halo" points={flat(state.calibrating.map(toScreen))} />
-          <polyline className="ws-mark" strokeDasharray="5 4" points={flat(state.calibrating.map(toScreen))} />
-        </>
-      )}
-      {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1
-        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} perMm={perMm} mm={mm} diameter={state.nextImplant.diameter} />
-        : (
-          <>
-            {linesOf(draft.kind, draftPoints).map((run, i) => (
-              <g key={i}>
-                <polyline className="ws-mark-halo" points={flat(run)} />
-                <polyline className="ws-mark" strokeDasharray="5 4" points={flat(run)} />
-              </g>
-            ))}
-            {draftPoints.map(([x, y], index) => <circle key={index} className="ws-dot" cx={x} cy={y} r={2.5} />)}
-          </>
-        ))}
+      {state.calibrating && surface.planeId === 'image' && <Draft kind="distance" points={state.calibrating.map(toScreen)} />}
+      {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
+        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} {...size} />
+        : <Draft kind={draft.kind} points={draftPoints} placed={draft.points.length} />)}
+      {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={stroke.kind === 'brush' ? Math.max(4, 1.5 * perMm * (units ?? 1)) : 0} />}
     </>
   );
 }
 
 /** Two axes are two lines; everything else is drawn in one go. */
-const linesOf = (kind, points) => (kind === 'axes' ? [points.slice(0, 2), points.slice(2)] : [points]).filter((run) => run.length > 0);
+const linesOf = (kind, points) => (kind === 'axes' ? [points.slice(0, 2), points.slice(2)] : [points]).filter((run) => run.length > 1);
 
-const flat = (points) => points.map(([x, y]) => `${x},${y}`).join(' ');
+/** Midpoints as ends and points as controls: a drawn line without the corners of its samples. */
+function smooth(points, closed) {
+  if (points.length < 6) return `${line(points)}${closed ? 'Z' : ''}`;
+  const middle = (a, b) => `${((a[0] + b[0]) / 2).toFixed(2)} ${((a[1] + b[1]) / 2).toFixed(2)}`;
+  const at = (p) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`;
+  if (!closed) return `M${at(points[0])}${points.slice(1, -1).map((p, i) => `Q${at(p)} ${middle(p, points[i + 2])}`).join('')}L${at(points.at(-1))}`;
+  return `M${middle(points.at(-1), points[0])}${points.map((p, i) => `Q${at(p)} ${middle(p, points[(i + 1) % points.length])}`).join('')}Z`;
+}
 
-/** Drawn as a dimension line: thin, with end ticks that leave the measured edge in view. */
-function PlainMark({ object, points, selected, pick, grab, volume }) {
-  const tick = ([x, y], [toX, toY]) => {
-    const length = Math.hypot(toX - x, toY - y) || 1;
-    const [dx, dy] = [((toY - y) / length) * TICK, (-(toX - x) / length) * TICK];
-    return `M${x - dx} ${y - dy}L${x + dx} ${y + dy}`;
+const ellipsePath = ([left, right, top, bottom]) => {
+  const [rx, ry] = [Math.hypot(right[0] - left[0], right[1] - left[1]) / 2, Math.hypot(bottom[0] - top[0], bottom[1] - top[1]) / 2];
+  const turn = (Math.atan2(right[1] - left[1], right[0] - left[0]) * 180) / Math.PI;
+  return `M${left[0]} ${left[1]}A${rx} ${ry} ${turn} 1 1 ${right[0]} ${right[1]}A${rx} ${ry} ${turn} 1 1 ${left[0]} ${left[1]}Z`;
+};
+
+function Outline({ kind, points, wide = 0 }) {
+  if (points.length < 2) return null;
+  const d = smooth(points, kind === 'region' && points.length > 2);
+  if (kind === 'brush') return <path className="ws-brush" d={d} strokeWidth={wide} />;
+  return <><path className="ws-mark-halo" d={d} /><path className="ws-mark is-filled" d={d} /></>;
+}
+
+/** What is being drawn: solid where it is fixed, dashed to where the hand is. */
+function Draft({ kind, points, placed = points.length }) {
+  let shape = linesOf(kind, points).map(line).join('');
+  if (kind === 'ellipse' && points.length > 1) {
+    const [[x0, y0], [x1, y1]] = points;
+    shape = ellipsePath([[x0, (y0 + y1) / 2], [x1, (y0 + y1) / 2], [(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1]]);
+  }
+  if (kind === 'region' && points.length > 2) shape += 'Z';
+  return (
+    <>
+      {shape && <><path className="ws-mark-halo" d={shape} /><path className={`ws-mark is-draft${kind === 'region' || kind === 'ellipse' ? ' is-filled' : ''}`} d={shape} /></>}
+      {points.slice(0, placed).map(([x, y], index) => <circle key={index} className="ws-node" cx={x} cy={y} r={3.5} />)}
+    </>
+  );
+}
+
+let pen = null;
+/** Real width of the words, so the plate behind them fits. */
+function widthOf(text) {
+  pen ??= document.createElement('canvas').getContext('2d');
+  pen.font = '13px B612, sans-serif';
+  return pen.measureText(text).width;
+}
+
+/** Words beside a mark, on a plate of their own so any grey behind them will do. `from`: `at` is the left end. */
+export function Label({ at: [x, y], text, from = false }) {
+  if (!text) return null;
+  const width = Math.ceil(widthOf(text)) + 12;
+  const middle = from ? x + (width / 2) : x;
+  return (
+    <g className="ws-label">
+      <rect x={middle - (width / 2)} y={y - 10} width={width} height={20} rx={3} />
+      <text x={middle} y={y + 4.5} textAnchor="middle">{text}</text>
+    </g>
+  );
+}
+
+/** In a report a number stands on the picture and the words stand in the table. */
+export const Numeral = ({ at: [x, y], children }) => <g className="ws-numeral"><circle cx={x} cy={y} r={11} /><text x={x} y={y + 4.7} textAnchor="middle">{children}</text></g>;
+
+const TICK = 6;
+function details(kind, points) {
+  const tick = (a, b) => {
+    const [x, y] = toward(a, b, TICK);
+    const [dx, dy] = [y - a[1], a[0] - x];
+    return `M${a[0] - dx} ${a[1] - dy}L${a[0] + dx} ${a[1] + dy}`;
   };
-  let ends = '';
-  if (object.kind === 'distance') ends = tick(points[0], points[1]) + tick(points[1], points[0]);
-  if (object.kind === 'path') ends = tick(points[0], points[1]) + tick(points.at(-1), points.at(-2));
-  if (object.kind === 'perio') {
+  const arc = (middle, a, b, r) => {
+    const [p, q] = [toward(middle, a, r), toward(middle, b, r)];
+    const turn = ((p[0] - middle[0]) * (q[1] - middle[1])) - ((p[1] - middle[1]) * (q[0] - middle[0]));
+    return `M${p[0]} ${p[1]}A${r} ${r} 0 0 ${turn > 0 ? 1 : 0} ${q[0]} ${q[1]}`;
+  };
+  if (kind === 'distance') return tick(points[0], points[1]) + tick(points[1], points[0]);
+  if (kind === 'path') return tick(points[0], points[1]) + tick(points.at(-1), points.at(-2));
+  if (kind === 'angle') {
+    const [a, b, c] = points;
+    return arc(b, a, c, Math.max(10, Math.min(30, Math.hypot(a[0] - b[0], a[1] - b[1]) * 0.45, Math.hypot(c[0] - b[0], c[1] - b[1]) * 0.45)));
+  }
+  if (kind === 'axes') return points.map((point, i) => (i % 2 ? '' : tick(point, points[i + 1]) + tick(points[i + 1], point))).join('');
+  if (kind === 'perio') {
     // The crest is marked across the root, where its height is read off.
     const [[x0, y0], [x1, y1], [x2, y2]] = points;
     const long = Math.hypot(x2 - x0, y2 - y0) || 1;
     const down = (((x1 - x0) * (x2 - x0)) + ((y1 - y0) * (y2 - y0))) / (long * long);
     const foot = [x0 + ((x2 - x0) * down), y0 + ((y2 - y0) * down)];
-    ends = `${tick(points[0], points[2])}${tick(points[2], points[0])}M${x1} ${y1}L${foot[0]} ${foot[1]}`;
+    return `${tick(points[0], points[2])}${tick(points[2], points[0])}M${x1} ${y1}L${foot[0]} ${foot[1]}`;
   }
-  if (object.kind === 'arrow') {
-    const [[x0, y0], [x, y]] = points;
-    const a = Math.atan2(y - y0, x - x0);
-    ends = `M${x - (11 * Math.cos(a - 0.4))} ${y - (11 * Math.sin(a - 0.4))}L${x} ${y}L${x - (11 * Math.cos(a + 0.4))} ${y - (11 * Math.sin(a + 0.4))}`;
-  }
-  const drawn = object.kind === 'perio' ? [[points[0], points[2]]] : linesOf(object.kind, points);
-  const at = labelPoint(object.kind, points);
-  const text = isTextual(object.kind) ? (object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[object.kind]) : formatMeasurement(measure(object, volume)); // eslint-disable-line no-nested-ternary
-  return (
-    <g className={selected ? 'is-selected' : ''} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
-      {points.length > 1 && (
-        <>
-          {drawn.map((run, i) => <polyline key={`h${i}`} className="ws-mark-halo" points={flat(run)} />)}
-          {drawn.map((run, i) => <polyline key={`m${i}`} className="ws-mark" points={flat(run)} />)}
-          <path className="ws-mark" d={ends} />
-          {drawn.map((run, i) => <polyline key={`t${i}`} className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(run)} data-object={object.id} />)}
-        </>
-      )}
-      {points.map(([x, y], index) => (
-        <g key={index}>
-          {points.length === 1 && <circle className="ws-dot" cx={x} cy={y} r={2.5} />}
-          {selected && grab && <circle className="ws-handle" cx={x} cy={y} r={7} />}
-          <circle className="ws-hit" cx={x} cy={y} r={12} style={{ pointerEvents: pick ? 'all' : 'none', cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={index} />
-        </g>
-      ))}
-      <text className="ws-mark-label" x={at[0] + 12} y={at[1] - 9}>{onPicture(text)}</text>
-    </g>
-  );
+  return '';
 }
 
-/** Outlines from the older viewer: shown and named here, but not redrawn. */
-function ShapeMark({ object, points, selected, pick }) {
-  const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
-  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const line = object.shape === 'ellipse'
-    ? `M${left} ${(top + bottom) / 2}a${(right - left) / 2} ${(bottom - top) / 2} 0 1 0 ${right - left} 0a${(right - left) / 2} ${(bottom - top) / 2} 0 1 0 ${left - right} 0`
-    : `M${points.map(([x, y]) => `${x} ${y}`).join('L')}${object.shape === 'area' ? 'Z' : ''}`;
+/** Where the lines of two teeth would meet: the angle that is given is the one between them. */
+function meeting([a, b, c, d]) {
+  const den = ((a[0] - b[0]) * (c[1] - d[1])) - ((a[1] - b[1]) * (c[0] - d[0]));
+  if (Math.abs(den) < 1e-6) return '';
+  const along = (((a[0] - c[0]) * (c[1] - d[1])) - ((a[1] - c[1]) * (c[0] - d[0]))) / den;
+  const point = [a[0] + ((b[0] - a[0]) * along), a[1] + ((b[1] - a[1]) * along)];
+  const from = (p, q) => (Math.hypot(p[0] - point[0], p[1] - point[1]) < Math.hypot(q[0] - point[0], q[1] - point[1]) ? p : q);
+  const ends = [from(a, b), from(c, d)];
+  return ends.some((end) => Math.hypot(end[0] - point[0], end[1] - point[1]) > 260) ? '' : ends.map((end) => line([end, point])).join('');
+}
+
+function PlainMark({ object, points, selected, number, pick, grab, volume, perMm }) {
+  const { kind } = object;
+  const words = isTextual(kind);
+  const wide = kind === 'brush' ? Math.max(4, object.width * perMm) : 0;
+  let shape = linesOf(kind, points).map(line).join('');
+  let head = null;
+  if (kind === 'ellipse') shape = ellipsePath(points);
+  if (kind === 'region' || kind === 'brush') shape = smooth(points, kind === 'region');
+  if (kind === 'shape') shape = `${line(points)}${object.shape === 'area' ? 'Z' : ''}`;
+  if (kind === 'perio') shape = line([points[0], points[2]]);
+  if (kind === 'arrow') {
+    const [tail, tip] = points;
+    const angle = Math.atan2(tip[1] - tail[1], tip[0] - tail[0]);
+    const back = (reach, by) => [tip[0] - (reach * Math.cos(angle + by)), tip[1] - (reach * Math.sin(angle + by))];
+    head = [tip, back(14, 0.36), back(10, 0), back(14, -0.36)];
+    shape = line([tail, back(9, 0)]);
+  }
+  let text = '';
+  if (words) text = object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[kind]; // eslint-disable-line no-nested-ternary
+  else if (kind === 'shape' || kind === 'brush') text = object.label;
+  else text = formatMeasurement(measure(object, volume));
+  const at = labelAt(kind, points);
+  const handles = kind === 'region' || kind === 'brush' ? (points.length <= 40 && kind === 'region' ? points : []) : points;
   return (
-    <g className={selected ? 'is-selected' : ''}>
-      <path className="ws-mark-halo" d={line} />
-      <path className="ws-mark" d={line} />
-      <path className="ws-hit" d={line} style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
-      <text className="ws-mark-label" x={right + 8} y={top + 12}>{onPicture(object.label)}</text>
+    <g className={selected ? 'is-selected' : ''} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
+      {kind === 'brush' && <path className="ws-brush" d={shape} strokeWidth={wide} />}
+      {kind !== 'brush' && shape && (
+        <>
+          <path className="ws-mark-halo" d={shape + details(kind, points)} />
+          <path className={`ws-mark${['ellipse', 'region'].includes(kind) ? ' is-filled' : ''}`} d={shape} />
+          <path className="ws-mark" d={details(kind, points)} />
+          {kind === 'axes' && <path className="ws-mark is-guide" d={meeting(points)} />}
+          {head && <polygon className="ws-mark-head" points={flat(head)} />}
+        </>
+      )}
+      {shape && <path className="ws-hit" d={shape} style={{ fill: 'none', strokeWidth: Math.max(14, wide), pointerEvents: pick ? 'stroke' : 'none', cursor: grab && kind !== 'shape' ? 'move' : 'pointer' }} data-object={object.id} />}
+      {points.length === 1 && <circle className="ws-dot" cx={points[0][0]} cy={points[0][1]} r={3} />}
+      {handles.map(([x, y], index) => (
+        <g key={index}>
+          {selected && grab && kind !== 'shape' && <circle className="ws-node" cx={x} cy={y} r={4.5} />}
+          <circle className="ws-hit" cx={x} cy={y} r={kind === 'region' ? 7 : 11} style={{ pointerEvents: pick && (selected || kind !== 'region') ? 'all' : 'none', cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={index} />
+        </g>
+      ))}
+      {number ? <Numeral at={at}>{number}</Numeral> : <Label at={at} text={onPicture(text)} />}
     </g>
   );
 }
@@ -133,15 +209,15 @@ function ShapeMark({ object, points, selected, pick }) {
  * in a section stay hollow.
  */
 function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, grab }) {
-  const line = nerveLine(object).map(toScreen);
+  const course = nerveLine(object).map(toScreen);
   const radius = units ? Math.max(3, (object.diameter / 2) * units * perMm) : 3;
   const piercings = [];
   // Where the canal runs along the picture instead of through it, its course is drawn.
-  const courses = surface.curved ? [line] : runsWithin(line, object.diameter / 2)
+  const courses = surface.curved ? [course] : runsWithin(course, object.diameter / 2)
     .filter((run) => run.length > 1 && Math.hypot(run.at(-1)[0] - run[0][0], run.at(-1)[1] - run[0][1]) > radius * 4);
   if (!surface.curved) {
-    for (let i = 1; i < line.length; i += 1) {
-      const [a, b] = [line[i - 1], line[i]];
+    for (let i = 1; i < course.length; i += 1) {
+      const [a, b] = [course[i - 1], course[i]];
       if ((a[2] <= 0) === (b[2] <= 0) || courses.some((run) => run.includes(a) || run.includes(b))) continue;
       const f = a[2] / (a[2] - b[2]);
       piercings.push([a[0] + ((b[0] - a[0]) * f), a[1] + ((b[1] - a[1]) * f)]);
@@ -152,19 +228,19 @@ function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, gr
     <g className={`ws-nerve${selected ? ' is-selected' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       {courses.filter((run) => run.length > 1).map((run, i) => (
         <g key={`c${i}`}>
-          <polyline className="ws-nerve-body" style={{ strokeWidth: radius * 2 }} points={flat(run)} />
-          <polyline className="ws-mark" points={flat(run)} />
-          <polyline className="ws-hit" style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none' }} points={flat(run)} data-object={object.id} />
+          <polygon className="ws-mark-halo" points={flat(tubeOutline(run, radius))} />
+          <polygon className="ws-mark is-filled" points={flat(tubeOutline(run, radius))} />
+          <path className="ws-hit" style={{ fill: 'none', strokeWidth: Math.max(14, radius * 2), pointerEvents: pick ? 'stroke' : 'none' }} d={line(run)} data-object={object.id} />
         </g>
       ))}
-      {piercings.map(([x, y], i) => <circle key={`p${i}`} className="ws-mark" cx={x} cy={y} r={radius} />)}
+      {piercings.map(([x, y], i) => <g key={`p${i}`}><circle className="ws-mark-halo" cx={x} cy={y} r={radius} /><circle className="ws-mark is-filled" cx={x} cy={y} r={radius} /></g>)}
       {points.map(([x, y, off], index) => {
         if (!surface.curved && Math.abs(off) > 0.75) return null;
         const open = object.unchecked?.includes(index);
         return (
           <g key={index}>
             {!courses.length && !piercings.length && <circle className="ws-mark" cx={x} cy={y} r={radius} />}
-            <circle className={open ? 'ws-dot is-open' : 'ws-dot'} cx={x} cy={y} r={open ? 3.5 : 2.5} />
+            {(open || selected) && <circle className={open ? 'ws-dot is-open' : 'ws-dot'} cx={x} cy={y} r={open ? 3.5 : 2.5} />}
             <circle className="ws-hit" cx={x} cy={y} r={Math.max(12, surface.curved ? 0 : radius)} style={{ pointerEvents: pick ? 'all' : 'none', cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={index} />
           </g>
         );
@@ -173,28 +249,50 @@ function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, gr
   );
 }
 
-function ImplantMark({ object, toScreen, units, surface, selected, pick, grab, margin, deeper, failing }) {
+/** Collar, socket and threads; the outline alone when the picture is too small for more. */
+function Fixture({ shape }) {
+  if (!shape.body.length) return null; // beside the implant: only its safety zone is in this picture
+  return (
+    <>
+      <polygon className="ws-mark-halo" points={flat(shape.body)} />
+      <polygon className="ws-implant-body" points={flat(shape.body)} />
+      {shape.socket && <path className="ws-implant-line" d={line(shape.socket)} />}
+      {shape.threads.length > 0 && <path className="ws-implant-line" d={`${line(shape.rim)}${shape.threads.map(([a, b, c]) => `M${a[0]} ${a[1]}Q${b[0]} ${b[1]} ${c[0]} ${c[1]}`).join('')}`} />}
+    </>
+  );
+}
+
+function ImplantMark({ object, aside, toScreen, perMm, units, surface, selected, number, pick, grab, margin, deeper, failing }) {
   const { points } = object;
   if (!units) return null; // drawn to size or not at all
   const diameter = object.diameter * units;
+  // Distances are worked out on the full cylinder, so that is also what is picked up here.
   const body = cylinderOutline(points, diameter / 2, toScreen, surface.shadow);
+  if (!body.length) return null;
   const ends = points.map(toScreen);
   const holdsAxis = ends.every(([, , off]) => Math.abs(off) < Math.max(2.5, diameter / 2));
-  if (!body.length) return null;
+  const shape = implantShape(object, toScreen, { perMm: perMm * units, shadow: surface.shadow, unit: 1 / units });
   const zone = cylinderOutline(points, (diameter / 2) + (margin * units), toScreen, surface.shadow, deeper * units);
   const middle = [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
+  const right = Math.max(...body.map(([x]) => x));
   return (
     <g className={`ws-implant${selected ? ' is-selected' : ''}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       <polygon className="ws-implant-zone" points={flat(zone)} />
-      <polygon className="ws-implant-body" points={flat(body)} data-object={object.id} style={{ cursor: grab ? 'move' : 'pointer', pointerEvents: pick ? 'all' : 'none' }} />
-      {(holdsAxis || surface.curved) && <line className="ws-mark" x1={ends[0][0]} y1={ends[0][1]} x2={ends[1][0]} y2={ends[1][1]} strokeDasharray="2 4" />}
-      {selected && grab && holdsAxis && !surface.curved && ends.map(([x, y], index) => (
+      {shape ? <Fixture shape={shape} /> : (
+        <>
+          <polygon className="ws-mark-halo" points={flat(body)} />
+          <polygon className="ws-implant-body" points={flat(body)} />
+        </>
+      )}
+      <polygon className="ws-hit" points={flat(body)} data-object={object.id} style={{ strokeWidth: 4, cursor: grab ? 'move' : 'pointer', pointerEvents: pick ? 'all' : 'none' }} />
+      {(holdsAxis || surface.curved) && selected && <line className="ws-mark is-guide" x1={ends[0][0]} y1={ends[0][1]} x2={ends[1][0]} y2={ends[1][1]} />}
+      {selected && grab && holdsAxis && !aside && !surface.curved && ends.map(([x, y], index) => (
         <g key={index}>
-          <circle className="ws-handle" cx={x} cy={y} r={7} />
+          <circle className="ws-node" cx={x} cy={y} r={4.5} />
           <circle className="ws-hit" cx={x} cy={y} r={13} style={{ cursor: 'move' }} data-object={object.id} data-handle={index} />
         </g>
       ))}
-      <text className="ws-mark-label" x={Math.max(...body.map(([x]) => x)) + 8} y={middle[1]}>{object.tooth || t.kinds.implant}</text>
+      {number ? <Numeral at={[right + 18, middle[1]]}>{number}</Numeral> : !aside && <Label from at={[right + 8, middle[1]]} text={object.tooth || t.kinds.implant} />}
     </g>
   );
 }
@@ -206,14 +304,15 @@ function DraftImplant({ draft, pointer, toScreen, perMm: perUnit, mm, diameter }
   const reach = Math.hypot(pointer[0] - x0, pointer[1] - y0) / perMm;
   // Length comes from the same rule that will place it, so the preview cannot promise another size.
   const planned = implantFrom([0, 0, 0], [reach, 0, 0], { diameter });
-  if (!planned) return <circle className="ws-dot" cx={x0} cy={y0} r={2.5} />;
+  if (!planned) return <circle className="ws-node" cx={x0} cy={y0} r={3.5} />;
   const angle = Math.atan2(pointer[1] - y0, pointer[0] - x0);
-  const [w, h] = [planned.length * perMm, diameter * perMm];
+  const onScreen = ([along, across]) => [x0 + (((along * Math.cos(angle)) - (across * Math.sin(angle))) * perMm), y0 + (((along * Math.sin(angle)) + (across * Math.cos(angle))) * perMm), 0];
+  const shape = implantShape(planned, onScreen, { perMm, shadow: true });
   return (
     <>
-      <rect className="ws-implant-body" x={x0} y={y0 - (h / 2)} width={w} height={h} transform={`rotate(${(angle * 180) / Math.PI} ${x0} ${y0})`} />
-      <circle className="ws-dot" cx={x0} cy={y0} r={2.5} />
-      <text className="ws-mark-label" x={pointer[0] + 14} y={pointer[1]}>{t.implantSize(diameter, planned.length)}</text>
+      {shape && <Fixture shape={shape} />}
+      <circle className="ws-node" cx={x0} cy={y0} r={3.5} />
+      <Label from at={[pointer[0] + 14, pointer[1]]} text={t.implantSize(diameter, planned.length)} />
     </>
   );
 }

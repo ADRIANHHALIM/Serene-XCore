@@ -22,8 +22,7 @@ export function Identity({ study, onBack }) {
     <>
       <button type="button" className="ws-cell" aria-label={t.back} title={t.back} onClick={onBack}><Glyph of="back" /></button>
       <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
-        <h1>{patient}</h1>
-        <p>{detail}</p>
+        <h1>{patient}</h1>{detail && <p>{detail}</p>}
       </div>
     </>
   );

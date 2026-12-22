@@ -1,11 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { applyLut } from '../volume/windowing.mjs';
-import { POINTS_NEEDED } from '../state/measurements.mjs';
+import { BRUSH_MM, ellipseEnds, FEWEST, isStroke, kindDrawn, POINTS_NEEDED, thinned } from '../state/measurements.mjs';
+import { mmPerUnit } from '../volume/radiograph.mjs';
 import { clampZoom } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
 import Marks from './Marks';
 
+const SAME_SPOT = 8; // pixels within which a second click means "done"
 const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'default' };
 
 /**
@@ -36,6 +38,8 @@ export default function ImagePane({
   const dragRef = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pointer, setPointer] = useState(null);
+  const [stroke, setStroke] = useState(null); // millimetres, while the button is down
+  const lastClickRef = useRef(null);
 
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => flushSync(() => setSize({ width, height }))); // see Stage
@@ -127,7 +131,7 @@ export default function ImagePane({
     if (mayGrab && hitId) {
       dispatch({ type: 'select', id: hitId, on: id });
       const object = state.objects.find((item) => item.id === hitId);
-      const movable = handle !== undefined || object?.kind === 'implant';
+      const movable = handle !== undefined || !['nerve', 'arch', 'shape'].includes(object?.kind);
       if (!movable || readOnly || object?.locked) return;
       dispatch({ type: 'dragStart', id: hitId });
       begin({ mode: 'object', id: hitId, handle: handle === undefined ? null : Number(handle) });
@@ -136,10 +140,27 @@ export default function ImagePane({
     if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch') {
       if (!inside(mm) || refusal) return;
       const point = surface.toWorld(...mm);
-      if (draft?.kind === 'path' && event.detail > 1) { dispatch({ type: 'finishDraft', id: newId() }); return; }
-      if (mode === 'nerve') dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() });
-      else if (mode === 'arch') dispatch({ type: 'archPoint', point });
-      else dispatch({ type: 'draftPoint', surfaceId: id, planeId: surface.planeId, point, id: newId() });
+      const kind = kindDrawn(state);
+      const own = draft?.surfaceId === id && draft.kind === kind ? draft.points : [];
+      const near = (other) => other && Math.hypot(other[0] - x, other[1] - y) <= SAME_SPOT;
+      if (mode === 'nerve' || mode === 'arch') {
+        // These grow point by point; the same spot twice means there are no more.
+        const again = lastClickRef.current?.tool === mode && near(lastClickRef.current.at);
+        lastClickRef.current = again ? null : { tool: mode, at: [x, y] };
+        if (again) dispatch({ type: 'stopDrawing' });
+        else if (mode === 'nerve') dispatch({ type: 'nervePoint', point, checked: Boolean(surface.confirmsDepth), id: newId() });
+        else dispatch({ type: 'archPoint', point });
+        return;
+      }
+      const again = near(own.length ? toScreen(own.at(-1)) : null) || (kind === 'region' && own.length > 2 && near(toScreen(own[0])));
+      if (again) { if (own.length >= FEWEST[kind]) dispatch({ type: 'finishDraft', id: newId() }); return; }
+      if (kind === 'ellipse' && own.length === 1) {
+        const [cx, cy] = surface.project(own[0]);
+        dispatch({ type: 'drawn', kind, surfaceId: id, planeId: surface.planeId, id: newId(), points: ellipseEnds([cx, cy], mm).map((end) => surface.toWorld(...end)) });
+        return;
+      }
+      if (isStroke(kind) && !own.length) { begin({ mode: 'stroke', kind, line: [mm] }); return; }
+      dispatch({ type: 'draftPoint', surfaceId: id, planeId: surface.planeId, point, id: newId() });
       return;
     }
     if (mode === 'select') {
@@ -162,7 +183,10 @@ export default function ImagePane({
     const [dx, dy] = [x - drag.x, y - drag.y];
     drag.moved = drag.moved || Math.hypot(dx, dy) > 4;
     // Positions come from the picture the drag began on; aiming may replace it underneath.
-    if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
+    if (drag.mode === 'stroke') {
+      const last = drag.line.at(-1);
+      if (drag.moved && inside(mm) && Math.hypot(mm[0] - last[0], mm[1] - last[1]) * perMm >= 2) { drag.line = [...drag.line, mm]; setStroke({ kind: drag.kind, line: drag.line }); }
+    } else if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
     else if (drag.mode === 'pan') onView({ ...drag.view, x: drag.view.x - (dx / perMm), y: drag.view.y - (dy / perMm) });
     else if (drag.mode === 'zoom') {
       // Around the spot where the drag began, as with the wheel: that is what is being looked at.
@@ -173,7 +197,7 @@ export default function ImagePane({
     else if (drag.mode === 'window' && drag.moved) {
       const range = state.volume.valueRange[1] - state.volume.valueRange[0];
       dispatch({ type: 'window', patch: { width: Math.max(range / 500, drag.window.width + ((dx / 600) * range)), center: drag.window.center + ((dy / 600) * range) } });
-    } else if (drag.mode === 'object') {
+    } else if (drag.mode === 'object' && (drag.moved || drag.handle !== null)) {
       const [from, to] = [drag.surface.toWorld(...drag.mm), drag.surface.toWorld(...mm)];
       dispatch({ type: 'dragPoint', id: drag.id, pointIndex: drag.handle, delta: to.map((value, axis) => value - from[axis]), checked: Boolean(surface.confirmsDepth) });
     }
@@ -183,8 +207,21 @@ export default function ImagePane({
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag?.mode === 'object') dispatch({ type: 'dragEnd' });
+    if (drag?.mode === 'stroke') {
+      setStroke(null);
+      if (event.type !== 'pointerup') return;
+      // Half a pixel off is not a detail anybody drew.
+      const line = thinned(drag.line, 0.5 / perMm).map((spot) => drag.surface.toWorld(...spot));
+      const made = { surfaceId: id, planeId: drag.surface.planeId, id: newId() };
+      if (line.length >= FEWEST[drag.kind]) dispatch({ type: 'drawn', kind: drag.kind, ...made, points: line, ...(drag.kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}) });
+      else if (drag.kind === 'region' && !drag.moved) dispatch({ type: 'draftPoint', ...made, point: line[0] });
+    }
     if (drag?.mode === 'select' && !drag.moved && event.type === 'pointerup' && inside(drag.mm)) onAim?.(drag.surface.toWorld(...drag.mm), { settled: true });
-    if (drag?.mode === 'window' && !drag.moved && event.type === 'pointerup') onMenu?.({ x: event.clientX, y: event.clientY, point: inside(drag.mm) ? surface.toWorld(...drag.mm) : null, surface, surfaceId: id });
+    if (drag?.mode === 'window' && !drag.moved && event.type === 'pointerup') {
+      // The right button takes the hand off whatever it is drawing. Only an idle hand gets a menu.
+      if (tool !== 'select' || state.calibrating) { setPointer(null); dispatch({ type: 'stopDrawing' }); return; }
+      onMenu?.({ x: event.clientX, y: event.clientY, point: inside(drag.mm) ? surface.toWorld(...drag.mm) : null, surface, surfaceId: id });
+    }
   };
 
   const onKeyDown = (event) => {
@@ -218,7 +255,7 @@ export default function ImagePane({
       <canvas ref={canvasRef} />
       <svg className="ws-overlay" aria-hidden="true">
         {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
-        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm} pointer={pointer} readOnly={readOnly} />}
+        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
       </svg>
       {typeof children === 'function' ? children({ perMm, size, toScreen }) : children}
     </section>

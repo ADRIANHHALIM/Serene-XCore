@@ -4,7 +4,7 @@ import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
 import { buildWindowLut, buildWindowPresets } from './volume/windowing.mjs';
 import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from './state/workspaceState.mjs';
-import { fromRecord, toRecord, variantByKey } from './state/measurements.mjs';
+import { FEWEST, fromRecord, toRecord, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
@@ -156,6 +156,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
       try {
         const { data } = await toDevice(next.mm);
         info = { ...info, deviceScale: data.device_scale };
+        if (info.device) setMessage(t.status.remembered(info.device));
       } catch (error) {
         console.warn('[Workspace] Skala tidak diingat untuk alatnya:', error);
         setMessage(t.status.notRemembered);
@@ -172,8 +173,8 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames });
-  }, [flat, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames });
+  }, [flat, state.copilot, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -220,7 +221,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
         return;
       }
       if (editing && event.target.type !== 'range' && event.target.type !== 'checkbox') return;
-      if (event.key === 'Enter' && stateRef.current.draft?.kind === 'path') {
+      if (event.key === 'Enter' && FEWEST[stateRef.current.draft?.kind]) {
         event.preventDefault();
         dispatch({ type: 'finishDraft', id: newId() });
         return;
@@ -281,7 +282,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   );
 }
 
-const NOTE_KINDS = ['distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
+const NOTE_KINDS = ['ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
 const everyRecord = () => true;
 
 /**

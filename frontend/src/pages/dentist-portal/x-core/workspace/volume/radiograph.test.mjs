@@ -154,6 +154,9 @@ test('ukuran dan catatan bertahan lewat format 2D yang sudah dipakai aplikasi', 
     { id: 'c', kind: 'perio', points: [[10, 10, 0], [10, 35, 0], [10, 110, 0]], label: '' },
     { id: 'd', kind: 'arrow', points: [[10, 10, 0], [60, 80, 0]], label: 'lesi' },
     { id: 'e', kind: 'text', points: [[120, 80, 0]], label: 'catatan' },
+    { id: 'f', kind: 'ellipse', points: [[20, 60, 0], [100, 60, 0], [60, 30, 0], [60, 90, 0]], label: 'lesi' },
+    { id: 'g', kind: 'region', points: [[20, 20, 0], [90, 25, 0], [70, 90, 0]], label: 'batas' },
+    { id: 'h', kind: 'brush', points: [[20, 20, 0], [40, 60, 0], [90, 25, 0]], width: 14, label: 'area' },
   ].forEach((object) => {
     const wire = JSON.parse(JSON.stringify(toWireAnnotation(toPictureRecord({ ...object, locked: true }, volume))));
     const back = fromPictureRecord(wire, volume);
@@ -162,6 +165,8 @@ test('ukuran dan catatan bertahan lewat format 2D yang sudah dipakai aplikasi', 
     // Menyimpan lagi tidak boleh membuat rekaman kedua.
     assert.equal(toPictureRecord(back, volume).id, wire.id);
   });
+  const straight = toPictureRecord({ id: 'l', kind: 'brush', points: [[20, 20, 0], [90, 40, 0]], width: 14, label: '' }, volume);
+  assert.equal(straight.coordinates.path.length, 3, 'server menolak garis dengan dua titik');
   assert.equal(toPictureRecord({ id: 'k', kind: 'keyview', planeId: null, points: [[1, 2, 0]], look: {} }, volume).viewer_type, '2d');
 });
 
@@ -173,8 +178,10 @@ test('temuan klinis di rekaman lama tidak hilang saat catatannya diubah', () => 
   assert.deepEqual([saved.metadata.finding_type, saved.metadata.severity, saved.metadata.tooth_number], ['caries', 'S3', '36']);
   const region = { id: 'r', type: 'region', label: 'kista', coordinates: { path: [{ x: 0, y: 0 }, { x: 0.5, y: 0 }, { x: 0.5, y: 0.5 }] }, metadata: {} };
   const shape = fromPictureRecord(region, volume);
-  assert.deepEqual([shape.kind, shape.shape, shape.points[2]], ['shape', 'area', [200, 150, 0]]);
-  assert.equal(toPictureRecord(shape, volume), region);
+  assert.deepEqual([shape.kind, shape.points[2]], ['region', [200, 150, 0]]);
+  assert.equal(toPictureRecord(shape, volume), region, 'yang hanya dilihat tidak ditulis ulang');
+  const renamed = toPictureRecord({ ...shape, label: 'kista radikuler' }, volume);
+  assert.deepEqual([renamed.id, renamed.type, renamed.label, renamed.coordinates.path.length], ['r', 'region', 'kista radikuler', 3]);
   const measured = { id: 'measurement-2d-7', type: 'measurement', label: '12.34 mm', metadata: { measurement_kind: 'distance_2d', measurement_source_id: '7' }, coordinates: { start: { x: 0, y: 0 }, end: { x: 0.5, y: 0 } } };
   assert.equal(fromPictureRecord(measured, volume).label, '', 'angka otomatis lama bukan catatan, karena bisa basi');
 });

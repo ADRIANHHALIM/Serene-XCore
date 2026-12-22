@@ -1,6 +1,6 @@
 import { build2DMeasurementRecord, isPersistedMeasurementRecord, measurement2DFromRecord } from '../../utils/clinicalPersistenceRecords.mjs';
 import { codesFor, isTooth } from './dentalCodes.mjs';
-import { codesIn, measure, toRecord } from './measurements.mjs';
+import { codesIn, ellipseEnds, measure, toRecord } from './measurements.mjs';
 
 /**
  * Radiograph objects in the format the app has always stored them in: positions as a
@@ -8,6 +8,7 @@ import { codesIn, measure, toRecord } from './measurements.mjs';
  * anything a record says that this workspace does not know is carried along unchanged.
  */
 
+const BRUSH_PX = 14; // how wide the older viewer painted
 const METHOD = { manual: 'manual', object: 'dicom_header', device: 'device_profile', borrowed: 'same_size', corrected: 'dicom_corrected', detector: 'dicom_detector', unstated: 'dicom_unstated' };
 // Texts the older viewer wrote by itself. They would go stale, so they are not notes.
 const AUTOMATIC_LABEL = /^-?[\d.,]+\s*(mm|px|°|deg)(?!\w)|^[\d.,]+% • /;
@@ -17,6 +18,12 @@ const codesOver = (object, known) => {
   const codes = codesFor(object);
   return codes.tooth_number || !known.tooth_number || isTooth(String(known.tooth_number)) ? codes : { ...codes, tooth_number: known.tooth_number };
 };
+
+/** The older review form asks for one of these two. */
+function areaIn(object, volume) {
+  const { value, unit } = object.kind === 'brush' ? { value: object.points.length * object.width, unit: 'px²' } : measure(object, volume);
+  return unit === 'mm²' ? { lesion_area_mm2: value, lesion_area_px: undefined } : { lesion_area_px: value, lesion_area_mm2: undefined };
+}
 
 const toXY = ([x, y]) => ({ x, y });
 const fromXY = ({ x, y }) => [Number(x), Number(y), 0];
@@ -62,8 +69,21 @@ export function toPictureRecord(object, volume) {
   };
   if (object.kind === 'text') return { ...base, type: 'text', coordinates: points[0] };
   if (object.kind === 'arrow') return { ...base, type: 'arrow', coordinates: { start: points[0], end: points[1] } };
-  return object.record; // a shape from the older viewer: shown, never rewritten
+  if (object.asRead && Object.entries(object.asRead).every(([key, value]) => object[key] === value)) return object.record;
+  // Outlines in the older viewer's own form: it draws them, and what it drew opens here.
+  if (object.kind === 'ellipse') {
+    const [left, right, top, bottom] = points;
+    return { ...base, type: 'circle', coordinates: { start: { x: left.x, y: top.y }, end: { x: right.x, y: bottom.y } }, metadata: { ...base.metadata, ...areaIn(object, volume) } };
+  }
+  if (object.kind === 'region') return { ...base, type: base.type === 'freehand' ? 'freehand' : 'region', coordinates: { ...base.coordinates, path: points }, metadata: { ...base.metadata, ...areaIn(object, volume) } };
+  // A straight stroke is two points, and the format of these records asks for three.
+  const stroke = points.length === 2 ? [points[0], { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }, points[1]] : points;
+  if (object.kind === 'brush') return { ...base, type: 'brush', coordinates: { ...base.coordinates, path: stroke }, metadata: { ...base.metadata, ...areaIn(object, volume), brush_width_px: object.width } };
+  return object.record; // anything else from the older viewer: shown, never rewritten
 }
+
+/** What was only looked at goes back exactly as it came. */
+const untouched = (object) => ({ ...object, asRead: Object.fromEntries(['points', 'label', 'locked', 'tooth', 'condition'].map((key) => [key, object[key]])) });
 
 export function fromPictureRecord(record, volume) {
   if (record.metadata?.record_schema) return null; // written in the workspace's own form
@@ -85,10 +105,15 @@ export function fromPictureRecord(record, volume) {
   const at = unshare(volume);
   if (type === 'text' && isShare(coordinates)) return { ...base, id, kind: 'text', points: [at(coordinates)] };
   if (isShare(coordinates.start) && isShare(coordinates.end)) {
-    return { ...base, id, kind: type === 'arrow' ? 'arrow' : 'shape', shape: 'ellipse', points: [at(coordinates.start), at(coordinates.end)] };
+    const [start, end] = [at(coordinates.start), at(coordinates.end)];
+    if (type === 'arrow') return { ...base, id, kind: 'arrow', points: [start, end] };
+    return untouched({ ...base, id, kind: 'ellipse', points: ellipseEnds(start, end).map(([x, y]) => [x, y, 0]) });
   }
   if (Array.isArray(coordinates.path) && coordinates.path.length > 1 && coordinates.path.every(isShare)) {
-    return { ...base, id, kind: 'shape', shape: type === 'freehand' ? 'line' : 'area', points: coordinates.path.map(at) };
+    const points = coordinates.path.map(at);
+    if (type === 'brush') return untouched({ ...base, id, kind: 'brush', width: Number(record.metadata?.brush_width_px) || BRUSH_PX, points });
+    if (points.length > 2) return untouched({ ...base, id, kind: 'region', points });
+    return { ...base, id, kind: 'shape', shape: 'line', points };
   }
   return null;
 }

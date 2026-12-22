@@ -6,7 +6,7 @@ import { flatHeight } from './arch.mjs';
  * out like an orthographic drawing, at one scale: coronal under axial, sagittal beside
  * coronal. Borders can be dragged; a layout only supplies the starting proportions.
  */
-const MARGIN = 28; // room for side letters on every edge
+const MARGIN = 34; // room for side letters on every edge
 const GAP = 1;
 const LEAST = 0.16;
 const clampShare = (share, least = LEAST) => Math.max(least, Math.min(1 - least, share));

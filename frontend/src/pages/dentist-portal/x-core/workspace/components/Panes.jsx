@@ -183,7 +183,7 @@ export function PicturePane({ pane, ...common }) {
       {...common}
       id="image"
       surface={surface}
-      scale={fitScale([image.width, image.height], pane, 14)}
+      scale={fitScale([image.width, image.height], pane, 18)}
       view={{ zoom: state.view.zoom, x: middle[0], y: middle[1] }}
       onView={({ zoom, x, y }) => dispatch({ type: 'view', zoom, centre: surface.toWorld(x, y) })}
       label={t.planes.image}
@@ -237,7 +237,7 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
       {...common}
       id="pano"
       surface={surface}
-      scale={fitScale([arch.length, tall], pane, 30)}
+      scale={fitScale([arch.length, tall], { ...pane, height: pane.height - 52 }, 10)}
       view={state.frames.pano}
       onView={(view) => dispatch({ type: 'frame', frame: 'pano', view })}
       label={t.planes.pano}

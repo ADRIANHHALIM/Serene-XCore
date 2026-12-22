@@ -18,7 +18,7 @@ export const t = Object.freeze({
   groups: { look: 'Lihat', measure: 'Ukur dan tandai', plan: 'Rencana', modes: 'Cara kerja' },
 
   // Beside the signs when the rail shows names, so they must fit in about twelve letters.
-  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Dua garis', keepTool: 'Tetap aktif', crosshairVisible: 'Garis bidik', peek: 'Tanpa coretan' },
+  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Dua garis', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', keepTool: 'Tetap aktif', crosshairVisible: 'Garis bidik', peek: 'Tanpa coretan' },
   rail: 'Alat',
   showNames: 'Tampilkan nama alat',
   hideNames: 'Sembunyikan nama alat',
@@ -37,6 +37,9 @@ export const t = Object.freeze({
     calibrate: ['Kalibrasi skala', 'Klik kedua ujung benda yang ukurannya kamu tahu, misalnya bola 5 mm.'],
     arrow: ['Panah', 'Klik asal, lalu klik yang ditunjuk. Tulis keterangannya di kotak yang muncul.'],
     text: ['Catatan', 'Klik tempatnya, lalu tulis.'],
+    ellipse: ['Lingkaran', 'Klik dua sudutnya.'],
+    region: ['Batas lesi', 'Klik mengelilingi, atau tahan lalu gambar bebas.'],
+    brush: ['Kuas', 'Tahan lalu gambar.'],
     arch: ['Kurva lengkung', 'Geser titik di aksial, atau klik untuk menambah titik.'],
     nerve: ['Lacak saraf', 'Klik kanal di potongan melintang atau panoramik, urutannya bebas.'],
     implant: ['Tempatkan implan', 'Klik lehernya, lalu klik arah ujungnya. Panjang mengikuti ukuran yang tersedia.'],
@@ -101,8 +104,7 @@ export const t = Object.freeze({
   presets: { contrast: 'Kontras tinggi', auto: 'Otomatis', bone: 'Tulang', teeth: 'Gigi', soft: 'Jaringan lunak', full: 'Rentang penuh' },
   custom: 'Diatur sendiri',
 
-  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info', assistant: 'Asisten AI' },
-  soon: 'Segera hadir',
+  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info' },
   sideRail: 'Panel',
   closePanel: 'Tutup panel',
   openPanel: (name) => `Buka panel ${name}`,
@@ -115,22 +117,7 @@ export const t = Object.freeze({
     general: { scale: 'Foto tanpa skala', local: 'Rencana lama di browser', arch: 'Kurva usulan' },
   },
 
-  // A preview: what it will be for and how it will behave, never an invented answer.
-  assistant: {
-    seeing: 'Sedang dilihat',
-    region: (tooth) => `Regio ${tooth}`,
-    scan: 'Pemindaian ini',
-    plannedTitle: 'Nanti bisa diminta',
-    planned: ({ subject, flat, implant }) => [
-      `Jelaskan yang terlihat di ${subject}`,
-      implant ? 'Periksa ulang rencana implanku' : flat ? 'Tandai yang perlu kulihat lagi' : 'Tunjukkan regio yang perlu dilihat lagi',
-      flat ? 'Bandingkan dengan foto sebelumnya' : 'Bandingkan dengan pemindaian sebelumnya',
-      'Susun penjelasan untuk pasien',
-    ],
-    rule: 'Jawabannya nanti berupa usulan. Dokter yang memutuskan.',
-    ask: (subject) => `Tanya tentang ${subject}`,
-    nothingSent: 'Panel ini belum mengirim apa pun.',
-  },
+  copilot: { title: 'AI Copilot', chat: 'Chat baru', soon: 'Coming soon', ask: 'Tanya apa saja', wide: 'Perlebar', narrow: 'Kembalikan lebar', close: 'Tutup' },
 
   // Beside the selected object.
   bar: {
@@ -149,34 +136,26 @@ export const t = Object.freeze({
     toothNamed: (tooth, what) => `Gigi ${tooth}, ${what}`,
     toothGuess: (tooth) => `Isi ${tooth}, perkiraan dari letaknya di lengkung`,
     condition: 'Kondisi',
-    noCondition: 'Kondisi (SATUSEHAT)',
-    variants: { distance: { straight: 'Lurus', curve: 'Lengkung' }, angle: { corner: 'Tiga titik', lines: 'Dua garis' } },
+    noCondition: 'Tanpa kondisi',
     variantHints: { straight: 'Dua titik', curve: 'Banyak titik, misalnya sepanjang saluran akar', corner: 'Sudut di titik kedua', lines: 'Antara dua sumbu, dari mahkota ke ujung akar. Untuk Winter dan Schneider' },
-    finish: 'Selesai',
     diameter: 'Diameter',
     length: 'Panjang',
     smaller: 'Lebih kecil',
     larger: 'Lebih besar',
-    boneSeen: 'Akar dan tulang sudah dilihat',
-    sinusSeen: 'Akar, tulang, sinus sudah dilihat',
     boneChecked: 'Akar gigi di sebelahnya dan dinding tulang sudah kulihat sendiri',
     sinusChecked: 'Akar gigi di sebelahnya, dinding tulang, dan dasar sinus sudah kulihat sendiri',
-    inPicture: 'jarak di foto',
     align: 'Lihat sejajar implan',
     nervePoints: (count) => `${count} titik`,
     nerveOpen: (at, total) => `Titik ${at} dari ${total} di tengah kanal?`,
     nerveHint: 'Kalau belum pas, seret lingkarannya ke tengah kanal.',
     nerveRight: 'Sudah tepat',
-    lossMm: (mm, about) => `${formatMm(mm, about)} dari batas email`,
+    lossMm: (mm, about) => formatMm(mm, about),
     lossHealthy: 'masih dalam batas normal',
     projection: 'Foto 2D tidak menunjukkan jarak ke arah pipi dan lidah.',
-    askLength: 'Panjang sebenarnya',
-    rememberDevice: (device) => `Ingat untuk ${device}`,
-    rememberSize: 'Tawarkan di foto lain seukuran ini',
-    rememberUpright: 'Untuk diingat, pakai acuan yang tegak',
+    askLength: 'Panjang sebenarnya, mm',
+    reference: (text) => `acuan ${text} mm`,
     useScale: 'Pakai',
     cancel: 'Batal',
-    references: [['Bola 5 mm', 5], ['Implan 10 mm', 10], ['Implan 13 mm', 13]],
     scaleProblem: {
       length: 'Isi panjangnya dalam milimeter.',
       short: 'Garisnya terlalu pendek untuk dijadikan acuan. Perbesar dulu, lalu ulangi.',
@@ -242,7 +221,7 @@ export const t = Object.freeze({
     relative: 'relatif',
     relativeNote: 'Nilai abu CBCT tidak setara HU dan tidak bisa dibandingkan antarpemindaian.',
   },
-  kinds: { distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Kurva lengkung', keyview: 'Tampilan' },
+  kinds: { ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Kurva lengkung', keyview: 'Tampilan' },
   sides: { right: 'kanan', left: 'kiri', unknown: 'sisi tidak diketahui', imageLeft: 'di kiri foto', imageRight: 'di kanan foto', picture: 'di foto ini' },
   checks: { nerve: 'Saraf', implant: 'Implan lain', edge: 'Tepi pemindaian', bone: 'Akar dan tulang' },
   reasons: {
@@ -297,10 +276,13 @@ export const t = Object.freeze({
       calibrate: ['klik satu ujung benda acuan', 'klik ujung satunya'],
       arrow: ['klik asal panah', 'klik yang ditunjuk'],
       text: ['klik tempat catatannya'],
-      path: ['klik awalnya', 'ikuti lengkungnya dengan klik', 'klik berikutnya, atau Enter bila selesai'],
+      path: ['klik awalnya', 'klik mengikuti lengkungnya', 'klik dua kali untuk selesai'],
+      ellipse: ['klik satu sudutnya', 'klik sudut seberangnya'],
+      region: ['klik mengelilingi, atau tahan lalu gambar', 'klik berikutnya', 'klik berikutnya', 'klik dua kali untuk menutup'],
+      brush: ['tahan lalu gambar'],
       axes: ['klik mahkota gigi pertama', 'klik ujung akarnya', 'klik mahkota gigi kedua', 'klik ujung akarnya'],
-      nerve: ['klik kanal di potongan atau panoramik, urutannya bebas. Esc bila selesai'],
-      arch: ['geser titiknya di aksial, atau klik untuk menambah. Esc bila selesai'],
+      nerve: ['klik kanal di potongan atau panoramik, klik dua kali bila selesai'],
+      arch: ['geser titiknya di aksial, atau klik untuk menambah'],
     },
     orientationUnknown: 'Orientasi tidak diketahui: sisi kanan dan kiri tidak bisa dipastikan',
     scale: {
@@ -308,6 +290,7 @@ export const t = Object.freeze({
       corrected: 'Skala dari berkas', detector: 'Skala di sensor', unstated: 'Skala tanpa asal',
     },
     noScaleHint: 'Ukuran ditulis dalam piksel dan persen.',
+    remembered: (device) => `Skala diingat untuk ${device}`,
     notRemembered: 'Skala foto ini tersimpan, tetapi tidak bisa diingat untuk alatnya',
     more: (count) => `+${count} lainnya`,
     bare: 'Semua coretan disembunyikan',
@@ -333,7 +316,8 @@ export const t = Object.freeze({
     ['Roda', 'Ganti irisan'],
     ['Ctrl + roda', 'Perbesar di posisi kursor'],
     ['Seret kanan', 'Atur jendela'],
-    ['Klik kanan', 'Menu di titik itu'],
+    ['Klik kanan', 'Batal menggambar, atau menu di titik itu'],
+    ['Klik dua kali di tempat yang sama', 'Selesai menggambar'],
     ['Seret tengah atau Spasi + seret', 'Geser citra'],
     ['Klik ganda', 'Perbesar atau kembalikan panel'],
     ['Seret garis antarpanel', 'Ubah ukuran panel'],
@@ -354,8 +338,12 @@ export const formatNumber = (value, digits = 1) => {
 export const formatMm = (value, about = false) => `${about ? '≈ ' : ''}${formatNumber(value, 1)} mm`;
 
 /** Precision never finer than the scan supports: 0.1 mm lengths, 0.1 degree, whole grey values. */
-export const formatMeasurement = ({ value, unit, about }) => {
+export const formatMeasurement = ({ value, unit, about, size }) => {
   if (value === null) return '–';
+  // Two diameters say more about a lesion than the area of an ellipse nobody drew by hand.
+  if (size) return unit === 'mm²' ? `${about ? '≈ ' : ''}${formatNumber(size[0], 1)} × ${formatNumber(size[1], 1)} mm` : `${formatNumber(size[0], 0)} × ${formatNumber(size[1], 0)} px`;
+  if (unit === 'mm²') return `${about ? '≈ ' : ''}${formatNumber(value, value < 100 ? 1 : 0)} mm²`;
+  if (unit === 'px²') return `${formatNumber(value, 0)} px²`;
   if (unit === '°') return `${formatNumber(value, 1)}°`;
   if (unit === '%' || unit === 'px') return `${formatNumber(value, 0)}${unit === '%' ? '%' : ' px'}`;
   if (unit === 'mm') return formatMm(value, about);

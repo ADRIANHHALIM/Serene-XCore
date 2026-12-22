@@ -306,8 +306,8 @@ function useStoredObjects({ study, volume, instance, objects, dispatch }) {
   }, [dispatch, flat, volume.data]);
 
   const clinicalRecords = useMemo(
-    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => (flat ? toPictureRecord : toRecord)(object, volume)).filter(Boolean)],
-    [carried, flat, objects, volume],
+    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => (flat ? toPictureRecord(object, volume) : toRecord(object, volume, study.id))).filter(Boolean)],
+    [carried, flat, objects, study.id, volume],
   );
   const scope = useMemo(() => (flat ? {
     sourceWidth: volume.dimensions[0],

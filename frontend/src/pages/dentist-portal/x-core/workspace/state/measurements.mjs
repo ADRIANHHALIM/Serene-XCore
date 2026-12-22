@@ -89,8 +89,14 @@ const OBJECT_KIND = Object.fromEntries(Object.entries(RECORD_KIND).map(([kind, r
 const RECORD_TYPE = { arrow: 'arrow', text: 'text', arch: 'freehand', keyview: 'region' };
 const RECORD_PREFIX = 'measurement-slice-';
 
+/**
+ * Record ids are unique in the whole database, not in a study. Drawn objects have their
+ * own; the one arch of a scan is always called 'arch' here, so its record adds whose it is.
+ */
+const recordId = ({ id }, volume, studyId) => `${RECORD_PREFIX}${id === 'arch' ? `arch-${studyId}-${volume.seriesUid}` : id}`;
+
 /** Workspace object to the record stored with the study's annotations. */
-export function toRecord(object, volume) {
+export function toRecord(object, volume, studyId = null) {
   const { value, unit } = measure(object, volume);
   const plane = volume.planes[object.planeId];
   const sliceIndex = plane ? Math.round(worldToIndex(volume, object.points[0])[plane.n.axis]) : null;
@@ -99,7 +105,7 @@ export function toRecord(object, volume) {
     ? { world_start: object.points[0], world_end: object.points[1] }
     : { world_points: object.points };
   return {
-    id: `${RECORD_PREFIX}${object.id}`,
+    id: recordId(object, volume, studyId),
     type,
     series_uid: volume.seriesUid,
     viewer_type: 'slice',

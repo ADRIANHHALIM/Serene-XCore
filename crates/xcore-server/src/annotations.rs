@@ -427,7 +427,7 @@ pub async fn save_study_annotations(
         confidence_score,
     ) in validated_items
     {
-        sqlx::query(
+        let written = sqlx::query(
             r#"
             INSERT INTO study_annotations (
                 id, study_id, series_uid, viewer_type, slice_axis, slice_index,
@@ -476,7 +476,16 @@ pub async fn save_study_annotations(
         .bind(confidence_score)
         .bind(user.id)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        // The id exists in another study, series or viewer, which must not be changed from
+        // here. Saying "saved" would lose the record without anybody noticing.
+        if written == 0 {
+            return Err(ApiError::conflict(
+                "annotation_id_in_use",
+                format!("Annotation id '{id}' already belongs to another study or series; nothing was saved"),
+            ));
+        }
     }
 
     tx.commit().await?;

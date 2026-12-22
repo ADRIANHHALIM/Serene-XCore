@@ -220,6 +220,15 @@ test('tampilan tersimpan membuka persis seperti saat disimpan, isi rusak diabaik
   assert.deepEqual(broken.crosshair, [80, 80, 40]);
 });
 
+test('kurva tiap studi punya rekaman sendiri, juga kalau pemindaiannya sama', () => {
+  const arch = { id: 'arch', kind: 'arch', planeId: 'axial', points: [[1, 2, 3], [4, 2, 3], [4, 6, 3]], label: '', locked: false, midline: 4, tooth: '', condition: '' };
+  const [here, there] = [7, 8].map((studyId) => toRecord(arch, jaw, studyId));
+  assert.notEqual(here.id, there.id);
+  assert.equal(fromRecord(JSON.parse(JSON.stringify(toWireAnnotation(there)))).id, 'arch', 'di workspace namanya tetap satu');
+  // A curve saved before this under the shared name is read and gets its own record.
+  assert.equal(fromRecord({ ...toWireAnnotation(there), id: 'measurement-slice-arch' }).kind, 'arch');
+});
+
 test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
   const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3], [1, 6, 4]];
   const made = [

@@ -180,7 +180,8 @@ export function toRecord(object, volume, studyId = null) {
       measurement_kind: RECORD_KIND[object.kind],
       measurement_source_id: object.id,
       finding_type: type === 'measurement' ? 'measurement' : 'other',
-      severity: 'S1',
+      severity: 'S1', // asked for by the format of the record, chosen by nobody
+      severity_unset: true,
       axis: object.planeId,
       slice_index: sliceIndex,
       coordinate_system: 'world_mm',

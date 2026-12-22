@@ -3,23 +3,38 @@ use std::io::Write;
 
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str};
+use pdf_writer::types::Predictor;
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde_json::Value;
 use xcore_domain::models::StructuredFinding;
 
 use crate::error::ReportError;
+pub use crate::text::wrap_text_to_width;
+use crate::text::{encode, width};
 
+// The report is a letter as Indonesian offices write them: A4, Arial 11, 3 cm on the left,
+// 2 cm on the right and at the top, 2.5 cm below (Permenkes 20/2024, chapter II I-M).
+const CM: f32 = 28.3465;
 pub const A4_WIDTH: f32 = 595.28;
 pub const A4_HEIGHT: f32 = 841.89;
-pub const MARGIN_X: f32 = 42.0;
-pub const CONTENT_WIDTH: f32 = A4_WIDTH - (MARGIN_X * 2.0);
-const HEADER_LINE_Y: f32 = A4_HEIGHT - 44.0;
-const BODY_TOP_Y: f32 = A4_HEIGHT - 64.0;
-const FOOTER_LINE_Y: f32 = 44.0;
-const BODY_BOTTOM_Y: f32 = 58.0;
+pub const MARGIN_X: f32 = 3.0 * CM;
+pub const MARGIN_RIGHT: f32 = 2.0 * CM;
+pub const CONTENT_WIDTH: f32 = A4_WIDTH - MARGIN_X - MARGIN_RIGHT;
+const RIGHT: f32 = MARGIN_X + CONTENT_WIDTH;
+const LETTERHEAD_TOP: f32 = A4_HEIGHT - (2.0 * CM);
+const BODY_TOP: f32 = A4_HEIGHT - (2.6 * CM);
+const BODY_BOTTOM: f32 = 2.5 * CM;
+
+const BODY: f32 = 11.0;
+const CELL: f32 = 10.0;
+const NOTE: f32 = 9.0;
+const LEAD: f32 = 1.3;
+/// Room between a rule of a table and the text in it.
+const PAD: f32 = 4.0;
 
 const FONT_REGULAR: Name<'static> = Name(b"F1");
 const FONT_BOLD: Name<'static> = Name(b"F2");
+const GREY: f32 = 0.38;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImageDrawRect {
@@ -44,84 +59,35 @@ pub struct PdfReportItem {
     pub title: Option<String>,
     pub findings: Option<String>,
     pub structured_findings: Vec<StructuredFinding>,
+    /// Measurements that no finding speaks of; the others are in the finding itself.
     pub measurements: Vec<PdfMeasurementRow>,
     pub annotated_image_bytes: Vec<u8>,
     pub clean_image_bytes: Option<Vec<u8>>,
+    /// Only severities that somebody chose.
     pub finding_severities: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PdfReportInput {
     pub title: String,
+    pub report_number: String,
     pub report_version: i32,
     pub report_status: String,
+    /// As it is to be read, in the time zone of the clinic.
     pub generated_at: String,
     pub snapshot_checksum: String,
     pub patient_name: String,
+    pub patient_record_number: Option<String>,
+    pub patient_birth: Option<String>,
+    pub patient_sex: Option<String>,
+    pub examined_at: Option<String>,
     pub creator_name: String,
     pub facility_name: Option<String>,
+    pub facility_address: Option<String>,
+    pub facility_phone: Option<String>,
     pub clinical_data: Value,
     pub conclusion: Option<String>,
     pub items: Vec<PdfReportItem>,
-}
-
-struct EncodedImage {
-    width: u32,
-    height: u32,
-    compressed_rgb: Vec<u8>,
-    xobj_ref: Ref,
-}
-
-struct PageBuffer {
-    section: String,
-    content: Content,
-    images: Vec<(String, Ref)>,
-}
-
-struct ReportLayoutBuilder {
-    pages: Vec<PageBuffer>,
-    y: f32,
-}
-
-impl ReportLayoutBuilder {
-    fn new(section: impl Into<String>) -> Self {
-        Self {
-            pages: vec![PageBuffer {
-                section: section.into(),
-                content: Content::new(),
-                images: Vec::new(),
-            }],
-            y: BODY_TOP_Y,
-        }
-    }
-
-    fn start_page(&mut self, section: impl Into<String>) {
-        self.pages.push(PageBuffer {
-            section: section.into(),
-            content: Content::new(),
-            images: Vec::new(),
-        });
-        self.y = BODY_TOP_Y;
-    }
-
-    fn current_content(&mut self) -> &mut Content {
-        &mut self.pages.last_mut().expect("at least one page").content
-    }
-
-    fn register_image(&mut self, name: String, img_ref: Ref) {
-        let page = self.pages.last_mut().expect("at least one page");
-        if !page.images.iter().any(|(n, _)| n == &name) {
-            page.images.push((name, img_ref));
-        }
-    }
-
-    fn ensure_space(&mut self, needed_pt: f32, continuation_section: &str) -> bool {
-        if self.y - needed_pt < BODY_BOTTOM_Y {
-            self.start_page(continuation_section);
-            return true;
-        }
-        false
-    }
 }
 
 /// Computes an aspect-ratio-preserving destination rectangle centered inside the
@@ -134,123 +100,30 @@ pub fn fit_image_rect(
     box_w: f32,
     box_h: f32,
 ) -> ImageDrawRect {
-    let iw = (img_w.max(1)) as f32;
-    let ih = (img_h.max(1)) as f32;
-    let bw = box_w.max(1.0);
-    let bh = box_h.max(1.0);
+    let (iw, ih) = (img_w.max(1) as f32, img_h.max(1) as f32);
+    let (bw, bh) = (box_w.max(1.0), box_h.max(1.0));
     let scale = (bw / iw).min(bh / ih);
-    let draw_w = (iw * scale).min(bw);
-    let draw_h = (ih * scale).min(bh);
-    let draw_x = box_x + (bw - draw_w) * 0.5;
-    let draw_y = box_y + (bh - draw_h) * 0.5;
+    let (width, height) = ((iw * scale).min(bw), (ih * scale).min(bh));
     ImageDrawRect {
-        x: draw_x,
-        y: draw_y,
-        width: draw_w,
-        height: draw_h,
+        x: box_x + (bw - width) * 0.5,
+        y: box_y + (bh - height) * 0.5,
+        width,
+        height,
     }
 }
 
-fn char_width_em(c: char, bold: bool) -> f32 {
-    let base = match c {
-        ' ' => 0.28,
-        'i' | 'j' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => 0.28,
-        'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' | '/' => 0.34,
-        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.84,
-        'A'..='Z' => 0.67,
-        '0'..='9' => 0.56,
-        _ => 0.54,
-    };
-    if bold {
-        base * 1.05
-    } else {
-        base
-    }
+struct EncodedImage {
+    width: u32,
+    height: u32,
+    gray: bool,
+    data: Vec<u8>,
+    name: String,
+    xobj_ref: Ref,
 }
 
-fn estimate_text_width(text: &str, font_size: f32, bold: bool) -> f32 {
-    text.chars()
-        .map(|c| char_width_em(c, bold) * font_size)
-        .sum()
-}
-
-/// Wraps text accurately to `max_width_pt` in Helvetica / Helvetica-Bold, safely
-/// splitting overlong unbroken words so text never overflows column or A4 margins.
-pub fn wrap_text_to_width(
-    text: &str,
-    max_width_pt: f32,
-    font_size: f32,
-    bold: bool,
-) -> Vec<String> {
-    let safe_max = max_width_pt.max(font_size * 2.0);
-    let mut lines = Vec::new();
-    let space_w = char_width_em(' ', bold) * font_size;
-
-    for raw_para in text.lines() {
-        let trimmed_para = raw_para.trim();
-        if trimmed_para.is_empty() {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            continue;
-        }
-
-        let mut current = String::new();
-        let mut current_w = 0.0f32;
-
-        for word in trimmed_para.split_whitespace() {
-            let word_w = estimate_text_width(word, font_size, bold);
-            if current.is_empty() {
-                if word_w <= safe_max {
-                    current.push_str(word);
-                    current_w = word_w;
-                } else {
-                    // Break overlong unbroken token character by character
-                    for ch in word.chars() {
-                        let cw = char_width_em(ch, bold) * font_size;
-                        if !current.is_empty() && current_w + cw > safe_max {
-                            lines.push(std::mem::take(&mut current));
-                            current_w = 0.0;
-                        }
-                        current.push(ch);
-                        current_w += cw;
-                    }
-                }
-            } else if current_w + space_w + word_w <= safe_max {
-                current.push(' ');
-                current.push_str(word);
-                current_w += space_w + word_w;
-            } else {
-                lines.push(std::mem::take(&mut current));
-                current_w = 0.0;
-                if word_w <= safe_max {
-                    current.push_str(word);
-                    current_w = word_w;
-                } else {
-                    for ch in word.chars() {
-                        let cw = char_width_em(ch, bold) * font_size;
-                        if !current.is_empty() && current_w + cw > safe_max {
-                            lines.push(std::mem::take(&mut current));
-                            current_w = 0.0;
-                        }
-                        current.push(ch);
-                        current_w += cw;
-                    }
-                }
-            }
-        }
-        if !current.is_empty() {
-            lines.push(current);
-        }
-    }
-
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
-fn encode_image_flate(bytes: &[u8], xobj_ref: Ref) -> Result<EncodedImage, ReportError> {
+/// Lossless, like the picture that was saved. Neighbouring pixels of a radiograph differ
+/// little, so their differences take a fraction of the space of the pixels themselves.
+fn encode_image(bytes: &[u8], name: String, xobj_ref: Ref) -> Result<EncodedImage, ReportError> {
     let img = image::load_from_memory(bytes).map_err(|e| {
         ReportError::internal(
             "pdf_image_decode_failed",
@@ -258,1032 +131,851 @@ fn encode_image_flate(bytes: &[u8], xobj_ref: Ref) -> Result<EncodedImage, Repor
         )
     })?;
     let rgb = img.to_rgb8();
-    let width = rgb.width();
-    let height = rgb.height();
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(rgb.as_raw()).map_err(|e| {
+    let gray = rgb.pixels().all(|p| p[0] == p[1] && p[1] == p[2]);
+    let (width, height) = rgb.dimensions();
+    let (raw, channels) = if gray {
+        (rgb.pixels().map(|p| p[0]).collect(), 1)
+    } else {
+        (rgb.into_raw(), 3)
+    };
+    let mut rows = Vec::with_capacity(raw.len() + height as usize);
+    for row in raw.chunks_exact(width as usize * channels) {
+        rows.push(1); // PNG filter "Sub"
+        rows.extend(row.iter().enumerate().map(|(i, value)| {
+            value.wrapping_sub(if i < channels { 0 } else { row[i - channels] })
+        }));
+    }
+    let failed = |e| {
         ReportError::internal(
             "pdf_image_compress_failed",
             format!("Failed to compress PDF image: {e}"),
         )
-    })?;
-    let compressed_rgb = encoder.finish().map_err(|e| {
-        ReportError::internal(
-            "pdf_image_compress_failed",
-            format!("Failed to finalize PDF image: {e}"),
-        )
-    })?;
+    };
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&rows).map_err(failed)?;
+    let data = encoder.finish().map_err(failed)?;
     Ok(EncodedImage {
         width,
         height,
-        compressed_rgb,
+        gray,
+        data,
+        name,
         xobj_ref,
     })
 }
 
-fn sanitize_pdf_text(input: &str) -> Vec<u8> {
-    input
-        .chars()
-        .map(|c| match c {
-            '\u{2014}' | '\u{2013}' => b'-',
-            '\u{2022}' | '\u{00B7}' => b'*',
-            '\u{2018}' | '\u{2019}' => b'\'',
-            '\u{201C}' | '\u{201D}' => b'"',
-            '\u{00B2}' => b'2',
-            '\u{00B3}' => b'3',
-            '\u{00D7}' => b'x',
-            '\u{00D8}' => b'D',
-            '\u{00B0}' => b'd',
-            c if (c as u32) >= 32 && (c as u32) <= 126 => c as u8,
-            '\n' | '\r' | '\t' => b' ',
-            _ => b'?',
-        })
-        .collect()
+struct Page {
+    content: Content,
+    images: Vec<(String, Ref)>,
 }
 
-fn draw_text(content: &mut Content, font: Name<'_>, size: f32, x: f32, y: f32, text: &str) {
-    let bytes = sanitize_pdf_text(text);
+/// Writes from top to bottom and turns the page when something no longer fits.
+struct Paper {
+    pages: Vec<Page>,
+    y: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Middle,
+}
+
+impl Paper {
+    fn new() -> Self {
+        let mut paper = Self {
+            pages: Vec::new(),
+            y: LETTERHEAD_TOP,
+        };
+        paper.turn();
+        paper.y = LETTERHEAD_TOP;
+        paper
+    }
+
+    fn turn(&mut self) {
+        self.pages.push(Page {
+            content: Content::new(),
+            images: Vec::new(),
+        });
+        self.y = BODY_TOP;
+    }
+
+    fn content(&mut self) -> &mut Content {
+        &mut self.pages.last_mut().expect("at least one page").content
+    }
+
+    fn room(&self) -> f32 {
+        self.y - BODY_BOTTOM
+    }
+
+    /// Turns the page unless `height` still fits on this one.
+    fn need(&mut self, height: f32) -> bool {
+        let turned = height > self.room() && self.y < BODY_TOP;
+        if turned {
+            self.turn();
+        }
+        turned
+    }
+
+    fn put(&mut self, text: &str, size: f32, bold: bool, x: f32, y: f32) {
+        self.put_grey(text, size, bold, x, y, 0.0);
+    }
+
+    fn put_grey(&mut self, text: &str, size: f32, bold: bool, x: f32, y: f32, grey: f32) {
+        let content = self.content();
+        content.set_fill_gray(grey);
+        write(content, text, size, bold, x, y);
+    }
+
+    /// One line below the last one, in the column `x` to `x + w`.
+    fn line(&mut self, text: &str, size: f32, bold: bool, (x, w): (f32, f32), side: Side) {
+        self.need(size * LEAD);
+        self.y -= size * LEAD;
+        let spare = w - width(text, size, bold);
+        let at = match side {
+            Side::Left => x,
+            Side::Middle => x + (spare / 2.0),
+        };
+        let y = self.y + (size * (LEAD - 1.0));
+        self.put(text, size, bold, at, y);
+    }
+
+    fn lines(&mut self, text: &str, size: f32, bold: bool, column: (f32, f32), side: Side) {
+        for line in wrap_text_to_width(text, column.1, size, bold) {
+            self.line(&line, size, bold, column, side);
+        }
+    }
+
+    fn rule(&mut self, x: f32, w: f32, weight: f32, grey: f32) {
+        let y = self.y;
+        let content = self.content();
+        content.set_stroke_gray(grey);
+        content.set_line_width(weight);
+        content.move_to(x, y);
+        content.line_to(x + w, y);
+        content.stroke();
+    }
+
+    /// A heading never stands alone at the foot of a page.
+    fn heading(&mut self, text: &str, follows: f32) {
+        self.y -= 11.0;
+        self.need((BODY * LEAD) + follows);
+        self.line(text, BODY, true, (MARGIN_X, CONTENT_WIDTH), Side::Left);
+        self.y -= 2.0;
+    }
+
+    /// Label, colon and text that keeps to its own column.
+    fn field(&mut self, label: &str, text: &str, size: f32, (x, w): (f32, f32), label_w: f32) {
+        let start = x + label_w + 8.0;
+        for (i, line) in wrap_text_to_width(text, w - label_w - 8.0, size, false)
+            .iter()
+            .enumerate()
+        {
+            self.line(line, size, false, (start, w), Side::Left);
+            if i == 0 {
+                let y = self.y + (size * (LEAD - 1.0));
+                self.put(label, size, false, x, y);
+                self.put(":", size, false, x + label_w, y);
+            }
+        }
+    }
+
+    fn picture(&mut self, image: &EncodedImage, at: ImageDrawRect) {
+        let page = self.pages.last_mut().expect("at least one page");
+        page.images.push((image.name.clone(), image.xobj_ref));
+        let content = &mut page.content;
+        content.save_state();
+        content.transform([at.width, 0.0, 0.0, at.height, at.x, at.y]);
+        content.x_object(Name(image.name.as_bytes()));
+        content.restore_state();
+    }
+}
+
+fn write(content: &mut Content, text: &str, size: f32, bold: bool, x: f32, y: f32) {
     content.begin_text();
-    content.set_font(font, size);
+    content.set_font(if bold { FONT_BOLD } else { FONT_REGULAR }, size);
     content.next_line(x, y);
-    content.show(Str(&bytes));
+    content.show(Str(&encode(text)));
     content.end_text();
 }
 
-fn draw_text_right(
-    content: &mut Content,
-    font: Name<'_>,
-    size: f32,
-    right_x: f32,
-    y: f32,
-    text: &str,
-    bold: bool,
-) {
-    let w = estimate_text_width(text, size, bold);
-    let x = (right_x - w).max(MARGIN_X);
-    draw_text(content, font, size, x, y, text);
+/// A table with rules between its rows only. A row that is longer than a page goes on
+/// overleaf, under the same column titles.
+struct Table<'a> {
+    columns: &'a [(&'a str, f32)],
 }
 
-fn draw_pill(
-    content: &mut Content,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    fill_rgb: (f32, f32, f32),
-    stroke_rgb: (f32, f32, f32),
-    text_rgb: (f32, f32, f32),
-    label: &str,
-    font_size: f32,
-) {
-    content.set_fill_rgb(fill_rgb.0, fill_rgb.1, fill_rgb.2);
-    content.set_stroke_rgb(stroke_rgb.0, stroke_rgb.1, stroke_rgb.2);
-    content.set_line_width(0.65);
-    content.rect(x, y, width, height);
-    content.fill_nonzero_and_stroke();
+type Cell = Vec<(String, bool)>;
 
-    let text_w = estimate_text_width(label, font_size, true);
-    let tx = x + ((width - text_w) * 0.5).max(3.0);
-    let ty = y + (height - font_size) * 0.5 + 1.4;
-    content.set_fill_rgb(text_rgb.0, text_rgb.1, text_rgb.2);
-    draw_text(content, FONT_BOLD, font_size, tx, ty, label);
+impl Table<'_> {
+    fn head(&self, paper: &mut Paper) {
+        paper.rule(MARGIN_X, CONTENT_WIDTH, 0.8, 0.0);
+        paper.y -= PAD;
+        let y = paper.y - (CELL * LEAD) + (CELL * (LEAD - 1.0));
+        let mut x = MARGIN_X;
+        for (title, w) in self.columns {
+            paper.put(title, CELL, true, x, y);
+            x += w;
+        }
+        paper.y -= (CELL * LEAD) + PAD;
+        paper.rule(MARGIN_X, CONTENT_WIDTH, 0.8, 0.0);
+    }
+
+    fn wrap(&self, column: usize, text: &str, bold: bool) -> Cell {
+        self.wrap_over(column, 1, text, bold)
+    }
+
+    /// Text that may run on over the columns after its own, which are empty in that row.
+    fn wrap_over(&self, column: usize, columns: usize, text: &str, bold: bool) -> Cell {
+        let end = column + columns;
+        let room: f32 = self.columns[column..end].iter().map(|(_, w)| w).sum();
+        let gap = if end == self.columns.len() { 0.0 } else { 8.0 };
+        wrap_text_to_width(text, room - gap, CELL, bold)
+            .into_iter()
+            .map(|line| (line, bold))
+            .collect()
+    }
+
+    fn rows(&self, paper: &mut Paper, rows: &[Vec<Cell>]) {
+        let lead = CELL * LEAD;
+        paper.need(lead * 3.0 + PAD * 4.0);
+        self.head(paper);
+        for (index, row) in rows.iter().enumerate() {
+            let tall = row.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            let mut from = 0;
+            while from < tall {
+                let whole = ((tall - from) as f32 * lead) + (PAD * 2.0);
+                let fits_a_page = whole <= BODY_TOP - BODY_BOTTOM - (lead + PAD * 2.0);
+                if whole > paper.room() && (fits_a_page || paper.room() < lead * 4.0) {
+                    paper.turn();
+                    self.head(paper);
+                } else if index > 0 && from == 0 {
+                    paper.rule(MARGIN_X, CONTENT_WIDTH, 0.4, 0.7);
+                }
+                let count = (((paper.room() - PAD * 2.0) / lead) as usize).clamp(1, tall - from);
+                let top = paper.y - PAD;
+                let mut x = MARGIN_X;
+                for (cell, (_, w)) in row.iter().zip(self.columns) {
+                    for (i, (text, bold)) in cell.iter().skip(from).take(count).enumerate() {
+                        let y = top - (lead * (i + 1) as f32) + (CELL * (LEAD - 1.0));
+                        paper.put(text, CELL, *bold, x, y);
+                    }
+                    x += w;
+                }
+                paper.y -= (count as f32 * lead) + (PAD * 2.0);
+                from += count;
+            }
+        }
+        paper.rule(MARGIN_X, CONTENT_WIDTH, 0.8, 0.0);
+    }
 }
 
-fn draw_header_and_footer(
-    content: &mut Content,
-    section: &str,
-    version: i32,
-    status: &str,
-    checksum: &str,
-    page_num: usize,
-    total_pages: usize,
-) {
-    // Top subtle brand bar & header text
-    content.set_fill_rgb(0.05, 0.45, 0.56);
-    content.rect(MARGIN_X, A4_HEIGHT - 24.0, 26.0, 3.0);
-    content.fill_nonzero();
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|t| !t.is_empty())
+}
 
-    content.set_fill_rgb(0.07, 0.11, 0.16);
-    draw_text(
-        content,
-        FONT_BOLD,
-        8.5,
-        MARGIN_X,
-        A4_HEIGHT - 36.0,
-        "X-CORE | CLINICAL IMAGING REPORT",
-    );
+fn kind_of(radiograph_type: &str) -> &'static str {
+    match radiograph_type {
+        "PERIAPICAL" => "Radiografi periapikal",
+        "PANORAMIC" => "Radiografi panoramik",
+        "BITEWING" => "Radiografi bitewing",
+        "OCCLUSAL" => "Radiografi oklusal",
+        "CEPHALOMETRIC" => "Radiografi sefalometri",
+        _ => "Radiografi",
+    }
+}
 
-    content.set_fill_rgb(0.36, 0.43, 0.52);
-    let clipped_section: String = section.chars().take(54).collect();
-    draw_text_right(
-        content,
-        FONT_REGULAR,
-        8.0,
-        A4_WIDTH - MARGIN_X,
-        A4_HEIGHT - 36.0,
-        &clipped_section,
+fn title_of(item: &PdfReportItem) -> String {
+    let kind = kind_of(&item.radiograph_type);
+    let mut title = match filled(item.title.as_deref()) {
+        Some(title) if item.radiograph_type == "OTHER" => title.to_string(),
+        Some(title) => format!("{kind}: {title}"),
+        None => kind.to_string(),
+    };
+    let teeth: Vec<&str> = item
+        .tooth_numbers
+        .iter()
+        .map(String::as_str)
+        .filter(|tooth| !title.contains(tooth))
+        .collect();
+    if !teeth.is_empty() {
+        title.push_str(&format!(" (gigi {})", teeth.join(", ")));
+    }
+    title
+}
+
+fn severity_of(item: &PdfReportItem, finding: &StructuredFinding) -> Option<&'static str> {
+    match item
+        .finding_severities
+        .get(&finding.annotation_id)?
+        .as_str()
+    {
+        "S1" => Some("Tingkat keparahan: ringan (S1)"),
+        "S2" => Some("Tingkat keparahan: sedang (S2)"),
+        "S3" => Some("Tingkat keparahan: berat (S3)"),
+        _ => None,
+    }
+}
+
+fn letterhead(paper: &mut Paper, input: &PdfReportInput) {
+    let column = (MARGIN_X, CONTENT_WIDTH);
+    let name = filled(input.facility_name.as_deref()).unwrap_or(&input.creator_name);
+    paper.lines(&name.to_uppercase(), 14.0, true, column, Side::Middle);
+    let contact: Vec<String> = [
+        filled(input.facility_address.as_deref()).map(ToString::to_string),
+        filled(input.facility_phone.as_deref()).map(|phone| format!("Telepon {phone}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !contact.is_empty() {
+        paper.lines(&contact.join(", "), CELL, false, column, Side::Middle);
+    }
+    paper.y -= 5.0;
+    paper.rule(MARGIN_X, CONTENT_WIDTH, 1.6, 0.0);
+    paper.y -= 2.4;
+    paper.rule(MARGIN_X, CONTENT_WIDTH, 0.5, 0.0);
+}
+
+fn document_title(input: &PdfReportInput) -> String {
+    let draft = if is_final(input) { "" } else { " (DRAF)" };
+    format!("LAPORAN ANALISIS RADIOGRAFI KLINIS{draft}")
+}
+
+/// The day alone; the hour stands in the foot of every page.
+fn date_of(input: &PdfReportInput) -> &str {
+    input
+        .generated_at
+        .split(',')
+        .next()
+        .unwrap_or(&input.generated_at)
+}
+
+fn is_final(input: &PdfReportInput) -> bool {
+    input.report_status.eq_ignore_ascii_case("FINAL")
+}
+
+/// Who, when and by whom, in two columns.
+fn identity(paper: &mut Paper, input: &PdfReportInput) {
+    let known = |text: &Option<String>| filled(text.as_deref()).unwrap_or("-").to_string();
+    let left = [
+        ("Nama pasien", input.patient_name.clone()),
+        ("No. rekam medis", known(&input.patient_record_number)),
+        ("Tanggal lahir", known(&input.patient_birth)),
+        ("Jenis kelamin", known(&input.patient_sex)),
+    ];
+    let right = [
+        ("Pemeriksa", input.creator_name.clone()),
+        ("Tanggal citra", known(&input.examined_at)),
+        ("Tanggal laporan", date_of(input).to_string()),
+        ("Jumlah gambar", input.items.len().to_string()),
+    ];
+    let gap = 18.0;
+    let half = (CONTENT_WIDTH - gap) / 2.0;
+    let top = paper.y;
+    let mut lowest = top;
+    for (fields, x) in [(left, MARGIN_X), (right, MARGIN_X + half + gap)] {
+        paper.y = top;
+        for (label, text) in fields {
+            paper.field(label, &text, CELL, (x, half), 82.0);
+            paper.y -= 1.5;
+        }
+        lowest = lowest.min(paper.y);
+    }
+    paper.y = lowest;
+}
+
+/// A result is a value, not a sentence.
+fn is_result(text: &str) -> bool {
+    text.chars().count() <= 20
+        && text.starts_with(|c: char| c.is_ascii_digit() || "≈±-".contains(c))
+}
+
+fn findings_table(paper: &mut Paper, input: &PdfReportInput) {
+    let table = Table {
+        columns: &[
+            ("No.", 28.0),
+            ("Gigi/regio", 68.0),
+            ("Temuan", CONTENT_WIDTH - 28.0 - 68.0 - 92.0 - 42.0),
+            ("Hasil", 92.0),
+            ("Gambar", 42.0),
+        ],
+    };
+    let mut rows = Vec::new();
+    for (index, item) in input.items.iter().enumerate() {
+        let figure = (index + 1).to_string();
+        let teeth = item.tooth_numbers.join(", ");
+        if let Some(text) = filled(item.findings.as_deref()) {
+            let place = if teeth.is_empty() { "Umum" } else { &teeth };
+            rows.push(vec![
+                table.wrap(0, "-", false),
+                table.wrap(1, place, false),
+                table.wrap_over(2, 2, text, false),
+                Vec::new(),
+                table.wrap(4, &figure, false),
+            ]);
+        }
+        for finding in &item.structured_findings {
+            let place = if finding.tooth_numbers.is_empty() {
+                filled(finding.region.as_deref())
+                    .unwrap_or("Umum")
+                    .to_string()
+            } else {
+                finding.tooth_numbers.join(", ")
+            };
+            let description = finding.description.trim();
+            let title = filled(finding.title.as_deref());
+            let (mut text, mut result) = (Vec::new(), Vec::new());
+            match title {
+                Some(title) if is_result(description) => {
+                    text.extend(table.wrap(2, title, false));
+                    result.extend(table.wrap(3, description, true));
+                }
+                Some(title) => {
+                    text.extend(table.wrap_over(2, 2, title, true));
+                    text.extend(table.wrap_over(2, 2, description, false));
+                }
+                None => text.extend(table.wrap_over(2, 2, description, false)),
+            }
+            if let Some(severity) = severity_of(item, finding) {
+                text.extend(table.wrap(2, severity, false));
+            }
+            rows.push(vec![
+                table.wrap(0, &finding.marker_number.to_string(), false),
+                table.wrap(1, &place, false),
+                text,
+                result,
+                table.wrap(4, &figure, false),
+            ]);
+        }
+    }
+    if rows.is_empty() {
+        paper.lines(
+            "Tidak ada temuan yang dicatat.",
+            BODY,
+            false,
+            (MARGIN_X, CONTENT_WIDTH),
+            Side::Left,
+        );
+    } else {
+        table.rows(paper, &rows);
+    }
+}
+
+/// The start of a text in one line, up to the end of a sentence if there is one.
+fn brief(text: &str, room: f32) -> String {
+    let sentence = text.split(". ").next().unwrap_or(text);
+    let lines = wrap_text_to_width(sentence, room - 8.0, NOTE, false);
+    if lines.len() > 1 {
+        format!("{}...", lines[0].trim_end_matches([',', '.', ' ']))
+    } else {
+        lines[0].clone()
+    }
+}
+
+fn measurements_table(paper: &mut Paper, input: &PdfReportInput) {
+    let table = Table {
+        columns: &[
+            ("Pengukuran", CONTENT_WIDTH - 120.0 - 46.0),
+            ("Hasil", 120.0),
+            ("Gambar", 46.0),
+        ],
+    };
+    let rows: Vec<Vec<Cell>> = input
+        .items
+        .iter()
+        .enumerate()
+        .flat_map(|(index, item)| item.measurements.iter().map(move |m| (index, m)))
+        .map(|(index, m)| {
+            vec![
+                table.wrap(0, &m.label, false),
+                table.wrap(1, &m.value, false),
+                table.wrap(2, &(index + 1).to_string(), false),
+            ]
+        })
+        .collect();
+    if !rows.is_empty() {
+        paper.heading("Pengukuran", 60.0);
+        table.rows(paper, &rows);
+    }
+}
+
+/// Numbered paragraphs keep their number in the margin of the text.
+fn paragraphs(paper: &mut Paper, text: &str) {
+    for paragraph in text.lines().map(str::trim).filter(|p| !p.is_empty()) {
+        let (mark, rest) = match paragraph.split_once(' ') {
+            Some((mark, rest))
+                if mark.len() <= 3 && mark.ends_with(['.', ')']) && mark.len() > 1 =>
+            {
+                (mark, rest.trim())
+            }
+            _ => ("", paragraph),
+        };
+        let indent = if mark.is_empty() { 0.0 } else { 18.0 };
+        for (i, line) in wrap_text_to_width(rest, CONTENT_WIDTH - indent, BODY, false)
+            .iter()
+            .enumerate()
+        {
+            paper.line(
+                line,
+                BODY,
+                false,
+                (MARGIN_X + indent, CONTENT_WIDTH),
+                Side::Left,
+            );
+            if i == 0 && !mark.is_empty() {
+                let y = paper.y + (BODY * (LEAD - 1.0));
+                paper.put(mark, BODY, false, MARGIN_X, y);
+            }
+        }
+        paper.y -= 3.0;
+    }
+}
+
+/// A signature needs something above it that is signed, so the last section of the letter
+/// moves with it to a new page when both do not fit on this one.
+fn closing(paper: &mut Paper, title: &str, text: &str) {
+    let lines: usize = text
+        .lines()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| wrap_text_to_width(p, CONTENT_WIDTH - 18.0, BODY, false).len())
+        .sum();
+    let height = 30.0 + (lines as f32 * ((BODY * LEAD) + 3.0)) + 16.0 + SIGNATURE;
+    if height > paper.room() && height < BODY_TOP - BODY_BOTTOM {
+        paper.turn();
+    }
+    paper.heading(title, 30.0);
+    paragraphs(paper, text);
+}
+
+const SIGNATURE: f32 = 116.0;
+
+fn signature(paper: &mut Paper, input: &PdfReportInput) {
+    let column = (MARGIN_X + (CONTENT_WIDTH * 0.54), CONTENT_WIDTH * 0.46);
+    paper.y -= 16.0;
+    paper.need(SIGNATURE);
+    paper.line(
+        &format!("........................, {}", date_of(input)),
+        BODY,
         false,
+        column,
+        Side::Left,
     );
+    paper.line("Pemeriksa,", BODY, false, column, Side::Left);
+    if is_final(input) {
+        paper.y -= 54.0;
+    } else {
+        paper.y -= 30.0;
+        let y = paper.y;
+        paper.put_grey("Draf, belum ditandatangani", NOTE, false, column.0, y, GREY);
+        paper.y -= 24.0;
+    }
+    paper.lines(&input.creator_name, BODY, true, column, Side::Left);
+    paper.line(
+        "SIP ........................................",
+        BODY,
+        false,
+        column,
+        Side::Left,
+    );
+}
 
-    content.set_stroke_rgb(0.82, 0.86, 0.90);
-    content.set_line_width(0.75);
-    content.move_to(MARGIN_X, HEADER_LINE_Y);
-    content.line_to(A4_WIDTH - MARGIN_X, HEADER_LINE_Y);
-    content.stroke();
-
-    // Footer rule & immutable SHA-256 + Page X of Y
-    content.set_stroke_rgb(0.82, 0.86, 0.90);
-    content.set_line_width(0.75);
-    content.move_to(MARGIN_X, FOOTER_LINE_Y);
-    content.line_to(A4_WIDTH - MARGIN_X, FOOTER_LINE_Y);
-    content.stroke();
-
-    let short_hash = &checksum[..checksum.len().min(16)];
-    let left_footer =
-        format!("X-Core Analysis Report v{version} ({status}) | SHA-256: {short_hash}");
-    let right_footer = format!("Page {page_num} of {total_pages}");
-    content.set_fill_rgb(0.36, 0.43, 0.52);
-    draw_text(content, FONT_REGULAR, 7.5, MARGIN_X, 27.0, &left_footer);
-    draw_text_right(
-        content,
-        FONT_BOLD,
-        7.5,
-        A4_WIDTH - MARGIN_X,
-        27.0,
-        &right_footer,
+/// The figure as large as the page allows, with its numbers explained right under it.
+fn figure(
+    paper: &mut Paper,
+    index: usize,
+    item: &PdfReportItem,
+    annotated: &EncodedImage,
+    clean: Option<&EncodedImage>,
+) {
+    let tall_for = |image: &EncodedImage, w: f32, most: f32| {
+        (w * image.height.max(1) as f32 / image.width.max(1) as f32).min(most)
+    };
+    let caption = wrap_text_to_width(
+        &format!("Gambar {}. {}", index + 1, title_of(item)),
+        CONTENT_WIDTH,
+        CELL,
         true,
     );
-}
+    let mut legend: Vec<(String, String)> = Vec::new();
+    for finding in &item.structured_findings {
+        let description = finding.description.trim();
+        let text = match filled(finding.title.as_deref()) {
+            Some(title) if description.chars().count() <= 48 => format!("{title}: {description}"),
+            Some(title) => title.to_string(),
+            None => description.to_string(),
+        };
+        legend.push((
+            finding.marker_number.to_string(),
+            brief(&text, CONTENT_WIDTH - 20.0),
+        ));
+    }
+    // What is said about the picture as a whole, unless it needs a page of its own.
+    let about = filled(item.findings.as_deref())
+        .map(|text| wrap_text_to_width(text, CONTENT_WIDTH, NOTE, false))
+        .filter(|lines| lines.len() <= 5)
+        .unwrap_or_default();
+    let small = about.len() + legend.len().min(12);
+    let words = ((caption.len() as f32 * CELL) + (small as f32 * NOTE)) * LEAD + 16.0;
+    let page = BODY_TOP - BODY_BOTTOM - 60.0; // the first one stands under the heading
+    let most = (page - words).clamp(220.0, 440.0);
 
-fn radiograph_label(radiograph_type: &str, teeth: &[String], idx: usize) -> String {
-    let base = match radiograph_type {
-        "PERIAPICAL" => "Periapical",
-        "PANORAMIC" => "Panoramic",
-        "BITEWING" => "Bitewing",
-        "OCCLUSAL" => "Occlusal",
-        "CEPHALOMETRIC" => "Cephalometric",
-        _ => "Radiograph",
+    let wide = annotated.width as f32 >= annotated.height as f32 * 1.6;
+    let gap = 8.0;
+    let half = (CONTENT_WIDTH - gap) / 2.0;
+    let height = match clean {
+        Some(clean) if wide => {
+            tall_for(annotated, CONTENT_WIDTH, most / 2.0)
+                + gap
+                + tall_for(clean, CONTENT_WIDTH, most / 2.0)
+        }
+        Some(clean) => tall_for(annotated, half, most).max(tall_for(clean, half, most)),
+        None => tall_for(annotated, CONTENT_WIDTH, most),
     };
-    if teeth.is_empty() {
-        format!("#{} {}", idx + 1, base)
-    } else {
-        format!("#{} {} (FDI: {})", idx + 1, base, teeth.join(", "))
+    paper.y -= 14.0;
+    paper.need(height + words);
+    let place = |image: &EncodedImage, x: f32, top: f32, w: f32, h: f32| {
+        fit_image_rect(image.width, image.height, x, top - h, w, h)
+    };
+    let top = paper.y;
+    match clean {
+        Some(clean) if wide => {
+            let first = tall_for(annotated, CONTENT_WIDTH, most / 2.0);
+            let second = height - gap - first;
+            paper.picture(
+                annotated,
+                place(annotated, MARGIN_X, top, CONTENT_WIDTH, first),
+            );
+            let below = top - first - gap;
+            paper.picture(clean, place(clean, MARGIN_X, below, CONTENT_WIDTH, second));
+        }
+        Some(clean) => {
+            paper.picture(annotated, place(annotated, MARGIN_X, top, half, height));
+            paper.picture(
+                clean,
+                place(clean, MARGIN_X + half + gap, top, half, height),
+            );
+        }
+        None => paper.picture(
+            annotated,
+            place(annotated, MARGIN_X, top, CONTENT_WIDTH, height),
+        ),
+    }
+    paper.y -= height + 5.0;
+    for line in caption {
+        paper.line(&line, CELL, true, (MARGIN_X, CONTENT_WIDTH), Side::Left);
+    }
+    if clean.is_some() {
+        let sides = if wide {
+            "Atas: dengan penanda. Bawah: citra asli."
+        } else {
+            "Kiri: dengan penanda. Kanan: citra asli."
+        };
+        paper.line(sides, NOTE, false, (MARGIN_X, CONTENT_WIDTH), Side::Left);
+    }
+    for line in about {
+        paper.line(&line, NOTE, false, (MARGIN_X, CONTENT_WIDTH), Side::Left);
+    }
+    for (number, text) in legend {
+        paper.line(
+            &text,
+            NOTE,
+            false,
+            (MARGIN_X + 20.0, CONTENT_WIDTH),
+            Side::Left,
+        );
+        let y = paper.y + (NOTE * (LEAD - 1.0));
+        paper.put(&number, NOTE, true, MARGIN_X, y);
     }
 }
 
-fn draw_section_heading(
-    builder: &mut ReportLayoutBuilder,
-    title: &str,
-    continuation: &str,
-    min_follow_h: f32,
-) {
-    builder.ensure_space(22.0 + min_follow_h, continuation);
-    let y = builder.y;
-    let content = builder.current_content();
-    content.set_fill_rgb(0.05, 0.45, 0.56);
-    content.rect(MARGIN_X, y - 2.0, 3.0, 12.0);
-    content.fill_nonzero();
-    content.set_fill_rgb(0.07, 0.11, 0.16);
-    draw_text(content, FONT_BOLD, 11.0, MARGIN_X + 8.0, y, title);
-    content.set_stroke_rgb(0.88, 0.91, 0.94);
-    content.set_line_width(0.6);
-    content.move_to(MARGIN_X, y - 6.0);
-    content.line_to(A4_WIDTH - MARGIN_X, y - 6.0);
-    content.stroke();
-    builder.y -= 20.0;
-}
-
-fn draw_framed_image(
-    builder: &mut ReportLayoutBuilder,
-    encoded: &EncodedImage,
-    xobj_name: &str,
-    frame_x: f32,
-    frame_top_y: f32,
-    frame_w: f32,
-    max_img_h: f32,
-    caption: &str,
-) -> f32 {
-    let caption_h = 16.0;
-    let pad = 4.0;
-    let inner_w = (frame_w - pad * 2.0).max(20.0);
-    let inner_h = max_img_h.max(40.0);
-
-    // Compute exact aspect-preserving draw rect anchored to top of frame so short wide images don't waste vertical height
-    let natural_scale =
-        (inner_w / encoded.width.max(1) as f32).min(inner_h / encoded.height.max(1) as f32);
-    let actual_img_h = (encoded.height.max(1) as f32 * natural_scale).min(inner_h);
-    let box_h = actual_img_h + pad * 2.0 + caption_h;
-    let frame_bottom_y = frame_top_y - box_h;
-
-    let img_box_y = frame_bottom_y + caption_h + pad;
-    let draw_rect = fit_image_rect(
-        encoded.width,
-        encoded.height,
-        frame_x + pad,
-        img_box_y,
-        inner_w,
-        actual_img_h,
-    );
-
-    builder.register_image(xobj_name.to_string(), encoded.xobj_ref);
-    let content = builder.current_content();
-
-    // Outer border & dark clinical mat behind radiograph
-    content.set_fill_rgb(0.97, 0.98, 0.99);
-    content.set_stroke_rgb(0.78, 0.83, 0.88);
-    content.set_line_width(0.8);
-    content.rect(frame_x, frame_bottom_y, frame_w, box_h);
-    content.fill_nonzero_and_stroke();
-
-    content.set_fill_rgb(0.04, 0.05, 0.08);
-    content.rect(frame_x + pad, img_box_y, inner_w, actual_img_h);
-    content.fill_nonzero();
-
-    content.save_state();
-    content.transform([
-        draw_rect.width,
-        0.0,
-        0.0,
-        draw_rect.height,
-        draw_rect.x,
-        draw_rect.y,
-    ]);
-    content.x_object(Name(xobj_name.as_bytes()));
-    content.restore_state();
-
-    // Caption bar
-    content.set_fill_rgb(0.30, 0.38, 0.47);
-    let dim_suffix = format!("{} ({}x{} px)", caption, encoded.width, encoded.height);
-    draw_text(
-        content,
-        FONT_BOLD,
-        7.5,
-        frame_x + 6.0,
-        frame_bottom_y + 5.0,
-        &dim_suffix,
-    );
-
-    box_h
-}
-
-fn draw_findings_table_header(builder: &mut ReportLayoutBuilder) {
-    let y = builder.y;
-    let header_h = 18.0;
-    let content = builder.current_content();
-    content.set_fill_rgb(0.92, 0.95, 0.97);
-    content.set_stroke_rgb(0.82, 0.86, 0.90);
-    content.set_line_width(0.6);
-    content.rect(MARGIN_X, y - header_h, CONTENT_WIDTH, header_h);
-    content.fill_nonzero_and_stroke();
-
-    content.set_fill_rgb(0.24, 0.32, 0.42);
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 6.0, y - 12.0, "MARKER");
-    draw_text(
-        content,
-        FONT_BOLD,
-        7.5,
-        MARGIN_X + 48.0,
-        y - 12.0,
-        "GIGI / REGIO",
-    );
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 150.0, y - 12.0, "SEV");
-    draw_text(
-        content,
-        FONT_BOLD,
-        7.5,
-        MARGIN_X + 188.0,
-        y - 12.0,
-        "TEMUAN & URAIAN KLINIS",
-    );
-    builder.y -= header_h;
-}
-
-fn draw_measurements_table_header(builder: &mut ReportLayoutBuilder) {
-    let y = builder.y;
-    let header_h = 18.0;
-    let content = builder.current_content();
-    content.set_fill_rgb(0.92, 0.95, 0.97);
-    content.set_stroke_rgb(0.82, 0.86, 0.90);
-    content.set_line_width(0.6);
-    content.rect(MARGIN_X, y - header_h, CONTENT_WIDTH, header_h);
-    content.fill_nonzero_and_stroke();
-
-    content.set_fill_rgb(0.24, 0.32, 0.42);
-    draw_text(
-        content,
-        FONT_BOLD,
-        7.5,
-        MARGIN_X + 8.0,
-        y - 12.0,
-        "LABEL PENGUKURAN",
-    );
-    draw_text(content, FONT_BOLD, 7.5, MARGIN_X + 250.0, y - 12.0, "TIPE");
-    draw_text(
-        content,
-        FONT_BOLD,
-        7.5,
-        MARGIN_X + 380.0,
-        y - 12.0,
-        "NILAI TERUKUR",
-    );
-    builder.y -= header_h;
-}
-
-fn severity_badge_colors(sev: &str) -> ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) {
-    match sev.to_ascii_uppercase().as_str() {
-        "S3" => ((0.98, 0.91, 0.91), (0.85, 0.45, 0.46), (0.68, 0.14, 0.16)),
-        "S2" => ((0.99, 0.95, 0.87), (0.88, 0.65, 0.25), (0.62, 0.36, 0.04)),
-        _ => ((0.91, 0.96, 0.97), (0.55, 0.78, 0.84), (0.06, 0.40, 0.50)),
+fn running_lines(content: &mut Content, input: &PdfReportInput, page: usize, pages: usize) {
+    content.set_fill_gray(GREY);
+    let y = A4_HEIGHT - (1.6 * CM);
+    if page > 1 {
+        let record = filled(input.patient_record_number.as_deref())
+            .map(|number| format!(", No. RM {number}"))
+            .unwrap_or_default();
+        let whose = format!("{}{record}", input.patient_name);
+        let title = document_title(input);
+        let room = CONTENT_WIDTH - width(&title, NOTE, false) - 16.0;
+        let whose = &wrap_text_to_width(&whose, room, NOTE, false)[0];
+        write(content, whose, NOTE, false, MARGIN_X, y);
+        let x = RIGHT - width(&title, NOTE, false);
+        write(content, &title, NOTE, false, x, y);
     }
+    let foot = 1.4 * CM;
+    let short_hash = &input.snapshot_checksum[..input.snapshot_checksum.len().min(16)];
+    let version = format!(
+        "Versi {}, dibuat {}. SHA-256 {short_hash}",
+        input.report_version, input.generated_at
+    );
+    write(content, &version, 8.0, false, MARGIN_X, foot);
+    let count = format!("Halaman {page} dari {pages}");
+    let x = RIGHT - width(&count, NOTE, false);
+    write(content, &count, NOTE, false, x, foot);
 }
 
 pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, ReportError> {
-    // Reserve IDs: 1 = Catalog, 2 = Pages, 3 = Helvetica, 4 = Helvetica-Bold, 5.. = Image XObjects
-    let catalog_id = Ref::new(1);
-    let pages_id = Ref::new(2);
-    let font_regular_id = Ref::new(3);
-    let font_bold_id = Ref::new(4);
-    let mut next_id = 5i32;
-
-    let mut encoded_pairs: Vec<(EncodedImage, Option<EncodedImage>)> =
-        Vec::with_capacity(input.items.len());
-
-    for item in &input.items {
-        let ann_ref = Ref::new(next_id);
+    let (catalog_id, pages_id, regular_id, bold_id, info_id) = (
+        Ref::new(1),
+        Ref::new(2),
+        Ref::new(3),
+        Ref::new(4),
+        Ref::new(5),
+    );
+    let mut next_id = 6i32;
+    let mut take = || {
         next_id += 1;
-        let ann_img = encode_image_flate(&item.annotated_image_bytes, ann_ref)?;
+        Ref::new(next_id - 1)
+    };
 
-        let clean_img = if let Some(clean_bytes) = item.clean_image_bytes.as_deref() {
-            let clean_ref = Ref::new(next_id);
-            next_id += 1;
-            Some(encode_image_flate(clean_bytes, clean_ref)?)
-        } else {
-            None
+    let mut pictures: Vec<(EncodedImage, Option<EncodedImage>)> = Vec::new();
+    for (i, item) in input.items.iter().enumerate() {
+        let annotated = encode_image(&item.annotated_image_bytes, format!("ImA{i}"), take())?;
+        let clean = match item.clean_image_bytes.as_deref() {
+            Some(bytes) => Some(encode_image(bytes, format!("ImC{i}"), take())?),
+            None => None,
         };
-        encoded_pairs.push((ann_img, clean_img));
+        pictures.push((annotated, clean));
     }
 
-    let mut builder = ReportLayoutBuilder::new("Ringkasan Kasus");
+    let full = (MARGIN_X, CONTENT_WIDTH);
+    let mut paper = Paper::new();
+    letterhead(&mut paper, input);
+    paper.y -= 16.0;
+    paper.line(&document_title(input), 12.0, true, full, Side::Middle);
+    paper.line(
+        &format!("Nomor: {}", input.report_number),
+        BODY,
+        false,
+        full,
+        Side::Middle,
+    );
+    paper.y -= 10.0;
+    identity(&mut paper, input);
 
-    // ─── Cover & Clinical Summary ────────────────────────────────────────
+    let clinical = |key: &str| filled(input.clinical_data.get(key).and_then(Value::as_str));
+    paper.heading("Konteks Klinis", 30.0);
+    let fields = [
+        ("Keluhan utama", clinical("chief_complaint")),
+        ("Indikasi", clinical("clinical_indication")),
+        ("Riwayat/catatan", clinical("clinical_notes")),
+        ("Teknik", clinical("technique")),
+    ];
+    for (label, text) in fields {
+        // What was not asked is said, not left out.
+        let missing = label != "Teknik";
+        if let Some(text) = text.or(missing.then_some("tidak dicatat")) {
+            paper.field(label, text, BODY, full, 90.0);
+            paper.y -= 2.0;
+        }
+    }
+
+    paper.heading("Temuan Klinis", 60.0);
+    paper.y -= 2.0;
+    if let Some(general) = clinical("general_findings") {
+        paragraphs(&mut paper, general);
+        paper.y -= 4.0;
+    }
+    findings_table(&mut paper, input);
+    measurements_table(&mut paper, input);
+
+    if let Some(open) = input
+        .clinical_data
+        .get("open_points")
+        .and_then(Value::as_array)
     {
-        let y_start = builder.y;
-        {
-            let content = builder.current_content();
-            content.set_fill_rgb(0.05, 0.45, 0.56);
-            draw_text(
-                content,
-                FONT_BOLD,
-                8.5,
-                MARGIN_X,
-                y_start,
-                "LAPORAN ANALISIS RADIOGRAFI KLINIS",
-            );
-
-            let is_final = input.report_status.eq_ignore_ascii_case("FINAL");
-            let pill_colors = if is_final {
-                ((0.89, 0.97, 0.93), (0.28, 0.72, 0.54), (0.06, 0.42, 0.28))
-            } else {
-                ((0.94, 0.96, 0.98), (0.72, 0.78, 0.85), (0.28, 0.36, 0.46))
-            };
-            draw_pill(
-                content,
-                A4_WIDTH - MARGIN_X - 78.0,
-                y_start - 5.0,
-                78.0,
-                16.0,
-                pill_colors.0,
-                pill_colors.1,
-                pill_colors.2,
-                &format!(
-                    "{} v{}",
-                    input.report_status.to_uppercase(),
-                    input.report_version
-                ),
-                7.5,
-            );
-        }
-        builder.y -= 22.0;
-
-        // Title wrapped cleanly to full width
-        let title_lines = wrap_text_to_width(&input.title, CONTENT_WIDTH, 17.0, true);
-        for line in title_lines {
-            let y = builder.y;
-            let content = builder.current_content();
-            content.set_fill_rgb(0.07, 0.11, 0.16);
-            draw_text(content, FONT_BOLD, 17.0, MARGIN_X, y, &line);
-            builder.y -= 21.0;
-        }
-
-        {
-            let y = builder.y + 3.0;
-            let content = builder.current_content();
-            content.set_fill_rgb(0.36, 0.43, 0.52);
-            let subtitle = format!(
-                "Tanggal Laporan: {}   |   Total Citra: {}   |   Dokumen Immutable",
-                input.generated_at,
-                input.items.len()
-            );
-            draw_text(content, FONT_REGULAR, 8.8, MARGIN_X, y, &subtitle);
-        }
-        builder.y -= 18.0;
-
-        // Patient / Clinician / Facility metadata card (2x2)
-        let box_h = 84.0;
-        let box_top = builder.y;
-        {
-            let content = builder.current_content();
-            content.set_fill_rgb(0.95, 0.97, 0.98);
-            content.set_stroke_rgb(0.82, 0.86, 0.90);
-            content.set_line_width(0.8);
-            content.rect(MARGIN_X, box_top - box_h, CONTENT_WIDTH, box_h);
-            content.fill_nonzero_and_stroke();
-
-            // Subtle interior dividers
-            content.set_stroke_rgb(0.88, 0.91, 0.94);
-            content.set_line_width(0.5);
-            content.move_to(MARGIN_X + 12.0, box_top - box_h * 0.5);
-            content.line_to(A4_WIDTH - MARGIN_X - 12.0, box_top - box_h * 0.5);
-            content.stroke();
-
-            let col2 = MARGIN_X + CONTENT_WIDTH * 0.5 + 10.0;
-            let row1 = box_top - 16.0;
-            let row2 = box_top - 56.0;
-
-            content.set_fill_rgb(0.36, 0.43, 0.52);
-            draw_text(content, FONT_BOLD, 7.2, MARGIN_X + 12.0, row1, "PASIEN");
-            draw_text(content, FONT_BOLD, 7.2, col2, row1, "DOKTER / PEMERIKSA");
-            draw_text(
-                content,
-                FONT_BOLD,
-                7.2,
-                MARGIN_X + 12.0,
-                row2,
-                "FASILITAS KLINIK",
-            );
-            draw_text(
-                content,
-                FONT_BOLD,
-                7.2,
-                col2,
-                row2,
-                "JUMLAH RADIOGRAFI & TEMUAN",
-            );
-
-            let total_findings: usize = input
-                .items
-                .iter()
-                .map(|it| it.structured_findings.len())
-                .sum();
-            let col_w = CONTENT_WIDTH * 0.5 - 24.0;
-            let patient_line = wrap_text_to_width(&input.patient_name, col_w, 10.0, true)
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let creator_line = wrap_text_to_width(&input.creator_name, col_w, 10.0, true)
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let facility_raw = input
-                .facility_name
-                .as_deref()
-                .unwrap_or("X-Core Clinical Workspace");
-            let facility_line = wrap_text_to_width(facility_raw, col_w, 9.5, false)
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let count_line = format!(
-                "{} citra radiografi, {} temuan bernomor",
-                input.items.len(),
-                total_findings
-            );
-
-            content.set_fill_rgb(0.07, 0.11, 0.16);
-            draw_text(
-                content,
-                FONT_BOLD,
-                10.0,
-                MARGIN_X + 12.0,
-                row1 - 14.0,
-                &patient_line,
-            );
-            draw_text(content, FONT_BOLD, 10.0, col2, row1 - 14.0, &creator_line);
-            draw_text(
-                content,
-                FONT_REGULAR,
-                9.5,
-                MARGIN_X + 12.0,
-                row2 - 14.0,
-                &facility_line,
-            );
-            draw_text(content, FONT_REGULAR, 9.5, col2, row2 - 14.0, &count_line);
-        }
-        builder.y -= box_h + 22.0;
-
-        // Clinical Context
-        draw_section_heading(
-            &mut builder,
-            "Konteks Klinis",
-            "Ringkasan Kasus (lanjutan)",
-            28.0,
-        );
-        let clinical_fields = [
-            ("chief_complaint", "Keluhan Utama"),
-            ("clinical_indication", "Indikasi Klinis"),
-            ("clinical_notes", "Riwayat & Catatan Klinis"),
-        ];
-        let mut any_clinical = false;
-        for (key, label) in clinical_fields {
-            if let Some(val) = input.clinical_data.get(key).and_then(Value::as_str) {
-                let trimmed = val.trim();
-                if !trimmed.is_empty() {
-                    any_clinical = true;
-                    let wrapped = wrap_text_to_width(trimmed, CONTENT_WIDTH - 6.0, 9.2, false);
-                    builder.ensure_space(14.0 + 13.0, "Ringkasan Kasus (lanjutan)");
-                    {
-                        let y = builder.y;
-                        let content = builder.current_content();
-                        content.set_fill_rgb(0.36, 0.43, 0.52);
-                        draw_text(content, FONT_BOLD, 8.2, MARGIN_X, y, label);
-                    }
-                    builder.y -= 13.0;
-                    for line in wrapped {
-                        builder.ensure_space(14.0, "Ringkasan Kasus (lanjutan)");
-                        let y = builder.y;
-                        let content = builder.current_content();
-                        content.set_fill_rgb(0.07, 0.11, 0.16);
-                        draw_text(content, FONT_REGULAR, 9.2, MARGIN_X + 4.0, y, &line);
-                        builder.y -= 13.0;
-                    }
-                    builder.y -= 6.0;
-                }
-            }
-        }
-        if !any_clinical {
-            let y = builder.y;
-            let content = builder.current_content();
-            content.set_fill_rgb(0.36, 0.43, 0.52);
-            draw_text(
-                content,
-                FONT_REGULAR,
-                9.0,
-                MARGIN_X,
-                y,
-                "Belum ada konteks klinis yang dicatat.",
-            );
-            builder.y -= 18.0;
-        }
-
-        // Radiograph index summary
-        builder.y -= 6.0;
-        draw_section_heading(
-            &mut builder,
-            "Daftar Radiografi",
-            "Ringkasan Kasus (lanjutan)",
-            24.0,
-        );
-        for (idx, item) in input.items.iter().enumerate() {
-            let lbl = radiograph_label(&item.radiograph_type, &item.tooth_numbers, idx);
-            let title_suffix = item
-                .title
-                .as_deref()
-                .filter(|t| !t.trim().is_empty())
-                .map(|t| format!(" - {t}"))
-                .unwrap_or_default();
-            let entry = format!(
-                "{lbl}{title_suffix} ({} temuan, {} pengukuran)",
-                item.structured_findings.len(),
-                item.measurements.len()
-            );
-            let wrapped = wrap_text_to_width(&entry, CONTENT_WIDTH - 14.0, 9.0, false);
-            let row_h = (wrapped.len() as f32 * 12.5) + 6.0;
-            builder.ensure_space(row_h, "Ringkasan Kasus (lanjutan)");
-
-            if idx % 2 == 1 {
-                let y = builder.y;
-                let content = builder.current_content();
-                content.set_fill_rgb(0.96, 0.97, 0.98);
-                content.rect(MARGIN_X, y - row_h + 6.0, CONTENT_WIDTH, row_h - 2.0);
-                content.fill_nonzero();
-            }
-
-            for line in wrapped {
-                let y = builder.y - 3.0;
-                let content = builder.current_content();
-                content.set_fill_rgb(0.07, 0.11, 0.16);
-                draw_text(content, FONT_REGULAR, 9.0, MARGIN_X + 6.0, y, &line);
-                builder.y -= 12.5;
-            }
-            builder.y -= 4.0;
-        }
-
-        // Clinical conclusion (full multi-page wrapping, never truncated)
-        if let Some(conclusion) = input.conclusion.as_deref().filter(|c| !c.trim().is_empty()) {
-            builder.y -= 10.0;
-            draw_section_heading(
-                &mut builder,
-                "Kesimpulan Klinis",
-                "Kesimpulan (lanjutan)",
-                28.0,
-            );
-            let lines = wrap_text_to_width(conclusion.trim(), CONTENT_WIDTH - 16.0, 9.4, false);
-            for line in lines {
-                builder.ensure_space(14.0, "Kesimpulan (lanjutan)");
-                let y = builder.y;
-                let content = builder.current_content();
-                content.set_fill_rgb(0.07, 0.11, 0.16);
-                draw_text(content, FONT_REGULAR, 9.4, MARGIN_X + 4.0, y, &line);
-                builder.y -= 13.5;
+        let open: Vec<&str> = open.iter().filter_map(|p| filled(p.as_str())).collect();
+        if !open.is_empty() {
+            paper.heading("Perlu Diperiksa", 20.0);
+            for (i, point) in open.iter().enumerate() {
+                paragraphs(&mut paper, &format!("{}. {point}", i + 1));
             }
         }
     }
 
-    // ─── Per-Item Radiograph & Findings Pages ────────────────────────────
-    for (idx, (item, (ann_img, clean_img_opt))) in
-        input.items.iter().zip(encoded_pairs.iter()).enumerate()
-    {
-        let label = radiograph_label(&item.radiograph_type, &item.tooth_numbers, idx);
-        let continuation_label = format!("{label} (lanjutan)");
-        builder.start_page(&label);
+    let conclusion = filled(input.conclusion.as_deref()).unwrap_or("Belum diisi.");
+    if let Some(advice) = clinical("recommendation") {
+        paper.heading("Kesimpulan Klinis", 30.0);
+        paragraphs(&mut paper, conclusion);
+        closing(&mut paper, "Saran", advice);
+    } else {
+        closing(&mut paper, "Kesimpulan Klinis", conclusion);
+    }
+    signature(&mut paper, input);
 
-        // Item Title + FDI badge row
-        {
-            let y = builder.y;
-            let content = builder.current_content();
-            content.set_fill_rgb(0.07, 0.11, 0.16);
-            draw_text(content, FONT_BOLD, 13.5, MARGIN_X, y, &label);
-
-            if !item.tooth_numbers.is_empty() {
-                let fdi_label = format!("FDI {}", item.tooth_numbers.join(", "));
-                let pill_w = (estimate_text_width(&fdi_label, 7.5, true) + 14.0).clamp(48.0, 150.0);
-                draw_pill(
-                    content,
-                    A4_WIDTH - MARGIN_X - pill_w,
-                    y - 3.0,
-                    pill_w,
-                    15.5,
-                    (0.91, 0.96, 0.97),
-                    (0.45, 0.72, 0.80),
-                    (0.05, 0.40, 0.50),
-                    &fdi_label,
-                    7.5,
-                );
-            }
-        }
-        builder.y -= 16.0;
-
-        if let Some(title) = item.title.as_deref().filter(|t| !t.trim().is_empty()) {
-            let title_lines = wrap_text_to_width(title, CONTENT_WIDTH, 9.2, false);
-            for line in title_lines {
-                let y = builder.y;
-                let content = builder.current_content();
-                content.set_fill_rgb(0.36, 0.43, 0.52);
-                draw_text(content, FONT_REGULAR, 9.2, MARGIN_X, y, &line);
-                builder.y -= 12.5;
-            }
-            builder.y -= 3.0;
-        }
-
-        // Aspect-preserving framed CLEAN + ANNOTATED images
-        let ann_name = format!("ImA{idx}");
-        let aspect = ann_img.width.max(1) as f32 / ann_img.height.max(1) as f32;
-        if let Some(clean_img) = clean_img_opt {
-            let clean_name = format!("ImC{idx}");
-            if aspect >= 1.85 {
-                // Wide panoramic: stack ANNOTATED (primary) over CLEAN (reference) at full width
-                let top_y_ann = builder.y;
-                let h1 = draw_framed_image(
-                    &mut builder,
-                    ann_img,
-                    &ann_name,
-                    MARGIN_X,
-                    top_y_ann,
-                    CONTENT_WIDTH,
-                    192.0,
-                    "ANNOTATED - Marker & Anotasi",
-                );
-                builder.y -= h1 + 8.0;
-                builder.ensure_space(160.0, &continuation_label);
-                let top_y_clean = builder.y;
-                let h2 = draw_framed_image(
-                    &mut builder,
-                    clean_img,
-                    &clean_name,
-                    MARGIN_X,
-                    top_y_clean,
-                    CONTENT_WIDTH,
-                    156.0,
-                    "CLEAN - Citra Asli",
-                );
-                builder.y -= h2 + 16.0;
-            } else {
-                // Portrait / square / CBCT slice: crisp side-by-side pair
-                let gap = 10.0;
-                let col_w = (CONTENT_WIDTH - gap) * 0.5;
-                let top_y = builder.y;
-                let h_left = draw_framed_image(
-                    &mut builder,
-                    clean_img,
-                    &clean_name,
-                    MARGIN_X,
-                    top_y,
-                    col_w,
-                    245.0,
-                    "CLEAN - Citra Asli",
-                );
-                let h_right = draw_framed_image(
-                    &mut builder,
-                    ann_img,
-                    &ann_name,
-                    MARGIN_X + col_w + gap,
-                    top_y,
-                    col_w,
-                    245.0,
-                    "ANNOTATED - Marker & Anotasi",
-                );
-                builder.y -= h_left.max(h_right) + 18.0;
-            }
-        } else {
-            let top_y = builder.y;
-            let h = draw_framed_image(
-                &mut builder,
-                ann_img,
-                &ann_name,
-                MARGIN_X,
-                top_y,
-                CONTENT_WIDTH,
-                280.0,
-                "ANNOTATED - Radiografi Beranotasi",
-            );
-            builder.y -= h + 18.0;
-        }
-
-        // Structured Findings Table with repeating column headers on page breaks
-        draw_section_heading(&mut builder, "Temuan Klinis", &continuation_label, 42.0);
-        if item.structured_findings.is_empty() {
-            let fallback = item
-                .findings
-                .as_deref()
-                .filter(|f| !f.trim().is_empty())
-                .unwrap_or("Tidak ada temuan bernomor yang dicatat.");
-            for line in wrap_text_to_width(fallback, CONTENT_WIDTH - 8.0, 9.0, false) {
-                builder.ensure_space(14.0, &continuation_label);
-                let y = builder.y;
-                let content = builder.current_content();
-                content.set_fill_rgb(0.36, 0.43, 0.52);
-                draw_text(content, FONT_REGULAR, 9.0, MARGIN_X + 4.0, y, &line);
-                builder.y -= 13.0;
-            }
-            builder.y -= 6.0;
-        } else {
-            draw_findings_table_header(&mut builder);
-
-            let loc_col_w = 96.0;
-            let desc_col_w = CONTENT_WIDTH - 194.0;
-
-            for (row_idx, finding) in item.structured_findings.iter().enumerate() {
-                let loc = if !finding.tooth_numbers.is_empty() {
-                    format!("FDI {}", finding.tooth_numbers.join(", "))
-                } else if let Some(region) = finding.region.as_deref().filter(|r| !r.is_empty()) {
-                    region.to_string()
-                } else {
-                    "Regio umum".to_string()
-                };
-                let sev = item
-                    .finding_severities
-                    .get(&finding.annotation_id)
-                    .map(|s| s.to_ascii_uppercase())
-                    .filter(|s| matches!(s.as_str(), "S1" | "S2" | "S3"))
-                    .unwrap_or_else(|| "S1".to_string());
-
-                let title_opt = finding
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty());
-                let loc_lines = wrap_text_to_width(&loc, loc_col_w, 8.5, true);
-                let title_lines = title_opt
-                    .map(|t| wrap_text_to_width(t, desc_col_w, 8.8, true))
-                    .unwrap_or_default();
-                let desc_lines =
-                    wrap_text_to_width(finding.description.trim(), desc_col_w, 8.5, false);
-
-                let text_lines_count = title_lines.len() + desc_lines.len();
-                let content_lines = text_lines_count.max(loc_lines.len()).max(1);
-                let row_h = (content_lines as f32 * 11.8) + 12.0;
-
-                if builder.ensure_space(row_h, &continuation_label) {
-                    draw_findings_table_header(&mut builder);
-                }
-
-                let row_top = builder.y;
-                let row_bottom = row_top - row_h;
-
-                {
-                    let content = builder.current_content();
-                    if row_idx % 2 == 1 {
-                        content.set_fill_rgb(0.97, 0.98, 0.99);
-                        content.rect(MARGIN_X, row_bottom, CONTENT_WIDTH, row_h);
-                        content.fill_nonzero();
-                    }
-
-                    // Bottom row rule
-                    content.set_stroke_rgb(0.88, 0.91, 0.94);
-                    content.set_line_width(0.5);
-                    content.move_to(MARGIN_X, row_bottom);
-                    content.line_to(A4_WIDTH - MARGIN_X, row_bottom);
-                    content.stroke();
-
-                    // Marker badge
-                    draw_pill(
-                        content,
-                        MARGIN_X + 6.0,
-                        row_top - 19.0,
-                        28.0,
-                        14.0,
-                        (0.05, 0.45, 0.56),
-                        (0.05, 0.45, 0.56),
-                        (1.0, 1.0, 1.0),
-                        &format!("#{}", finding.marker_number),
-                        7.5,
-                    );
-
-                    // FDI / region column
-                    content.set_fill_rgb(0.07, 0.11, 0.16);
-                    let mut ly = row_top - 14.0;
-                    for line in &loc_lines {
-                        draw_text(content, FONT_BOLD, 8.5, MARGIN_X + 48.0, ly, line);
-                        ly -= 11.8;
-                    }
-
-                    // Severity badge
-                    let (bg, border, fg) = severity_badge_colors(&sev);
-                    draw_pill(
-                        content,
-                        MARGIN_X + 150.0,
-                        row_top - 19.0,
-                        26.0,
-                        14.0,
-                        bg,
-                        border,
-                        fg,
-                        &sev,
-                        7.2,
-                    );
-
-                    // Finding title + wrapped description
-                    let mut dy = row_top - 14.0;
-                    for line in &title_lines {
-                        content.set_fill_rgb(0.07, 0.11, 0.16);
-                        draw_text(content, FONT_BOLD, 8.8, MARGIN_X + 188.0, dy, line);
-                        dy -= 11.8;
-                    }
-                    for line in &desc_lines {
-                        content.set_fill_rgb(0.20, 0.27, 0.35);
-                        draw_text(content, FONT_REGULAR, 8.5, MARGIN_X + 188.0, dy, line);
-                        dy -= 11.8;
-                    }
-                }
-
-                builder.y = row_bottom;
-            }
-            builder.y -= 10.0;
-        }
-
-        // Measurements Table with repeating header & zero truncation
-        if !item.measurements.is_empty() {
-            draw_section_heading(&mut builder, "Pengukuran", &continuation_label, 38.0);
-            draw_measurements_table_header(&mut builder);
-
-            for (m_idx, m) in item.measurements.iter().enumerate() {
-                let label_lines = wrap_text_to_width(&m.label, 232.0, 8.5, false);
-                let type_lines = wrap_text_to_width(&m.measurement_type, 120.0, 8.5, false);
-                let val_lines = wrap_text_to_width(&m.value, 124.0, 8.5, true);
-                let line_cnt = label_lines
-                    .len()
-                    .max(type_lines.len())
-                    .max(val_lines.len())
-                    .max(1);
-                let row_h = (line_cnt as f32 * 11.5) + 10.0;
-
-                if builder.ensure_space(row_h, &continuation_label) {
-                    draw_measurements_table_header(&mut builder);
-                }
-
-                let row_top = builder.y;
-                let row_bottom = row_top - row_h;
-                {
-                    let content = builder.current_content();
-                    if m_idx % 2 == 1 {
-                        content.set_fill_rgb(0.97, 0.98, 0.99);
-                        content.rect(MARGIN_X, row_bottom, CONTENT_WIDTH, row_h);
-                        content.fill_nonzero();
-                    }
-                    content.set_stroke_rgb(0.88, 0.91, 0.94);
-                    content.set_line_width(0.5);
-                    content.move_to(MARGIN_X, row_bottom);
-                    content.line_to(A4_WIDTH - MARGIN_X, row_bottom);
-                    content.stroke();
-
-                    content.set_fill_rgb(0.07, 0.11, 0.16);
-                    let mut ly = row_top - 13.0;
-                    for line in &label_lines {
-                        draw_text(content, FONT_REGULAR, 8.5, MARGIN_X + 8.0, ly, line);
-                        ly -= 11.5;
-                    }
-                    content.set_fill_rgb(0.36, 0.43, 0.52);
-                    let mut ty = row_top - 13.0;
-                    for line in &type_lines {
-                        draw_text(content, FONT_REGULAR, 8.5, MARGIN_X + 250.0, ty, line);
-                        ty -= 11.5;
-                    }
-                    content.set_fill_rgb(0.05, 0.45, 0.56);
-                    let mut vy = row_top - 13.0;
-                    for line in &val_lines {
-                        draw_text(content, FONT_BOLD, 8.5, MARGIN_X + 380.0, vy, line);
-                        vy -= 11.5;
-                    }
-                }
-                builder.y = row_bottom;
-            }
+    if !pictures.is_empty() {
+        paper.turn();
+        let column = (RIGHT - 190.0, 190.0);
+        for (label, text) in [
+            ("Lampiran", "Gambar"),
+            ("Nomor", input.report_number.as_str()),
+            ("Tanggal", date_of(input)),
+        ] {
+            paper.field(label, text, CELL, column, 48.0);
         }
     }
-
-    // ─── Finalize PDF with Exact Page X of Y + Immutable Checksum ────────
-    let total_pages = builder.pages.len();
-    let mut page_ids = Vec::with_capacity(total_pages);
-    let mut content_ids = Vec::with_capacity(total_pages);
-    for _ in 0..total_pages {
-        page_ids.push(Ref::new(next_id));
-        next_id += 1;
-        content_ids.push(Ref::new(next_id));
-        next_id += 1;
+    for (i, (item, (annotated, clean))) in input.items.iter().zip(&pictures).enumerate() {
+        figure(&mut paper, i, item, annotated, clean.as_ref());
     }
 
+    let total = paper.pages.len();
+    let ids: Vec<(Ref, Ref)> = (0..total).map(|_| (take(), take())).collect();
     let mut pdf = Pdf::new();
-    pdf.catalog(catalog_id).pages(pages_id);
+    pdf.catalog(catalog_id)
+        .pages(pages_id)
+        .lang(TextStr("id-ID"));
+    pdf.document_info(info_id)
+        .title(TextStr(&input.title))
+        .producer(TextStr("X-Core"));
     pdf.pages(pages_id)
-        .kids(page_ids.iter().copied())
-        .count(total_pages as i32);
-
-    pdf.type1_font(font_regular_id)
-        .base_font(Name(b"Helvetica"));
-    pdf.type1_font(font_bold_id)
-        .base_font(Name(b"Helvetica-Bold"));
-
-    // Emit image XObjects
-    for (ann_img, clean_img_opt) in &encoded_pairs {
-        let mut xobj = pdf.image_xobject(ann_img.xobj_ref, &ann_img.compressed_rgb);
-        xobj.filter(Filter::FlateDecode);
-        xobj.width(ann_img.width as i32);
-        xobj.height(ann_img.height as i32);
-        xobj.color_space().device_rgb();
-        xobj.bits_per_component(8);
-        xobj.finish();
-
-        if let Some(clean_img) = clean_img_opt {
-            let mut cxobj = pdf.image_xobject(clean_img.xobj_ref, &clean_img.compressed_rgb);
-            cxobj.filter(Filter::FlateDecode);
-            cxobj.width(clean_img.width as i32);
-            cxobj.height(clean_img.height as i32);
-            cxobj.color_space().device_rgb();
-            cxobj.bits_per_component(8);
-            cxobj.finish();
-        }
+        .kids(ids.iter().map(|(page, _)| *page))
+        .count(total as i32);
+    for (id, name) in [(regular_id, "Helvetica"), (bold_id, "Helvetica-Bold")] {
+        pdf.type1_font(id)
+            .base_font(Name(name.as_bytes()))
+            .encoding_predefined(Name(b"WinAnsiEncoding"));
     }
-
-    // Emit every page with accurate header + Page X of Y + SHA-256 footer
-    for (page_idx, mut buf) in builder.pages.into_iter().enumerate() {
-        draw_header_and_footer(
-            &mut buf.content,
-            &buf.section,
-            input.report_version,
-            &input.report_status,
-            &input.snapshot_checksum,
-            page_idx + 1,
-            total_pages,
-        );
-
-        let stream_bytes = buf.content.finish();
-        pdf.stream(content_ids[page_idx], &stream_bytes);
-
-        let mut page = pdf.page(page_ids[page_idx]);
-        page.parent(pages_id);
-        page.media_box(Rect::new(0.0, 0.0, A4_WIDTH, A4_HEIGHT));
-        page.contents(content_ids[page_idx]);
-        let mut resources = page.resources();
-        {
-            let mut fonts = resources.fonts();
-            fonts.pair(FONT_REGULAR, font_regular_id);
-            fonts.pair(FONT_BOLD, font_bold_id);
+    for image in pictures
+        .iter()
+        .flat_map(|(annotated, clean)| std::iter::once(annotated).chain(clean))
+    {
+        let mut xobj = pdf.image_xobject(image.xobj_ref, &image.data);
+        xobj.filter(Filter::FlateDecode);
+        xobj.width(image.width as i32);
+        xobj.height(image.height as i32);
+        if image.gray {
+            xobj.color_space().device_gray();
+        } else {
+            xobj.color_space().device_rgb();
         }
-        if !buf.images.is_empty() {
+        xobj.bits_per_component(8);
+        xobj.decode_parms()
+            .predictor(Predictor::PngSub)
+            .colors(if image.gray { 1 } else { 3 })
+            .columns(image.width as i32);
+        xobj.finish();
+    }
+    for (i, (mut page, (page_id, content_id))) in paper.pages.into_iter().zip(ids).enumerate() {
+        running_lines(&mut page.content, input, i + 1, total);
+        pdf.stream(content_id, &page.content.finish());
+        let mut sheet = pdf.page(page_id);
+        sheet
+            .parent(pages_id)
+            .media_box(Rect::new(0.0, 0.0, A4_WIDTH, A4_HEIGHT))
+            .contents(content_id);
+        let mut resources = sheet.resources();
+        resources
+            .fonts()
+            .pair(FONT_REGULAR, regular_id)
+            .pair(FONT_BOLD, bold_id);
+        if !page.images.is_empty() {
             let mut xobjects = resources.x_objects();
-            for (img_name, img_ref) in &buf.images {
-                xobjects.pair(Name(img_name.as_bytes()), *img_ref);
+            for (name, id) in &page.images {
+                xobjects.pair(Name(name.as_bytes()), *id);
             }
         }
     }
-
     Ok(pdf.finish())
 }

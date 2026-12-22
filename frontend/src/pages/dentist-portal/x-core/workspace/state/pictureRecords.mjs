@@ -63,7 +63,7 @@ export function toPictureRecord(object, volume) {
     series_uid: volume.seriesUid,
     viewer_type: '2d',
     label: object.label,
-    metadata: { finding_type: 'other', severity: 'S1', ...known, ...codesOver(object, known), source_width: sourceWidth, source_height: sourceHeight, locked: Boolean(object.locked) },
+    metadata: { finding_type: 'other', severity: 'S1', ...(known.severity ? {} : { severity_unset: true }), ...known, ...codesOver(object, known), source_width: sourceWidth, source_height: sourceHeight, locked: Boolean(object.locked) },
     review_status: 'draft',
     ...kept,
   };

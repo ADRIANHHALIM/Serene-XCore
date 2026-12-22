@@ -7,7 +7,7 @@ use uuid::Uuid;
 use xcore_domain::models::StructuredFinding;
 use xcore_report::pdf::{
     build_analysis_report_pdf, fit_image_rect, wrap_text_to_width, PdfMeasurementRow,
-    PdfReportInput, PdfReportItem, A4_HEIGHT, A4_WIDTH, CONTENT_WIDTH, MARGIN_X,
+    PdfReportInput, PdfReportItem, A4_HEIGHT, A4_WIDTH, CONTENT_WIDTH, MARGIN_RIGHT, MARGIN_X,
 };
 
 fn make_png(width: u32, height: u32, seed: u32) -> Vec<u8> {
@@ -37,6 +37,7 @@ fn pdf_generator_produces_valid_multipage_pdf_with_embedded_image() {
 
     let input = PdfReportInput {
         title: "Endodontic Assessment #36".to_string(),
+        report_number: "4DD5435B/1".to_string(),
         report_version: 1,
         report_status: "FINAL".to_string(),
         generated_at: "2026-12-12T04:30:00Z".to_string(),
@@ -79,6 +80,7 @@ fn pdf_generator_produces_valid_multipage_pdf_with_embedded_image() {
             clean_image_bytes: Some(clean_png),
             finding_severities: severities,
         }],
+        ..Default::default()
     };
 
     let bytes = build_analysis_report_pdf(&input).expect("pdf generation must succeed");
@@ -98,15 +100,22 @@ fn pdf_generator_produces_valid_multipage_pdf_with_embedded_image() {
         text.contains("0123456789abcdef"),
         "PDF must embed SHA-256 checksum prefix"
     );
-    assert!(text.contains("FDI 36"), "PDF must include FDI tooth badge");
-    assert!(text.contains("S2"), "PDF must include severity badge");
     assert!(
-        text.contains("Page 1 of 2"),
-        "PDF must stamp accurate Page 1 of 2 footer"
+        text.contains("LAPORAN ANALISIS RADIOGRAFI KLINIS") && !text.contains("DRAF"),
+        "a final report carries its title without the draft mark"
     );
     assert!(
-        text.contains("Page 2 of 2"),
-        "PDF must stamp accurate Page 2 of 2 footer"
+        text.contains("Radiografi periapikal: Periapikal Molar 1 Kiri Bawah"),
+        "every figure has a caption"
+    );
+    assert!(text.contains("sedang (S2)"), "a chosen severity is named");
+    assert!(
+        text.contains("Halaman 1 dari 2"),
+        "PDF must stamp an accurate page count"
+    );
+    assert!(
+        text.contains("Halaman 2 dari 2"),
+        "PDF must stamp an accurate page count"
     );
 }
 
@@ -115,7 +124,7 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
     // 1. Aspect ratio & strict A4 containment check for wide Panoramic & tall Periapical
     let pano_rect = fit_image_rect(2400, 1100, MARGIN_X, 100.0, CONTENT_WIDTH, 200.0);
     assert!(pano_rect.x >= MARGIN_X - 1e-3);
-    assert!(pano_rect.x + pano_rect.width <= A4_WIDTH - MARGIN_X + 1e-3);
+    assert!(pano_rect.x + pano_rect.width <= A4_WIDTH - MARGIN_RIGHT + 1e-3);
     assert!(pano_rect.y >= 100.0 - 1e-3);
     assert!(pano_rect.y + pano_rect.height <= 300.0 + 1e-3);
     let pano_ratio = pano_rect.width / pano_rect.height;
@@ -126,7 +135,7 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
 
     let pa_rect = fit_image_rect(600, 900, MARGIN_X, 100.0, CONTENT_WIDTH * 0.48, 245.0);
     assert!(pa_rect.x >= MARGIN_X - 1e-3);
-    assert!(pa_rect.x + pa_rect.width <= A4_WIDTH - MARGIN_X + 1e-3);
+    assert!(pa_rect.x + pa_rect.width <= A4_WIDTH - MARGIN_RIGHT + 1e-3);
     assert!(pa_rect.height <= 245.0 + 1e-3);
     let pa_ratio = pa_rect.width / pa_rect.height;
     assert!(
@@ -176,6 +185,7 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
 
     let input = PdfReportInput {
         title: "Comprehensive Multi-Radiograph Assessment".to_string(),
+        report_number: "4DD5435B/2".to_string(),
         report_version: 2,
         report_status: "FINAL".to_string(),
         generated_at: "2026-12-13T11:30:00Z".to_string(),
@@ -241,6 +251,7 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
                 finding_severities: BTreeMap::from([("ann-pa-1".to_string(), "S1".to_string())]),
             },
         ],
+        ..Default::default()
     };
 
     let bytes = build_analysis_report_pdf(&input).expect("multi-page PDF must succeed");
@@ -260,12 +271,12 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
         "SHA-256 footer must be present"
     );
     assert!(
-        text.contains("FDI 36, 46"),
-        "panoramic FDI badges must appear"
+        text.contains("(gigi 36, 46)"),
+        "teeth of the panoramic must appear in its caption"
     );
     assert!(
-        text.contains("FDI 11, 21"),
-        "periapical FDI badges must appear"
+        text.contains("(gigi 11, 21)"),
+        "teeth of the periapical must appear in its caption"
     );
     assert!(
         text.contains("Temuan klinis terperinci nomor 12"),
@@ -276,7 +287,7 @@ fn pdf_layout_handles_landscape_panoramic_portrait_periapical_and_long_multipage
         "measurements after long findings must NOT be truncated"
     );
     assert!(
-        text.contains(&format!("Page {page_count} of {page_count}")),
+        text.contains(&format!("Halaman {page_count} dari {page_count}")),
         "last page footer must match total page count"
     );
     assert!(A4_HEIGHT > A4_WIDTH);
@@ -314,6 +325,7 @@ fn pdf_generator_and_pixel_validator_support_lossless_webp_directly() {
 
     let input = PdfReportInput {
         title: "Lossless WebP Capture Report".to_string(),
+        report_number: "4DD5435B/1".to_string(),
         report_version: 1,
         report_status: "FINAL".to_string(),
         generated_at: "2026-12-14T21:30:00Z".to_string(),
@@ -336,10 +348,96 @@ fn pdf_generator_and_pixel_validator_support_lossless_webp_directly() {
             clean_image_bytes: Some(webp_bytes),
             finding_severities: BTreeMap::new(),
         }],
+        ..Default::default()
     };
 
     let pdf = build_analysis_report_pdf(&input).expect("PDF with WebP must succeed");
     assert!(pdf.starts_with(b"%PDF-"));
     let tail = String::from_utf8_lossy(&pdf[pdf.len().saturating_sub(64)..]);
     assert!(tail.contains("%%EOF"));
+}
+
+/// What a workspace report looks like: many figures of one scan, one of them without a
+/// finding, notes on what is still open, and no severity that nobody chose.
+#[test]
+fn a_draft_from_the_workspace_says_what_is_missing_and_numbers_across_figures() {
+    let finding = |number: i32, tooth: &str, title: &str, description: &str| StructuredFinding {
+        id: Uuid::new_v4(),
+        marker_number: number,
+        region: None,
+        tooth_numbers: vec![tooth.to_string()],
+        title: Some(title.to_string()),
+        description: description.to_string(),
+        annotation_id: format!("ann-{number}"),
+        annotation_type: None,
+        measurement_id: None,
+        display_order: number,
+    };
+    let item =
+        |title: &str, findings: Vec<StructuredFinding>, text: Option<&str>, w, h| PdfReportItem {
+            display_order: 0,
+            radiograph_type: "OTHER".to_string(),
+            tooth_numbers: vec![],
+            title: Some(title.to_string()),
+            findings: text.map(ToString::to_string),
+            structured_findings: findings,
+            measurements: vec![],
+            annotated_image_bytes: make_png(w, h, 7),
+            clean_image_bytes: None,
+            finding_severities: BTreeMap::new(),
+        };
+    let input = PdfReportInput {
+        title: "Laporan CBCT".to_string(),
+        report_number: "4DD5435B/1".to_string(),
+        report_version: 1,
+        report_status: "DRAFT".to_string(),
+        generated_at: "22 Desember 2026, 14.05 WIB".to_string(),
+        snapshot_checksum: "ab".repeat(32),
+        patient_name: "Pasien Uji".to_string(),
+        patient_record_number: Some("RM-001".to_string()),
+        creator_name: "drg. Contoh".to_string(),
+        clinical_data: json!({
+            "technique": "CBCT, voxel 0,25 mm",
+            "recommendation": "1. Bitewing regio 36.",
+            "open_points": ["Implan 46: akar dan dinding tulang harus dilihat sendiri."]
+        }),
+        items: vec![
+            item("Panoramik dari kurva", vec![], None, 600, 200),
+            item(
+                "Potongan melintang regio 46",
+                vec![
+                    finding(1, "46", "Tinggi tulang", "≈ 21,8 mm"),
+                    finding(2, "46", "Lebar tulang", "6,5 mm"),
+                ],
+                None,
+                300,
+                420,
+            ),
+            item(
+                "Rencana implan 46",
+                vec![finding(3, "46", "Jarak", "8,0 mm")],
+                Some("Implan Ø4,1 × 10 mm."),
+                500,
+                250,
+            ),
+        ],
+        ..Default::default()
+    };
+    let bytes = build_analysis_report_pdf(&input).expect("draft must build");
+    let text = String::from_utf8_lossy(&bytes);
+    for expected in [
+        "(DRAF)",
+        "Draf, belum ditandatangani",
+        "Pasien Uji, No. RM RM-001",
+        "tidak dicatat",
+        "Belum diisi.",
+        "Perlu Diperiksa",
+        "Saran",
+        "Gambar 2. Potongan melintang regio 46",
+        "Lebar tulang: 6,5 mm",
+        "Halaman 1 dari",
+    ] {
+        assert!(text.contains(expected), "missing: {expected}");
+    }
+    assert!(!text.contains("Tingkat keparahan"));
 }

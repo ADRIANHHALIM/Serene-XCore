@@ -4,7 +4,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::FromRow;
@@ -74,32 +74,113 @@ fn is_measurement_annotation(ann: &FingerprintAnnotation) -> bool {
         .unwrap_or(false)
 }
 
+/// One decimal and a comma: finer than that a dental scan does not measure.
+fn decimal(value: f64) -> String {
+    format!("{value:.1}").replace('.', ",")
+}
+
 fn format_measurement_value(ann: &FingerprintAnnotation) -> String {
-    if let Some(v) = ann.metadata.get("value_label").and_then(Value::as_str) {
+    let text = |key: &str| ann.metadata.get(key).and_then(Value::as_str);
+    let number = |key: &str| ann.metadata.get(key).and_then(Value::as_f64);
+    if let Some(v) = text("value_label").or_else(|| text("label")) {
         return v.to_string();
     }
-    if let Some(v) = ann.metadata.get("label").and_then(Value::as_str) {
-        return v.to_string();
+    if let Some(mm) = number("distance_mm").or_else(|| number("length_mm")) {
+        return format!("{} mm", decimal(mm));
     }
-    if let Some(mm) = ann.metadata.get("distance_mm").and_then(Value::as_f64) {
-        return format!("{mm:.2} mm");
+    if let Some(mm2) = number("area_mm2").or_else(|| number("lesion_area_mm2")) {
+        return format!("{} mm²", decimal(mm2));
     }
-    if let Some(mm) = ann.metadata.get("length_mm").and_then(Value::as_f64) {
-        return format!("{mm:.2} mm");
-    }
-    if let Some(mm2) = ann.metadata.get("area_mm2").and_then(Value::as_f64) {
-        return format!("{mm2:.2} mm2");
+    if let Some(degrees) = number("angle_degrees") {
+        return format!("{}°", decimal(degrees));
     }
     if let Some(lbl) = ann.label.as_deref() {
         if lbl.chars().any(|c| c.is_ascii_digit()) {
             return lbl.to_string();
         }
     }
-    ann.metadata
-        .get("measurement_type")
-        .and_then(Value::as_str)
-        .unwrap_or("Tersimpan")
-        .to_string()
+    text("measurement_type").unwrap_or("tersimpan").to_string()
+}
+
+/// What a measurement without a name of its own is called in the report.
+fn measurement_name(ann: &FingerprintAnnotation) -> String {
+    let own = ann.label.as_deref().map(str::trim).unwrap_or_default();
+    // The earlier viewer writes the value itself into the label.
+    if !own.is_empty() && own != format_measurement_value(ann) {
+        return own.to_string();
+    }
+    let kind = ann.metadata.get("measurement_kind").and_then(Value::as_str);
+    let name = match kind.unwrap_or_default() {
+        k if k.starts_with("angle") || k.starts_with("axes") => "Sudut",
+        k if k.starts_with("perio") => "Kehilangan tulang",
+        k if k.starts_with("path") => "Panjang lengkung",
+        k if k.starts_with("probe") => "Nilai abu",
+        _ => "Jarak",
+    };
+    match ann.metadata.get("tooth_number").and_then(Value::as_str) {
+        Some(tooth) if !tooth.is_empty() => format!("{name}, gigi {tooth}"),
+        _ => name.to_string(),
+    }
+}
+
+const MONTHS: [&str; 12] = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+];
+
+fn long_date(date: NaiveDate) -> String {
+    let month = MONTHS[date.month0() as usize];
+    format!("{} {month} {}", date.day(), date.year())
+}
+
+/// Indonesia has three time zones without summer time; a clinic says in which one it is.
+fn local_time(at: DateTime<Utc>, zone: &str) -> String {
+    let (hours, name) = match zone {
+        "Asia/Makassar" | "Asia/Ujung_Pandang" => (8, "WITA"),
+        "Asia/Jayapura" => (9, "WIT"),
+        _ => (7, "WIB"),
+    };
+    let there = at.with_timezone(&FixedOffset::east_opt(hours * 3600).expect("valid offset"));
+    format!(
+        "{}, {:02}.{:02} {name}",
+        long_date(there.date_naive()),
+        there.hour(),
+        there.minute()
+    )
+}
+
+fn age_on(birth: NaiveDate, day: NaiveDate) -> i32 {
+    let had_birthday = (day.month(), day.day()) >= (birth.month(), birth.day());
+    day.year() - birth.year() - i32::from(!had_birthday)
+}
+
+#[derive(Debug, FromRow)]
+struct IdentityRow {
+    mrn: Option<String>,
+    date_of_birth: Option<NaiveDate>,
+    gender: Option<String>,
+    clinic_name: Option<String>,
+    clinic_address: Option<String>,
+    clinic_phone: Option<String>,
+    clinic_timezone: Option<String>,
+    first_study: Option<NaiveDate>,
+    last_study: Option<NaiveDate>,
+}
+
+/// An item can show another plane than in an earlier version of the report. The picture
+/// without marks is only the counterpart of the marked one when both were made of the same.
+fn same_figure(annotated: &Value, clean: &Value) -> bool {
+    annotated.get("figure") == clean.get("figure")
 }
 
 struct HydratedCaseItem {
@@ -312,6 +393,15 @@ pub async fn generate_report(
         finding_severities: BTreeMap<String, String>,
     }
 
+    // All pictures of a volume share its annotations. A measurement belongs to the picture
+    // whose finding points at it; one that no finding speaks of is listed once.
+    let mut listed: HashSet<String> = items
+        .iter()
+        .flat_map(|item| &item.structured_findings)
+        .flat_map(|f| std::iter::once(&f.annotation_id).chain(&f.measurement_id))
+        .cloned()
+        .collect();
+
     let mut prepared = Vec::with_capacity(items.len());
     for item in items {
         let annotated = item.annotated_render.ok_or_else(|| {
@@ -389,17 +479,19 @@ pub async fn generate_report(
 
         let pdf_measurements: Vec<PdfMeasurementRow> = measurement_list
             .iter()
+            .filter(|m| listed.insert(m.id.clone()))
             .map(|m| PdfMeasurementRow {
-                label: m
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| format!("Measurement {}", m.id)),
+                label: measurement_name(m),
                 measurement_type: m.annotation_type.clone(),
                 value: format_measurement_value(m),
             })
             .collect();
 
-        let clean_image_bytes = if let Some(ref clean) = item.clean_render {
+        let clean_render = item
+            .clean_render
+            .filter(|clean| same_figure(&annotated.render_metadata, &clean.render_metadata));
+
+        let clean_image_bytes = if let Some(ref clean) = clean_render {
             match storage.read_file(&clean.storage_path) {
                 Ok(bytes) if sha256_hex(&bytes) == clean.checksum => Some(bytes),
                 _ => None,
@@ -411,6 +503,12 @@ pub async fn generate_report(
         let finding_severities: BTreeMap<String, String> = item
             .annotations
             .iter()
+            // The workspace has no question about severity; the format of records has.
+            .filter(|a| {
+                !is_measurement_annotation(a)
+                    && a.metadata.get("severity_unset") != Some(&Value::Bool(true))
+                    && a.metadata.get("record_schema").is_none()
+            })
             .filter_map(|a| {
                 a.metadata
                     .get("severity")
@@ -428,8 +526,8 @@ pub async fn generate_report(
             annotated_storage_path: annotated.storage_path,
             annotated_checksum: annotated.checksum,
             annotated_metadata: annotated.render_metadata,
-            clean_storage_path: item.clean_render.as_ref().map(|c| c.storage_path.clone()),
-            clean_checksum: item.clean_render.as_ref().map(|c| c.checksum.clone()),
+            clean_storage_path: clean_render.as_ref().map(|c| c.storage_path.clone()),
+            clean_checksum: clean_render.as_ref().map(|c| c.checksum.clone()),
             image_bytes,
             clean_image_bytes,
             finding_severities,
@@ -449,15 +547,33 @@ pub async fn generate_report(
     .fetch_one(&mut *tx)
     .await?;
 
-    let generated_at = Utc::now().to_rfc3339();
-    let facility_name: Option<String> = if let Some(cid) = header.creator_clinic_id {
-        sqlx::query_scalar("SELECT name FROM xcore_clinics WHERE id = $1")
-            .bind(cid)
-            .fetch_optional(&mut *tx)
-            .await?
-    } else {
-        None
-    };
+    let now = Utc::now();
+    let generated_at = now.to_rfc3339();
+    let identity = sqlx::query_as::<_, IdentityRow>(
+        r#"
+        SELECT p.mrn, p.date_of_birth, p.gender,
+               k.name AS clinic_name, k.address AS clinic_address, k.phone AS clinic_phone,
+               k.timezone AS clinic_timezone, s.first_study, s.last_study
+        FROM xcore_patients p
+        LEFT JOIN xcore_clinics k ON k.id = $2
+        LEFT JOIN LATERAL (
+            SELECT MIN(study_date) AS first_study, MAX(study_date) AS last_study
+            FROM imaging_studies
+            WHERE id IN (SELECT study_id FROM xcore_analysis_case_items WHERE case_id = $3)
+        ) s ON TRUE
+        WHERE p.id = $1
+        "#,
+    )
+    .bind(header.patient_id)
+    .bind(header.creator_clinic_id)
+    .bind(case_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let facility_name = identity.clinic_name.clone();
+    let report_number = format!(
+        "{}/{version}",
+        &case_id.simple().to_string()[..8].to_uppercase()
+    );
 
     let mut header_snapshot = json!({
         "id": header.id,
@@ -477,6 +593,7 @@ pub async fn generate_report(
             "email": header.creator_email,
         },
         "facility_name": facility_name,
+        "report_number": report_number,
         "report_id": report_id,
         "report_version": version,
         "report_status": normalized_status,
@@ -491,13 +608,32 @@ pub async fn generate_report(
 
     let pdf_input = PdfReportInput {
         title: header.title.clone(),
+        report_number,
         report_version: version,
         report_status: normalized_status.to_string(),
-        generated_at: generated_at.clone(),
+        generated_at: local_time(now, identity.clinic_timezone.as_deref().unwrap_or_default()),
         snapshot_checksum: snapshot_checksum.clone(),
         patient_name: header.patient_name.clone(),
         creator_name: header.creator_name.clone(),
+        patient_record_number: identity.mrn,
+        patient_birth: identity.date_of_birth.map(|birth| {
+            let day = identity.first_study.unwrap_or_else(|| now.date_naive());
+            format!("{} ({} tahun)", long_date(birth), age_on(birth, day))
+        }),
+        patient_sex: match identity.gender.as_deref() {
+            Some("male") => Some("Laki-laki".to_string()),
+            Some("female") => Some("Perempuan".to_string()),
+            _ => None,
+        },
+        examined_at: match (identity.first_study, identity.last_study) {
+            (Some(first), Some(last)) if first != last => {
+                Some(format!("{} - {}", long_date(first), long_date(last)))
+            }
+            (first, _) => first.map(long_date),
+        },
         facility_name,
+        facility_address: identity.clinic_address,
+        facility_phone: identity.clinic_phone,
         clinical_data: header.clinical_data.clone(),
         conclusion: header.conclusion.clone(),
         items: prepared
@@ -687,4 +823,67 @@ pub async fn download_report_pdf(
         response.headers_mut().insert(header::ETAG, etag);
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measured(label: &str, metadata: Value) -> FingerprintAnnotation {
+        FingerprintAnnotation {
+            id: "m".to_string(),
+            annotation_type: "measurement".to_string(),
+            coordinates: json!({}),
+            label: Some(label.to_string()),
+            color: None,
+            metadata,
+            slice_axis: None,
+            slice_index: None,
+        }
+    }
+
+    #[test]
+    fn dates_are_written_for_the_clinic_that_reads_them() {
+        let at = "2026-12-22T17:05:00Z".parse().expect("valid time");
+        assert_eq!(
+            local_time(at, "Asia/Jakarta"),
+            "23 Desember 2026, 00.05 WIB"
+        );
+        assert_eq!(
+            local_time(at, "Asia/Jayapura"),
+            "23 Desember 2026, 02.05 WIT"
+        );
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).expect("valid day");
+        assert_eq!(age_on(day(1990, 5, 2), day(2024, 5, 1)), 33);
+        assert_eq!(age_on(day(1990, 5, 2), day(2024, 5, 2)), 34);
+    }
+
+    #[test]
+    fn a_clean_picture_of_another_plane_is_not_the_counterpart() {
+        let of = |figure: &str| json!({ "report_render_version": 2, "figure": figure });
+        let earlier = json!({ "report_render_version": 2 });
+        assert!(same_figure(&of("a Aksial"), &of("a Aksial")));
+        assert!(!same_figure(&of("a Aksial"), &of("b Sagital")));
+        assert!(!same_figure(&of("a Aksial"), &earlier));
+        assert!(same_figure(&earlier, &earlier));
+    }
+
+    #[test]
+    fn measurements_read_as_words_and_one_decimal() {
+        let bare = measured(
+            "",
+            json!({ "distance_mm": 21.84, "measurement_kind": "distance_slice", "tooth_number": "46" }),
+        );
+        assert_eq!(
+            (measurement_name(&bare), format_measurement_value(&bare)),
+            ("Jarak, gigi 46".to_string(), "21,8 mm".to_string())
+        );
+        let old = measured("12.34 mm", json!({ "value_label": "12.34 mm" }));
+        assert_eq!(measurement_name(&old), "Jarak");
+        let named = measured("Panjang akar", json!({ "angle_degrees": 45.0 }));
+        assert_eq!(
+            (measurement_name(&named), format_measurement_value(&named)),
+            ("Panjang akar".to_string(), "45,0°".to_string())
+        );
+    }
 }

@@ -1,6 +1,5 @@
 import { computeImplantEndpoints } from '../../utils/implantMprMath.mjs';
 import { sampleNerveCanalCenterline } from '../../utils/nerveCanalGeometry.mjs';
-import { computeImplantToNerveCanalClearance } from '../../utils/nerveClearanceMath.mjs';
 import { buildArch, flatDirection, flatHeight, toFlat } from '../volume/arch.mjs';
 import { mmPerUnit, showsBothSides } from '../volume/radiograph.mjs';
 
@@ -99,7 +98,7 @@ export function refitImplants(volume, objects) {
   return volume.flat && mm ? objects.map((o) => (o.kind === 'implant' ? resizeImplant(o, {}, mm) : o)) : objects;
 }
 
-/** What the shared clearance code expects. A plain cylinder is the cautious shape. */
+/** The stored form that older viewers read as well. */
 const asFixture = ({ id, points: [collar, apex], diameter, length }) => ({
   id,
   position: collar.map((value, axis) => (value + apex[axis]) / 2),
@@ -112,18 +111,53 @@ const asFixture = ({ id, points: [collar, apex], diameter, length }) => ({
 const asCanal = (nerve) => ({ id: nerve.id, label: nerve.id, side: nerve.side, diameterMm: nerve.diameter, points: nerve.points });
 export const nerveLine = (nerve) => (nerve.points.length > 1 ? sampleNerveCanalCenterline(nerve.points, { samplesPerSegment: 12 }) : nerve.points);
 
-/** Shortest gap between two cylinders, by walking both axes. Off by less than 0.05 mm. */
-function gapBetween(a, b) {
-  const [ea, eb] = [a, b].map((implant) => computeImplantEndpoints(asFixture(implant)));
+/**
+ * Implants count as full cylinders with flat ends, the way they are drawn. The shared
+ * clearance code rounds the tip off, which reports up to 0.6 mm more room to a canal that
+ * passes the tip at an angle; without a known implant shape that room must not be claimed.
+ */
+const cylinder = ({ points: [collar, apex], diameter, length }) => ({ collar, length, radius: diameter / 2, axis: minus(apex, collar).map((value) => value / length) });
+
+function gapToCylinder(point, { collar, axis, length, radius }) {
+  const d = minus(point, collar);
+  const down = (d[0] * axis[0]) + (d[1] * axis[1]) + (d[2] * axis[2]);
+  const aside = size(minus(d, axis.map((value) => value * down)));
+  return Math.hypot(Math.max(0, -down, down - length), Math.max(0, aside - radius));
+}
+
+/** From the outline of an implant to the wall of a canal; negative when they cross. */
+function gapToCanal(implant, nerve) {
+  const body = cylinder(implant);
+  const line = nerveLine(nerve);
   let least = Infinity;
-  const steps = 60;
-  for (let i = 0; i <= steps; i += 1) {
-    const p = along(ea.collar, ea.axis, (ea.length * i) / steps);
-    const d = minus(p, eb.collar);
-    const t = Math.max(0, Math.min(eb.length, (d[0] * eb.axis[0]) + (d[1] * eb.axis[1]) + (d[2] * eb.axis[2])));
-    least = Math.min(least, size(minus(p, along(eb.collar, eb.axis, t))));
+  for (let i = 1; i < line.length; i += 1) {
+    const leg = minus(line[i], line[i - 1]);
+    const steps = Math.max(1, Math.ceil(size(leg) / 0.1));
+    for (let k = 0; k <= steps; k += 1) least = Math.min(least, gapToCylinder(along(line[i - 1], leg, k / steps), body));
   }
-  return Math.max(0, least - (a.diameter / 2) - (b.diameter / 2));
+  return least - (nerve.diameter / 2);
+}
+
+/** Shortest gap between two implants, from points all over one to the other. Within 0.05 mm. */
+function gapBetween(a, b) {
+  const [body, other] = [cylinder(a), cylinder(b)];
+  const across = Math.abs(other.axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const cross = (u, w) => [(u[1] * w[2]) - (u[2] * w[1]), (u[2] * w[0]) - (u[0] * w[2]), (u[0] * w[1]) - (u[1] * w[0])];
+  const side = cross(other.axis, across).map((value, _, all) => value / size(all));
+  const front = cross(other.axis, side);
+  let least = Infinity;
+  for (let i = 0; i <= 60; i += 1) {
+    const centre = along(other.collar, other.axis, (other.length * i) / 60);
+    // The end faces are discs, so their inside counts as well.
+    const rings = i === 0 || i === 60 ? [0, 0.25, 0.5, 0.75, 1] : [1];
+    rings.forEach((share) => {
+      for (let turn = 0; turn < 32; turn += 1) {
+        const angle = (turn * Math.PI) / 16;
+        least = Math.min(least, gapToCylinder(along(along(centre, side, Math.cos(angle) * other.radius * share), front, Math.sin(angle) * other.radius * share), body));
+      }
+    });
+  }
+  return least;
 }
 
 export const sideOf = (volume, point) => {
@@ -156,10 +190,10 @@ function judge(state, implant) {
   if (jaw === 'lower') {
     const side = sideOf(volume, implant.points[0]);
     const nerves = objects.filter((o) => o.kind === 'nerve' && o.points.length > 1);
-    const hit = nerves.length ? computeImplantToNerveCanalClearance(asFixture(implant), nerves.map(asCanal)) : null;
-    const closest = hit && nerves.find((nerve) => nerve.id === hit.canalId);
+    const [nearestNerve] = nerves.map((nerve) => ({ nerve, gap: gapToCanal(implant, nerve) })).sort((one, two) => one.gap - two.gap);
+    const closest = nearestNerve?.nerve;
     const ownSide = nerves.some((nerve) => nerve.side === side || side === 'unknown');
-    const value = hit ? Math.max(0, hit.rawSurfaceDistanceMm) : null;
+    const value = nearestNerve ? Math.max(0, nearestNerve.gap) : null;
     if (value !== null && value < limits.nerveMm) checks.push({ id: 'nerve', verdict: 'fail', value });
     else if (!ownSide) checks.push({ id: 'nerve', verdict: 'open', value: null, reason: 'nerveMissing', side });
     else if (!coversImplant(state, implant, nerves.filter((nerve) => nerve.side === side || side === 'unknown'))) checks.push({ id: 'nerve', verdict: 'open', value, reason: 'nerveShort', side });
@@ -184,7 +218,7 @@ function reachesCanal(implant, nerves, limits) {
   const length = implant.length + limits.apexMm - limits.nerveMm;
   const axis = minus(apex, collar).map((value) => value / implant.length);
   const deeper = { ...implant, length, points: [collar, along(collar, axis, length)] };
-  return computeImplantToNerveCanalClearance(asFixture(deeper), nerves.map(asCanal)).rawSurfaceDistanceMm < limits.nerveMm;
+  return nerves.some((nerve) => gapToCanal(deeper, nerve) < limits.nerveMm);
 }
 
 /**

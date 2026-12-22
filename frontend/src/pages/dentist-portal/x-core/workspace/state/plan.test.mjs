@@ -98,6 +98,16 @@ test('jarak implan ke saraf dihitung dari permukaan ke permukaan', () => {
   assert.equal(verdict(1.5).verdict, 'fail');
 });
 
+test('saraf yang lewat serong di bawah ujung dihitung ke tepi silinder, bukan ke ujung yang membulat', () => {
+  // 4 mm below the tip and 5 mm aside, around an implant of 4.1 mm and a canal of 2.5 mm.
+  const nerve = nerveAt(0, { points: [18, 30, 40].map((y) => at([20, y, 6])) });
+  const { value } = assessImplant(state(volume, [arch, lowerImplant(), nerve]), lowerImplant()).checks.find(({ id }) => id === 'nerve');
+  near(value, Math.hypot(4, 5 - 2.05) - 1.25, 0.02);
+  const deeper = lowerImplant({ id: 'j', ...implantFrom(at([15, 36, 7]), at([15, 36, -3])) });
+  const gap = assessImplant(state(volume, [lowerImplant(), deeper]), lowerImplant()).checks.find(({ id }) => id === 'implant');
+  near(gap.value, Math.hypot(3, 6 - 4.1), 0.05);
+});
+
 test('saraf yang belum ada, belum sampai, atau belum dicek tidak pernah dianggap aman', () => {
   const check = (objects) => assessImplant(state(volume, objects), lowerImplant()).checks.find(({ id }) => id === 'nerve');
   assert.deepEqual([check([arch, lowerImplant()]).verdict, check([arch, lowerImplant()]).reason], ['open', 'nerveMissing']);

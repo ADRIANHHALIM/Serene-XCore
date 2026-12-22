@@ -1246,16 +1246,15 @@ pub async fn get_image_source(
         query.share_token.as_deref(),
     )
     .await?;
-    let manual_calibration: Option<Value> = sqlx::query_scalar(
-        "SELECT metadata->'manual_calibrations'->$2 FROM imaging_studies WHERE id = $1",
+    let calibrations: Value = sqlx::query_scalar(
+        "SELECT COALESCE(metadata->'manual_calibrations', '{}'::jsonb) FROM imaging_studies WHERE id = $1",
     )
     .bind(study_id)
-    .bind(&series_uid)
     .fetch_optional(pool)
     .await?
-    .flatten();
+    .unwrap_or_else(|| json!({}));
 
-    let (source, mut info) = tokio::task::spawn_blocking(move || {
+    let (source, info) = tokio::task::spawn_blocking(move || {
         let scanned = scan_study_directory(&study_dir)?;
         let index = query.index.or(query.instance);
         let sop = query.sop_instance_uid.as_deref();
@@ -1267,7 +1266,18 @@ pub async fn get_image_source(
             .frame
             .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
         let source = load_2d_source(&instance.file_path, frame)?;
+        // Pictures of one series can differ in magnification, so each has its own entry.
+        // One stored for the whole series by the older viewer still counts.
+        let calibration_key = if series.instances.len() > 1 {
+            format!("{}#{}", series.series_uid, instance.source_instance_key.0)
+        } else {
+            series.series_uid.clone()
+        };
         let info = json!({
+            "manualCalibration": calibrations
+                .get(&calibration_key)
+                .or_else(|| calibrations.get(&series.series_uid)),
+            "calibrationKey": calibration_key,
             "seriesUid": series.series_uid,
             "modality": series.dental_modality,
             "width": source.width,
@@ -1283,8 +1293,6 @@ pub async fn get_image_source(
     .await
     .map_err(|e| ApiError::internal(format!("2D source task failed: {e}")))?
     .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
-    info["manualCalibration"] = manual_calibration.unwrap_or(Value::Null);
-
     // Header values are ASCII; labels typed by people are escaped as \uXXXX.
     let info: String = info
         .to_string()

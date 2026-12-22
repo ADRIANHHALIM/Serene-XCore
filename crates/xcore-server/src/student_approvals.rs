@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
+use crate::access_policy::require_case_studies_owned;
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
@@ -155,6 +156,7 @@ pub async fn list_supervisor_dentists(
     user: AuthenticatedUser,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     let dentists = sqlx::query_as::<_, SupervisorDentistOption>(
         r#"
         SELECT id, full_name, email, title, specialization
@@ -177,6 +179,7 @@ pub async fn list_student_supervisors(
     user: AuthenticatedUser,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     require_student_role(&user)?;
 
     let items =
@@ -190,6 +193,7 @@ pub async fn create_student_supervisor(
     Json(payload): Json<CreateStudentSupervisorRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     require_student_role(&user)?;
 
     if payload.supervisor_dentist_id == user.id {
@@ -275,6 +279,7 @@ pub async fn create_student_supervisor(
                 "Students can only submit analysis cases they created",
             ));
         }
+        require_case_studies_owned(pool, case_id, user.id).await?;
         if resolved_patient_id.is_none() {
             resolved_patient_id = Some(case_patient_id);
         }
@@ -377,6 +382,7 @@ pub async fn list_dpjp_approvals(
     Query(query): Query<ListApprovalsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     require_dentist_role(&user)?;
 
     let status_filter = query
@@ -425,6 +431,7 @@ pub async fn decide_student_approval(
     Json(payload): Json<ApprovalDecisionRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     require_dentist_role(&user)?;
 
     let next_status = match payload.decision.trim().to_ascii_lowercase().as_str() {
@@ -522,6 +529,7 @@ pub async fn resubmit_student_approval(
     Json(payload): Json<ResubmitApprovalRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
     require_student_role(&user)?;
 
     let existing: Option<(i64, String, i32, i64)> = sqlx::query_as(
@@ -571,6 +579,7 @@ pub async fn resubmit_student_approval(
                 "Students can only attach analysis cases they created",
             ));
         }
+        require_case_studies_owned(pool, case_id, user.id).await?;
         let _ = sqlx::query(
             "UPDATE xcore_analysis_cases SET supervisor_dentist_id = $2 WHERE id = $1 AND created_by = $3",
         )
@@ -632,6 +641,7 @@ pub async fn get_student_approval_detail(
     Path(approval_id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
+    user.forbid_embed()?;
 
     let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(approval_id), None).await?;
     let approval = rows.pop().ok_or_else(|| {

@@ -44,3 +44,5 @@ mod volume_scalar_stats;
 mod webhooks;
 #[path = "integration/workflow_readiness.rs"]
 mod workflow_readiness;
+#[path = "integration/workspace_contract.rs"]
+mod workspace_contract;

@@ -10,7 +10,7 @@ use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::ClinicRole;
 
 use crate::access_policy::{
-    require_eligible_share_recipient, require_study_access, validate_public_share_token,
+    require_case_studies_owned, require_eligible_share_recipient, require_study_access, validate_public_share_token,
 };
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -274,6 +274,7 @@ pub async fn create_case_share(
     let pool = state.require_db()?;
     let header = crate::analysis_cases::load_case_header(pool, case_id).await?;
     crate::analysis_cases::check_case_access(&user, &header, true)?;
+    require_case_studies_owned(pool, case_id, user.id).await?;
 
     let recipient_id = if let Some(id) = payload.recipient_dentist_id {
         if id == user.id {
@@ -532,7 +533,31 @@ pub async fn revoke_dentist_share(
         ));
     }
 
-    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
+    // The owner may still be sharing this study through a case of their own.
+    let shared_by_case_titles: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT c.title
+        FROM analysis_case_shares acs
+        INNER JOIN xcore_analysis_cases c ON c.id = acs.case_id
+        INNER JOIN xcore_analysis_case_items ci ON ci.case_id = acs.case_id
+        INNER JOIN imaging_studies s ON s.id = ci.study_id
+        WHERE ci.study_id = $1
+          AND acs.recipient_dentist_id = $2
+          AND acs.owner_dentist_id = s.dentist_id
+          AND acs.revoked_at IS NULL
+        ORDER BY c.title
+        "#,
+    )
+    .bind(study_id)
+    .bind(recipient_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({
+        "revoked": true,
+        "recipientDentistId": recipient_id,
+        "stillSharedByCases": shared_by_case_titles,
+    })))
 }
 
 pub async fn create_public_share(

@@ -7,7 +7,8 @@
     "dev": "vite",
     "start": "vite",
     "build": "vite build",
-    "preview": "vite preview --port 5174"
+    "preview": "vite preview --port 5174",
+    "test": "node --test $(find src -name '*.test.mjs')"
   },
   "dependencies": {
     "@kitware/vtk.js": "^34.16.3",

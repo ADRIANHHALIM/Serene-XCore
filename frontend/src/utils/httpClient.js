@@ -3,7 +3,9 @@ import { API_BASE_URL } from '../config/api';
 import { clearTokens, getAccessToken, isEmbedSession } from './auth/tokenStorage';
 import { EMBED_SESSION_EXPIRED_EVENT } from './auth/embedSession.mjs';
 
-const baseURL = API_BASE_URL || '';
+// Every axios caller passes paths relative to the versioned API root. Without the
+// prefix the SPA fallback answers 200 with index.html, which hides the mistake.
+const baseURL = `${API_BASE_URL || ''}/api/v1`;
 
 function attachBearer(instance) {
   instance.interceptors.request.use((config) => {
@@ -18,10 +20,14 @@ function attachBearer(instance) {
 }
 
 export const http = attachBearer(axios.create({ baseURL }));
-export const authHttp = attachBearer(axios.create({ baseURL }));
-export const aiHttp = attachBearer(
-  axios.create({ baseURL: `${baseURL}/api/v1` }),
-);
+
+http.interceptors.response.use((response) => {
+  const contentType = String(response.headers?.['content-type'] || '');
+  if (contentType.includes('text/html')) {
+    throw new Error(`API mengembalikan halaman HTML untuk ${response.config?.url}. Periksa alamat API.`);
+  }
+  return response;
+});
 
 export function forceLogout(message = 'Your session has expired. Please log in again.') {
   const embedMode = isEmbedSession();

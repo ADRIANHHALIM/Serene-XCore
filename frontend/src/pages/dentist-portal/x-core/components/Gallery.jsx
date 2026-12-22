@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
-import { PY_API_BASE } from '../../../../config/api';
 import useConversionSocket from '../hooks/useConversionSocket';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { useToast } from '../../../../contexts/ToastContext';

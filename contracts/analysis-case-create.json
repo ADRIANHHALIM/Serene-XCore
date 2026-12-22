@@ -1,0 +1,28 @@
+{
+  "patient_id": 900000001,
+  "title": "Analisis kontrak",
+  "clinical_data": {},
+  "conclusion": "",
+  "items": [
+    {
+      "id": "551961c9-3a64-4ab9-abad-f20df31487e4",
+      "study_id": 900000002,
+      "series_id": null,
+      "series_uid": "series-kontrak",
+      "sop_instance_uid": null,
+      "instance_number": 1,
+      "frame_index": null,
+      "image_index": 0,
+      "source_kind": "STATIC_PNG",
+      "viewer_type": "2d",
+      "radiograph_type": "PANORAMIC",
+      "tooth_numbers": [
+        "38"
+      ],
+      "display_order": 0,
+      "title": "",
+      "findings": "",
+      "structured_findings": []
+    }
+  ]
+}

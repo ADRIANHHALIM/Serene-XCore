@@ -2,32 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import Viewer3D from './components/Viewer3D';
-
-function pickInitialSeries(seriesList) {
-  if (!Array.isArray(seriesList) || seriesList.length === 0) return null;
-  return (
-    seriesList.find((series) => series.type === '3D Volume' && series.status === 'ready') ||
-    seriesList.find((series) => series.status === 'ready') ||
-    seriesList[0]
-  );
-}
-
-function buildSharedStudy(payload, token) {
-  const initialSeries = pickInitialSeries(payload.series || []);
-
-  return {
-    id: payload.folderName,
-    folderName: payload.folderName,
-    patientName: payload.patientName,
-    originalName: payload.patientName,
-    selectedSeriesUid: initialSeries?.series_uid || '',
-    selectedSeriesType: initialSeries?.type || '3D Volume',
-    shareToken: token,
-    readOnly: true,
-    series: payload.series || [],
-    shareExpiresAt: payload.expiresAt,
-  };
-}
+import { buildSharedStudy } from './utils/sharedStudy.mjs';
+import { buildImagingUrl } from './utils/imagingUrl';
 
 const SharedStudyView = () => {
   const { token = '' } = useParams();
@@ -50,8 +26,17 @@ const SharedStudyView = () => {
           throw new Error(payload.error || (response.status === 410 ? 'Link expired' : 'Shared study not found'));
         }
 
+        const folderName = payload.study?.folderName;
+        const galleryResponse = await fetch(
+          buildImagingUrl(`/gallery/${encodeURIComponent(folderName)}`, { share_token: token }),
+        );
+        if (!galleryResponse.ok) {
+          throw new Error('Daftar citra studi ini tidak dapat dimuat.');
+        }
+        const gallery = await galleryResponse.json();
+
         if (!cancelled) {
-          setStudy(buildSharedStudy(payload, token));
+          setStudy(buildSharedStudy(payload, gallery.series, token));
         }
       } catch (nextError) {
         if (!cancelled) {

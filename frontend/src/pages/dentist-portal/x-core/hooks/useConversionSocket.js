@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PY_API_BASE, WS_BASE_URL } from '../../../../config/api';
+import { IMAGING_BASE_URL, WS_BASE_URL } from '../../../../config/api';
 
 function buildConversionSocketUrl() {
     if (WS_BASE_URL) {
@@ -10,10 +10,10 @@ function buildConversionSocketUrl() {
         return wsUrl.toString();
     }
 
-    const isRelativePyApiBase = typeof PY_API_BASE === 'string' && PY_API_BASE.startsWith('/');
+    const isRelativePyApiBase = typeof IMAGING_BASE_URL === 'string' && IMAGING_BASE_URL.startsWith('/');
     const socketBase = import.meta.env.DEV && isRelativePyApiBase
         ? `${window.location.protocol === 'https:' ? 'https:' : 'http:'}//${window.location.hostname}:8080`
-        : PY_API_BASE;
+        : IMAGING_BASE_URL;
 
     const apiUrl = new URL(socketBase, window.location.origin);
     apiUrl.protocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';

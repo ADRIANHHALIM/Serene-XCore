@@ -28,6 +28,11 @@ import {
   listCaseShares,
   revokeCaseShare,
 } from '../../pages/dentist-portal/x-core/utils/studentApprovalsApi';
+import {
+  buildCaseCreatePayload,
+  toIntegerId,
+  toWireCaseItems,
+} from '../../pages/dentist-portal/x-core/utils/wireFormat.mjs';
 
 const newId = () => globalThis.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
   const random = Math.floor(Math.random() * 16);
@@ -37,28 +42,6 @@ const inputClass = 'w-full rounded-xl border border-primary bg-surface px-3 py-2
 
 function normalizeOrders(items) {
   return items.map((item, index) => ({ ...item, display_order: index }));
-}
-
-function serializeCaseItems(items) {
-  return normalizeOrders(items).map((item) => ({
-    id: item.id,
-    study_id: item.study_id,
-    series_id: item.series_id,
-    series_uid: item.series_uid,
-    sop_instance_uid: item.sop_instance_uid || null,
-    instance_number: item.instance_number != null ? Number(item.instance_number) : null,
-    frame_index: item.frame_index != null ? Number(item.frame_index) : null,
-    image_index: item.image_index != null ? Number(item.image_index) : null,
-    source_instance_key: computeSourceInstanceKey(item),
-    source_kind: item.source_kind || null,
-    viewer_type: item.viewer_type,
-    radiograph_type: item.radiograph_type,
-    tooth_numbers: item.tooth_numbers || [],
-    display_order: item.display_order,
-    title: item.title || '',
-    findings: item.findings || '',
-    structured_findings: item.structured_findings || [],
-  }));
 }
 
 function sourceOptions(studies) {
@@ -268,8 +251,8 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
 
     return {
       id: newId(),
-      study_id: String(selectedSourceObj.study.id),
-      series_id: selectedSourceObj.series.id ? String(selectedSourceObj.series.id) : null,
+      study_id: toIntegerId(selectedSourceObj.study.id),
+      series_id: toIntegerId(selectedSourceObj.series.id),
       series_uid: seriesUid,
       sop_instance_uid: sopInstanceUid,
       instance_number: instanceNumber,
@@ -295,10 +278,11 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     setSaving(true); setMessage('');
     try {
       const itemToCreate = buildItem(source, selectedInstance);
-      const created = await createAnalysisCase({
-        patient_id: String(patientId), title: `Analisis X-Core — ${source.study.patient?.name || source.study.patientName || 'Pasien'}`,
-        clinical_data: {}, conclusion: '', items: [itemToCreate],
-      });
+      const created = await createAnalysisCase(buildCaseCreatePayload({
+        patientId,
+        title: `Analisis X-Core — ${source.study.patient?.name || source.study.patientName || 'Pasien'}`,
+        items: [itemToCreate],
+      }));
       setActiveCase(created); await refreshCases(); setSelectedSource(''); setNewTeeth('');
     } catch (error) { setMessage(error.message); } finally { setSaving(false); }
   };
@@ -333,7 +317,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     try {
       const saved = await updateAnalysisCase(activeCase.id, {
         title: activeCase.title, clinical_data: activeCase.clinical_data, conclusion: activeCase.conclusion,
-        items: serializeCaseItems(activeCase.items),
+        items: toWireCaseItems(activeCase.items),
       });
       setActiveCase(saved); await refreshCases(); setMessage('Kasus tersimpan di backend.');
     } catch (error) { setMessage(error.message); } finally { setSaving(false); }
@@ -346,7 +330,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
         title: activeCase.title,
         clinical_data: activeCase.clinical_data,
         conclusion: activeCase.conclusion,
-        items: serializeCaseItems(activeCase.items),
+        items: toWireCaseItems(activeCase.items),
       });
       setActiveCase(saved);
       const savedItem = saved.items.find((candidate) => candidate.id === item.id);
@@ -379,7 +363,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
         title: activeCase.title,
         clinical_data: activeCase.clinical_data,
         conclusion: activeCase.conclusion,
-        items: serializeCaseItems(activeCase.items),
+        items: toWireCaseItems(activeCase.items),
       });
       setActiveCase(savedCase);
 
@@ -443,7 +427,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     try {
       const saved = await updateAnalysisCase(activeCase.id, {
         title: activeCase.title, clinical_data: activeCase.clinical_data, conclusion: activeCase.conclusion,
-        items: serializeCaseItems(activeCase.items),
+        items: toWireCaseItems(activeCase.items),
       });
       setActiveCase(saved);
       const preflight = await preflightAnalysisReport(activeCase.id);

@@ -1,4 +1,9 @@
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
+import {
+  buildAnnotationSavePayload,
+  buildAnnotationSnapshotPayload,
+  normalizeAnnotationForPersistence,
+} from './wireFormat.mjs';
 
 const API_BASE = '/api/v1/x-core';
 export const ANNOTATION_KEEPALIVE_MAX_BYTES = 60000;
@@ -8,62 +13,7 @@ const authHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-export const normalizeAnnotationForPersistence = (annotation, scope = {}) => {
-  const metadata = {
-    ...(annotation.metadata || {}),
-  };
-  const type = annotation.type || annotation.annotation_type;
-
-  if (scope.sourceWidth && !metadata.source_width) {
-    metadata.source_width = scope.sourceWidth;
-  }
-  if (scope.sourceHeight && !metadata.source_height) {
-    metadata.source_height = scope.sourceHeight;
-  }
-  if (type && type !== 'text') {
-    metadata.finding_type = metadata.finding_type || (type === 'measurement' ? 'measurement' : 'other');
-    metadata.severity = metadata.severity || 'S1';
-  }
-
-  return {
-    ...annotation,
-    series_uid: annotation.series_uid || scope.seriesUid || scope.series_uid || '',
-    viewer_type: annotation.viewer_type || scope.viewerType || scope.viewer_type || '',
-    slice_axis: annotation.slice_axis ?? scope.sliceAxis ?? scope.slice_axis ?? null,
-    slice_index: annotation.slice_index ?? scope.sliceIndex ?? scope.slice_index ?? null,
-    annotation_type: annotation.annotation_type || type,
-    type,
-    metadata,
-    review_status: annotation.review_status || annotation.reviewStatus || 'draft',
-    reviewed_by: annotation.reviewed_by ?? annotation.reviewedBy ?? null,
-    reviewed_at: annotation.reviewed_at || annotation.reviewedAt || null,
-    reviewer_comment: annotation.reviewer_comment || annotation.reviewerComment || null,
-    confidence_score: annotation.confidence_score ?? annotation.confidenceScore ?? 0.7,
-    created_at: annotation.created_at || annotation.createdAt || new Date().toISOString(),
-  };
-};
-
-export const buildAnnotationSavePayload = ({
-  seriesUid,
-  viewerType,
-  sourceInstanceKey,
-  source_instance_key,
-  sopInstanceUid,
-  sop_instance_uid,
-  annotations,
-  deletedAnnotationIds = [],
-}) => {
-  const key = sourceInstanceKey || source_instance_key;
-  const sop = sopInstanceUid || sop_instance_uid;
-  return {
-    series_uid: seriesUid,
-    viewer_type: viewerType,
-    ...(key ? { source_instance_key: key } : {}),
-    ...(sop ? { sop_instance_uid: sop } : {}),
-    annotations: Array.isArray(annotations) ? annotations : [],
-    deleted_annotation_ids: Array.isArray(deletedAnnotationIds) ? deletedAnnotationIds : [],
-  };
-};
+export { buildAnnotationSavePayload, normalizeAnnotationForPersistence };
 
 export const loadStudyAnnotations = async (
   studyId,
@@ -96,7 +46,7 @@ export const loadStudyAnnotations = async (
 
 export const saveStudyAnnotations = async (
   studyId,
-  { seriesUid, viewerType, sourceInstanceKey, source_instance_key, sopInstanceUid, sop_instance_uid, annotations, deletedAnnotationIds = [] },
+  { seriesUid, viewerType, sourceInstanceKey, source_instance_key, annotations, deletedAnnotationIds = [] },
   options = {}
 ) => {
   if (!studyId || !seriesUid || !viewerType) return null;
@@ -105,7 +55,6 @@ export const saveStudyAnnotations = async (
     seriesUid,
     viewerType,
     sourceInstanceKey: sourceInstanceKey || source_instance_key,
-    sopInstanceUid: sopInstanceUid || sop_instance_uid,
     annotations,
     deletedAnnotationIds,
   }));
@@ -141,12 +90,7 @@ export const saveAnnotationSnapshot = async (studyId, { seriesUid, note, annotat
       ...authHeaders(),
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      series_uid: seriesUid,
-      note: note || '',
-      annotations: Array.isArray(annotations) ? annotations : [],
-      feature_state: featureState && typeof featureState === 'object' ? featureState : {},
-    }),
+    body: JSON.stringify(buildAnnotationSnapshotPayload({ seriesUid, note, annotations, featureState })),
   });
 
   if (!response.ok) {

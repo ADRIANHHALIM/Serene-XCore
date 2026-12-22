@@ -181,6 +181,25 @@ test('batas panel yang digeser tidak pernah menghilangkan panel', () => {
   assert.equal(cells.count % 2, 1);
 });
 
+test('membuka panel tidak menggeser citra kiri dan tidak mengubah skala yang masih muat', () => {
+  const planes = buildPlanes({ dimensions: [320, 320, 160], spacing: [0.25, 0.25, 0.25], direction: null });
+  const panes = { mpr: ['axial', 'volume', 'coronal', 'sagittal'], arch: ['axial', 'pano', 'volume', 'sections'] };
+  const lay = (layout, width, height, beside, custom) => arrangePanes({ layout, panes: panes[layout], volume: { planes }, size: { width: width - beside, height }, beside, custom });
+  const [closed, open] = [0, 301].map((beside) => lay('arch', 2455, 1277, beside));
+  assert.deepEqual(open.rects.axial, closed.rects.axial, 'aksial diam');
+  assert.deepEqual(open.rects.volume, closed.rects.volume, '3D diam');
+  const [before, after] = [closed, open].map(({ rects, roomy }) => sectionCells({ planes }, rects.sections, roomy));
+  assert.deepEqual(after, before, 'jumlah dan skala potongan tetap');
+  assert.deepEqual(lay('mpr', 2455, 1277, 301).scales, lay('mpr', 2455, 1277, 0).scales);
+  [1175, 900].forEach((width) => {
+    const { rects } = lay('arch', width, 640, 301);
+    assert.ok(rects.pano.width > rects.axial.width, `${width}: panoramik tetap yang lebih lebar`);
+  });
+  // A border that was dragged stays under the hand, with the panel open or closed.
+  const custom = { top: 0.6, bottom: 0.33, y: 0.5 };
+  assert.equal(lay('arch', 2455, 1277, 301, custom).lines.top, lay('arch', 2455, 1277, 0, custom).lines.top);
+});
+
 test('profil irisan mengikuti nomor irisan walau urutan simpannya terbalik', () => {
   const data = new Uint16Array(4 * 4 * 5);
   data.fill(60000, 4 * 4 * 4); // irisan simpan terakhir padat

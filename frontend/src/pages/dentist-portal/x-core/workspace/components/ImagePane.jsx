@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { applyLut } from '../volume/windowing.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
 import { clampZoom } from '../state/workspaceState.mjs';
@@ -37,7 +38,7 @@ export default function ImagePane({
   const [pointer, setPointer] = useState(null);
 
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => flushSync(() => setSize({ width, height }))); // see Stage
     observer.observe(paneRef.current);
     return () => observer.disconnect();
   }, []);

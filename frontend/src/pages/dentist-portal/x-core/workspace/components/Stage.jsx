@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { arrangePanes, sectionCells } from '../volume/arrange.mjs';
 import { visiblePanes } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
@@ -17,28 +18,32 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   const [places] = useState(createPlaces);
   // Held down for a look at the picture alone; nothing is really switched off.
   const state = useMemo(() => (bare ? { ...full, hiddenIds: full.objects.map(({ id }) => id), crosshairVisible: false, bare } : full), [bare, full]);
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [{ beside, ...size }, setSize] = useState({ width: 0, height: 0, beside: 0 });
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => setSize({ width, height }));
+    // At once, not a frame later: otherwise the old picture is seen stretched to the new size.
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
+      const panel = still ? null : document.getElementById('ws-panel');
+      flushSync(() => setSize({ width, height, beside: panel?.offsetWidth ?? 0 }));
+    });
     observer.observe(stageRef.current);
     return () => observer.disconnect();
-  }, []);
+  }, [still]);
 
   const { volume, layout } = state;
   const panes = visiblePanes(state);
   const custom = state.splits[layout];
-  const { rects, scales, split } = useMemo(
-    () => arrangePanes({ layout, panes, volume, size, custom }),
+  const { rects, scales, lines, shares, roomy } = useMemo(
+    () => arrangePanes({ layout, panes, volume, size: { width: size.width, height: size.height }, custom, beside }),
     // `panes` is derived from these two and a new array every time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout, state.maximized, volume, size, custom],
+    [layout, state.maximized, volume, size.width, size.height, beside, custom],
   );
   const { gapMm } = state.sections;
   const { offsets, sectionScale } = useMemo(() => {
     if (!rects.sections) return { offsets: [0], sectionScale: 1 };
-    const { count, scale } = sectionCells(volume, rects.sections);
+    const { count, scale } = sectionCells(volume, rects.sections, roomy);
     return { offsets: Array.from({ length: count }, (_, i) => (i - ((count - 1) / 2)) * gapMm), sectionScale: scale };
-  }, [gapMm, rects.sections, volume]);
+  }, [gapMm, rects.sections, roomy, volume]);
 
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {
@@ -59,7 +64,7 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
           )}
         </div>
       ))}
-      {split && !still && <Borders size={size} split={split} linked={layout === 'mpr'} onSplit={(next) => dispatch({ type: 'split', split: next })} />}
+      {lines && !still && <Borders height={size.height} shares={shares} lines={lines} linked={layout === 'mpr'} onSplit={(next) => dispatch({ type: 'split', split: next })} />}
       {!still && !bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
     </main>
   );
@@ -70,14 +75,15 @@ function StillVolume({ image }) {
 }
 
 /** The lines between pictures are handles. Double-click gives back the starting layout. */
-function Borders({ size, split, linked, onSplit }) {
+function Borders({ height, shares, lines, linked, onSplit }) {
   const dragRef = useRef(null);
-  const start = (event) => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x: event.clientX, y: event.clientY, split }; };
+  const start = (event) => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x: event.clientX, y: event.clientY, lines }; };
   const end = () => { dragRef.current = null; };
   const drag = (change) => (event) => {
     if (!dragRef.current) return;
-    const { x, y, split: from } = dragRef.current;
-    onSplit(change(from, (event.clientX - x) / size.width, (event.clientY - y) / size.height));
+    const { x, y, lines: from } = dragRef.current;
+    const next = { ...from, ...change(from, event.clientX - x, event.clientY - y) };
+    onSplit({ top: next.top / shares, bottom: next.bottom / shares, y: next.y / height });
   };
   const handle = (label, className, style, change) => (
     <div
@@ -92,12 +98,12 @@ function Borders({ size, split, linked, onSplit }) {
       onDoubleClick={() => onSplit(undefined)}
     />
   );
-  const upper = size.height * split.y;
+  const upright = (key) => (from, dx) => (linked ? { top: from.top + dx, bottom: from.top + dx } : { [key]: from[key] + dx });
   return (
     <>
-      {handle(t.borders.upper, 'is-upright', { left: size.width * split.top, top: 0, height: upper }, (from, dx) => (linked ? { ...from, top: from.top + dx, bottom: from.top + dx } : { ...from, top: from.top + dx }))}
-      {handle(t.borders.lower, 'is-upright', { left: size.width * split.bottom, top: upper, height: size.height - upper }, (from, dx) => (linked ? { ...from, top: from.top + dx, bottom: from.top + dx } : { ...from, bottom: from.bottom + dx }))}
-      {handle(t.borders.middle, 'is-level', { top: upper }, (from, dx, dy) => ({ ...from, y: from.y + dy }))}
+      {handle(t.borders.upper, 'is-upright', { left: lines.top, top: 0, height: lines.y }, upright('top'))}
+      {handle(t.borders.lower, 'is-upright', { left: lines.bottom, top: lines.y, height: height - lines.y }, upright('bottom'))}
+      {handle(t.borders.middle, 'is-level', { top: lines.y }, (from, dx, dy) => ({ y: from.y + dy }))}
     </>
   );
 }

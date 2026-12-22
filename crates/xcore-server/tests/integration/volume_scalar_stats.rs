@@ -171,7 +171,7 @@ async fn metadata_exposes_scalar_stats_after_conversion_and_backfills_legacy_cac
     assert!(stats["suggested_bone_threshold"].as_f64().unwrap() > 0.0);
 
     // Simulate a cache written before scalar stats existed.
-    let meta_path = fs::read_dir(&study_dir)
+    let meta_path = fs::read_dir(xcore_imaging::vti::volume_cache_dir(&study_dir))
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.path())

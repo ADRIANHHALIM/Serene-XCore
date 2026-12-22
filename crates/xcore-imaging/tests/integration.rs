@@ -12,3 +12,5 @@ mod slice_and_sr_tests;
 mod storage_io_tests;
 #[path = "integration/vti_tests.rs"]
 mod vti_tests;
+#[path = "integration/geometry_tests.rs"]
+mod geometry_tests;

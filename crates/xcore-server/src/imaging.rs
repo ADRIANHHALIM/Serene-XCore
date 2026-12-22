@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use axum::extract::{FromRequestParts, Path as AxumPath, Query, State};
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Path as AxumPath, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tower_http::services::ServeFile;
 use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
@@ -20,7 +22,8 @@ use xcore_imaging::mmap_slice::{
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
 use xcore_imaging::types::SeriesClassification;
 use xcore_imaging::vti::{
-    find_cached_vti_for_quality, safe_series_uid, touch_volume_cache_files, QualityPreset,
+    find_cached_vti_for_quality, has_volume_cache, touch_volume_cache_files, volume_cache_dir,
+    volume_meta_path, QualityPreset, VolumeCacheMeta,
 };
 
 use crate::access_policy::{require_study_access, validate_public_share_token};
@@ -188,10 +191,10 @@ fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(meta_path) else {
         return false;
     };
-    let Ok(meta) = serde_json::from_slice::<xcore_imaging::vti::VolumeCacheMeta>(&bytes) else {
+    let Ok(meta) = serde_json::from_slice::<VolumeCacheMeta>(&bytes) else {
         return false;
     };
-    study_dir.join(&meta.raw_file).is_file()
+    volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
 }
 
 async fn resolve_or_build_volume_meta(
@@ -201,11 +204,11 @@ async fn resolve_or_build_volume_meta(
     requested_series_uid: Option<&str>,
 ) -> Result<PathBuf, ApiError> {
     if let Some(uid) = requested_series_uid {
-        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        let meta_path = volume_meta_path(study_dir, uid);
         if has_valid_raw_cache(study_dir, &meta_path) {
             return Ok(meta_path);
         }
-    } else if let Ok(entries) = std::fs::read_dir(study_dir) {
+    } else if let Ok(entries) = std::fs::read_dir(volume_cache_dir(study_dir)) {
         let mut metas: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
@@ -336,14 +339,14 @@ pub async fn stream_slice(
 
 fn find_existing_volume_meta(study_dir: &Path, requested_series_uid: Option<&str>) -> Option<PathBuf> {
     if let Some(uid) = requested_series_uid {
-        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        let meta_path = volume_meta_path(study_dir, uid);
         if meta_path.exists() {
             return Some(meta_path);
         }
         return None;
     }
 
-    let entries = std::fs::read_dir(study_dir).ok()?;
+    let entries = std::fs::read_dir(volume_cache_dir(study_dir)).ok()?;
     let mut metas: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -654,9 +657,7 @@ pub async fn get_study_gallery(
         .series
         .iter()
         .map(|s| {
-            let safe_uid = safe_series_uid(&s.series_uid);
-            let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists()
-                || study_dir.join("volume.vti").exists();
+            let has_vti = has_volume_cache(&study_dir, &s.series_uid);
             let series_type = s.classification.series_type_label();
             let thumbnail_url = match s.classification {
                 SeriesClassification::TwoD => {
@@ -796,6 +797,124 @@ pub async fn get_study_metadata(
     })))
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeSourceResponse {
+    pub series_uid: String,
+    pub dimensions: [usize; 3],
+    pub spacing: [f64; 3],
+    pub origin: [f64; 3],
+    /// LPS unit vectors of the x, y and z index axes; `null` when the source has none.
+    pub direction: Option<[[f64; 3]; 3]>,
+    pub uniform_slice_spacing: bool,
+    pub byte_length: u64,
+    /// Native grey value of stored 0 and 65535.
+    pub value_range: [f64; 2],
+    pub scalar_stats: Option<xcore_imaging::scalar_stats::VolumeScalarStats>,
+}
+
+struct SourceVolume {
+    meta: VolumeCacheMeta,
+    meta_path: PathBuf,
+    raw_path: PathBuf,
+    series_uid: String,
+}
+
+async fn resolve_source_volume(
+    state: &AppState,
+    study_key: &str,
+    auth_user: Option<&AuthenticatedUser>,
+    query: &ImagingQuery,
+) -> Result<SourceVolume, ApiError> {
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        study_key,
+        auth_user,
+        query.share_token.as_deref(),
+    )
+    .await?;
+    let series_uid = query
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("series_uid_required", "series_uid is required"))?
+        .to_string();
+    let meta_path =
+        resolve_or_build_volume_meta(state, study_id, &study_dir, Some(&series_uid)).await?;
+    let bytes = tokio::fs::read(&meta_path)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume cache not found"))?;
+    let meta: VolumeCacheMeta = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::internal(format!("Volume cache metadata is invalid: {e}")))?;
+    let raw_path = meta_path.with_file_name(&meta.raw_file);
+    let touch_uid = series_uid.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        touch_volume_cache_files(&study_dir, Some(&touch_uid));
+    })
+    .await;
+    Ok(SourceVolume { meta, meta_path, raw_path, series_uid })
+}
+
+/// Geometry of the unprocessed volume that slices, reformats and measurements use.
+pub async fn get_volume_source(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<VolumeSourceResponse>, ApiError> {
+    let source = resolve_source_volume(&state, &study_key, auth_user.as_ref(), &query).await?;
+    let meta_path = source.meta_path;
+    let scalar_stats = tokio::task::spawn_blocking(move || {
+        xcore_imaging::mmap_slice::load_or_compute_scalar_stats(&meta_path)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Scalar stats task failed: {e}")))?
+    .unwrap_or(None);
+    let meta = source.meta;
+    let value_range = scalar_stats.as_ref().map_or(
+        [f64::from(meta.hu_min), f64::from(meta.hu_max)],
+        |s| [s.norm_low, s.norm_high],
+    );
+    let [nx, ny, nz] = meta.dimensions;
+    Ok(Json(VolumeSourceResponse {
+        series_uid: source.series_uid,
+        dimensions: meta.dimensions,
+        spacing: meta.spacing,
+        origin: meta.origin,
+        direction: meta.direction,
+        uniform_slice_spacing: meta.uniform_slice_spacing,
+        byte_length: (nx * ny * nz * 2) as u64,
+        value_range,
+        scalar_stats,
+    }))
+}
+
+/// Streams the voxels as little-endian `u16`, x fastest. Supports byte ranges.
+pub async fn get_volume_source_data(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let source = resolve_source_volume(&state, &study_key, auth_user.as_ref(), &query).await?;
+    if source.meta.raw_dtype.as_deref() != Some(xcore_imaging::vti::RAW_DTYPE_U16) {
+        return Err(ApiError::internal("Volume cache has an unsupported voxel type"));
+    }
+    let served = ServeFile::new(&source.raw_path)
+        .try_call(req)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume data not found"))?;
+    let mut response = served.map(Body::new);
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    Ok(response)
+}
+
 fn compute_file_etag(len: u64, modified: Option<std::time::SystemTime>) -> String {
     let mtime_ns = modified
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -875,23 +994,18 @@ pub async fn get_volume_vti(
 
     let cached_vti = match requested_uid {
         Some(uid) => find_cached_vti_for_quality(&study_dir, uid, quality).map(|c| c.vti_path),
-        None => {
-            let default_vti = study_dir.join("volume.vti");
-            if default_vti.is_file() && quality == QualityPreset::Standard {
-                Some(default_vti)
-            } else {
-                find_existing_volume_meta(&study_dir, None).and_then(|meta_path| {
-                    let meta: xcore_imaging::vti::VolumeCacheMeta =
-                        serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
-                    let quality_ok = match meta.vti_quality.as_deref() {
-                        Some(q) => q == quality.as_str(),
-                        None => quality == QualityPreset::Standard,
-                    };
-                    let vti = study_dir.join(&meta.vti_file);
-                    (quality_ok && vti.is_file()).then_some(vti)
-                })
-            }
-        }
+        None => find_existing_volume_meta(&study_dir, None).and_then(|meta_path| {
+            let meta: VolumeCacheMeta =
+                serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
+            let quality_ok = match meta.vti_quality.as_deref() {
+                Some(q) => q == quality.as_str(),
+                None => quality == QualityPreset::Standard,
+            };
+            let vti = meta_path.with_file_name(
+                meta_path.file_name()?.to_str()?.replace(".meta.json", ".vti"),
+            );
+            (quality_ok && vti.is_file()).then_some(vti)
+        }),
     };
 
     let vti_path = if let Some(path) = cached_vti {

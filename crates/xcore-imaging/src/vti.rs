@@ -12,6 +12,7 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::dicom::open_dicom_robust;
 use crate::error::ImagingError;
@@ -25,6 +26,37 @@ pub const VTI_ZLIB_BLOCK_SIZE: usize = 32_768;
 pub const VTI_ZLIB_LEVEL: u32 = 5;
 pub const RAW_DTYPE_U16: &str = "u16";
 pub const RAW_DTYPE_F32: &str = "f32";
+
+/// Derived volumes live in their own folder inside the study. Uploads can never create a
+/// path with this name, so a file found here was written by this server.
+pub const VOLUME_CACHE_DIR_NAME: &str = ".xcore-cache";
+
+pub fn volume_cache_dir(study_dir: &Path) -> PathBuf {
+    study_dir.join(VOLUME_CACHE_DIR_NAME)
+}
+
+pub fn volume_meta_path(study_dir: &Path, series_uid: &str) -> PathBuf {
+    volume_cache_dir(study_dir).join(format!("volume_{}.meta.json", safe_series_uid(series_uid)))
+}
+
+pub fn has_volume_cache(study_dir: &Path, series_uid: &str) -> bool {
+    volume_cache_dir(study_dir)
+        .join(format!("volume_{}.vti", safe_series_uid(series_uid)))
+        .is_file()
+}
+
+/// Joins a file name recorded in a sidecar, refusing anything that is not a bare name.
+pub(crate) fn sidecar_sibling(meta_path: &Path, file_name: &str) -> Result<PathBuf, ImagingError> {
+    let mut components = Path::new(file_name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None) => {
+            Ok(meta_path.parent().unwrap_or_else(|| Path::new(".")).join(name))
+        }
+        _ => Err(ImagingError::InvalidInput(
+            "Volume sidecar refers to a file outside its cache folder".to_string(),
+        )),
+    }
+}
 
 /// Removes a temporary file automatically if dropped before being renamed into place.
 struct TempFileGuard {
@@ -112,6 +144,15 @@ pub struct VolumeCacheMeta {
     pub vti_quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scalar_stats: Option<VolumeScalarStats>,
+    /// See `SeriesInfo::direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[[f64; 3]; 3]>,
+    #[serde(default = "default_true")]
+    pub uniform_slice_spacing: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,12 +166,16 @@ pub struct ConvertedVolume {
     pub origin: [f64; 3],
 }
 
+/// File-name form of a series UID. The digest keeps names distinct when UIDs share their
+/// first 40 characters, which is common for series of one study.
 pub fn safe_series_uid(series_uid: &str) -> String {
-    series_uid
+    let readable: String = series_uid
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-        .take(50)
-        .collect()
+        .take(40)
+        .collect();
+    let digest = Sha256::digest(series_uid.as_bytes());
+    format!("{readable}-{}", hex::encode(&digest[..6]))
 }
 
 #[inline]
@@ -548,29 +593,37 @@ pub fn write_volume_cache_with_stats(
         study_dir,
         safe_uid,
         voxels_x_fastest,
-        dims,
-        spacing,
-        origin,
+        &VolumeGeometry { dims, spacing, origin, direction: None, uniform_slice_spacing: true },
         scalar_stats,
         None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where a volume sits in space. `direction` follows `SeriesInfo::direction`.
+#[derive(Debug, Clone, Copy)]
+pub struct VolumeGeometry {
+    pub dims: [usize; 3],
+    pub spacing: [f64; 3],
+    pub origin: [f64; 3],
+    pub direction: Option<[[f64; 3]; 3]>,
+    pub uniform_slice_spacing: bool,
+}
+
 pub fn write_volume_cache_with_quality(
     study_dir: &Path,
     safe_uid: &str,
     voxels_x_fastest: &[f32],
-    dims: [usize; 3],
-    spacing: [f64; 3],
-    origin: [f64; 3],
+    geometry: &VolumeGeometry,
     scalar_stats: Option<VolumeScalarStats>,
     vti_quality: Option<QualityPreset>,
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    let VolumeGeometry { dims, spacing, origin, direction, uniform_slice_spacing } = *geometry;
+    let cache_dir = volume_cache_dir(study_dir);
+    fs::create_dir_all(&cache_dir)?;
     let raw_name = format!("volume_{safe_uid}.raw");
     let vti_name = format!("volume_{safe_uid}.vti");
-    let raw_path = study_dir.join(&raw_name);
-    let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
+    let raw_path = cache_dir.join(&raw_name);
+    let meta_path = cache_dir.join(format!("volume_{safe_uid}.meta.json"));
 
     let expected_u16_bytes = (dims[0] * dims[1] * dims[2] * 2) as u64;
     let can_reuse_canonical_raw = raw_path.exists()
@@ -583,7 +636,7 @@ pub fn write_volume_cache_with_quality(
             });
 
     if !can_reuse_canonical_raw {
-        let tmp_raw = study_dir.join(format!("volume_{safe_uid}.raw.tmp"));
+        let tmp_raw = cache_dir.join(format!("volume_{safe_uid}.raw.tmp"));
         let mut raw_guard = TempFileGuard::new(tmp_raw.clone());
         {
             let mut out = File::create(&tmp_raw)?;
@@ -610,6 +663,8 @@ pub fn write_volume_cache_with_quality(
         raw_dtype: Some(RAW_DTYPE_U16.to_string()),
         vti_quality: vti_quality.map(|q| q.as_str().to_string()),
         scalar_stats,
+        direction,
+        uniform_slice_spacing,
     };
     write_volume_meta(&meta_path, &meta)?;
 
@@ -631,7 +686,7 @@ pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(),
 /// Removes stale multi-tier `.vti` or orphan `.tmp` files for one series so only
 /// the active `.vti` and canonical `.raw` remain on disk.
 pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
-    let Ok(entries) = fs::read_dir(study_dir) else {
+    let Ok(entries) = fs::read_dir(volume_cache_dir(study_dir)) else {
         return 0;
     };
     let active_vti = format!("volume_{safe_uid}.vti");
@@ -673,15 +728,15 @@ pub fn find_cached_vti_for_quality(
     quality: QualityPreset,
 ) -> Option<ConvertedVolume> {
     let safe_uid = safe_series_uid(series_uid);
-    let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
+    let vti_path = volume_cache_dir(study_dir).join(format!("volume_{safe_uid}.vti"));
+    let meta_path = volume_meta_path(study_dir, series_uid);
     if !vti_path.is_file() || !meta_path.is_file() {
         return None;
     }
 
     let meta_bytes = fs::read(&meta_path).ok()?;
     let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    let raw_path = study_dir.join(&meta.raw_file);
+    let raw_path = sidecar_sibling(&meta_path, &meta.raw_file).ok()?;
     if !raw_path.is_file() {
         return None;
     }
@@ -738,7 +793,7 @@ pub fn enforce_volume_cache_budget(
         if !study_dir.is_dir() {
             continue;
         }
-        let Ok(files) = fs::read_dir(&study_dir) else {
+        let Ok(files) = fs::read_dir(volume_cache_dir(&study_dir)) else {
             continue;
         };
         for file_entry in files.filter_map(Result::ok) {
@@ -841,7 +896,7 @@ pub fn enforce_volume_cache_budget(
 /// Deliberately leaves `.vti` mtimes untouched so HTTP `ETag` / `304 Not Modified`
 /// caching stays stable while the series `CacheGroup` still inherits the fresh mtime.
 pub fn touch_volume_cache_files(study_dir: &Path, series_uid: Option<&str>) {
-    let Ok(entries) = fs::read_dir(study_dir) else {
+    let Ok(entries) = fs::read_dir(volume_cache_dir(study_dir)) else {
         return;
     };
     let series_prefix = series_uid.map(|uid| format!("volume_{}", safe_series_uid(uid)));
@@ -1477,7 +1532,9 @@ where
     let (voxels_x_fastest, dims, spacing, origin, scalar_stats) = if let Some(ref morita_header) =
         series.morita_volume
     {
-        let loaded = load_jm_volume_calibrated(morita_header, quality.requested_spacing())?;
+        // Always decode at the scanner's own resolution: the `.raw` cache is what clinicians
+        // measure on. Only the 3D rendering volume below is resampled to `quality`.
+        let loaded = load_jm_volume_calibrated(morita_header, None)?;
         let (vol_xyz, dims, spacing, origin) =
             (loaded.normalized, loaded.dims, loaded.spacing, loaded.origin);
         let stats = compute_scalar_stats(
@@ -1551,12 +1608,11 @@ where
 
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
-    let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let (vti_resampled, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
-        (voxels_x_fastest.clone(), dims, spacing)
-    } else {
-        resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality)
-    };
+    let cache_dir = volume_cache_dir(study_dir);
+    fs::create_dir_all(&cache_dir)?;
+    let vti_path = cache_dir.join(format!("volume_{safe_uid}.vti"));
+    let (vti_resampled, vti_dims, vti_spacing) =
+        resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality);
     let (vti_voxels, _cleanup_report) =
         postprocess_vti_volume(&vti_resampled, vti_dims, scalar_stats.as_ref());
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
@@ -1567,9 +1623,13 @@ where
         study_dir,
         &safe_uid,
         &voxels_x_fastest,
-        dims,
-        spacing,
-        origin,
+        &VolumeGeometry {
+            dims,
+            spacing,
+            origin,
+            direction: series.direction,
+            uniform_slice_spacing: series.uniform_slice_spacing,
+        },
         scalar_stats,
         Some(quality),
     )?;

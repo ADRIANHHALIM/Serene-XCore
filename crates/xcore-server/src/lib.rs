@@ -291,6 +291,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/x-core/metadata/{study_id}",
             get(imaging::get_study_metadata),
         )
+        .route(
+            "/api/v1/x-core/volume-source/{study_id}",
+            get(imaging::get_volume_source),
+        )
+        .route(
+            "/api/v1/x-core/volume-source/{study_id}/data",
+            get(imaging::get_volume_source_data),
+        )
         .route("/volume/{study_id}", get(imaging::get_volume_vti))
         .route(
             "/api/v1/x-core/volume/{study_id}",

@@ -37,7 +37,7 @@ RUN mkdir -p /data/uploads && chown -R xcore:xcore /app /data
 USER xcore
 ENV PORT=8080 \
     STORAGE_ROOT=/data/uploads \
-    VOLUME_CACHE_MAX_MB=256 \
+    VOLUME_CACHE_MAX_MB=8192 \
     FRONTEND_DIST_DIR=/app/public \
     RUST_LOG=info,xcore_server=info
 

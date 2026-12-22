@@ -92,6 +92,11 @@ pub struct SeriesInfo {
     pub num_slices: usize,
     pub spacing: [f64; 3],
     pub origin: [f64; 3],
+    /// Patient-space (LPS) unit vectors of the volume's x, y and z index axes, in that
+    /// order. `None` when the source does not state orientation; never guessed.
+    pub direction: Option<[[f64; 3]; 3]>,
+    /// False when neighbouring slices are not evenly spaced, so lengths along z are unreliable.
+    pub uniform_slice_spacing: bool,
     pub dimensions: Option<[usize; 3]>,
     pub instances: Vec<InstanceInfo>,
     pub morita_volume: Option<MoritaVolumeHeader>,

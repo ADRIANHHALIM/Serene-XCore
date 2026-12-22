@@ -15,6 +15,7 @@ use xcore_domain::models::{SourceInstanceKey, SourceKind};
 use crate::error::ImagingError;
 use crate::morita::{discover_jm_volumes, parse_morita_photo_proc};
 use crate::storage_io::{read_bytes_transparent, read_prefix_transparent};
+use crate::vti::VOLUME_CACHE_DIR_NAME;
 use crate::types::{
     InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, StudyMetadata,
 };
@@ -311,6 +312,7 @@ struct ParsedDicomFile {
     instance_number: Option<i32>,
     slice_location: Option<f64>,
     image_position_patient: Option<[f64; 3]>,
+    image_orientation_patient: Option<[f64; 6]>,
     pixel_spacing: Option<[f64; 2]>,
     slice_thickness: Option<f64>,
     rows: Option<u32>,
@@ -335,6 +337,9 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
     } else {
         None
     };
+
+    let iop_vals = tag_f64_vec(&obj, tags::IMAGE_ORIENTATION_PATIENT);
+    let image_orientation_patient = <[f64; 6]>::try_from(iop_vals.as_slice()).ok();
 
     let ps_vals = {
         let primary = tag_f64_vec(&obj, tags::PIXEL_SPACING);
@@ -378,6 +383,7 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
         instance_number: tag_i32(&obj, tags::INSTANCE_NUMBER),
         slice_location: tag_f64(&obj, tags::SLICE_LOCATION),
         image_position_patient,
+        image_orientation_patient,
         pixel_spacing,
         slice_thickness: tag_f64(&obj, tags::SLICE_THICKNESS).filter(|&v| v > 0.0),
         rows: tag_u32(&obj, tags::ROWS),
@@ -387,28 +393,89 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
     })
 }
 
-fn sort_dicom_files_deterministically(files: &mut [ParsedDicomFile]) {
-    files.sort_by(|a, b| {
-        let z_a = a
-            .image_position_patient
-            .map(|p| p[2])
-            .or(a.slice_location);
-        let z_b = b
-            .image_position_patient
-            .map(|p| p[2])
-            .or(b.slice_location);
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 
-        match (z_a, z_b) {
-            (Some(za), Some(zb)) if (za - zb).abs() > 1e-6 => za.total_cmp(&zb),
-            _ => {
-                let inst_a = a.instance_number.unwrap_or(i32::MAX);
-                let inst_b = b.instance_number.unwrap_or(i32::MAX);
-                inst_a
-                    .cmp(&inst_b)
-                    .then_with(|| a.file_path.cmp(&b.file_path))
-            }
+/// Row, column and slice-normal unit vectors from `ImageOrientationPatient`.
+/// Returns `None` unless both vectors are unit length and perpendicular.
+pub fn direction_from_image_orientation(iop: [f64; 6]) -> Option<[[f64; 3]; 3]> {
+    const TOLERANCE: f64 = 1e-2;
+    let row = [iop[0], iop[1], iop[2]];
+    let col = [iop[3], iop[4], iop[5]];
+    let row_len = dot(row, row).sqrt();
+    let col_len = dot(col, col).sqrt();
+    if (row_len - 1.0).abs() > TOLERANCE
+        || (col_len - 1.0).abs() > TOLERANCE
+        || dot(row, col).abs() > TOLERANCE
+    {
+        return None;
+    }
+    let row = row.map(|v| v / row_len);
+    let col = col.map(|v| v / col_len);
+    let normal = [
+        row[1] * col[2] - row[2] * col[1],
+        row[2] * col[0] - row[0] * col[2],
+        row[0] * col[1] - row[1] * col[0],
+    ];
+    Some([row, col, normal])
+}
+
+/// Orientation shared by every slice, or `None` when any slice lacks it or disagrees.
+fn series_direction(files: &[ParsedDicomFile]) -> Option<[[f64; 3]; 3]> {
+    let first = files.first()?.image_orientation_patient?;
+    let consistent = files.iter().all(|f| {
+        f.image_orientation_patient
+            .is_some_and(|iop| iop.iter().zip(first).all(|(a, b)| (a - b).abs() < 1e-3))
+    });
+    consistent
+        .then(|| direction_from_image_orientation(first))
+        .flatten()
+}
+
+/// Orders slices along the slice normal (the z axis when orientation is unknown), so the
+/// volume's z index always increases in the direction reported by `SeriesInfo::direction`.
+fn sort_dicom_files_deterministically(files: &mut [ParsedDicomFile], normal: [f64; 3]) {
+    let position = |f: &ParsedDicomFile| {
+        f.image_position_patient
+            .map(|p| dot(p, normal))
+            .or(f.slice_location)
+    };
+    files.sort_by(|a, b| match (position(a), position(b)) {
+        (Some(za), Some(zb)) if (za - zb).abs() > 1e-6 => za.total_cmp(&zb),
+        _ => {
+            let inst_a = a.instance_number.unwrap_or(i32::MAX);
+            let inst_b = b.instance_number.unwrap_or(i32::MAX);
+            inst_a
+                .cmp(&inst_b)
+                .then_with(|| a.file_path.cmp(&b.file_path))
         }
     });
+}
+
+struct SliceGeometry {
+    spacing: Option<f64>,
+    uniform: bool,
+}
+
+/// Slice spacing measured between slice positions. Uses the median gap, so a single
+/// missing slice is reported as non-uniform instead of silently stretching the volume.
+fn measure_slice_geometry(files: &[ParsedDicomFile], normal: [f64; 3]) -> SliceGeometry {
+    let positions: Vec<f64> = files
+        .iter()
+        .filter_map(|f| f.image_position_patient.map(|p| dot(p, normal)))
+        .collect();
+    if positions.len() < 2 || positions.len() != files.len() {
+        return SliceGeometry { spacing: None, uniform: true };
+    }
+    let mut gaps: Vec<f64> = positions.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
+    gaps.sort_by(f64::total_cmp);
+    let median = gaps[gaps.len() / 2];
+    if median <= 1e-4 {
+        return SliceGeometry { spacing: None, uniform: false };
+    }
+    let uniform = gaps.iter().all(|gap| (gap - median).abs() <= median * 0.05);
+    SliceGeometry { spacing: Some(median), uniform }
 }
 
 pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingError> {
@@ -445,6 +512,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             num_slices,
             spacing,
             origin,
+            direction: None,
+            uniform_slice_spacing: true,
             dimensions: Some(dims),
             instances: vec![InstanceInfo {
                 file_path,
@@ -466,7 +535,10 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
     let mut dicom_candidates = Vec::new();
     let mut static_2d_files = Vec::new();
 
-    for entry in WalkDir::new(study_path).into_iter().filter_map(Result::ok) {
+    let walker = WalkDir::new(study_path)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != VOLUME_CACHE_DIR_NAME);
+    for entry in walker.filter_map(Result::ok) {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -513,7 +585,10 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
         let Some(mut files) = grouped.remove(&series_uid) else {
             continue;
         };
-        sort_dicom_files_deterministically(&mut files);
+        let direction = series_direction(&files);
+        let normal = direction.map_or([0.0, 0.0, 1.0], |d| d[2]);
+        sort_dicom_files_deterministically(&mut files, normal);
+        let slice_geometry = measure_slice_geometry(&files, normal);
 
         let first = &files[0];
         let total_frames: usize = files.iter().map(|f| f.number_of_frames.max(1)).sum();
@@ -550,28 +625,9 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             }
         };
 
-        // Compute Z-spacing from consecutive ImagePositionPatient if available
-        let computed_z_spacing = if files.len() >= 2 {
-            match (
-                files[0].image_position_patient,
-                files[1].image_position_patient,
-            ) {
-                (Some(p0), Some(p1)) => {
-                    let dz = (p1[2] - p0[2]).abs();
-                    if dz > 1e-4 {
-                        Some(dz)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-
         let xy = first.pixel_spacing.unwrap_or([0.25, 0.25]);
-        let sz = computed_z_spacing
+        let sz = slice_geometry
+            .spacing
             .or(first.slice_thickness)
             .unwrap_or(xy[0]);
         let origin = first.image_position_patient.unwrap_or([0.0, 0.0, 0.0]);
@@ -641,6 +697,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             num_slices: total_frames,
             spacing: [xy[0], xy[1], sz],
             origin,
+            direction,
+            uniform_slice_spacing: slice_geometry.uniform,
             dimensions,
             instances,
             morita_volume: None,
@@ -691,6 +749,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 proc_meta.slice_thickness,
             ],
             origin: [0.0, 0.0, 0.0],
+            direction: None,
+            uniform_slice_spacing: true,
             dimensions: None,
             instances,
             morita_volume: None,
@@ -726,6 +786,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 num_slices: 1,
                 spacing: [0.25, 0.25, 1.0],
                 origin: [0.0, 0.0, 0.0],
+                direction: None,
+                uniform_slice_spacing: true,
                 dimensions: None,
                 instances: vec![InstanceInfo {
                     file_path: path.clone(),

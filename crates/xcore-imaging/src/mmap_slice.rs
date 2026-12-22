@@ -15,7 +15,7 @@ use crate::error::ImagingError;
 use crate::scalar_stats::{compute_scalar_stats_from_normalized_samples, VolumeScalarStats};
 use crate::storage_io::read_bytes_transparent;
 use crate::vti::{
-    decode_dicom_frame, normalized_to_hu, write_volume_meta, VolumeCacheMeta, RAW_DTYPE_U16,
+    decode_dicom_frame, normalized_to_hu, sidecar_sibling, write_volume_meta, VolumeCacheMeta, RAW_DTYPE_U16,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -156,10 +156,7 @@ impl MmapVolume {
         let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes)
             .map_err(|e| ImagingError::InvalidInput(format!("Invalid volume meta JSON: {e}")))?;
 
-        let raw_path = meta_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(&meta.raw_file);
+        let raw_path = sidecar_sibling(meta_path, &meta.raw_file)?;
         let file = File::open(&raw_path)?;
         let is_u16 = meta.raw_dtype.as_deref() == Some(RAW_DTYPE_U16);
         let bytes_per_voxel = if is_u16 { 2 } else { 4 };

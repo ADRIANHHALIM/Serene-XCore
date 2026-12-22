@@ -185,7 +185,7 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     .await;
     assert_eq!(non3d_status, StatusCode::BAD_REQUEST);
     assert!(
-        !study_dir
+        !xcore_imaging::vti::volume_cache_dir(&study_dir)
             .join(format!(
                 "volume_{}.vti",
                 xcore_imaging::vti::safe_series_uid(ct_series)
@@ -210,7 +210,7 @@ async fn volume_vti_fast_path_etag_304_head_range_non3d_guard_and_delete_cleanup
     );
     assert!(!bytes1.is_empty());
 
-    let vti_path = study_dir.join(format!(
+    let vti_path = xcore_imaging::vti::volume_cache_dir(&study_dir).join(format!(
         "volume_{}.vti",
         xcore_imaging::vti::safe_series_uid(ct_series)
     ));
@@ -354,17 +354,17 @@ fn build_multipart_upload(boundary: &str, folder_name: &str, files: &[(&str, &[u
 }
 
 #[test]
-fn volume_cache_cap_defaults_to_256mb_and_respects_overrides() {
+fn volume_cache_cap_defaults_to_8gb_and_respects_overrides() {
     use xcore_server::config::{volume_cache_max_bytes_for, DEFAULT_VOLUME_CACHE_MAX_MB};
 
-    assert_eq!(DEFAULT_VOLUME_CACHE_MAX_MB, 256);
+    assert_eq!(DEFAULT_VOLUME_CACHE_MAX_MB, 8192);
     assert_eq!(
         volume_cache_max_bytes_for(None),
-        Some(256 * 1024 * 1024)
+        Some(8192 * 1024 * 1024)
     );
     assert_eq!(
         volume_cache_max_bytes_for(Some("")),
-        Some(256 * 1024 * 1024)
+        Some(8192 * 1024 * 1024)
     );
     assert_eq!(volume_cache_max_bytes_for(Some("0")), None);
     assert_eq!(
@@ -610,9 +610,9 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
 
     // Evict Study 1's derived cache via LRU budget while protecting Study 2
     let safe_uid1 = xcore_imaging::vti::safe_series_uid(uid1);
-    let s1_vti = study1_dir.join(format!("volume_{safe_uid1}.vti"));
-    let s1_raw = study1_dir.join(format!("volume_{safe_uid1}.raw"));
-    let s1_meta = study1_dir.join(format!("volume_{safe_uid1}.meta.json"));
+    let s1_vti = xcore_imaging::vti::volume_cache_dir(&study1_dir).join(format!("volume_{safe_uid1}.vti"));
+    let s1_raw = xcore_imaging::vti::volume_cache_dir(&study1_dir).join(format!("volume_{safe_uid1}.raw"));
+    let s1_meta = xcore_imaging::vti::volume_cache_dir(&study1_dir).join(format!("volume_{safe_uid1}.meta.json"));
     assert!(s1_vti.is_file() && s1_raw.is_file() && s1_meta.is_file());
 
     let freed = xcore_imaging::vti::enforce_volume_cache_budget(
@@ -658,5 +658,116 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
         assert_eq!(ds, StatusCode::OK);
     }
 
+    fs::remove_dir_all(storage_root).ok();
+}
+
+#[tokio::test]
+async fn volume_source_serves_native_voxels_with_geometry_and_ignores_uploaded_sidecars() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+    let storage_root = std::env::temp_dir().join(format!("xcore-vsource-{}", Uuid::new_v4()));
+    fs::create_dir_all(&storage_root).unwrap();
+    let app = build_router(AppState::new(
+        ServerConfig {
+            port: 8080,
+            database_url: None,
+            storage_root: storage_root.clone(),
+            jwt_secret: "volume-source-secret".to_string(),
+            allowed_origins: vec![],
+            embed_frame_ancestors: "'self'".to_string(),
+            frontend_dist_dir: None,
+        },
+        Some(pool.clone()),
+    ));
+    let (status, _, body) = send(&app, Method::POST, "/api/v1/auth/register", None, &[], Some(json!({
+        "email": format!("vsource-{}@xcore.test", Uuid::new_v4()),
+        "password": "Password123!",
+        "full_name": "Dr. Source"
+    }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let reg: Value = serde_json::from_slice(&body).unwrap();
+    let token = reg["accessToken"].as_str().unwrap().to_string();
+
+    let series_uid = "1.2.826.0.1.3680043.8.498.777";
+    let safe = xcore_imaging::vti::safe_series_uid(series_uid);
+    let scratch = storage_root.join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (idx, raw) in [0u16, 1000, 1800].into_iter().enumerate() {
+        let path = scratch.join(format!("s{idx}.dcm"));
+        write_ct_slice(&path, series_uid, idx as i32 + 1, raw);
+        files.push((format!("ct/s{idx}.dcm"), fs::read(&path).unwrap()));
+    }
+    // A forged cache entry pointing at a file outside the study, tried at both locations.
+    let forged = json!({
+        "dimensions": [1, 1, 1], "spacing": [1, 1, 1], "origin": [0, 0, 0],
+        "hu_min": 0.0, "hu_max": 1.0, "raw_dtype": "u16", "vti_quality": "standard",
+        "raw_file": "/etc/passwd", "vti_file": "/etc/passwd"
+    })
+    .to_string()
+    .into_bytes();
+    for folder in ["", ".xcore-cache/", ".XCORE-CACHE/"] {
+        files.push((format!("{folder}volume_{safe}.meta.json"), forged.clone()));
+        files.push((format!("{folder}volume_{safe}.vti"), b"<script>alert(1)</script>".to_vec()));
+    }
+    files.push(("volume.vti".to_string(), b"<script>alert(1)</script>".to_vec()));
+
+    let boundary = "xcoreboundary";
+    let mut multipart = Vec::new();
+    for (name, bytes) in &files {
+        multipart.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+        multipart.extend(bytes);
+        multipart.extend(b"\r\n");
+    }
+    multipart.extend(format!("--{boundary}--\r\n").bytes());
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/x-core/upload")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+        .body(Body::from(multipart))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let uploaded: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let study_id = uploaded["id"].as_i64().unwrap();
+
+    let base = format!("/api/v1/x-core/volume-source/{study_id}");
+    let query = format!("series_uid={series_uid}");
+    let (st, _, body) = send(&app, Method::GET, &format!("{base}?{query}"), Some(&token), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let info: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["dimensions"], json!([4, 4, 3]));
+    assert_eq!(info["spacing"], json!([0.25, 0.25, 0.5]));
+    assert_eq!(info["direction"], Value::Null, "source has no ImageOrientationPatient");
+    assert_eq!(info["valueRange"], json!([-1000.0, 3000.0]));
+    assert_eq!(info["byteLength"], json!(4 * 4 * 3 * 2));
+
+    let (st, headers, data) = send(&app, Method::GET, &format!("{base}/data?{query}"), Some(&token), &[], None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "application/octet-stream");
+    assert_eq!(data.len(), 96);
+    let native = |i: usize| {
+        let stored = u16::from_le_bytes([data[i * 2], data[i * 2 + 1]]);
+        -1000.0 + f64::from(stored) / 65535.0 * 4000.0
+    };
+    for (voxel, expected) in [(0, -1000.0), (16, 0.0), (32, 800.0)] {
+        assert!((native(voxel) - expected).abs() < 0.1, "voxel {voxel}: {}", native(voxel));
+    }
+
+    let (st, _, part) = send(&app, Method::GET, &format!("{base}/data?{query}"), Some(&token), &[("range", "bytes=32-63")], None).await;
+    assert_eq!(st, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part[..], data[32..64]);
+
+    assert_eq!(send(&app, Method::GET, &format!("{base}/data?{query}"), None, &[], None).await.0, StatusCode::UNAUTHORIZED);
+
+    for uri in [format!("/volume/{study_id}"), format!("/volume/{study_id}?{query}")] {
+        let (st, _, vti) = send(&app, Method::GET, &uri, Some(&token), &[], None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(vti.starts_with(b"<?xml"), "only generated volumes are served");
+        assert!(!vti.windows(7).any(|w| w == b"<script"));
+    }
     fs::remove_dir_all(storage_root).ok();
 }

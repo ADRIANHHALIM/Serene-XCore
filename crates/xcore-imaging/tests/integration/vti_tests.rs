@@ -13,7 +13,7 @@ use xcore_imaging::vti::{
     bilateral_denoise_3d_vti, convert_series_to_vti, enforce_volume_cache_budget,
     find_cached_vti_for_quality, hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib,
     remove_floating_debris_3d, resample_x_fastest_box, safe_series_uid, trim_fov_cylinder_rim,
-    write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta, RAW_DTYPE_U16,
+    volume_cache_dir, write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta, RAW_DTYPE_U16,
 };
 
 struct TempDir(PathBuf);
@@ -237,8 +237,9 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     write_ct_slice(&tmp.path().join("s3.dcm"), uid, 3, 2000);
 
     // Plant stale legacy multi-tier and orphan tmp files
-    let stale_vti = tmp.path().join(format!("volume_{safe}_fast.vti"));
-    let orphan_tmp = tmp.path().join(format!("volume_{safe}.vti.tmp"));
+    fs::create_dir_all(volume_cache_dir(tmp.path())).unwrap();
+    let stale_vti = volume_cache_dir(tmp.path()).join(format!("volume_{safe}_fast.vti"));
+    let orphan_tmp = volume_cache_dir(tmp.path()).join(format!("volume_{safe}.vti.tmp"));
     fs::write(&stale_vti, b"stale").unwrap();
     fs::write(&orphan_tmp, b"partial").unwrap();
 
@@ -293,18 +294,18 @@ fn volume_cache_budget_evicts_oldest_derived_caches_without_touching_dicom() {
 
     let voxels = vec![0.5f32; 1024];
     write_volume_cache(&old_study, "s1", &voxels, [16, 8, 8], [0.5; 3], [0.0; 3]).unwrap();
-    fs::write(old_study.join("volume_s1.vti"), vec![3u8; 4096]).unwrap();
+    fs::write(volume_cache_dir(&old_study).join("volume_s1.vti"), vec![3u8; 4096]).unwrap();
 
     write_volume_cache(&active_study, "s2", &voxels, [16, 8, 8], [0.5; 3], [0.0; 3]).unwrap();
-    fs::write(active_study.join("volume_s2.vti"), vec![4u8; 4096]).unwrap();
+    fs::write(volume_cache_dir(&active_study).join("volume_s2.vti"), vec![4u8; 4096]).unwrap();
 
     // Budget smaller than combined derived caches forces eviction of old_study only
     let freed = enforce_volume_cache_budget(root.path(), 7000, Some(&active_study));
     assert!(freed > 0);
-    assert!(!old_study.join("volume_s1.vti").exists(), "old derived vti evicted");
-    assert!(!old_study.join("volume_s1.raw").exists(), "old derived raw evicted");
+    assert!(!volume_cache_dir(&old_study).join("volume_s1.vti").exists(), "old derived vti evicted");
+    assert!(!volume_cache_dir(&old_study).join("volume_s1.raw").exists(), "old derived raw evicted");
     assert!(old_dicom.exists(), "original DICOM in evicted study must be preserved");
-    assert!(active_study.join("volume_s2.vti").exists(), "active study cache protected");
+    assert!(volume_cache_dir(&active_study).join("volume_s2.vti").exists(), "active study cache protected");
     assert!(active_dicom.exists(), "active study DICOM preserved");
 }
 

@@ -390,3 +390,19 @@ fn classification_and_dental_modality_helpers_match_legacy() {
         "Cephalometric"
     );
 }
+
+#[test]
+fn morita_source_volume_keeps_scanner_resolution_at_every_render_quality() {
+    use xcore_imaging::vti::{convert_series_to_vti, QualityPreset};
+    let tmp = TempDir::new("morita-native");
+    write_synthetic_morita_vol(tmp.path());
+    let scanned = scan_study_directory(tmp.path()).unwrap();
+    // Fast rendering asks for 0.85 mm; the volume clinicians measure on must not follow it.
+    for quality in [QualityPreset::Fast, QualityPreset::Standard, QualityPreset::Native] {
+        let converted =
+            convert_series_to_vti(tmp.path(), &scanned.series[0], quality, |_, _| {}).unwrap();
+        assert_eq!(converted.dimensions, [3, 3, 4], "{quality:?}");
+        assert_eq!(converted.spacing, [0.25, 0.25, 0.25], "{quality:?}");
+        assert_eq!(fs::metadata(&converted.raw_path).unwrap().len(), 3 * 3 * 4 * 2);
+    }
+}

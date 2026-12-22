@@ -1,3 +1,4 @@
+import { uploadPhantom } from './phantom.mjs';
 import { test, expect } from '@playwright/test';
 import { API_BASE, psql, runId } from './fixtures.mjs';
 
@@ -36,20 +37,7 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
 
   // Seed synthetic patient, study, and analysis case for student
   const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${student.id}, ${'Synthetic Academic Patient ' + tag}) RETURNING id;`, 10);
-  const studyId = parseInt(psql`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${student.id}, CURRENT_DATE, ${'Academic CBCT ' + tag}, 'CBCT', ${'e2e_acad_' + tag}, 'ready') RETURNING id;`, 10);
-
-  // Student submits to DPJP
-  const subRes = await request.post(`${API_BASE}/student-supervisors`, {
-    headers: { Authorization: `Bearer ${student.token}` },
-    data: {
-      supervisorDentistId: dpjp.id,
-      patientId: patId,
-      studyId,
-      note: 'Initial E2E submission',
-    },
-  });
-  expect(subRes.status()).toBe(201);
-  const approvalId = (await subRes.json()).assignment.id;
+  const { studyId, uid, folderName } = await uploadPhantom(request, student, patId);
 
   // Separate browser contexts for Student, DPJP, and Outsider
   const stuCtx = await browser.newContext();
@@ -61,6 +49,25 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
 
   // T59-T60: Student logs in and sees My Submissions
   await loginViaUi(stuPage, student.email, student.password);
+  const patientName = 'Synthetic Academic Patient ' + tag;
+  await expect(stuPage.getByText(patientName, { exact: true }).first()).toBeVisible();
+  await stuPage.getByRole('button', { name: 'Change patient assignment' }).click();
+  const dialog = stuPage.getByRole('dialog', { name: 'Change Patient' });
+  await dialog.getByPlaceholder(/Cari nama/).fill(patientName);
+  await dialog.getByText(patientName, { exact: true }).click();
+  await dialog.getByRole('combobox').filter({ hasText: 'Select DPJP' }).selectOption(String(dpjp.id));
+  const submissions = [];
+  stuPage.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/student-supervisors'))
+      submissions.push(request.postDataJSON());
+  });
+  const result = stuPage.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/student-supervisors'));
+  await dialog.getByRole('button', { name: 'Change Patient', exact: true }).dblclick();
+  const subRes = await result;
+  expect(subRes.status()).toBe(201);
+  const approvalId = (await subRes.json()).assignment.id;
+  await expect(dialog).toBeHidden();
+  expect(submissions).toEqual([{ supervisorDentistId: dpjp.id, patientId: patId, studyId }]);
   await stuPage.getByRole('button', { name: /My Submissions/i }).click();
   await expect(stuPage.getByText(new RegExp(`Dr\\. DPJP E2E ${tag}`)).first()).toBeVisible();
 
@@ -70,6 +77,19 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   await expect(dpjpPage.getByText(`Student E2E ${tag}`)).toBeVisible();
   await dpjpPage.getByRole('button', { name: /Inspect Read-Only/i }).first().click();
   await expect(dpjpPage.getByText(/Read-Only · Student Submission/i)).toBeVisible();
+  const link = dpjpPage.getByRole('link', { name: /Open Viewer/ });
+  await expect(link).toHaveAttribute('href', '/?studyId=' + studyId + '&readOnly=1');
+  const opened = dpjpPage.waitForEvent('popup');
+  await link.click();
+  const viewer = await opened;
+  await expect(viewer).toHaveURL(new RegExp('studyId=' + studyId + '&readOnly=1'));
+  await expect(viewer.getByText(patientName, { exact: true }).first()).toBeVisible();
+  const volume = viewer.waitForResponse(r => r.url().includes('/volume/' + folderName) && r.url().includes(uid));
+  await viewer.getByRole('button', { name: /Buka Viewer/ }).click();
+  expect((await volume).ok()).toBeTruthy();
+  await expect(viewer.locator('canvas').first()).toBeVisible();
+  await expect(viewer.getByRole('button', { name: 'New Scan' })).toHaveCount(0);
+  await viewer.close();
   await dpjpPage.getByPlaceholder(/Optional note for the student/i).fill('Please refine nerve tracing');
   await dpjpPage.getByRole('button', { name: /Request Revision/i }).click();
   await expect(dpjpPage.getByText(/Decision Locked \(revision_requested\)/i)).toBeVisible();
@@ -78,6 +98,7 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   await stuPage.reload();
   await stuPage.getByRole('button', { name: /View Details/i }).first().click();
   await expect(stuPage.getByText(/Revision Requested by DPJP/i)).toBeVisible();
+  await expect(stuPage.getByText(/Please refine nerve tracing/).first()).toBeVisible();
   await stuPage.getByPlaceholder(/Describe the revisions made/i).fill('Updated nerve tracing v2');
   await stuPage.getByRole('button', { name: /Resubmit Revision/i }).click();
   await expect(stuPage.getByText(/v2/i).first()).toBeVisible();
@@ -88,7 +109,20 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   await dpjpPage.getByRole('button', { name: /^Approve$/i }).last().click();
   await expect(dpjpPage.getByText(/Decision Locked \(approved\)/i)).toBeVisible();
 
+  await stuPage.reload();
+  await stuPage.getByRole('button', { name: /View Details/i }).first().click();
+  await expect(stuPage.getByText(/Current status:/)).toContainText('approved');
+  await expect(stuPage.getByRole('button', { name: /Resubmit Revision/ })).toHaveCount(0);
+  await expect(stuPage.getByText(/Please refine nerve tracing/).first()).toBeVisible();
+  const locked = await request.post(API_BASE + '/student-approvals/' + approvalId + '/decision', {
+    headers: { Authorization: 'Bearer ' + dpjp.token }, data: { decision: 'reject' },
+  });
+  expect(locked.status()).toBe(409);
+
   // T80: Unauthorized outsider cannot access approval detail via API
+  await loginViaUi(outPage, outsider.email, outsider.password);
+  await outPage.getByRole('button', { name: /Student Approval/i }).click();
+  await expect(outPage.getByText('Student E2E ' + tag)).toHaveCount(0);
   const outDetail = await request.get(`${API_BASE}/student-approvals/${approvalId}/detail`, {
     headers: { Authorization: `Bearer ${outsider.token}` },
   });

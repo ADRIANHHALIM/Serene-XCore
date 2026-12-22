@@ -266,15 +266,24 @@ async fn student_to_dpjp_approval_isolation_revision_and_final_lock() {
     assert_eq!(resub["approval"]["status"], "pending");
     assert_eq!(resub["approval"]["submissionVersion"], 2);
 
-    // DPJP approves
-    let (st, approved) = send_json(
-        &app,
-        Method::POST,
-        &format!("/api/v1/student-approvals/{approval_id}/decision"),
-        Some(&dpjp_token),
-        Some(json!({ "decision": "approve", "note": "Approved" })),
-    )
-    .await;
+    // Only one concurrent approval may claim success, even for identical requests.
+    let path = format!("/api/v1/student-approvals/{approval_id}/decision");
+    let approve = || {
+        send_json(
+            &app,
+            Method::POST,
+            &path,
+            Some(&dpjp_token),
+            Some(json!({ "decision": "approve", "note": "Approved" })),
+        )
+    };
+    let (first, second) = tokio::join!(approve(), approve());
+    let ((st, approved), (loser, _)) = if first.0 == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(loser, StatusCode::CONFLICT);
     assert_eq!(st, StatusCode::OK);
     assert_eq!(approved["approval"]["status"], "approved");
 

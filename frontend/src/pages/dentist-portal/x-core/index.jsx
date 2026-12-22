@@ -24,9 +24,12 @@ const XCore = ({
 }) => {
     const { isEmbedMode, embedScope } = useAuth();
     const embedPermissions = resolveEmbedPermissions(isEmbedMode, embedScope);
-    const effectiveReadOnly = Boolean(readOnly || embedPermissions.isReadOnly);
-    const effectiveAllowUpload = Boolean(allowUpload && !effectiveReadOnly);
     const [searchParams] = useSearchParams();
+    const reviewStudyId = !isEmbedMode && portal === 'dentist' && searchParams.get('readOnly') === '1'
+        && /^[1-9][0-9]*$/.test(searchParams.get('studyId')) ? searchParams.get('studyId') : null;
+    const effectiveReadOnly = Boolean(readOnly || embedPermissions.isReadOnly || reviewStudyId);
+    const effectiveAllowUpload = Boolean(allowUpload && !effectiveReadOnly);
+
     const requestedStudyId = searchParams.get('studyId') || embedPermissions.scopedStudyId;
     const [showUploader, setShowUploader] = useState(false);
     const [activeStudy, setActiveStudy] = useState(null);
@@ -189,6 +192,7 @@ const XCore = ({
                                 initialStudyId={requestedStudyId || galleryReturnTarget?.studyId || null}
                                 initialStudyCapturesId={galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null}
                                 onExitStudyDetails={() => setGalleryReturnTarget(null)}
+                                reviewStudyId={reviewStudyId}
                                 studiesEndpoint={studiesEndpoint}
                                 readOnly={effectiveReadOnly}
                                 allowUpload={effectiveAllowUpload}

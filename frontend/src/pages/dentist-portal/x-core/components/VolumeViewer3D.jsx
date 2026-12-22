@@ -7258,6 +7258,9 @@ const VolumeViewer3D = ({
     const serverPlanSaveTimerRef = useRef(null);
     const implantPlanVersionRef = useRef(0);
     const implantSyncDirtyRef = useRef(false);
+    const implantSaveInFlightRef = useRef(false);
+    const implantConflictLockedRef = useRef(false);
+    const implantPendingSaveRef = useRef(null);
     const latestPlanPayloadRef = useRef(null);
     const [implantSyncState, setImplantSyncState] = useState('idle'); // idle | loading | saving | saved | conflict | failed
     const [implantSyncVersion, setImplantSyncVersion] = useState(0);
@@ -7265,7 +7268,7 @@ const VolumeViewer3D = ({
 
     const flushImplantPlanKeepalive = useCallback(() => {
         const pending = latestPlanPayloadRef.current;
-        if (!implantSyncDirtyRef.current || !pending || readOnly) return;
+        if (!implantSyncDirtyRef.current || implantConflictLockedRef.current || !pending || readOnly) return;
         const token = getAccessToken();
         if (!token) return;
         implantSyncDirtyRef.current = false;
@@ -7288,6 +7291,12 @@ const VolumeViewer3D = ({
     }, [readOnly]);
 
     const persistImplantPlanToServer = useCallback(async (numericStudyId, planSeriesUid, implantsPayload, nerveCanalsPayload) => {
+        if (implantConflictLockedRef.current) return;
+        if (implantSaveInFlightRef.current) {
+            implantPendingSaveRef.current = { numericStudyId, planSeriesUid, implantsPayload, nerveCanalsPayload };
+            return;
+        }
+        implantSaveInFlightRef.current = true;
         setImplantSyncState('saving');
         try {
             const saved = await saveStudyImplantPlan(numericStudyId, {
@@ -7299,10 +7308,20 @@ const VolumeViewer3D = ({
             const nextVer = Number(saved?.version ?? implantPlanVersionRef.current + 1);
             implantPlanVersionRef.current = nextVer;
             setImplantSyncVersion(nextVer);
-            implantSyncDirtyRef.current = false;
-            setImplantSyncState('saved');
+            implantSaveInFlightRef.current = false;
+            const queued = implantPendingSaveRef.current;
+            implantPendingSaveRef.current = null;
+            if (queued && !implantConflictLockedRef.current) {
+                persistImplantPlanToServer(queued.numericStudyId, queued.planSeriesUid, queued.implantsPayload, queued.nerveCanalsPayload);
+            } else {
+                implantSyncDirtyRef.current = false;
+                setImplantSyncState('saved');
+            }
         } catch (err) {
+            implantSaveInFlightRef.current = false;
+            implantPendingSaveRef.current = null;
             if (err?.response?.status === 409) {
+                implantConflictLockedRef.current = true;
                 setImplantSyncState('conflict');
             } else {
                 setImplantSyncState('failed');
@@ -7316,6 +7335,9 @@ const VolumeViewer3D = ({
         let cancelled = false;
         serverPlanHydratedRef.current = false;
         implantSyncDirtyRef.current = false;
+        implantConflictLockedRef.current = false;
+        implantSaveInFlightRef.current = false;
+        implantPendingSaveRef.current = null;
         setImplantSyncState('loading');
         const planSeriesUid = seriesUid || 'default';
 
@@ -12168,7 +12190,13 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             {implantSyncState === 'conflict' && (
                                 <button
                                     type="button"
-                                    onClick={() => setImplantSyncReloadTick((t) => t + 1)}
+                                    onClick={() => {
+                                        if (implantSyncDirtyRef.current && !window.confirm('Reloading will discard your unsaved local implant changes. Continue?')) {
+                                            return;
+                                        }
+                                        implantConflictLockedRef.current = false;
+                                        setImplantSyncReloadTick((t) => t + 1);
+                                    }}
                                     className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-amber-500/30"
                                 >
                                     Reload

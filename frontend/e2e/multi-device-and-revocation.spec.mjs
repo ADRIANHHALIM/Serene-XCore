@@ -1,13 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
-
-const API_BASE = 'http://localhost:8080/api/v1';
-const DB_URL = process.env.DATABASE_URL || 'postgres://xcore:xcore_dev_password@localhost:5433/xcore_phase8_test';
-
-function psql(sql) {
-  const bin = `${process.env.USERPROFILE}\\scoop\\apps\\postgresql\\current\\bin\\psql.exe`;
-  return execFileSync(bin, [DB_URL, '-tAc', sql], { encoding: 'utf8' }).trim();
-}
+import { API_BASE, psql, runId } from './fixtures.mjs';
 
 async function registerAndLogin(request, email, fullName) {
   const password = 'Password123!';
@@ -28,15 +20,15 @@ async function loginViaUi(page, email, password) {
 }
 
 test('Simulated Multi-Device: Concurrent 409 Conflict, UI Revocation, Direct Share Preservation, and Session Switching', async ({ browser, request }) => {
-  const tag = Date.now();
+  const tag = runId();
   const owner = await registerAndLogin(request, `e2e-md-own-${tag}@xcore.test`, `Dr. Owner MD ${tag}`);
   const rec = await registerAndLogin(request, `e2e-md-rec-${tag}@xcore.test`, `Dr. Rec MD ${tag}`);
   const out = await registerAndLogin(request, `e2e-md-out-${tag}@xcore.test`, `Dr. Out MD ${tag}`);
 
-  const patId = parseInt(psql(`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${owner.id}, 'MD Patient ${tag}') RETURNING id;`), 10);
-  const studyId = parseInt(psql(`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${owner.id}, CURRENT_DATE, 'MD CBCT ${tag}', 'CBCT', 'e2e_md_${tag}', 'ready') RETURNING id;`), 10);
-  const caseId = psql(`INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status) VALUES (gen_random_uuid(), ${patId}, ${owner.id}, 'MD Case ${tag}', 'FINALIZED') RETURNING id;`).split(/\r?\n/)[0].trim();
-  psql(`INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), '${caseId}', ${studyId}, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0);`);
+  const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${owner.id}, ${'MD Patient ' + tag}) RETURNING id;`, 10);
+  const studyId = parseInt(psql`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${owner.id}, CURRENT_DATE, ${'MD CBCT ' + tag}, 'CBCT', ${'e2e_md_' + tag}, 'ready') RETURNING id;`, 10);
+  const caseId = psql`INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status) VALUES (gen_random_uuid(), ${patId}, ${owner.id}, ${'MD Case ' + tag}, 'FINALIZED') RETURNING id;`.split(/\r?\n/)[0].trim();
+  psql`INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), ${caseId}, ${studyId}, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0);`;
 
   // T121-T131: Simulated Device A & Device B concurrent save on version 0
   const [rA, rB] = await Promise.all([

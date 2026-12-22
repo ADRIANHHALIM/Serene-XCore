@@ -1,13 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
-
-const API_BASE = 'http://localhost:8080/api/v1';
-const DB_URL = process.env.DATABASE_URL || 'postgres://xcore:xcore_dev_password@localhost:5433/xcore_phase8_test';
-
-function psql(sql) {
-  const bin = `${process.env.USERPROFILE}\\scoop\\apps\\postgresql\\current\\bin\\psql.exe`;
-  return execFileSync(bin, [DB_URL, '-tAc', sql], { encoding: 'utf8' }).trim();
-}
+import { API_BASE, psql, runId } from './fixtures.mjs';
 
 async function registerAndLoginApi(request, email, fullName, role = 'dentist') {
   const password = 'Password123!';
@@ -18,7 +10,7 @@ async function registerAndLoginApi(request, email, fullName, role = 'dentist') {
   const regJson = await reg.json();
   const userId = regJson.user.id;
   if (role === 'student') {
-    psql(`UPDATE xcore_users SET roles = ARRAY['student']::text[] WHERE id = ${userId};`);
+    psql`UPDATE xcore_users SET roles = ARRAY['student']::text[] WHERE id = ${userId};`;
   }
   const login = await request.post(`${API_BASE}/auth/login`, {
     data: { email, password },
@@ -37,14 +29,14 @@ async function loginViaUi(page, email, password) {
 }
 
 test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Approval -> Final Lock', async ({ browser, request }) => {
-  const tag = Date.now();
+  const tag = runId();
   const student = await registerAndLoginApi(request, `e2e-stu-${tag}@xcore.test`, `Student E2E ${tag}`, 'student');
   const dpjp = await registerAndLoginApi(request, `e2e-dpjp-${tag}@xcore.test`, `Dr. DPJP E2E ${tag}`, 'dentist');
   const outsider = await registerAndLoginApi(request, `e2e-out-${tag}@xcore.test`, `Dr. Outsider E2E ${tag}`, 'dentist');
 
   // Seed synthetic patient, study, and analysis case for student
-  const patId = parseInt(psql(`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${student.id}, 'Synthetic Academic Patient ${tag}') RETURNING id;`), 10);
-  const studyId = parseInt(psql(`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${student.id}, CURRENT_DATE, 'Academic CBCT ${tag}', 'CBCT', 'e2e_acad_${tag}', 'ready') RETURNING id;`), 10);
+  const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${student.id}, ${'Synthetic Academic Patient ' + tag}) RETURNING id;`, 10);
+  const studyId = parseInt(psql`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${student.id}, CURRENT_DATE, ${'Academic CBCT ' + tag}, 'CBCT', ${'e2e_acad_' + tag}, 'ready') RETURNING id;`, 10);
 
   // Student submits to DPJP
   const subRes = await request.post(`${API_BASE}/student-supervisors`, {

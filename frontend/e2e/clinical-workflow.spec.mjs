@@ -1,13 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
-
-const API_BASE = 'http://localhost:8080/api/v1';
-const DB_URL = process.env.DATABASE_URL || 'postgres://xcore:xcore_dev_password@localhost:5433/xcore_phase8_test';
-
-function psql(sql) {
-  const bin = `${process.env.USERPROFILE}\\scoop\\apps\\postgresql\\current\\bin\\psql.exe`;
-  return execFileSync(bin, [DB_URL, '-tAc', sql], { encoding: 'utf8' }).trim();
-}
+import { API_BASE, psql, runId } from './fixtures.mjs';
 
 async function registerAndLogin(request, email, fullName) {
   const password = 'Password123!';
@@ -28,15 +20,15 @@ async function loginViaUi(page, email, password) {
 }
 
 test('Clinical Workflow: Implant & Nerve Persistence, Share Complete Case UI, and 4-Way Authorization Matrix', async ({ browser, request }) => {
-  const tag = Date.now();
+  const tag = runId();
   const rad = await registerAndLogin(request, `e2e-rad-${tag}@xcore.test`, `Dr. Rad E2E ${tag}`);
   const rec = await registerAndLogin(request, `e2e-rec-${tag}@xcore.test`, `Dr. Rec E2E ${tag}`);
 
-  const patId = parseInt(psql(`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${rad.id}, 'Clinical Patient ${tag}') RETURNING id;`), 10);
-  const studyId = parseInt(psql(`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${rad.id}, CURRENT_DATE, 'Clinical CBCT ${tag}', 'CBCT', 'e2e_clin_${tag}', 'ready') RETURNING id;`), 10);
+  const patId = parseInt(psql`INSERT INTO xcore_patients (owner_user_id, full_name) VALUES (${rad.id}, ${'Clinical Patient ' + tag}) RETURNING id;`, 10);
+  const studyId = parseInt(psql`INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES (${patId}, ${rad.id}, CURRENT_DATE, ${'Clinical CBCT ' + tag}, 'CBCT', ${'e2e_clin_' + tag}, 'ready') RETURNING id;`, 10);
 
-  const caseId = psql(`INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, conclusion) VALUES (gen_random_uuid(), ${patId}, ${rad.id}, 'Clinical Case ${tag}', 'FINALIZED', 'Ready') RETURNING id;`).split(/\r?\n/)[0].trim();
-  psql(`INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), '${caseId}', ${studyId}, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0);`);
+  const caseId = psql`INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, conclusion) VALUES (gen_random_uuid(), ${patId}, ${rad.id}, ${'Clinical Case ' + tag}, 'FINALIZED', 'Ready') RETURNING id;`.split(/\r?\n/)[0].trim();
+  psql`INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), ${caseId}, ${studyId}, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0);`;
 
   // Save canonical implant + nerve plan to server
   const canonicalImplant = { id: `imp-${tag}`, toothNumber: '36', diameterMm: 4.1, lengthMm: 10.0, position: [10.5, 20.25, 30.75] };

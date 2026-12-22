@@ -5,6 +5,7 @@ import AppIcon from '../../../../components/AppIcon';
 import VolumeViewer3D from './VolumeViewer3D';
 import SliceViewerMini from './SliceViewerMini';
 import ImplantAlignedMprView from './ImplantAlignedMprView';
+import { WorkstationSubmitButton } from './SubmitToDpjpModal';
 import { clampVolumeIndexPoint, computeCenteredSliceIndices, toVec3Array } from '../utils/sliceSyncMath';
 import { createRafCoalescer, VIEWER_WL_LIMITS } from '../utils/viewerControls.mjs';
 
@@ -16,6 +17,8 @@ const LinkedViewer = ({
     initialCrosshairWorld = null,
     isFullscreen = false,
     comparisonPaneId = null,
+    onSubmitToDpjp = null,
+    dpjpSubmission = null,
 }) => {
     const planningRef = useRef(null);
     const [sharedImageData, setSharedImageData] = useState(null);
@@ -188,8 +191,14 @@ const LinkedViewer = ({
                         <p className="text-xs text-slate-400">{title}</p>
                     </div>
                 </div>
-                <div className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200">
-                    Drag MPR crosshairs • Shift+Scroll ±5 • Right-drag W/L
+                <div className="flex items-center gap-2.5">
+                    <WorkstationSubmitButton
+                        submission={dpjpSubmission}
+                        onClick={onSubmitToDpjp}
+                    />
+                    <div className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200">
+                        Drag MPR crosshairs • Shift+Scroll ±5 • Right-drag W/L
+                    </div>
                 </div>
             </div>
 

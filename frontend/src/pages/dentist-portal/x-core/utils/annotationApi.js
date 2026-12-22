@@ -43,6 +43,15 @@ export const normalizeAnnotationForPersistence = (annotation, scope = {}) => {
   };
 };
 
+const sanitizeAnnotationForBackend = (annotation) => {
+  if (!annotation || typeof annotation !== 'object') return annotation;
+  const { annotation_type: legacyType, ...rest } = annotation;
+  return {
+    ...rest,
+    type: rest.type || legacyType || 'arrow',
+  };
+};
+
 export const buildAnnotationSavePayload = ({
   seriesUid,
   viewerType,
@@ -60,7 +69,7 @@ export const buildAnnotationSavePayload = ({
     viewer_type: viewerType,
     ...(key ? { source_instance_key: key } : {}),
     ...(sop ? { sop_instance_uid: sop } : {}),
-    annotations: Array.isArray(annotations) ? annotations : [],
+    annotations: Array.isArray(annotations) ? annotations.map(sanitizeAnnotationForBackend) : [],
     deleted_annotation_ids: Array.isArray(deletedAnnotationIds) ? deletedAnnotationIds : [],
   };
 };
@@ -144,7 +153,7 @@ export const saveAnnotationSnapshot = async (studyId, { seriesUid, note, annotat
     body: JSON.stringify({
       series_uid: seriesUid,
       note: note || '',
-      annotations: Array.isArray(annotations) ? annotations : [],
+      annotations: Array.isArray(annotations) ? annotations.map(sanitizeAnnotationForBackend) : [],
       feature_state: featureState && typeof featureState === 'object' ? featureState : {},
     }),
   });

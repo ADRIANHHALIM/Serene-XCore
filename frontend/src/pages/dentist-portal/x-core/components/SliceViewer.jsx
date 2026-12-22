@@ -130,6 +130,8 @@ import CaptureCaseModal from './CaptureCaseModal';
 import { computeMprCaptureProvenance } from '../utils/captureFrustumMath.mjs';
 import { createStudyCapture, listStudyCaptures } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
+import { WorkstationSubmitButton } from './SubmitToDpjpModal';
+import { getStudyImplantPlan } from '../utils/studentApprovalsApi';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import {
     canonicalRenderDimensions,
@@ -308,6 +310,8 @@ const SliceViewer = ({
     toggleFullscreen: passedToggleFullscreen,
     analysisCaseContext = null,
     onCaptureForCase = null,
+    onSubmitToDpjp = null,
+    dpjpSubmission = null,
     onOpenCapture = null,
     initialSliceRestore = null,
 }) => {
@@ -625,15 +629,14 @@ const SliceViewer = ({
     );
 
     useEffect(() => {
-        if (!implantStorageKey) return;
-        try {
-            const savedViewState = viewStateKey ? volumeViewStateCache.get(viewStateKey) : null;
-            const cachedImplants = Array.isArray(savedViewState?.implants) ? savedViewState.implants : null;
-            const raw = cachedImplants ? null : localStorage.getItem(implantStorageKey);
-            const parsed = cachedImplants || (raw ? JSON.parse(raw) : []);
-            const normalized = Array.isArray(parsed) ? parsed.map((item) => normalizeImplant(item)) : [];
-            const rawNerves = nerveStorageKey ? localStorage.getItem(nerveStorageKey) : null;
-            const nerveCanals = rawNerves ? normalizeNerveCanals(JSON.parse(rawNerves)) : createDefaultNerveCanals();
+        if (!implantStorageKey) return undefined;
+        let cancelled = false;
+
+        const applySyncedPlan = (rawImplants, rawNerveCanals, savedViewState = null) => {
+            const normalized = Array.isArray(rawImplants) ? rawImplants.map((item) => normalizeImplant(item)) : [];
+            const nerveCanals = Array.isArray(rawNerveCanals) && rawNerveCanals.length > 0
+                ? normalizeNerveCanals(rawNerveCanals)
+                : createDefaultNerveCanals();
             const bounds = imageData?.getBounds?.() || null;
             const surfaceNerveMap = evaluateAllImplantsNerveClearance(normalized, nerveCanals).byId;
             const clearancesById = {};
@@ -666,10 +669,50 @@ const SliceViewer = ({
                     : prev.safetyZonesVisible,
                 nerveCanals,
             }));
-        } catch (_) {
-            setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false, nerveCanals: [] });
-        }
-    }, [imageData, implantStorageKey, nerveStorageKey, viewStateKey]);
+        };
+
+        const hydratePlan = async () => {
+            const numericStudyId = Number(study?.id);
+            const planSeriesUid = (seriesUid || 'default').trim() || 'default';
+            if (Number.isSafeInteger(numericStudyId) && numericStudyId > 0) {
+                try {
+                    const remote = await getStudyImplantPlan(numericStudyId, planSeriesUid);
+                    if (cancelled) return;
+                    if (remote?.exists) {
+                        const savedViewState = viewStateKey ? volumeViewStateCache.get(viewStateKey) : null;
+                        applySyncedPlan(remote.implants, remote.nerveCanals, savedViewState);
+                        return;
+                    }
+                    if (study?.readOnly || remote?.readOnly) {
+                        applySyncedPlan([], []);
+                        return;
+                    }
+                } catch {
+                    if (cancelled) return;
+                    if (study?.readOnly) {
+                        applySyncedPlan([], []);
+                        return;
+                    }
+                }
+            }
+
+            if (cancelled) return;
+            try {
+                const savedViewState = viewStateKey ? volumeViewStateCache.get(viewStateKey) : null;
+                const cachedImplants = Array.isArray(savedViewState?.implants) ? savedViewState.implants : null;
+                const raw = cachedImplants ? null : localStorage.getItem(implantStorageKey);
+                const parsed = cachedImplants || (raw ? JSON.parse(raw) : []);
+                const rawNerves = nerveStorageKey ? localStorage.getItem(nerveStorageKey) : null;
+                const parsedNerves = rawNerves ? JSON.parse(rawNerves) : [];
+                applySyncedPlan(parsed, parsedNerves, savedViewState);
+            } catch (_) {
+                setSyncedImplants({ implants: [], selectedImplantId: null, clearancesById: {}, safetyZonesVisible: false, nerveCanals: [] });
+            }
+        };
+
+        hydratePlan();
+        return () => { cancelled = true; };
+    }, [imageData, implantStorageKey, nerveStorageKey, seriesUid, study?.id, study?.readOnly, viewStateKey]);
 
     useEffect(() => {
         let rafId = 0;
@@ -4093,6 +4136,11 @@ const SliceViewer = ({
                         <AppIcon name="LayoutGrid" size={14} />
                         <span>Quad View</span>
                     </button>
+
+                    <WorkstationSubmitButton
+                        submission={dpjpSubmission}
+                        onClick={onSubmitToDpjp}
+                    />
 
                     <ShortcutHelpButton shortcuts={MPR_VIEWER_SHORTCUTS} />
 

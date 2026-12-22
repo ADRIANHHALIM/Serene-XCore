@@ -7,6 +7,11 @@ import SliceViewer from './SliceViewer';
 import SeriesSidebar from './SeriesSidebar';
 import LinkedViewer from './LinkedViewer';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
+import SubmitToDpjpModal from './SubmitToDpjpModal';
+import { listStudentSupervisors } from '../utils/studentApprovalsApi';
+import { useAuth } from '../../../../contexts/AuthContext';
+import { useToast } from '../../../../contexts/ToastContext';
+import { isStudentUser } from '../../../../utils/clinicRoles';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 
@@ -22,11 +27,16 @@ const isStudySeries3D = (studyObj) => {
 const resolveInitialViewMode = (activeStudy, analysisCaseContext, scan3DEnabled = isScan3DMeshEnabled()) => {
     const seriesType = activeStudy?.selectedSeriesType;
     const modality = activeStudy?.modality;
+    const preferred = activeStudy?.preferredViewerType;
 
     if (scan3DEnabled && (modality === '3D_SCAN' || seriesType === '3D Mesh')) return '3d-scan';
     const is3D = isStudySeries3D(activeStudy);
     const is2D = !is3D || modality === 'Panoramic' || modality === 'Cephalometric' || modality === 'OPG';
 
+    if (is3D && (preferred === '3d' || preferred === 'slice' || preferred === 'linked')) {
+        return preferred;
+    }
+    if (preferred === '2d') return '2d';
     if (analysisCaseContext && is3D) return 'slice';
     if (is3D) return '3d';
     if (is2D) return '2d';
@@ -44,6 +54,8 @@ const Viewer3D = ({
     initialDerivedCapture = null,
     openedFromGallery = false,
 }) => {
+    const { user } = useAuth();
+    const toast = useToast();
     const [activeStudy, setActiveStudy] = useState(study);
     const { allSeries } = useSeriesList(activeStudy);
     const [showSeriesSelector, setShowSeriesSelector] = useState(false);
@@ -51,8 +63,39 @@ const Viewer3D = ({
     const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
     const [activeCapture, setActiveCapture] = useState(initialDerivedCapture);
     const [restoreCameraProvenance, setRestoreCameraProvenance] = useState(null);
+    const [dpjpModalOpen, setDpjpModalOpen] = useState(false);
+    const [dpjpSubmission, setDpjpSubmission] = useState(null);
     const parentWrapperRef = useRef(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
+
+    const canSubmitToDpjp = Boolean(
+        isStudentUser(user)
+        && activeStudy?.id
+        && !activeStudy?.readOnly
+        && activeStudy?.xcoreAccessScope !== 'shared_with_me'
+        && activeStudy?.xcoreAccessScope !== 'clinic'
+        && comparisonPaneId === null
+    );
+
+    const refreshDpjpSubmission = useCallback(async () => {
+        if (!canSubmitToDpjp || !activeStudy?.id) {
+            setDpjpSubmission(null);
+            return;
+        }
+        try {
+            const assignments = await listStudentSupervisors();
+            const match = (assignments || []).find((a) => Number(a.studyId) === Number(activeStudy.id)) || null;
+            setDpjpSubmission(match);
+        } catch {
+            // Keep existing state if transient network error
+        }
+    }, [canSubmitToDpjp, activeStudy?.id]);
+
+    useEffect(() => {
+        refreshDpjpSubmission();
+    }, [refreshDpjpSubmission]);
+
+    const openDpjpSubmitModal = canSubmitToDpjp ? () => setDpjpModalOpen(true) : null;
 
     const toggleFullscreen = useCallback(() => {
         const target = parentWrapperRef.current;
@@ -314,6 +357,8 @@ const Viewer3D = ({
                     toggleFullscreen={toggleFullscreen}
                     analysisCaseContext={analysisCaseContext}
                     onCaptureForCase={onCaptureForCase}
+                    onSubmitToDpjp={openDpjpSubmitModal}
+                    dpjpSubmission={dpjpSubmission}
                 />
             );
         }
@@ -344,6 +389,8 @@ const Viewer3D = ({
                     toggleFullscreen={toggleFullscreen}
                     analysisCaseContext={analysisCaseContext}
                     onCaptureForCase={onCaptureForCase}
+                    onSubmitToDpjp={openDpjpSubmitModal}
+                    dpjpSubmission={dpjpSubmission}
                 />
             );
         }
@@ -361,6 +408,8 @@ const Viewer3D = ({
                     initialCrosshairWorld={linkedInitialCrosshairWorld}
                     isFullscreen={isFullscreen}
                     comparisonPaneId={comparisonPaneId}
+                    onSubmitToDpjp={openDpjpSubmitModal}
+                    dpjpSubmission={dpjpSubmission}
                 />
             );
         }
@@ -382,6 +431,8 @@ const Viewer3D = ({
                 toggleFullscreen={toggleFullscreen}
                 analysisCaseContext={analysisCaseContext}
                 onCaptureForCase={onCaptureForCase}
+                onSubmitToDpjp={openDpjpSubmitModal}
+                dpjpSubmission={dpjpSubmission}
             />
         );
     };
@@ -398,6 +449,28 @@ const Viewer3D = ({
             }`}
         >
             {renderWithStructuredReport(renderActiveViewer())}
+            {canSubmitToDpjp && (
+                <SubmitToDpjpModal
+                    isOpen={dpjpModalOpen}
+                    initialStudy={activeStudy}
+                    initialAnalysisCase={analysisCaseContext?.caseId ? {
+                        id: analysisCaseContext.caseId,
+                        title: analysisCaseContext.label || 'Active Analysis Case',
+                        patient_id: activeStudy?.patientId,
+                    } : null}
+                    existingSubmission={dpjpSubmission}
+                    onClose={() => setDpjpModalOpen(false)}
+                    onSubmitted={(assignment) => {
+                        setDpjpSubmission(assignment || null);
+                        refreshDpjpSubmission();
+                        toast?.success?.(
+                            assignment?.submissionVersion > 1
+                                ? `Revisi kasus (v${assignment.submissionVersion}) berhasil dikirim ke DPJP.`
+                                : 'Kasus berhasil dikirim ke DPJP (Pending Review).'
+                        );
+                    }}
+                />
+            )}
         </div>
     );
 };

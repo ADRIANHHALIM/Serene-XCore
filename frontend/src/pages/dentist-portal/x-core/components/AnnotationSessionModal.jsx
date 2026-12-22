@@ -6,14 +6,14 @@ const modeCopy = {
     icon: 'Save',
     title: 'Save Annotation Session',
     eyebrow: 'SESSION SNAPSHOT',
-    body: 'Create a snapshot of the current annotations and viewer state. This can be restored later from Annotation History.',
+    body: 'Create a snapshot of the current clinical tags, measurements, implants, and viewer state. This can be restored later from Annotation History.',
     confirm: 'Save Session',
   },
   new: {
     icon: 'PlusCircle',
     title: 'Start New Session',
     eyebrow: 'CLEAR CURRENT WORKSPACE',
-    body: 'Start with a blank annotation workspace. Current annotations and measurements will be cleared after optional snapshot save.',
+    body: 'Start from 0 with a blank workspace. Current annotations, measurements, implants, and nerve tracings will be cleared after optional snapshot save.',
     confirm: 'Start New',
   },
 };
@@ -23,6 +23,8 @@ const AnnotationSessionModal = ({
   mode = 'save',
   annotationCount = 0,
   measurementCount = 0,
+  implantCount = 0,
+  nerveCount = 0,
   loading = false,
   error = '',
   onClose,
@@ -40,7 +42,7 @@ const AnnotationSessionModal = ({
 
   if (!visible) return null;
 
-  const hasWork = annotationCount > 0 || measurementCount > 0;
+  const hasWork = annotationCount > 0 || measurementCount > 0 || implantCount > 0 || nerveCount > 0;
 
   return (
     <div className="absolute inset-0 z-[130] flex items-center justify-center bg-slate-950/70 px-4 backdrop-blur-md">
@@ -64,14 +66,21 @@ const AnnotationSessionModal = ({
         </div>
 
         <div className="space-y-4 p-5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3">
-              <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Annotations</div>
+              <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Clinical Tags</div>
               <div className="mt-1 font-mono text-2xl font-bold text-white">{annotationCount}</div>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3">
               <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Measurements</div>
               <div className="mt-1 font-mono text-2xl font-bold text-white">{measurementCount}</div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3">
+              <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Implants</div>
+              <div className="mt-1 font-mono text-2xl font-bold text-cyan-300">
+                {implantCount}
+                {nerveCount > 0 && <span className="ml-1.5 text-xs font-normal text-rose-300">+{nerveCount} nerve</span>}
+              </div>
             </div>
           </div>
 

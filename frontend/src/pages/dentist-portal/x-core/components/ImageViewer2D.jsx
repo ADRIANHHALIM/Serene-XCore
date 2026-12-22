@@ -13,6 +13,9 @@ import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import AnnotationCanvas from './AnnotationCanvas';
 import RadiographImplant2DOverlay from './RadiographImplant2DOverlay';
 import ImplantPlanner from './ImplantPlanner';
+import { WorkstationSubmitButton } from './SubmitToDpjpModal';
+import { getStudyImplantPlan, saveStudyImplantPlan } from '../utils/studentApprovalsApi';
+import { createImplantSyncController } from '../utils/implantSync.mjs';
 import {
     canMutateImage2DPlan,
     createUncalibratedImage2DState,
@@ -341,6 +344,8 @@ const ImageViewer2D = ({
     onReopenCaptureSource = null,
     onOpenCapture = null,
     onOpenAnalysisCase = null,
+    onSubmitToDpjp = null,
+    dpjpSubmission = null,
 }) => {
     const { user } = useAuth();
     const containerRef = useRef(null);
@@ -520,6 +525,7 @@ const ImageViewer2D = ({
     }, [calibrationInfo.isCalibrated, calibrationRefLabel, effectivePixelSpacing, image2dId]);
 
     const [implant2dBarOpen, setImplant2dBarOpen] = useState(false);
+    const [clinicalTagsOpen, setClinicalTagsOpen] = useState(false);
     const [implant2dPlaceMode, setImplant2dPlaceMode] = useState(false);
     const [nerve2dTraceMode, setNerve2dTraceMode] = useState(false);
     const [implant2dBrand, setImplant2dBrand] = useState('Straumann');
@@ -533,19 +539,118 @@ const ImageViewer2D = ({
     const [nerveLines2d, setNerveLines2d] = useState([]);
     const [selectedImplant2dId, setSelectedImplant2dId] = useState(null);
     const [history2d, setHistory2d] = useState(() => createImage2DHistory(image2dId));
+    const plan2dSeriesUid = useMemo(() => (seriesUid?.trim() || 'default'), [seriesUid]);
+    const plan2dSyncKey = `${canUseBackendSessions ? study.id : 'local'}:${plan2dSeriesUid}:${image2dId}`;
+    const plan2dHydratedKeyRef = useRef('');
+    const plan2dSkipNextSyncRef = useRef(false);
+    const plan2dSyncRef = useRef(null);
+    if (!plan2dSyncRef.current) {
+        plan2dSyncRef.current = createImplantSyncController({
+            delay: 250,
+            saveFn: (job) => saveStudyImplantPlan(Number(study.id), {
+                seriesUid: job.seriesUid,
+                implants: job.implants,
+                nerveCanals: job.nerveCanals,
+                expectedVersion: job.expectedVersion,
+            }),
+            readFn: () => getStudyImplantPlan(Number(study.id), plan2dSeriesUid),
+        });
+    }
 
     useEffect(() => {
-        const loaded = loadImage2DPlanFromStorage(image2dId);
-        setImplants2d(loaded.implants2d || []);
-        setNerveLines2d(loaded.nerveLines2d || []);
+        let cancelled = false;
+        plan2dHydratedKeyRef.current = '';
+        plan2dSkipNextSyncRef.current = true;
         setSelectedImplant2dId(null);
         setHistory2d(createImage2DHistory(image2dId));
-    }, [image2dId]);
+
+        const hydrate = async () => {
+            if (canUseBackendSessions) {
+                try {
+                    const remote = await getStudyImplantPlan(Number(study.id), plan2dSeriesUid);
+                    if (cancelled) return;
+                    const locked = Boolean(is2DPlanReadOnly || remote?.readOnly);
+                    if (remote?.exists) {
+                        const remoteImplants = Array.isArray(remote.implants) ? remote.implants : [];
+                        const remoteNerves = Array.isArray(remote.nerveCanals) ? remote.nerveCanals : [];
+                        plan2dSyncRef.current.reset({
+                            key: plan2dSyncKey,
+                            initialVersion: Number(remote.version || 0),
+                            initialState: locked ? 'readonly' : 'saved',
+                            locked,
+                        });
+                        plan2dSkipNextSyncRef.current = true;
+                        plan2dHydratedKeyRef.current = plan2dSyncKey;
+                        setImplants2d(remoteImplants);
+                        setNerveLines2d(remoteNerves);
+                        if (!locked) {
+                            saveImage2DPlanToStorage(image2dId, { implants2d: remoteImplants, nerveLines2d: remoteNerves });
+                        }
+                        return;
+                    }
+                    if (locked) {
+                        plan2dSyncRef.current.reset({ key: plan2dSyncKey, initialVersion: 0, initialState: 'readonly', locked: true });
+                        plan2dSkipNextSyncRef.current = true;
+                        plan2dHydratedKeyRef.current = plan2dSyncKey;
+                        setImplants2d([]);
+                        setNerveLines2d([]);
+                        return;
+                    }
+                    const loadedLocal = loadImage2DPlanFromStorage(image2dId);
+                    const localImplants = loadedLocal.implants2d || [];
+                    const localNerves = loadedLocal.nerveLines2d || [];
+                    plan2dSyncRef.current.reset({ key: plan2dSyncKey, initialVersion: 0, initialState: 'idle', locked: false });
+                    plan2dHydratedKeyRef.current = plan2dSyncKey;
+                    plan2dSkipNextSyncRef.current = localImplants.length === 0 && localNerves.length === 0;
+                    setImplants2d(localImplants);
+                    setNerveLines2d(localNerves);
+                    return;
+                } catch {
+                    if (cancelled) return;
+                    if (is2DPlanReadOnly) {
+                        plan2dSyncRef.current.reset({ key: plan2dSyncKey, initialVersion: 0, initialState: 'denied', locked: true });
+                        plan2dSkipNextSyncRef.current = true;
+                        plan2dHydratedKeyRef.current = plan2dSyncKey;
+                        setImplants2d([]);
+                        setNerveLines2d([]);
+                        return;
+                    }
+                }
+            }
+
+            if (cancelled) return;
+            const loaded = is2DPlanReadOnly ? { implants2d: [], nerveLines2d: [] } : loadImage2DPlanFromStorage(image2dId);
+            plan2dSyncRef.current.reset({ key: plan2dSyncKey, initialVersion: 0, initialState: is2DPlanReadOnly ? 'readonly' : 'idle', locked: is2DPlanReadOnly });
+            plan2dSkipNextSyncRef.current = true;
+            plan2dHydratedKeyRef.current = plan2dSyncKey;
+            setImplants2d(loaded.implants2d || []);
+            setNerveLines2d(loaded.nerveLines2d || []);
+        };
+
+        hydrate();
+        return () => {
+            cancelled = true;
+            plan2dSyncRef.current?.flushNext?.(true);
+        };
+    }, [canUseBackendSessions, image2dId, is2DPlanReadOnly, plan2dSeriesUid, plan2dSyncKey, study?.id]);
 
     useEffect(() => {
         if (is2DPlanReadOnly) return;
+        if (plan2dHydratedKeyRef.current !== plan2dSyncKey) return;
         saveImage2DPlanToStorage(image2dId, { implants2d, nerveLines2d });
-    }, [image2dId, implants2d, is2DPlanReadOnly, nerveLines2d]);
+        if (plan2dSkipNextSyncRef.current) {
+            plan2dSkipNextSyncRef.current = false;
+            return;
+        }
+        if (canUseBackendSessions) {
+            plan2dSyncRef.current?.enqueueSave({
+                key: plan2dSyncKey,
+                seriesUid: plan2dSeriesUid,
+                implants: implants2d,
+                nerveCanals: nerveLines2d,
+            });
+        }
+    }, [canUseBackendSessions, image2dId, implants2d, is2DPlanReadOnly, nerveLines2d, plan2dSeriesUid, plan2dSyncKey]);
 
     const commit2DPlanChange = useCallback((nextImplants, nextNerves) => {
         if (is2DPlanReadOnly) return;
@@ -2431,7 +2536,9 @@ const ImageViewer2D = ({
         calibration_factor: calibrationFactor,
         calibration_method: calibrationMethod,
         measurements,
-    }), [calibrationFactor, calibrationMethod, imageSize, measurements, pan, pixelSpacing, zoom]);
+        implants2d,
+        nerveLines2d,
+    }), [calibrationFactor, calibrationMethod, imageSize, implants2d, measurements, nerveLines2d, pan, pixelSpacing, zoom]);
 
     const refreshSnapshots = useCallback(async () => {
         if (!seriesUid) return;
@@ -2501,12 +2608,18 @@ const ImageViewer2D = ({
         try {
             setSessionSaving(true);
             setSessionError('');
-            const hasWork = annotations.length > 0 || measurements.length > 0;
+            const hasWork = annotations.length > 0 || measurements.length > 0 || implants2d.length > 0 || nerveLines2d.length > 0;
             if (saveBeforeClear && hasWork) {
                 await persistAnnotationSession({ note, source: 'new-session' });
             }
             replaceAnnotationsState([]);
             replaceMeasurementsState([]);
+            setImplants2d([]);
+            setNerveLines2d([]);
+            setSelectedImplant2dId(null);
+            setImplant2dPlaceMode(false);
+            setNerve2dTraceMode(false);
+            setHistory2d(createImage2DHistory(image2dId));
             setPendingPoint(null);
             setMeasurementDragState(null);
             setPreviewPoint(null);
@@ -2527,7 +2640,10 @@ const ImageViewer2D = ({
         }
     }, [
         annotations.length,
+        image2dId,
+        implants2d.length,
         measurements.length,
+        nerveLines2d.length,
         persistAnnotationSession,
         refreshSnapshots,
         replaceAnnotationsState,
@@ -2545,6 +2661,18 @@ const ImageViewer2D = ({
         replaceAnnotationsState(nextAnnotations);
         setSnapshotOverlay(null);
         replaceMeasurementsState(Array.isArray(featureState.measurements) ? featureState.measurements : []);
+        if (Array.isArray(featureState.implants2d)) {
+            setImplants2d(featureState.implants2d);
+        } else {
+            setImplants2d([]);
+        }
+        if (Array.isArray(featureState.nerveLines2d)) {
+            setNerveLines2d(featureState.nerveLines2d);
+        } else {
+            setNerveLines2d([]);
+        }
+        setSelectedImplant2dId(null);
+        setHistory2d(createImage2DHistory(image2dId));
         if (Number.isFinite(Number(featureState.zoom))) setZoom(Number(featureState.zoom));
         if (featureState.pan && Number.isFinite(Number(featureState.pan.x)) && Number.isFinite(Number(featureState.pan.y))) {
             setPan({ x: Number(featureState.pan.x), y: Number(featureState.pan.y) });
@@ -2553,7 +2681,7 @@ const ImageViewer2D = ({
             setCalibrationFactor(Number(featureState.calibration_factor));
         }
         setHistoryOpen(false);
-    }, [imageSize.height, imageSize.width, replaceAnnotationsState, replaceMeasurementsState, seriesUid]);
+    }, [image2dId, imageSize.height, imageSize.width, replaceAnnotationsState, replaceMeasurementsState, seriesUid]);
 
     const handleDeleteAnnotationSession = useCallback(async (snapshot) => {
         if (!snapshot?.id) return;
@@ -2637,17 +2765,17 @@ const ImageViewer2D = ({
 
     return (
         <div ref={wrapperRef} tabIndex={0} className={containerClasses}>
-            <div className="relative z-30 flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 backdrop-blur-sm shrink-0">
-                <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <div className="relative z-30 flex items-center justify-between gap-1.5 border-b border-slate-800 bg-slate-900/95 px-2.5 py-1.5 backdrop-blur-sm shrink-0">
+                <div className="flex shrink-0 items-center gap-1.5 max-w-[190px] 2xl:max-w-[260px]">
                     {showBack && (
-                        <button onClick={handleBack} className="shrink-0 rounded-lg bg-slate-800 p-2 text-white transition hover:bg-slate-700">
-                            <AppIcon name="ArrowLeft" size={18} />
+                        <button onClick={handleBack} className="shrink-0 rounded-lg bg-slate-800 p-1.5 text-white transition hover:bg-slate-700" title="Back">
+                            <AppIcon name="ArrowLeft" size={16} />
                         </button>
                     )}
                     <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                             <h2
-                                className="truncate max-w-[180px] sm:max-w-[240px] text-sm font-semibold leading-tight text-white"
+                                className="truncate text-xs font-semibold leading-tight text-white"
                                 title={derivedCapture ? derivedCapture.title : seriesTitle}
                             >
                                 {derivedCapture ? derivedCapture.title : seriesTitle}
@@ -2707,19 +2835,19 @@ const ImageViewer2D = ({
                     )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                    <button onClick={zoomOut} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom Out">
-                        <AppIcon name="ZoomOut" size={18} />
+                <div className="flex shrink-0 items-center gap-1">
+                    <button onClick={zoomOut} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom Out">
+                        <AppIcon name="ZoomOut" size={15} />
                     </button>
-                    <span className="w-14 text-center font-mono text-xs text-gray-400">{Math.round(zoom * 100)}%</span>
-                    <button onClick={zoomIn} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom In">
-                        <AppIcon name="ZoomIn" size={18} />
+                    <span className="w-10 text-center font-mono text-[11px] text-gray-400 tabular-nums">{Math.round(zoom * 100)}%</span>
+                    <button onClick={zoomIn} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Zoom In">
+                        <AppIcon name="ZoomIn" size={15} />
                     </button>
-                    <button onClick={fitToScreen} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Fit to Viewport (F)">
-                        <AppIcon name="Maximize" size={18} />
+                    <button onClick={fitToScreen} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Fit to Viewport (F)">
+                        <AppIcon name="Maximize" size={15} />
                     </button>
-                    <button onClick={resetView} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Reset View & W/L (R)">
-                        <AppIcon name="RotateCcw" size={16} />
+                    <button onClick={resetView} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Reset View & W/L (R)">
+                        <AppIcon name="RotateCcw" size={14} />
                     </button>
                     {seriesInstances.length > 1 && (
                         <div className="ml-1 flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 px-2 py-1 font-mono text-[11px] text-slate-300">
@@ -2746,9 +2874,9 @@ const ImageViewer2D = ({
                     )}
                 </div>
 
-                <div className="flex items-center gap-2 flex-nowrap">
+                <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
                     {/* View Controls Group */}
-                    <div className="flex items-center gap-1.5 bg-slate-900/60 p-0.5 rounded-lg border border-slate-800/80">
+                    <div className="flex items-center gap-0.5 bg-slate-900/60 p-0.5 rounded-lg border border-slate-800/80">
                         <button
                             onClick={() => setInverted((current) => !current)}
                             className={`rounded-lg p-1.5 text-xs transition ${inverted
@@ -2757,22 +2885,22 @@ const ImageViewer2D = ({
                                 }`}
                             title="Invert Colors (I)"
                         >
-                            <AppIcon name="Contrast" size={16} />
+                            <AppIcon name="Contrast" size={15} />
                         </button>
 
                         <div className="relative" ref={enhancePopoverRef}>
                             <button
                                 type="button"
                                 onClick={() => setEnhancePopoverOpen((open) => !open)}
-                                className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                                className={`flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
                                     enhancementActive || enhancePopoverOpen
                                         ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
                                         : 'bg-transparent text-gray-400 hover:text-white'
                                 }`}
                                 title="Clinical Enhancement (CLAHE / Sharpen)"
                             >
-                                <AppIcon name={enhancementProcessing ? 'Loader2' : 'Sparkles'} size={15} className={enhancementProcessing ? 'animate-spin' : ''} />
-                                <span className="hidden xl:inline">
+                                <AppIcon name={enhancementProcessing ? 'Loader2' : 'Sparkles'} size={14} className={enhancementProcessing ? 'animate-spin' : ''} />
+                                <span className="hidden 2xl:inline">
                                     {enhancementActive
                                         ? (CLINICAL_2D_PRESETS[enhancementPreset]?.label || 'Enhanced')
                                         : 'Enhance'}
@@ -2862,15 +2990,15 @@ const ImageViewer2D = ({
                                 if (current) setLoupePointer(null);
                                 return !current;
                             })}
-                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                            className={`flex items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
                                 loupeActive
                                     ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
                                     : 'bg-transparent text-gray-400 hover:text-white'
                             }`}
                             title="Diagnostic Loupe 2×–4× (M)"
                         >
-                            <AppIcon name="Search" size={15} />
-                            <span className="hidden xl:inline">Loupe</span>
+                            <AppIcon name="Search" size={14} />
+                            <span className="hidden 2xl:inline">Loupe</span>
                         </button>
 
                         <div className="h-4 w-px bg-slate-800/90" />
@@ -2918,7 +3046,7 @@ const ImageViewer2D = ({
 
 
                     {/* Diagnostic Mode Tools Group */}
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                         <button
                             disabled={Boolean(study?.readOnly)}
                             onClick={() => {
@@ -2937,14 +3065,14 @@ const ImageViewer2D = ({
                                 setMeasurementDragState(null);
                                 setPreviewPoint(null);
                             }}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${measureMode
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-40 ${measureMode
                                 ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-400'
                                 : 'bg-slate-800 text-gray-400 hover:text-white'
                                 }`}
                             title="Measurement Mode (Length, Angle, Perio %)"
                         >
-                            <AppIcon name="Ruler" size={15} />
-                            <span className="hidden xl:inline">Measure</span>
+                            <AppIcon name="Ruler" size={14} />
+                            <span className="hidden 2xl:inline">Measure</span>
                         </button>
 
                         <button
@@ -2961,7 +3089,7 @@ const ImageViewer2D = ({
                                 setMeasurementDragState(null);
                                 setPreviewPoint(null);
                             }}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${calibrationMode
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-40 ${calibrationMode
                                 ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-300'
                                 : calibrationMethod === 'manual'
                                     ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
@@ -2973,8 +3101,8 @@ const ImageViewer2D = ({
                                 ? `Manual Calibration active (${effectivePixelSpacing?.toFixed(3)} mm/px) — click to recalibrate`
                                 : 'Manual calibration (draw reference line)'}
                         >
-                            <AppIcon name="Gauge" size={15} />
-                            <span className="hidden xl:inline">
+                            <AppIcon name="Gauge" size={14} />
+                            <span className="hidden 2xl:inline">
                                 {calibrationMethod === 'manual' ? 'Calibrated' : 'Calibrate'}
                             </span>
                         </button>
@@ -2997,25 +3125,25 @@ const ImageViewer2D = ({
                                     return next;
                                 });
                             }}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${annotateMode
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-40 ${annotateMode
                                 ? 'border border-rose-500/40 bg-rose-500/20 text-rose-300'
                                 : 'bg-slate-800 text-gray-400 hover:text-white'
                                 }`}
                             title="Annotation Mode"
                         >
-                            <AppIcon name="Edit3" size={15} />
+                            <AppIcon name="Edit3" size={14} />
                             <span className="hidden xl:inline">Annotate</span>
                         </button>
                         <button
                             type="button"
                             onClick={() => setImplant2dBarOpen((v) => !v)}
-                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${implant2dBarOpen
+                            className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition ${implant2dBarOpen
                                 ? 'border border-sky-500/40 bg-sky-500/20 text-sky-300'
                                 : 'bg-slate-800 text-gray-400 hover:text-white'
                                 }`}
                             title="2D Implant Simulation"
                         >
-                            <AppIcon name="CircleDotDashed" size={15} />
+                            <AppIcon name="CircleDotDashed" size={14} />
                             <span className="hidden xl:inline">Implant</span>
                         </button>
                     </div>
@@ -3024,10 +3152,10 @@ const ImageViewer2D = ({
 
                     <div className="h-4 w-px bg-slate-800" />
 
-                    {/* Actions Group (Export, Session, New) */}
-                    <div className="flex items-center gap-1.5">
-                        <button onClick={captureScreenshot} className="rounded-lg bg-slate-800 p-2 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Save Screenshot">
-                            <AppIcon name="Camera" size={15} />
+                    {/* Actions Group (Export, Tags, Session, New, Submit) */}
+                    <div className="flex items-center gap-1">
+                        <button onClick={captureScreenshot} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Save Screenshot">
+                            <AppIcon name="Camera" size={14} />
                         </button>
                         {analysisCaseContext && onCaptureForCase && (
                             <div className="flex items-center gap-1.5">
@@ -3035,10 +3163,10 @@ const ImageViewer2D = ({
                                     type="button"
                                     onClick={() => captureForAnalysisCase()}
                                     disabled={caseCaptureState === 'saving'}
-                                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${caseCaptureState === 'saved' ? 'bg-emerald-500/20 text-emerald-300' : caseCaptureState === 'stale' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : caseCaptureState === 'error' ? 'bg-rose-500/20 text-rose-300' : 'bg-cyan-600 text-white hover:bg-cyan-500'}`}
+                                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition ${caseCaptureState === 'saved' ? 'bg-emerald-500/20 text-emerald-300' : caseCaptureState === 'stale' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : caseCaptureState === 'error' ? 'bg-rose-500/20 text-rose-300' : 'bg-cyan-600 text-white hover:bg-cyan-500'}`}
                                     title={caseCaptureError || 'Simpan canonical render bersih dan beranotasi untuk PDF kasus'}
                                 >
-                                    <AppIcon name={caseCaptureState === 'saving' ? 'Loader2' : caseCaptureState === 'saved' ? 'Check' : caseCaptureState === 'stale' ? 'RefreshCw' : 'Camera'} size={15} className={caseCaptureState === 'saving' ? 'animate-spin' : ''} />
+                                    <AppIcon name={caseCaptureState === 'saving' ? 'Loader2' : caseCaptureState === 'saved' ? 'Check' : caseCaptureState === 'stale' ? 'RefreshCw' : 'Camera'} size={14} className={caseCaptureState === 'saving' ? 'animate-spin' : ''} />
                                     <span>{caseCaptureState === 'saving' ? 'Menyimpan…' : caseCaptureState === 'saved' ? 'Siap untuk laporan' : caseCaptureState === 'stale' ? 'Perlu diperbarui' : caseCaptureState === 'error' ? 'Gagal — coba lagi' : 'Simpan Gambar Laporan'}</span>
                                 </button>
                                 {caseCaptureError && caseCaptureState === 'error' && (
@@ -3049,7 +3177,7 @@ const ImageViewer2D = ({
                             </div>
                         )}
 
-                        <Dropdown label="Export" icon="Download" labelClassName="hidden lg:inline">
+                        <Dropdown label="Export" icon="Download" labelClassName="hidden 2xl:inline">
                             <DropdownItem
                                 label="Export Report"
                                 icon="FileText"
@@ -3062,8 +3190,27 @@ const ImageViewer2D = ({
                             />
                         </Dropdown>
 
-                        {(annotations.length > 0 || measurements.length > 0) && !study?.readOnly && (
-                            <Dropdown label="Session" icon="Package" labelClassName="hidden lg:inline">
+                        {(annotations.length > 0 || measurements.length > 0 || implants2d.length > 0 || nerveLines2d.length > 0) && (
+                            <button
+                                type="button"
+                                onClick={() => setClinicalTagsOpen((prev) => !prev)}
+                                className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
+                                    clinicalTagsOpen
+                                        ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                                        : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
+                                }`}
+                                title="Lihat semua Clinical Tags, temuan & spesifikasi implant"
+                            >
+                                <AppIcon name="Tags" size={14} />
+                                <span className="hidden lg:inline">Tags</span>
+                                <span className="rounded bg-slate-950/70 px-1 py-0.5 font-mono text-[10px] leading-none text-cyan-300">
+                                    {annotations.length + implants2d.length}
+                                </span>
+                            </button>
+                        )}
+
+                        {(annotations.length > 0 || measurements.length > 0 || implants2d.length > 0 || nerveLines2d.length > 0) && !study?.readOnly && (
+                            <Dropdown label="Session" icon="Package" labelClassName="hidden 2xl:inline">
                                 <DropdownItem
                                     label="Save Session"
                                     icon="Save"
@@ -3078,7 +3225,7 @@ const ImageViewer2D = ({
                         )}
 
                         {!study?.readOnly && (
-                            <Dropdown label="New" icon="Plus" labelClassName="hidden lg:inline">
+                            <Dropdown label="New" icon="Plus" labelClassName="hidden 2xl:inline">
                                 <DropdownItem
                                     label="New Session"
                                     icon="PlusCircle"
@@ -3091,24 +3238,29 @@ const ImageViewer2D = ({
                                 />
                             </Dropdown>
                         )}
+
+                        <WorkstationSubmitButton
+                            submission={dpjpSubmission}
+                            onClick={onSubmitToDpjp}
+                        />
                     </div>
 
                     <div className="h-4 w-px bg-slate-800" />
 
                     {/* System Controls Group (Fullscreen, Help) */}
-                    <div className="flex items-center gap-1.5 bg-slate-900/60 p-0.5 rounded-lg border border-slate-800/80">
+                    <div className="flex items-center gap-0.5 bg-slate-900/60 p-0.5 rounded-lg border border-slate-800/80">
                         <button onClick={toggleFullscreen} className="rounded-lg bg-transparent p-1.5 text-gray-400 transition hover:bg-slate-800 hover:text-white" title={isFullscreen ? 'Exit Fullscreen (F)' : 'Enter Fullscreen (F)'}>
-                            <AppIcon name={isFullscreen ? 'Minimize2' : 'Maximize2'} size={15} />
+                            <AppIcon name={isFullscreen ? 'Minimize2' : 'Maximize2'} size={14} />
                         </button>
                         <ShortcutHelpButton shortcuts={IMAGE_VIEWER_SHORTCUTS} />
                     </div>
 
                     {allowSeriesSwitch && (
                         <>
-                            <div className="mx-1 h-6 w-px bg-slate-800" />
-                            <button onClick={() => setShowSeriesPanel((prev) => !prev)} className="flex items-center gap-1.5 rounded-lg bg-purple-600 px-2.5 py-1.5 text-xs font-medium text-white transition shadow-lg shadow-purple-600/20 hover:bg-purple-500">
-                                <AppIcon name="Layers" size={15} />
-                                <span className="hidden sm:inline">Series</span>
+                            <div className="h-5 w-px bg-slate-800" />
+                            <button onClick={() => setShowSeriesPanel((prev) => !prev)} className="flex items-center gap-1 rounded-lg bg-purple-600 px-2 py-1.5 text-xs font-medium text-white whitespace-nowrap transition shadow-lg shadow-purple-600/20 hover:bg-purple-500">
+                                <AppIcon name="Layers" size={14} />
+                                <span className="hidden xl:inline">Series</span>
                             </button>
                         </>
                     )}
@@ -4066,6 +4218,8 @@ const ImageViewer2D = ({
                     mode={sessionModalMode || 'save'}
                     annotationCount={annotations.length}
                     measurementCount={measurements.length}
+                    implantCount={implants2d.length}
+                    nerveCount={nerveLines2d.length}
                     loading={sessionSaving}
                     error={sessionError}
                     onClose={() => {
@@ -4095,6 +4249,181 @@ const ImageViewer2D = ({
                             {derivedCapture.capture_mode === 'mpr_native' ? 'Exact' : 'Planar'}
                         </span>
                     </div>
+                )}
+
+                {clinicalTagsOpen && (
+                    <aside
+                        data-xcore-ui="true"
+                        aria-label="Clinical Tags Inspector"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onWheel={(e) => e.stopPropagation()}
+                        className="absolute bottom-0 right-0 top-0 z-[82] flex w-[340px] flex-col border-l border-slate-800 bg-slate-950 text-slate-100"
+                    >
+                        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+                            <div>
+                                <div className="text-[10px] font-bold uppercase tracking-[0.2em] text-cyan-300">
+                                    Clinical Tags &amp; Findings
+                                </div>
+                                <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                                    {annotations.length} tags · {implants2d.length} implants · {measurements.length} meas
+                                    {study?.readOnly ? ' · READ-ONLY' : ''}
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setClinicalTagsOpen(false)}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            >
+                                <AppIcon name="X" size={16} />
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+                            <div>
+                                <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    Clinical Tags ({annotations.length})
+                                </div>
+                                {annotations.length === 0 ? (
+                                    <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3 text-xs text-slate-500">
+                                        Belum ada clinical tag pada citra ini.
+                                    </div>
+                                ) : (
+                                    <div className="space-y-2">
+                                        {annotations.map((ann, idx) => {
+                                            const meta = ann.metadata || {};
+                                            const tooth = meta.tooth_number || meta.toothNumber || meta.tooth || '';
+                                            const findingType = meta.finding_type || meta.findingType || '';
+                                            const severity = meta.severity || '';
+                                            const surface = meta.surface || '';
+                                            const notes = meta.clinical_notes || meta.clinicalNotes || meta.notes || meta.description || '';
+                                            const labelText = ann.label || meta.label || findingType || ann.type || `Tag #${idx + 1}`;
+                                            return (
+                                                <div
+                                                    key={ann.id || idx}
+                                                    className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 text-xs space-y-1.5"
+                                                >
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div className="flex items-center gap-1.5 min-w-0">
+                                                            <span
+                                                                className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+                                                                style={{ backgroundColor: ann.color || '#38bdf8' }}
+                                                            />
+                                                            <span className="font-semibold text-white truncate">{labelText}</span>
+                                                        </div>
+                                                        {tooth && (
+                                                            <span className="shrink-0 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-200">
+                                                                #{tooth}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1">
+                                                        {findingType && (
+                                                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                                                {String(findingType).replace(/_/g, ' ')}
+                                                            </span>
+                                                        )}
+                                                        {severity && (
+                                                            <span className="rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+                                                                {severity}
+                                                            </span>
+                                                        )}
+                                                        {surface && (
+                                                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                                                {surface}
+                                                            </span>
+                                                        )}
+                                                        {ann.type && (
+                                                            <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-400">
+                                                                {ann.type}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {notes && (
+                                                        <p className="text-[11px] leading-relaxed text-slate-300">
+                                                            {notes}
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+                            <div>
+                                <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                    2D Implants ({implants2d.length})
+                                </div>
+                                {implants2d.length === 0 ? (
+                                    <div className="rounded-lg border border-slate-800 bg-slate-900/50 p-3 text-xs text-slate-500">
+                                        Belum ada implant 2D pada citra ini.
+                                    </div>
+                                ) : (
+                                    <div className="space-y-2">
+                                        {implants2d.map((imp, idx) => {
+                                            const parts = [];
+                                            if (imp.abutmentEnabled) parts.push(`Abutment ${imp.abutmentAngleDeg || 0}°`);
+                                            if (imp.healingCapEnabled) parts.push(`Healing Cap ${imp.healingHeightMm || 4}mm`);
+                                            if (imp.scanBodyEnabled) parts.push('Scan Body');
+                                            if (imp.crownEnabled) parts.push(`Crown (${imp.crownType || 'molar'})`);
+                                            if (imp.sleeveEnabled) parts.push(`Guide Sleeve`);
+                                            return (
+                                                <div
+                                                    key={imp.id || idx}
+                                                    onClick={() => setSelectedImplant2dId(imp.id)}
+                                                    className={`cursor-pointer rounded-xl border p-3 text-xs space-y-1 transition ${
+                                                        selectedImplant2dId === imp.id
+                                                            ? 'border-cyan-400/60 bg-cyan-500/15'
+                                                            : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="font-semibold text-white">
+                                                            #{idx + 1} · {imp.brand || 'Implant'} ({imp.geometryType || 'tapered'})
+                                                        </span>
+                                                        <span className="font-mono text-[11px] font-semibold text-cyan-300">
+                                                            Ø{Number(imp.diameterMm || 0).toFixed(1)} × L{Number(imp.lengthMm || 0).toFixed(1)} mm
+                                                        </span>
+                                                    </div>
+                                                    <div className="text-[11px] text-slate-400">
+                                                        Rotasi: {Number(imp.rotationDeg || 0).toFixed(1)}° · {calibration2d.isCalibrated ? 'Calibrated' : 'Uncalibrated (visual)'}
+                                                    </div>
+                                                    {parts.length > 0 && (
+                                                        <div className="flex flex-wrap gap-1 pt-0.5">
+                                                            {parts.map((p) => (
+                                                                <span key={p} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">
+                                                                    {p}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+
+                            {measurements.length > 0 && (
+                                <div>
+                                    <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                        Measurements ({measurements.length})
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {measurements.map((m, idx) => (
+                                            <div key={m.id || idx} className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2 text-xs">
+                                                <span className="text-slate-300 capitalize">{m.tool || m.type || 'distance'} #{idx + 1}</span>
+                                                <span className="font-mono font-semibold text-amber-300">
+                                                    {m.label || (Number.isFinite(m.distanceMm) ? `${m.distanceMm.toFixed(2)} mm` : '—')}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </aside>
                 )}
 
                 {implant2dBarOpen && (

@@ -10,14 +10,23 @@ import {
   listStudentSupervisors,
   resubmitStudentApproval,
 } from './utils/studentApprovalsApi';
+import SubmitToDpjpModal from './components/SubmitToDpjpModal';
+import { buildImagingUrl } from './utils/imagingUrl';
 
 const STATUS_TABS = [
-  { id: 'pending', label: 'Pending' },
+  { id: 'pending', label: 'Pending Review' },
   { id: 'revision_requested', label: 'Revision' },
   { id: 'approved', label: 'Approved' },
   { id: 'rejected', label: 'Rejected' },
   { id: 'all', label: 'All' },
 ];
+
+const statusLabel = (status) => {
+  if (status === 'approved') return 'Approved';
+  if (status === 'rejected') return 'Rejected';
+  if (status === 'revision_requested') return 'Revision Requested';
+  return 'Pending Review';
+};
 
 const statusBadgeClass = (status) => {
   if (status === 'approved') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40';
@@ -43,6 +52,7 @@ const StudentApprovalsPage = () => {
   const [decisionNote, setDecisionNote] = useState('');
   const [resubmitNote, setResubmitNote] = useState('');
   const [submittingId, setSubmittingId] = useState(null);
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
 
   const loadApprovals = useCallback(async () => {
     if (!canAccessPage) {
@@ -150,6 +160,16 @@ const StudentApprovalsPage = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {isStudent && (
+                  <button
+                    type="button"
+                    onClick={() => setSubmitModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400"
+                  >
+                    <Icon name="Send" size={14} />
+                    <span>Submit Case</span>
+                  </button>
+                )}
                 {STATUS_TABS.map((tab) => (
                   <button
                     key={tab.id}
@@ -189,8 +209,20 @@ const StudentApprovalsPage = () => {
                     Loading submissions...
                   </div>
                 ) : approvals.length === 0 ? (
-                  <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
-                    No {statusFilter === 'all' ? '' : statusFilter} submissions found.
+                  <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center space-y-3">
+                    <div className="text-xs text-secondary">
+                      No {statusFilter === 'all' ? '' : statusLabel(statusFilter).toLowerCase()} submissions found.
+                    </div>
+                    {isStudent && (
+                      <button
+                        type="button"
+                        onClick={() => setSubmitModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                      >
+                        <Icon name="Send" size={13} />
+                        <span>Submit Case to DPJP</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   approvals.map((item) => {
@@ -214,7 +246,7 @@ const StudentApprovalsPage = () => {
                             </div>
                           </div>
                           <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadgeClass(item.status)}`}>
-                            {item.status}
+                            {statusLabel(item.status)}
                           </span>
                         </div>
 
@@ -272,7 +304,7 @@ const StudentApprovalsPage = () => {
                 ) : (
                   <div className="space-y-4 rounded-xl border border-primary bg-surface-elevated p-5">
                     {isDentist && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
                         <span className="inline-flex items-center gap-1.5">
                           <Icon name="Lock" size={14} />
                           Read-Only · Student Submission
@@ -299,7 +331,7 @@ const StudentApprovalsPage = () => {
                         <div className="text-[10px] uppercase text-secondary">Status · Version</div>
                         <div className="mt-1 flex items-center gap-2">
                           <span className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadgeClass(selectedDetail.approval.status)}`}>
-                            {selectedDetail.approval.status}
+                            {statusLabel(selectedDetail.approval.status)}
                           </span>
                           <span className="font-mono text-[11px] text-secondary">
                             v{selectedDetail.approval.submissionVersion || 1}
@@ -309,42 +341,165 @@ const StudentApprovalsPage = () => {
                     </div>
 
                     <div>
-                      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
-                        Studies &amp; Series ({selectedDetail.series?.length || 0})
-                      </h2>
-                      {(selectedDetail.studies || []).length > 0 && (
-                        <div className="mb-2 flex flex-wrap gap-2">
-                          {selectedDetail.studies.map((st) => (
-                            <a
-                              key={st.id}
-                              href={`/?studyId=${st.id}&readOnly=1`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
-                            >
-                              <Icon name="ExternalLink" size={12} />
-                              Open Viewer (Read-Only): {st.studyDescription || st.studyUid}
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                      <div className="space-y-2">
-                        {(selectedDetail.series || []).map((ser) => (
-                          <div key={ser.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-primary">
-                                {ser.modality || 'CBCT'} · {ser.seriesDescription || ser.seriesUid}
-                              </span>
-                              <span className="font-mono text-[11px] text-secondary">
-                                {ser.instanceCount} slices
-                              </span>
-                            </div>
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-xs font-semibold uppercase tracking-wide text-secondary">
+                          Submitted Case Gallery &amp; Series ({selectedDetail.series?.length || 0})
+                        </h2>
+                        {(selectedDetail.studies || []).length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {selectedDetail.studies.map((st) => {
+                              const openReadOnly = isDentist;
+                              const viewerHref = openReadOnly
+                                ? `/?studyId=${st.id}&readOnly=1`
+                                : `/?studyId=${st.id}`;
+                              return (
+                                <a
+                                  key={st.id}
+                                  href={viewerHref}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500"
+                                >
+                                  <Icon name="FolderOpen" size={13} />
+                                  {openReadOnly
+                                    ? `Open Viewer (Read-Only): ${st.studyDescription || st.studyUid}`
+                                    : selectedDetail.approval.status === 'revision_requested'
+                                      ? `Perbaiki di Viewer: ${st.studyDescription || st.studyUid}`
+                                      : `Open Viewer: ${st.studyDescription || st.studyUid}`}
+                                </a>
+                              );
+                            })}
                           </div>
-                        ))}
-                        {(!selectedDetail.series || selectedDetail.series.length === 0) && (
-                          <div className="text-xs text-secondary">No series attached.</div>
                         )}
                       </div>
+
+                      {(selectedDetail.series || []).length > 0 ? (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {selectedDetail.series.map((ser) => {
+                            const parentStudy = (selectedDetail.studies || []).find((s) => Number(s.id) === Number(ser.studyId)) || selectedDetail.studies?.[0];
+                            const studyId = ser.studyId || parentStudy?.id;
+                            const studyFolder = ser.studyFolder || parentStudy?.studyUid || '';
+                            const is3DSeries = Number(ser.instanceCount || 0) > 1
+                              || String(ser.modality || '').toUpperCase().includes('CBCT')
+                              || String(ser.modality || '').toUpperCase() === 'CT';
+                            const thumbPath = is3DSeries
+                              ? `/thumbnail/${studyFolder}/${ser.seriesUid}`
+                              : `/image/${studyFolder}/${ser.seriesUid}`;
+                            const thumbUrl = studyFolder ? buildImagingUrl(thumbPath) : '';
+                            const seriesAnnotations = (selectedDetail.annotations || []).filter(
+                              (a) => a.seriesUid === ser.seriesUid
+                            );
+                            const seriesPlan = (selectedDetail.implantPlans || []).find(
+                              (p) => p.seriesUid === ser.seriesUid
+                            );
+                            const seriesImplantCount = Array.isArray(seriesPlan?.implants) ? seriesPlan.implants.length : 0;
+                            const seriesNerveCount = Array.isArray(seriesPlan?.nerveCanals)
+                              ? seriesPlan.nerveCanals.filter((c) => Array.isArray(c?.points) && c.points.length > 0).length
+                              : 0;
+                            const roParam = isDentist ? '&readOnly=1' : '';
+                            const encodedSeries = encodeURIComponent(ser.seriesUid || '');
+
+                            return (
+                              <div
+                                key={ser.id}
+                                className="overflow-hidden rounded-xl border border-primary bg-canvas flex flex-col justify-between"
+                              >
+                                <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={ser.seriesDescription || ser.seriesUid}
+                                      className="h-full w-full object-contain"
+                                      onError={(e) => {
+                                        e.currentTarget.style.display = 'none';
+                                      }}
+                                    />
+                                  ) : (
+                                    <Icon name={is3DSeries ? 'Box' : 'Image'} size={28} className="text-slate-600" />
+                                  )}
+                                  <span className={`absolute left-2 top-2 rounded px-2 py-0.5 text-[10px] font-bold uppercase text-white ${
+                                    is3DSeries ? 'bg-indigo-600/90' : 'bg-emerald-600/90'
+                                  }`}>
+                                    {is3DSeries ? '3D CBCT' : (ser.modality || '2D')}
+                                  </span>
+                                  <span className="absolute bottom-2 right-2 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] text-slate-200">
+                                    {ser.instanceCount} {ser.instanceCount === 1 ? 'image' : 'slices'}
+                                  </span>
+                                </div>
+
+                                <div className="p-3 space-y-2.5">
+                                  <div>
+                                    <div className="truncate text-xs font-semibold text-primary" title={ser.seriesDescription || ser.seriesUid}>
+                                      {ser.seriesDescription || ser.seriesUid}
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                                      <span className={`rounded px-1.5 py-0.5 ${seriesAnnotations.length > 0 ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300' : 'bg-surface text-secondary'}`}>
+                                        {seriesAnnotations.length} Tags
+                                      </span>
+                                      <span className={`rounded px-1.5 py-0.5 ${seriesImplantCount > 0 ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300' : 'bg-surface text-secondary'}`}>
+                                        {seriesImplantCount} Implants
+                                      </span>
+                                      {seriesNerveCount > 0 && (
+                                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
+                                          {seriesNerveCount} Nerves
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {studyId && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {is3DSeries ? (
+                                        <>
+                                          <a
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=3d${roParam}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
+                                          >
+                                            <Icon name="Box" size={12} />
+                                            <span>3D</span>
+                                          </a>
+                                          <a
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=slice${roParam}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
+                                          >
+                                            <Icon name="SlidersHorizontal" size={12} />
+                                            <span>MPR</span>
+                                          </a>
+                                          <a
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=linked${roParam}`}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
+                                          >
+                                            <Icon name="LayoutGrid" size={12} />
+                                            <span>Quad</span>
+                                          </a>
+                                        </>
+                                      ) : (
+                                        <a
+                                          href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=2d${roParam}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
+                                        >
+                                          <Icon name="Eye" size={12} />
+                                          <span>{isDentist ? 'Review 2D (Read-Only)' : 'Buka 2D Viewer'}</span>
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-secondary">No series attached.</div>
+                      )}
                     </div>
 
                     <div>
@@ -372,20 +527,127 @@ const StudentApprovalsPage = () => {
                       </div>
                     </div>
 
+                    <div>
+                      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
+                        Clinical Tags &amp; Annotations ({selectedDetail.annotations?.length || 0})
+                      </h2>
+                      {(selectedDetail.annotations || []).length > 0 ? (
+                        <div className="space-y-2">
+                          {selectedDetail.annotations.map((ann) => {
+                            const meta = ann.metadata || {};
+                            const tooth = meta.tooth_number || meta.toothNumber || meta.tooth || '';
+                            const findingType = meta.finding_type || meta.findingType || '';
+                            const severity = meta.severity || '';
+                            const surface = meta.surface || '';
+                            const clinicalNotes = meta.clinical_notes || meta.clinicalNotes || meta.notes || meta.description || '';
+                            const titleText = ann.label || meta.label || (findingType ? String(findingType).replace(/_/g, ' ') : ann.annotationType);
+                            return (
+                              <div key={ann.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+                                      style={{ backgroundColor: ann.color || '#38bdf8' }}
+                                    />
+                                    <span className="font-semibold text-primary truncate">{titleText}</span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    {tooth && (
+                                      <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-700 dark:text-cyan-200">
+                                        Gigi #{tooth}
+                                      </span>
+                                    )}
+                                    <span className="rounded border border-primary bg-surface px-1.5 py-0.5 font-mono text-[10px] uppercase text-secondary">
+                                      {ann.viewerType || '2d'} · {ann.annotationType}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {findingType && (
+                                    <span className="rounded bg-surface px-2 py-0.5 text-[10px] font-medium text-secondary">
+                                      Finding: {String(findingType).replace(/_/g, ' ')}
+                                    </span>
+                                  )}
+                                  {severity && (
+                                    <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-200">
+                                      Severity: {severity}
+                                    </span>
+                                  )}
+                                  {surface && (
+                                    <span className="rounded bg-surface px-2 py-0.5 text-[10px] text-secondary">
+                                      Surface: {surface}
+                                    </span>
+                                  )}
+                                </div>
+                                {clinicalNotes && (
+                                  <p className="text-[11px] text-secondary leading-relaxed">
+                                    {clinicalNotes}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-secondary">Belum ada clinical tag / anotasi tersimpan pada studi ini.</div>
+                      )}
+                    </div>
+
                     {(selectedDetail.implantPlans || []).length > 0 && (
                       <div>
                         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
                           Implant &amp; Nerve Plans ({selectedDetail.implantPlans.length})
                         </h2>
-                        <div className="space-y-1.5">
-                          {selectedDetail.implantPlans.map((plan, idx) => (
-                            <div key={`${plan.studyId}-${plan.seriesUid}-${idx}`} className="rounded-lg border border-primary bg-canvas p-2.5 text-xs">
-                              <span className="font-semibold text-primary">Series {plan.seriesUid}</span>
-                              <span className="ml-2 font-mono text-[11px] text-secondary">
-                                v{plan.version} · {Array.isArray(plan.implants) ? plan.implants.length : 0} implants · {Array.isArray(plan.nerveCanals) ? plan.nerveCanals.length : 0} nerve canals
-                              </span>
-                            </div>
-                          ))}
+                        <div className="space-y-2">
+                          {selectedDetail.implantPlans.map((plan, idx) => {
+                            const implants = Array.isArray(plan.implants) ? plan.implants : [];
+                            const nerves = Array.isArray(plan.nerveCanals) ? plan.nerveCanals : [];
+                            return (
+                              <div key={`${plan.studyId}-${plan.seriesUid}-${idx}`} className="rounded-lg border border-primary bg-canvas p-3 text-xs space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-primary">Series {plan.seriesUid}</span>
+                                  <span className="font-mono text-[11px] text-secondary">
+                                    v{plan.version} · {implants.length} implants · {nerves.length} nerve canals
+                                  </span>
+                                </div>
+                                {implants.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    {implants.map((imp, impIdx) => {
+                                      const attachments = [];
+                                      if (imp.abutmentEnabled) attachments.push(`Abutment ${imp.abutmentAngleDeg || 0}°`);
+                                      if (imp.healingCapEnabled) attachments.push(`Healing Cap ${imp.healingHeightMm || 4}mm`);
+                                      if (imp.scanBodyEnabled) attachments.push('Scan Body');
+                                      if (imp.crownEnabled) attachments.push(`Crown (${imp.crownType || 'molar'})`);
+                                      if (imp.sleeveEnabled) attachments.push('Guide Sleeve');
+                                      const spaceBadge = imp.coordinateSpace === 'image-2d' ? '2D' : '3D';
+                                      return (
+                                        <div key={imp.id || impIdx} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/60 bg-surface px-2.5 py-1.5">
+                                          <div className="flex items-center gap-2">
+                                            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-700 dark:text-cyan-300">
+                                              {spaceBadge}
+                                            </span>
+                                            <span className="font-semibold text-primary">
+                                              #{impIdx + 1} {imp.brand || 'Implant'} · {imp.geometryType || 'tapered'}
+                                            </span>
+                                          </div>
+                                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-secondary">
+                                            <span className="text-primary font-semibold">
+                                              Ø{Number(imp.diameterMm || 0).toFixed(1)} × L{Number(imp.lengthMm || 0).toFixed(1)} mm
+                                            </span>
+                                            {attachments.length > 0 && (
+                                              <span className="text-[10px] font-sans text-sky-600 dark:text-sky-300">
+                                                ({attachments.join(', ')})
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -465,10 +727,16 @@ const StudentApprovalsPage = () => {
                     ) : (
                       <div className="border-t border-primary pt-3">
                         {selectedDetail.approval.status === 'revision_requested' ? (
-                          <div className="space-y-2.5">
+                          <div className="space-y-2.5 rounded-xl border border-sky-500/35 bg-sky-500/10 p-3.5">
                             <div className="text-xs font-semibold text-sky-300">
-                              Revision Requested by DPJP — update your case/planning, then resubmit below.
+                              Revision Requested by DPJP — perbaiki kasus/anotasi di viewer, lalu klik Resubmit Revision di bawah.
                             </div>
+                            {selectedDetail.approval.note && (
+                              <div className="rounded-lg border border-sky-500/25 bg-canvas px-3 py-2 text-xs text-primary">
+                                <span className="font-semibold text-sky-300">Catatan DPJP: </span>
+                                <span>“{selectedDetail.approval.note}”</span>
+                              </div>
+                            )}
                             <textarea
                               rows={2}
                               value={resubmitNote}
@@ -486,8 +754,16 @@ const StudentApprovalsPage = () => {
                             </button>
                           </div>
                         ) : (
-                          <div className="text-xs text-secondary">
-                            Current status: <strong className="uppercase text-primary">{selectedDetail.approval.status}</strong> (Submission v{selectedDetail.approval.submissionVersion || 1}).
+                          <div className="space-y-1.5">
+                            <div className="text-xs text-secondary">
+                              Current status: <strong className="uppercase text-primary">{selectedDetail.approval.status}</strong> (Submission v{selectedDetail.approval.submissionVersion || 1}).
+                            </div>
+                            {(selectedDetail.approval.status === 'approved' || selectedDetail.approval.status === 'rejected') && (
+                              <div className="inline-flex items-center gap-1.5 rounded-lg border border-primary bg-canvas px-2.5 py-1 text-[11px] font-medium text-secondary">
+                                <Icon name="Lock" size={12} />
+                                <span>Final Decision Locked · Riwayat keputusan tersimpan</span>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -499,6 +775,19 @@ const StudentApprovalsPage = () => {
           )}
         </div>
       </main>
+
+      {isStudent && (
+        <SubmitToDpjpModal
+          isOpen={submitModalOpen}
+          onClose={() => setSubmitModalOpen(false)}
+          onSubmitted={async (assignment) => {
+            await loadApprovals();
+            if (assignment?.id) {
+              await handleOpenDetail(assignment.id);
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

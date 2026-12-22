@@ -125,8 +125,22 @@ const AnnotationHistoryPanel = ({
                     <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">Local</span>
                   )}
                   <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
-                    {(snapshot.annotations || []).length} items
+                    {(snapshot.annotations || []).length} tags
                   </span>
+                  {(() => {
+                    const fs = snapshot.feature_state || snapshot.featureState || {};
+                    const impCount = Array.isArray(fs.implants2d)
+                      ? fs.implants2d.length
+                      : Array.isArray(fs.implants3d)
+                        ? fs.implants3d.length
+                        : 0;
+                    if (!impCount) return null;
+                    return (
+                      <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                        {impCount} imp
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="mt-1 text-xs text-slate-400">{snapshot.note || 'No note'}</div>

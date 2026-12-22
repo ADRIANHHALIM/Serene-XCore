@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { nameOf } from '../describe.mjs';
-import { isTextual, measure } from '../state/measurements.mjs';
+import { isOutline, isSegmentBrush, isTextual, kindDrawn, measure } from '../state/measurements.mjs';
 import { labelAt } from '../state/barPlace.mjs';
-import { assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
+import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
+import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
+import { fromFlat } from '../volume/arch.mjs';
+import { edgesOn } from '../volume/mask.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { implantShape } from '../volume/implantShape.mjs';
 import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs';
@@ -32,9 +35,10 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
   const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id]).map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
   return (
     <>
+      {shown.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} number={numbers?.[o.id]} />)}
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
       {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
-      {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview'].includes(o.kind)).map((o) => {
+      {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment'].includes(o.kind)).map((o) => {
         const points = o.points.map(toScreen);
         // A mark belongs to a picture only when all of it lies in that plane.
         if (surface.curved || points.some(([, , off]) => Math.abs(off) > surface.near)) return null;
@@ -45,7 +49,8 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
         ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} {...size} />
         : <Draft kind={draft.kind} points={draftPoints} placed={draft.points.length} />)}
-      {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={stroke.kind === 'brush' ? Math.max(4, 1.5 * perMm * (units ?? 1)) : 0} />}
+      {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={isSegmentBrush(stroke.kind) ? 2 * state.brushMm * perMm : (stroke.kind === 'brush' && Math.max(4, 1.5 * perMm * (units ?? 1))) || 0} />}
+      {pointer && isSegmentBrush(kindDrawn(state)) && !readOnly && <circle className={`ws-ball${kindDrawn(state) === 'segmentErase' ? ' is-erase' : ''}`} cx={pointer[0]} cy={pointer[1]} r={state.brushMm * perMm} />}
     </>
   );
 }
@@ -95,8 +100,9 @@ const ellipsePath = ([left, right, top, bottom]) => {
 
 function Outline({ kind, points, wide = 0 }) {
   if (points.length < 2) return null;
-  const d = smooth(points, kind === 'region' && points.length > 2);
-  if (kind === 'brush') return <path className="ws-brush" d={d} strokeWidth={wide} />;
+  const d = smooth(points, isOutline(kind) && points.length > 2);
+  if (kind === 'segmentErase') return <path className="ws-brush is-erase" d={d} strokeWidth={wide} />;
+  if (wide) return <path className="ws-brush" d={d} strokeWidth={wide} />;
   return <><path className="ws-mark-halo" d={d} /><path className="ws-mark is-filled" d={d} /></>;
 }
 
@@ -107,10 +113,10 @@ function Draft({ kind, points, placed = points.length }) {
     const [[x0, y0], [x1, y1]] = points;
     shape = ellipsePath([[x0, (y0 + y1) / 2], [x1, (y0 + y1) / 2], [(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1]]);
   }
-  if (kind === 'region' && points.length > 2) shape += 'Z';
+  if (isOutline(kind) && points.length > 2) shape += 'Z';
   return (
     <>
-      {shape && <><path className="ws-mark-halo" d={shape} /><path className={`ws-mark is-draft${kind === 'region' || kind === 'ellipse' ? ' is-filled' : ''}`} d={shape} /></>}
+      {shape && <><path className="ws-mark-halo" d={shape} /><path className={`ws-mark is-draft${isOutline(kind) || kind === 'ellipse' ? ' is-filled' : ''}`} d={shape} /></>}
       {points.slice(0, placed).map(([x, y], index) => <circle key={index} className="ws-node" cx={x} cy={y} r={3.5} />)}
     </>
   );
@@ -226,6 +232,38 @@ function PlainMark({ object, points, spot, selected, number, pick, grab, volume,
       ))}
       {spot?.to && <path className="ws-mark is-guide" d={line([spot.at, spot.to])} />}
       {number && spot ? <Numeral at={spot.at}>{number}</Numeral> : <Label at={at} text={onPicture(text)} />}
+    </g>
+  );
+}
+
+/**
+ * A segment where this picture cuts it. Its edge is worked out once for a slice, in the
+ * picture's own millimetres; zooming and moving only change where that is drawn.
+ */
+function SegmentMark({ object, state, surface, toScreen, named, pick, selected, number }) {
+  const { volume, pano } = state;
+  const arch = surface.curved ? activeArch(state) : null;
+  const loops = useMemo(
+    () => edgesOn(object.mask, volume, surface, { arch, slabMm: pano.thicknessMm, toWorld: (point) => fromFlat(volume, point) }),
+    [arch, object.mask, pano.thicknessMm, surface, volume],
+  );
+  const shape = useMemo(() => loops.map((loop) => `M${loop.map(([x, y]) => `${x.toFixed(3)} ${y.toFixed(3)}`).join('L')}Z`).join(''), [loops]);
+  if (!shape) return null;
+  const [zero, one] = [[0, 0], [1, 0]].map((spot) => toScreen(surface.toWorld(...spot)));
+  const perMm = one[0] - zero[0];
+  const onScreen = ([x, y]) => [zero[0] + (x * perMm), zero[1] + (y * perMm)];
+  const largest = loops.reduce((a, b) => (b.length > a.length ? b : a)).map(onScreen);
+  const [xs, ys] = [0, 1].map((axis) => largest.map((point) => point[axis]));
+  const top = [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 16];
+  const place = { d: shape, transform: `translate(${zero[0]} ${zero[1]}) scale(${perMm})`, vectorEffect: 'non-scaling-stroke' };
+  return (
+    <g className={`ws-segment${selected ? ' is-selected' : ''}`} style={{ '--ws-wax': SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length], pointerEvents: pick ? 'auto' : 'none' }}>
+      <path className="ws-mark-halo" {...place} />
+      <path className="ws-mark is-filled" fillRule="evenodd" {...place} />
+      {/* Only the edge can be picked: inside it people still aim, as anywhere else. */}
+      <path className="ws-hit" {...place} style={{ fill: 'none', pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
+      {number && <Numeral at={[top[0], Math.max(14, top[1])]}>{number}</Numeral>}
+      {!number && selected && named && !surface.curved && <Label at={[top[0], Math.max(14, top[1])]} text={formatMeasurement(measure(object, volume))} />}
     </g>
   );
 }

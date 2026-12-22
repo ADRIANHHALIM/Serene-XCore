@@ -36,6 +36,7 @@ export function openMatters(state) {
       });
     });
   });
+  objects.filter((o) => o.kind === 'segment' && !o.checked).forEach((segment) => matters.push({ id: `${segment.id}-edge`, about: segment.id, segment, text: 'segmentUnchecked', actions: [] }));
   // Broken limits first, then what is not assessed, then what only makes the work nicer.
   const rank = ({ tone, id }) => { if (tone === 'fail') return 0; return id === 'arch' || id === 'local' ? 2 : 1; };
   return matters.sort((a, b) => rank(a) - rank(b));

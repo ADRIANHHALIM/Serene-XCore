@@ -15,7 +15,7 @@
 
 export const TOOL_GROUPS = Object.freeze([
   { id: 'look', families: [['select'], ['window', 'pan', 'zoom']] },
-  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['ellipse', 'region', 'brush'], ['calibrate']] },
+  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['ellipse', 'region', 'brush'], ['segment', 'segmentOutline', 'segmentPaint', 'segmentErase'], ['calibrate']] },
   { id: 'plan', families: [['arch'], ['nerve'], ['implant']] },
 ]);
 
@@ -40,6 +40,7 @@ export const COMMANDS = Object.freeze([
   { id: 'ellipse', kind: 'tool', key: 'e', writes: true },
   { id: 'region', kind: 'tool', key: 'j', writes: true },
   { id: 'brush', kind: 'tool', key: 'u', writes: true },
+  { id: 'segment', kind: 'tool', key: 'y', writes: true, only: 'scan' },
   { id: 'arch', kind: 'tool', key: 'l', writes: true, only: 'scan' },
   { id: 'nerve', kind: 'tool', key: 'n', writes: true },
   { id: 'implant', kind: 'tool', key: 'm', writes: true },
@@ -53,6 +54,8 @@ export const COMMANDS = Object.freeze([
   { id: 'archNext', kind: 'action', key: '.', only: 'scan', action: { type: 'archStep', mm: 1 } },
   { id: 'rotateLeft', kind: 'action', key: '[', only: 'picture', action: { type: 'rotate', by: -90 } },
   { id: 'rotateRight', kind: 'action', key: ']', only: 'picture', action: { type: 'rotate', by: 90 } },
+  { id: 'brushSmaller', kind: 'action', key: '[', only: 'scan', writes: true, action: { type: 'brushSize', by: -1 } },
+  { id: 'brushLarger', kind: 'action', key: ']', only: 'scan', writes: true, action: { type: 'brushSize', by: 1 } },
   { id: 'mirror', kind: 'action', key: 'f', only: 'picture', action: { type: 'mirror' } },
   { id: 'imageBack', kind: 'ui', key: 'PageUp' },
   { id: 'imageNext', kind: 'ui', key: 'PageDown' },
@@ -89,8 +92,8 @@ export function keyOf(event) {
 export function commandForEvent(event, context) {
   const key = keyOf(event);
   if (!key) return null;
-  const command = COMMANDS.find((item) => item.key === key);
-  return command && isAvailable(command, context) ? command : null;
+  // A key can mean something else on a radiograph than on a scan, never two things on one.
+  return COMMANDS.find((item) => item.key === key && isAvailable(item, context)) || null;
 }
 
 /** Shortcut as printed on a key cap. */

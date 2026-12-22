@@ -348,3 +348,25 @@ fn a_missing_scan_axis_is_only_allowed_for_workspace_records() {
         .remove("record_schema");
     assert!(!validate_annotation_payload(&record).valid);
 }
+
+#[test]
+fn a_segment_is_only_kept_when_its_voxels_add_up() {
+    let segment = workspace_records()
+        .into_iter()
+        .find(|r| r.metadata["measurement_kind"] == "segment_volume")
+        .expect("the contract has a segment");
+    let check = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut record = segment.clone();
+        change(&mut record.coordinates["mask"]);
+        validate_annotation_payload(&record).valid
+    };
+    assert!(check(&|_| {}));
+    assert!(!check(&|mask| mask["count"] = json!(1)));
+    assert!(!check(&|mask| mask["size"] = json!([1, 1, 1])));
+    assert!(!check(
+        &|mask| mask["size"] = json!([4294967295u64, 4294967295u64, 4])
+    ));
+    assert!(!check(&|mask| mask["runs"] = json!("not base64!")));
+    assert!(!check(&|mask| mask["runs"] = json!("////////////")));
+    assert!(!check(&|mask| *mask = serde_json::Value::Null));
+}

@@ -25,7 +25,7 @@ export function valueOf(object, volume) {
 
 export const matterText = (matter, { objects, volume, limits }) => t.matters[matter.text]({
   ...matter,
-  name: matter.implant ? nameOf(matter.implant, objects) : '',
+  name: matter.implant || matter.segment ? nameOf(matter.implant || matter.segment, objects) : '',
   about: isAbout(volume),
   limit: { implantFail_nerve: limits.nerveMm, implantFail_implant: limits.implantMm }[matter.text],
 });

@@ -11,7 +11,7 @@ import { openMatters } from '../state/guidance.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
-const nameOf = (id) => t.commands[id][0];
+const nameOf = (id) => t.commands[id]?.[0] || t.kinds[id];
 const LAYOUT_COMMANDS = COMMANDS.filter(({ action }) => action?.type === 'layout');
 const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
@@ -117,14 +117,14 @@ export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, hi
   const drawn = draft?.points.length || 0;
   const kind = kindDrawn(state);
   const needed = POINTS_NEEDED[kind] ? POINTS_NEEDED[kind] - drawn : 0;
-  const hint = t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
+  const hint = (state.seeding?.point && t.segment.working) || t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
       {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
       {!pointed && (reading?.refusal
         ? warn(reading.refusal)
-        : <span role="status"><strong>{nameOf(bare ? 'peek' : tool)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>)}
+        : <span role="status"><strong>{nameOf(bare ? 'peek' : kind)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>)}
       {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
       {orientation.mirrored && warn(t.status.mirrored)}

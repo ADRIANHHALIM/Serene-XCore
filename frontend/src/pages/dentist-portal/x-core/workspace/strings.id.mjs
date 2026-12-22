@@ -18,7 +18,7 @@ export const t = Object.freeze({
   groups: { look: 'Lihat', measure: 'Ukur dan tandai', plan: 'Rencana', modes: 'Cara kerja' },
 
   // Beside the signs when the rail shows names, so they must fit in about twelve letters.
-  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Dua garis', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', keepTool: 'Tetap aktif', crosshairVisible: 'Garis bidik', peek: 'Tanpa coretan' },
+  short: { select: 'Pilih', window: 'Jendela', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Kurva', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Dua garis', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', segment: 'Segmen', segmentOutline: 'Per irisan', segmentPaint: 'Tambah', segmentErase: 'Hapus', keepTool: 'Tetap aktif', crosshairVisible: 'Garis bidik', peek: 'Tanpa coretan' },
   rail: 'Alat',
   showNames: 'Tampilkan nama alat',
   hideNames: 'Sembunyikan nama alat',
@@ -37,6 +37,9 @@ export const t = Object.freeze({
     calibrate: ['Kalibrasi skala', 'Klik kedua ujung benda yang ukurannya kamu tahu, misalnya bola 5 mm.'],
     arrow: ['Panah', 'Klik asal, lalu klik yang ditunjuk. Tulis keterangannya di kotak yang muncul.'],
     text: ['Catatan', 'Klik tempatnya, lalu tulis.'],
+    segment: ['Segmentasi otomatis', 'Klik di dalam area yang abunya seragam, misalnya kista, sinus, atau jalan napas. Shift+klik menambahkan ke yang dipilih.'],
+    brushSmaller: ['Kuas segmentasi lebih kecil', ''],
+    brushLarger: ['Kuas segmentasi lebih besar', ''],
     ellipse: ['Lingkaran', 'Klik dua sudutnya.'],
     region: ['Batas lesi', 'Klik mengelilingi, atau tahan lalu gambar bebas.'],
     brush: ['Kuas', 'Tahan lalu gambar.'],
@@ -90,6 +93,7 @@ export const t = Object.freeze({
     implantNoScale: 'Implan perlu skala. Kalibrasi fotonya dulu (C).',
     arch: 'Kurva hanya bisa diubah di aksial.',
     implantAxial: 'Tempatkan implan di potongan melintang, koronal, atau sagital.',
+    segmentOutline: 'Gambar batasnya di aksial, koronal, atau sagital.',
     pano: 'Panoramik meregangkan jarak. Pakai alat ini di potongan melintang.',
   },
   orientationDot: { known: 'Orientasi tercatat di DICOM', unknown: 'Orientasi tidak diketahui' },
@@ -137,7 +141,11 @@ export const t = Object.freeze({
     toothGuess: (tooth) => `Isi ${tooth}, perkiraan dari letaknya di lengkung`,
     condition: 'Kondisi',
     noCondition: 'Tanpa kondisi',
-    variantHints: { straight: 'Dua titik', curve: 'Banyak titik, misalnya sepanjang saluran akar', corner: 'Sudut di titik kedua', lines: 'Antara dua sumbu, dari mahkota ke ujung akar. Untuk Winter dan Schneider' },
+    variantHints: { straight: 'Dua titik', curve: 'Banyak titik, misalnya sepanjang saluran akar', corner: 'Sudut di titik kedua', lines: 'Antara dua sumbu, dari mahkota ke ujung akar. Untuk Winter dan Schneider', click: 'Satu klik, areanya mencari batasnya sendiri', outline: 'Gambar batas di beberapa irisan. Irisan di antaranya terisi sendiri', paint: 'Menambah ke segmentasi yang dipilih, setebal bola', erase: 'Mengurangi segmentasi yang dipilih, setebal bola' },
+    segmentSize: (size) => `Ukuran kotaknya ${size} mm`,
+    tolerance: 'Lebih sempit atau lebih luas',
+    brushSize: 'Garis tengah kuas',
+    edgeChecked: 'Batasnya sudah kulihat di irisan',
     diameter: 'Diameter',
     length: 'Panjang',
     smaller: 'Lebih kecil',
@@ -221,7 +229,8 @@ export const t = Object.freeze({
     relative: 'relatif',
     relativeNote: 'Nilai abu CBCT tidak setara HU dan tidak bisa dibandingkan antarpemindaian.',
   },
-  kinds: { ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Kurva lengkung', keyview: 'Tampilan' },
+  segment: { nothing: 'Tidak ada area di titik itu.', unsure: 'Batasnya tidak jelas di sini. Geser luasnya, Shift+klik bagian yang belum ikut, atau koreksi dengan kuas.', failed: 'Segmentasi gagal. Coba lagi.', working: 'mencari batas…' },
+  kinds: { segment: 'Segmentasi', segmentOutline: 'Segmentasi per irisan', segmentPaint: 'Tambah segmentasi', segmentErase: 'Hapus segmentasi', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Kurva lengkung', keyview: 'Tampilan' },
   sides: { right: 'kanan', left: 'kiri', unknown: 'sisi tidak diketahui', imageLeft: 'di kiri foto', imageRight: 'di kanan foto', picture: 'di foto ini' },
   checks: { nerve: 'Saraf', implant: 'Implan lain', edge: 'Tepi pemindaian', bone: 'Akar dan tulang' },
   reasons: {
@@ -236,6 +245,7 @@ export const t = Object.freeze({
   verdicts: { pass: 'Cukup', review: 'Cek dulu', fail: 'Terlalu dekat', open: 'Belum dinilai' },
   limit: (mm) => `batas ${formatNumber(mm, 0)} mm`,
   matters: {
+    segmentUnchecked: ({ name }) => `${name}: batasnya belum dicek di irisan.`,
     archProposed: () => 'Kurva lengkung masih usulan. Pastikan garisnya mengikuti rahang.',
     nerveOnePoint: ({ side }) => `Saraf ${t.sides[side]} baru satu titik.`,
     nerveUnchecked: ({ side, count }) => `${count} titik saraf ${t.sides[side]} belum dicek di potongan.`,
@@ -302,6 +312,10 @@ export const t = Object.freeze({
       ellipse: ['klik satu sudutnya', 'klik sudut seberangnya'],
       region: ['klik mengelilingi, atau tahan lalu gambar', 'klik berikutnya', 'klik berikutnya', 'klik dua kali untuk menutup'],
       brush: ['tahan lalu gambar'],
+      segment: ['klik di dalam areanya'],
+      segmentOutline: ['kelilingi areanya, pindah beberapa irisan, lalu kelilingi lagi', 'klik berikutnya', 'klik berikutnya', 'klik dua kali untuk menutup'],
+      segmentPaint: ['tahan lalu gambar. Ukuran kuas: [ dan ]'],
+      segmentErase: ['tahan lalu gambar. Ukuran kuas: [ dan ]'],
       axes: ['klik mahkota gigi pertama', 'klik ujung akarnya', 'klik mahkota gigi kedua', 'klik ujung akarnya'],
       nerve: ['klik kanal di potongan atau panoramik, klik dua kali bila selesai'],
       arch: ['geser titiknya di aksial, atau klik untuk menambah'],
@@ -364,6 +378,7 @@ export const formatMeasurement = ({ value, unit, about, size }) => {
   if (value === null) return '–';
   // Two diameters say more about a lesion than the area of an ellipse nobody drew by hand.
   if (size) return unit === 'mm²' ? `${about ? '≈ ' : ''}${formatNumber(size[0], 1)} × ${formatNumber(size[1], 1)} mm` : `${formatNumber(size[0], 0)} × ${formatNumber(size[1], 0)} px`;
+  if (unit === 'mm³') return `≈ ${value < 1000 ? `${formatNumber(value, value < 100 ? 1 : 0)} mm³` : `${formatNumber(value / 1000, value < 10000 ? 2 : 1)} cm³`}`;
   if (unit === 'mm²') return `${about ? '≈ ' : ''}${formatNumber(value, value < 100 ? 1 : 0)} mm²`;
   if (unit === 'px²') return `${formatNumber(value, 0)} px²`;
   if (unit === '°') return `${formatNumber(value, 1)}°`;

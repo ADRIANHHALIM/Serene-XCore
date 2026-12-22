@@ -15,6 +15,8 @@ import { computeSolidOpacityUnitDistance } from '../../utils/volumeScalarStats.m
 import { buildImplantVtkPolyData } from '../../utils/implantGeometry.mjs';
 import { buildNerveCanalVtkPolyData } from '../../utils/nerveCanalGeometry.mjs';
 import { assessImplant } from '../state/plan.mjs';
+import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
+import { segmentSurface } from '../volume/segmentSurface.js';
 import { GENERIC_SHAPE } from '../volume/implantShape.mjs';
 import { STORED_MAX, worldToIndex } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
@@ -120,7 +122,7 @@ const WARN = [1, 0.57, 0.4];
 const METAL = [0.86, 0.88, 0.9];
 
 /** Implants and canals as solids. Rebuilt when the plan changes; there are only a few. */
-function planActors(objects, toScene, failing) {
+function planActors(objects, volume, toScene, failing) {
   return objects.map((object) => {
     const mapper = vtkMapper.newInstance();
     const actor = vtkActor.newInstance();
@@ -131,6 +133,10 @@ function planActors(objects, toScene, failing) {
         { center: a.map((value, axis) => (value + b[axis]) / 2), axis: b.map((value, axis) => value - a[axis]), radialSegments: 48 },
       ));
       actor.getProperty().setColor(...(failing.has(object.id) ? WARN : METAL));
+    } else if (object.kind === 'segment') {
+      mapper.setInputData(segmentSurface(object.mask, volume, toScene));
+      const hex = SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length];
+      actor.getProperty().setColor(...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255));
     } else {
       mapper.setInputData(buildNerveCanalVtkPolyData({ ...object, diameterMm: object.diameter, points: object.points.map(toScene) }));
       actor.getProperty().setColor(...WAX);
@@ -215,22 +221,22 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
     };
   }, [volume]);
 
-  const planned = useMemo(() => state.objects.filter((o) => (o.kind === 'implant' || (o.kind === 'nerve' && o.points.length > 1)) && !state.hiddenIds.includes(o.id)), [state.objects, state.hiddenIds]);
+  const planned = useMemo(() => state.objects.filter((o) => (o.kind === 'implant' || o.kind === 'segment' || (o.kind === 'nerve' && o.points.length > 1)) && !state.hiddenIds.includes(o.id)), [state.objects, state.hiddenIds]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const seeThrough = state.seeThrough ?? planned.length > 0;
 
   useEffect(() => {
     const scene = sceneRef.current;
-    if (!scene || state.dragging) return;
+    if (!scene || state.dragging || state.tuning) return; // the 3D picture waits until a drag is over
     const renderer = scene.window3d.getRenderer();
     scene.plan.forEach((actor) => { renderer.removeActor(actor); actor.delete(); });
     const failing = new Set(planned.filter((o) => o.kind === 'implant' && assessImplant(stateRef.current, o).verdict === 'fail').map(({ id }) => id));
-    scene.plan = planActors(planned, scene.toScene, failing);
+    scene.plan = planActors(planned, volume, scene.toScene, failing);
     scene.plan.forEach((actor) => renderer.addActor(actor));
     scene.property.setScalarOpacity(0, seeThrough ? scene.densities.haze : scene.densities.opacity);
     scene.window3d.getRenderWindow().render();
-  }, [planned, seeThrough, state.dragging, volume]);
+  }, [planned, seeThrough, state.dragging, state.tuning, volume]);
 
   useEffect(() => {
     if (!snapshotRef) return undefined;

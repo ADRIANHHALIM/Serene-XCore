@@ -8,6 +8,7 @@ import { fitScale } from '../volume/arrange.mjs';
 import { implantFrames, intoFrame, sectionFrame } from '../volume/frames.mjs';
 import { indexToPlane, PLANE_IDS, planeToIndex, sliceNumber } from '../volume/planes.mjs';
 import { isAbout } from '../volume/radiograph.mjs';
+import { cornersOf, widestPlane } from '../volume/mask.mjs';
 import { worldToIndex } from '../volume/sourceVolume.mjs';
 import { matterText, scaleText } from '../describe.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
@@ -43,6 +44,11 @@ const isDrawn = ({ kind }) => !['implant', 'nerve', 'arch', 'keyview'].includes(
 function homeOf(state, object) {
   const { volume, objects } = state;
   const { points, planeId } = object;
+  if (object.kind === 'segment') {
+    const widest = widestPlane(object.mask, volume, points[0]);
+    const at = Math.round(worldToIndex(volume, points[0])[volume.planes[widest].n.axis]);
+    return { key: `${widest} ${at}`, planeId: widest, at };
+  }
   if (PLANE_IDS.includes(planeId)) {
     const plane = volume.planes[planeId];
     const n = points.map((point) => worldToIndex(volume, point)[plane.n.axis]);
@@ -64,7 +70,7 @@ function planeFigure(state, { planeId, at }, objects) {
   const { volume } = state;
   const plane = volume.planes[planeId];
   const whole = [plane.width * plane.uSpacing, plane.height * plane.vSpacing];
-  const flat = objects.flatMap(({ points }) => points).map((point) => { const { u, v } = indexToPlane(plane, worldToIndex(volume, point)); return [u * plane.uSpacing, v * plane.vSpacing]; });
+  const flat = objects.flatMap((object) => (object.kind === 'segment' ? cornersOf(object.mask, volume) : object.points)).map((point) => { const { u, v } = indexToPlane(plane, worldToIndex(volume, point)); return [u * plane.uSpacing, v * plane.vSpacing]; });
   const [x, y] = extent(flat);
   const fit = fitScale(whole, PLANE_SIZE);
   // Enough of the surroundings to see where it is: at least 60 mm across.
@@ -208,7 +214,7 @@ export function planFigures(state) {
  */
 export const drawnOn = ({ objects: own, parts }, objects) => {
   const plan = parts.some(({ maximized }) => ['pano', 'across', 'along', undefined].includes(maximized));
-  return objects.filter((object) => own.includes(object) || ['nerve', 'arch'].includes(object.kind) || (plan && object.kind === 'implant'));
+  return objects.filter((object) => own.includes(object) || ['nerve', 'arch'].includes(object.kind) || (plan && ['implant', 'segment'].includes(object.kind)));
 };
 
 /** Numbers run through the whole report, so "3" is one thing on every page. */
@@ -229,6 +235,10 @@ export function findingOf(object, volume) {
     return object.label ? { teeth, title: condition, text: object.label } : { teeth, title: '', text: condition || copy.marked };
   }
   const value = formatMeasurement(measure(object, volume));
+  if (object.kind === 'segment') {
+    const size = measure(object, volume).extent.map((mm) => formatNumber(mm, 1)).join(' × ');
+    return { teeth, title: `${[object.label || t.kinds.segment, condition].filter(Boolean).join(', ')} (${size} mm)`, text: value };
+  }
   const { lossMm = null } = object.kind === 'perio' ? measure(object, volume) : {};
   const area = object.kind === 'ellipse' || object.kind === 'region';
   return {

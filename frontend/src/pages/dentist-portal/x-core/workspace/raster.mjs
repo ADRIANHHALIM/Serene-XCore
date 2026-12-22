@@ -3,7 +3,7 @@
  * the page: its image is taken from the canvas, its lines from the SVG over it, and the
  * few words around it are written again in the same places.
  */
-const DRAWN = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-size', 'font-weight', 'font-family', 'text-anchor', 'paint-order', 'visibility', 'display'];
+const DRAWN = ['fill', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'font-size', 'font-weight', 'font-family', 'text-anchor', 'paint-order', 'visibility', 'display', 'vector-effect', 'fill-rule'];
 
 async function linesOf(svg, width, height, scale) {
   const copy = svg.cloneNode(true);

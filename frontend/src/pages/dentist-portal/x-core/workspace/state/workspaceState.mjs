@@ -1,4 +1,5 @@
 import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.mjs';
+import { centreOf, joined, outlined, painted } from '../volume/mask.mjs';
 import { stepSlice } from '../volume/planes.mjs';
 import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
 import { FILTERS, mmPerUnit, scaleFrom, UPRIGHT } from '../volume/radiograph.mjs';
@@ -52,7 +53,11 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     maximized: null,
     tool: RESTING_TOOL,
     keepTool: false,
-    variants: { distance: 'straight', angle: 'corner' },
+    variants: { distance: 'straight', angle: 'corner', segment: 'click' },
+    brushMm: 2, // radius of the ball that corrects a segment
+    seeding: null, // what the segmenter is asked: { id, point } or { id, level }
+    tunable: null, // the segment of the last click, whose tolerance can still be changed
+    tuning: false,
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
     railNames: Boolean(prefs.railNames),
     crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
@@ -210,8 +215,38 @@ function dragged(state, object, { pointIndex, delta, checked }) {
 
 /** A finished drawing: selected, so its bar appears, and the hand is free again. */
 function drawn(state, { kind, planeId, surfaceId }, { id, points, width }) {
+  if (kind === 'segmentOutline') return outlineSegment(state, { planeId, points, id });
   const object = { id, kind, planeId, points, label: '', locked: false, ...(width ? { width } : {}) };
   return { ...withObjects(state, [...state.objects, object]), draft: null, selectedId: id, selectedOn: surfaceId, tool: afterDrawing(state) };
+}
+
+export const SEGMENT_COLOURS = Object.freeze(['#5cc8e8', '#b79cf2', '#8fd17a', '#f29ac0', '#e8a66b']);
+const nextColour = ({ objects }) => objects.filter((o) => o.kind === 'segment').length % SEGMENT_COLOURS.length;
+/** The segment a brush or an outline works on: the selected one, if it may be changed. */
+export const heldSegment = ({ objects, selectedId }) => objects.find((o) => o.id === selectedId && o.kind === 'segment' && !o.locked) || null;
+
+/** Puts a new shape in place. Whoever changes a shape has not looked at all of its edge yet. */
+function reshape(state, id, patch) {
+  const known = state.objects.find((o) => o.id === id);
+  const { mask } = patch;
+  if (!mask) return known ? { ...withObjects(state, state.objects.filter((o) => o !== known)), selectedId: null } : state;
+  const object = {
+    id, kind: 'segment', planeId: null, label: '', tooth: '', locked: false, keys: null, colour: nextColour(state),
+    ...known, ...patch, checked: false, points: [centreOf(mask, state.volume)],
+  };
+  return { ...withObjects(state, known ? state.objects.map((o) => (o === known ? object : o)) : [...state.objects, object]), selectedId: id };
+}
+
+/** An outline stays in hand: a shape takes several of them, a few slices apart. */
+function outlineSegment(state, { planeId, points, id }) {
+  const plane = state.volume.planes[planeId];
+  if (!plane) return { ...state, draft: null };
+  const held = heldSegment(state);
+  const { axis } = plane.n;
+  const n = Math.round(worldToIndex(state.volume, points[0])[axis]);
+  const keys = held?.keys?.axis === axis ? held.keys.at : [];
+  const next = outlined(held?.mask || null, state.volume, { axis, n, polygon: points }, keys);
+  return { ...reshape(state, held?.id || id, { mask: next.mask, keys: { axis, at: next.keys } }), draft: null, tunable: null };
 }
 
 /** The rail keeps showing the member of a family that was used last. */
@@ -301,7 +336,7 @@ export function workspaceReducer(state, action) {
     case 'sections':
       return { ...state, sections: { ...state.sections, ...action.patch } };
     case 'seeThrough':
-      return { ...state, seeThrough: action.value ?? !(state.seeThrough ?? state.objects.some((o) => o.kind === 'implant' || o.kind === 'nerve')) };
+      return { ...state, seeThrough: action.value ?? !(state.seeThrough ?? state.objects.some((o) => ['implant', 'nerve', 'segment'].includes(o.kind))) };
     case 'view':
       return {
         ...state,
@@ -357,8 +392,40 @@ export function workspaceReducer(state, action) {
     case 'drawn':
       // Finished in one go: a stroke, or an ellipse between two corners.
       return drawn(state, action, action);
+    case 'segmentSeed':
+      return { ...state, seeding: { id: action.id, point: action.point, on: action.on, to: (action.add && heldSegment(state)?.id) || null } };
+    case 'segmentFound':
+      if (state.seeding?.id !== action.id) return state;
+      if (!action.mask) return { ...state, seeding: null };
+      if (state.seeding.to) {
+        // A part that looks a little different is clicked as well, and becomes one with the rest.
+        const known = editable(state, state.seeding.to);
+        return known ? { ...reshape(state, known.id, { mask: joined(known.mask, action.mask, state.volume) }), seeding: null, tunable: null, tool: afterDrawing(state) } : { ...state, seeding: null };
+      }
+      // All planes go to the spot that was clicked, so the edge can be judged in each of them.
+      return { ...lookAt(reshape(state, action.id, { mask: action.mask }), state.seeding.point), selectedOn: state.seeding.on ?? null, seeding: null, tunable: { id: action.id, ...action.tolerance }, tool: afterDrawing(state) };
+    case 'segmentTune':
+      // Dragging the tolerance asks again and again; the answers together are one step back.
+      return state.tunable?.id === action.id ? { ...state, tunable: { ...state.tunable, level: action.level }, seeding: { id: action.id, level: action.level } } : state;
+    case 'segmentShape': {
+      const { seeding } = state;
+      if (seeding?.id !== action.id || seeding.level !== action.level || !action.mask || !editable(state, action.id)) return { ...state, seeding: null };
+      const next = reshape(state, action.id, { mask: action.mask });
+      return { ...next, past: state.tuning ? state.past : next.past, seeding: null, tuning: true };
+    }
+    case 'segmentTuned':
+      return { ...state, tuning: false };
+    case 'segmentPaint': {
+      const held = heldSegment(state);
+      if (!held && !action.value) return state;
+      const mask = painted(held?.mask || null, state.volume, action.points, state.brushMm, action.value);
+      if (!held && !mask) return state;
+      return { ...reshape(state, held?.id || action.id, { mask }), tunable: null };
+    }
+    case 'brushSize':
+      return { ...state, brushMm: Math.max(0.5, Math.min(12, Math.round((state.brushMm + (action.by * (state.brushMm < 3 ? 0.5 : 1))) * 2) / 2)) };
     case 'stopDrawing':
-      return { ...state, draft: null, calibrating: null, tool: RESTING_TOOL };
+      return { ...state, draft: null, calibrating: null, seeding: null, tool: RESTING_TOOL };
     case 'nervePoint': {
       const next = addNervePoint(state, action);
       return next === state ? state : lookAt(next, action.point);
@@ -479,6 +546,7 @@ function focusOn(state, object, pointIndex = null) {
     const at = pointIndex ?? object.unchecked[0] ?? Math.floor(object.points.length / 2);
     return { ...lookAt(chosen, object.points[at]), ...within('arch') };
   }
+  if (object.kind === 'segment') return { ...lookAt(chosen, object.points[0]), ...within('mpr', 'arch', 'implant', 'volume') };
   const home = { sections: ['arch'], across: ['implant'], along: ['implant'], axial: ['mpr', 'arch', 'implant'] }[object.planeId] || ['mpr'];
   return { ...lookAt(chosen, object.planeId === 'sections' ? middleOf(object.points) : object.points[0]), ...within(...home) };
 }

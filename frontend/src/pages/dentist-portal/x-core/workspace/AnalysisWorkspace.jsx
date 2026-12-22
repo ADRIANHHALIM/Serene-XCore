@@ -9,6 +9,7 @@ import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
+import useSegmenter from './useSegmenter';
 import useStoredPlan from './useStoredPlan';
 import useStudyImages from './useStudyImages';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
@@ -115,6 +116,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
 
   const notes = useStoredObjects({ study, volume: state.volume, instance: image.instance, objects: state.objects, dispatch });
   const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, flat, objects: state.objects, dragging: state.dragging, dispatch });
+  useSegmenter({ volume, state, dispatch, setMessage });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
   const changed = state.past.length > 0;
@@ -282,7 +284,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   );
 }
 
-const NOTE_KINDS = ['ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
+const NOTE_KINDS = ['segment', 'ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
 const everyRecord = () => true;
 
 /**
@@ -296,7 +298,7 @@ function useStoredObjects({ study, volume, instance, objects, dispatch }) {
   const hydratedObjects = useRef(null);
 
   const onHydrate = useCallback((records) => {
-    const pairs = records.map((record) => [record, (flat && fromPictureRecord(record, volume)) || fromRecord(record)]);
+    const pairs = records.map((record) => [record, (flat && fromPictureRecord(record, volume)) || fromRecord(record, volume)]);
     const restored = pairs.map(([, object]) => object).filter(Boolean);
     const restoredIds = new Set(restored.map((object) => object.id));
     setCarried(pairs.filter(([, object]) => !object || !restoredIds.has(object.id)).map(([record]) => record));

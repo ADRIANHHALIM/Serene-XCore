@@ -71,6 +71,10 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
       const [x, y] = here ? toScreen(here) : [size.width / 2, size.height / 2];
       box = around([seen.reduce((best, point) => (Math.hypot(point[0] - x, point[1] - y) < Math.hypot(best[0] - x, best[1] - y) ? point : best))], 22);
     }
+  } else if (object.kind === 'segment') {
+    // Where the box around it is on this picture, if the picture passes through it.
+    const spots = surface.curved ? [] : object.corners.map(toScreen);
+    if (spots.some(([, , off]) => off >= 0) && spots.some(([, , off]) => off <= 0)) box = around(spots);
   } else if (!surface.curved && object.kind !== 'keyview' && object.kind !== 'arch') {
     const points = object.points.map(toScreen);
     // The reference of a calibration is often a ball: its size matters in every direction.

@@ -2,11 +2,12 @@ import React, { useMemo } from 'react';
 import Glyph from '../Glyph';
 import { matterText, nameOf, settle, valueOf } from '../../describe.mjs';
 import { openMatters } from '../../state/guidance.mjs';
+import { SEGMENT_COLOURS } from '../../state/workspaceState.mjs';
 import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
 
 const copy = t.casePanel;
-const ORDER = ['implant', 'nerve', 'arch', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
+const ORDER = ['implant', 'nerve', 'arch', 'segment', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
 
 /** What the case holds, one line each. How a thing is set lives beside the thing itself. */
 export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
@@ -66,7 +67,7 @@ function Row({ object, name, value, matter, about, meaning, hidden, selected, fi
   return (
     <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`} data-matter={matter ? matter.tone || 'open' : undefined}>
       <button type="button" className="ws-row-main" title={meaning || t.bar.goTo} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
-        <Glyph of={kind} size={16} /><span>{name}</span>
+        <Glyph of={kind} size={16} style={kind === 'segment' ? { color: SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length] } : undefined} /><span>{name}</span>
         {/* A broken limit is the number that matters now; the size is in the bar. */}
         <output className={failing ? 'is-fail' : ''}>{failing && Number.isFinite(matter.value) ? formatMm(matter.value, about) : value}</output>
         {matter && <Glyph of={failing ? 'warn' : 'open'} size={16} className={failing ? 'is-fail' : 'is-open'} />}

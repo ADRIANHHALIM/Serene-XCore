@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { applyLut } from '../volume/windowing.mjs';
-import { BRUSH_MM, ellipseEnds, FEWEST, isStroke, kindDrawn, POINTS_NEEDED, thinned } from '../state/measurements.mjs';
+import { BRUSH_MM, ellipseEnds, FEWEST, isOutline, isSegmentBrush, isStroke, kindDrawn, POINTS_NEEDED, thinned } from '../state/measurements.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { clampZoom } from '../state/workspaceState.mjs';
+import { t } from '../strings.id.mjs';
 import { newId } from '../ids.mjs';
 import Marks from './Marks';
 
@@ -113,7 +114,9 @@ export default function ImagePane({
     return () => element.removeEventListener('wheel', listener);
   }, []);
 
-  const refusal = POINTS_NEEDED[tool] || tool === 'nerve' || tool === 'arch' ? surface.refuses?.(tool) : null;
+  const inHand = kindDrawn(state);
+  const refusal = (POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment'].includes(tool) ? surface.refuses?.(tool) : null)
+    || (inHand === 'segmentOutline' && !state.volume.planes[surface.planeId] ? t.refuse.segmentOutline : null);
 
   const onPointerDown = (event) => {
     if (event.target.closest?.('button, input')) return;
@@ -131,17 +134,18 @@ export default function ImagePane({
     if (mayGrab && hitId) {
       dispatch({ type: 'select', id: hitId, on: id });
       const object = state.objects.find((item) => item.id === hitId);
-      const movable = handle !== undefined || !['nerve', 'arch', 'shape'].includes(object?.kind);
+      const movable = handle !== undefined || !['nerve', 'arch', 'shape', 'segment'].includes(object?.kind);
       if (!movable || readOnly || object?.locked) return;
       dispatch({ type: 'dragStart', id: hitId });
       begin({ mode: 'object', id: hitId, handle: handle === undefined ? null : Number(handle) });
       return;
     }
-    if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch') {
+    if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch' || mode === 'segment') {
       if (!inside(mm) || refusal) return;
       const point = surface.toWorld(...mm);
       const kind = kindDrawn(state);
       const own = draft?.surfaceId === id && draft.kind === kind ? draft.points : [];
+      if (kind === 'segment') { dispatch({ type: 'segmentSeed', id: newId(), point, on: id, add: event.shiftKey }); return; }
       const near = (other) => other && Math.hypot(other[0] - x, other[1] - y) <= SAME_SPOT;
       if (mode === 'nerve' || mode === 'arch') {
         // These grow point by point; the same spot twice means there are no more.
@@ -152,7 +156,7 @@ export default function ImagePane({
         else dispatch({ type: 'archPoint', point });
         return;
       }
-      const again = near(own.length ? toScreen(own.at(-1)) : null) || (kind === 'region' && own.length > 2 && near(toScreen(own[0])));
+      const again = near(own.length ? toScreen(own.at(-1)) : null) || (isOutline(kind) && own.length > 2 && near(toScreen(own[0])));
       if (again) { if (own.length >= FEWEST[kind]) dispatch({ type: 'finishDraft', id: newId() }); return; }
       if (kind === 'ellipse' && own.length === 1) {
         const [cx, cy] = surface.project(own[0]);
@@ -176,7 +180,7 @@ export default function ImagePane({
     const mm = toMm(x, y);
     const drag = dragRef.current;
     if (!drag) {
-      setPointer(draft?.surfaceId === id ? [x, y] : null);
+      setPointer(draft?.surfaceId === id || isSegmentBrush(inHand) ? [x, y] : null);
       hover.set(inside(mm) ? { value: surface.valueAt(...mm), refusal } : { outside: true, refusal });
       return;
     }
@@ -185,6 +189,7 @@ export default function ImagePane({
     // Positions come from the picture the drag began on; aiming may replace it underneath.
     if (drag.mode === 'stroke') {
       const last = drag.line.at(-1);
+      if (isSegmentBrush(drag.kind)) setPointer([x, y]);
       if (drag.moved && inside(mm) && Math.hypot(mm[0] - last[0], mm[1] - last[1]) * perMm >= 2) { drag.line = [...drag.line, mm]; setStroke({ kind: drag.kind, line: drag.line }); }
     } else if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
     else if (drag.mode === 'pan') onView({ ...drag.view, x: drag.view.x - (dx / perMm), y: drag.view.y - (dy / perMm) });
@@ -213,8 +218,9 @@ export default function ImagePane({
       // Half a pixel off is not a detail anybody drew.
       const line = thinned(drag.line, 0.5 / perMm).map((spot) => drag.surface.toWorld(...spot));
       const made = { surfaceId: id, planeId: drag.surface.planeId, id: newId() };
+      if (isSegmentBrush(drag.kind)) { dispatch({ type: 'segmentPaint', points: line, value: drag.kind === 'segmentPaint' ? 1 : 0, id: made.id }); return; }
       if (line.length >= FEWEST[drag.kind]) dispatch({ type: 'drawn', kind: drag.kind, ...made, points: line, ...(drag.kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}) });
-      else if (drag.kind === 'region' && !drag.moved) dispatch({ type: 'draftPoint', ...made, point: line[0] });
+      else if (isOutline(drag.kind) && !drag.moved) dispatch({ type: 'draftPoint', ...made, point: line[0] });
     }
     if (drag?.mode === 'select' && !drag.moved && event.type === 'pointerup' && inside(drag.mm)) onAim?.(drag.surface.toWorld(...drag.mm), { settled: true });
     if (drag?.mode === 'window' && !drag.moved && event.type === 'pointerup') {

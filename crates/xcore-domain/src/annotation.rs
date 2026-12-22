@@ -168,7 +168,7 @@ fn workspace_points_needed(kind: &str) -> Option<usize> {
         "distance_slice" | "path_slice" | "note_arrow" | "brush_slice" => Some(2),
         "angle_slice" | "arch_curve" | "region_slice" => Some(3),
         "axes_slice" | "ellipse_slice" => Some(4),
-        "probe_slice" | "note_text" | "key_view" => Some(1),
+        "probe_slice" | "note_text" | "key_view" | "segment_volume" => Some(1),
         _ => None,
     }
 }
@@ -190,6 +190,70 @@ fn validate_workspace_geometry(annotation: &AnnotationPayloadInput, errors: &mut
             "{kind} needs at least {needed} world point(s) in millimetres"
         ));
     }
+    if kind == "segment_volume" && !is_segment_mask(annotation.coordinates.get("mask")) {
+        errors.push(
+            "segment_volume needs a mask whose runs fill its box and add up to its count"
+                .to_string(),
+        );
+    }
+}
+
+/// A whole sinus takes about a hundred kilobytes; this leaves room for a jaw.
+const MAX_MASK_TEXT: usize = 4 * 1024 * 1024;
+const MAX_MASK_VOXELS: u64 = 1 << 30;
+
+/// The voxels of a segment: run lengths of nothing and something in turn, seven bits to a
+/// byte, in a box of the scan. They have to add up, or the volume in the report is not the
+/// volume that is drawn.
+fn is_segment_mask(value: Option<&Value>) -> bool {
+    use base64::Engine;
+
+    let triple = |key: &str| -> Option<Vec<u64>> {
+        let list = value?.get(key)?.as_array()?;
+        let numbers: Vec<u64> = list.iter().filter_map(Value::as_u64).collect();
+        (list.len() == 3 && numbers.len() == 3).then_some(numbers)
+    };
+    let (Some(_), Some(size)) = (triple("origin"), triple("size")) else {
+        return false;
+    };
+    let Some(voxels) = size
+        .iter()
+        .try_fold(1u64, |product, n| product.checked_mul(*n))
+        .filter(|n| (1..=MAX_MASK_VOXELS).contains(n))
+    else {
+        return false;
+    };
+    let text = |key: &str| value.and_then(|v| v.get(key));
+    let (Some(runs), Some(count)) = (
+        text("runs").and_then(Value::as_str),
+        text("count").and_then(Value::as_u64),
+    ) else {
+        return false;
+    };
+    if runs.len() > MAX_MASK_TEXT || count == 0 {
+        return false;
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(runs) else {
+        return false;
+    };
+    let (mut total, mut filled, mut length, mut shift, mut something) =
+        (0u64, 0u64, 0u64, 0, false);
+    for byte in bytes {
+        if shift > 28 {
+            return false;
+        }
+        length |= u64::from(byte & 127) << shift;
+        shift += 7;
+        if byte < 128 {
+            total += length;
+            if something {
+                filled += length;
+            }
+            something = !something;
+            (length, shift) = (0, 0);
+        }
+    }
+    shift == 0 && total == voxels && filled == count
 }
 
 pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> ValidationResult {

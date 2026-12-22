@@ -879,5 +879,93 @@
     "source_instance_key": null,
     "review_status": "draft",
     "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c13",
+    "type": "region",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "coordinate_space": "world_mm",
+      "mask": {
+        "origin": [
+          34,
+          34,
+          34
+        ],
+        "size": [
+          21,
+          13,
+          13
+        ],
+        "runs": "hAEBBwHIAQsJDQcPBg8GDwcNCQtyDQcPBREEEQQRBBEEEQUPBw1ICwgPBREEEQMTAhMCEwMRBBEFDwgLMw0GEQQRAxMCEwITAhMCEwMRBBEGDTEPBREDEwITAhMCEwITAhMCEwMRBQ8eAQcBCQ8FEQMTAhMCEwEVARMCEwITAxEFDwkBBwEeDwURAxMCEwITAhMCEwITAhMDEQUPMQ0GEQQRAxMCEwITAhMCEwMRBBEGDTMLCA8FEQQRAxMCEwITAxEEEQUPCAtIDQcPBREEEQQRBBEEEQUPBw1yCwkNBw8GDwYPBw0JC8gBAQcBhAE=",
+        "count": 1801
+      }
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "workspace_object",
+      "measurement_kind": "segment_volume",
+      "measurement_source_id": "c13",
+      "finding_type": "other",
+      "severity": "S1",
+      "severity_unset": true,
+      "axis": null,
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": "mm³",
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
+      "volume_mm3": 225.125,
+      "extent_mm": [
+        10.5,
+        6.5,
+        6.5
+      ],
+      "edge_checked": true,
+      "outlines": {
+        "axis": 2,
+        "at": [
+          4,
+          9
+        ]
+      },
+      "colour": 1
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
   }
 ]

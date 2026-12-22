@@ -4,16 +4,16 @@ import Menu from './Menu';
 import { nameOf, valueOf } from '../describe.mjs';
 import { extentOf, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
-import { HEALTHY_CREST_MM, isTextual, measure } from '../state/measurements.mjs';
+import { HEALTHY_CREST_MM, isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
+import { cornersOf } from '../volume/mask.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
-import { crosshairWorld, toothOfPoint } from '../state/workspaceState.mjs';
-import { newId } from '../ids.mjs';
+import { crosshairWorld, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
 import { calibrate, isAbout, isPanoramic, isUprightLine, mmPerUnit } from '../volume/radiograph.mjs';
-import { formatMm, formatNumber, t } from '../strings.id.mjs';
+import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const copy = t.bar;
 const RESTING_TOOL = 'select';
-const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'ellipse', 'region', 'arrow', 'text'];
+const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'ellipse', 'region', 'segment', 'arrow', 'text'];
 
 /** Pictures report here how to find a point on them, so the bar can follow what is drawn. */
 export const createPlaces = () => ({ surfaces: new Map(), moved: null });
@@ -55,7 +55,7 @@ function Floating({ state, target, places, stageRef, label, children }) {
       if (target) {
         surfaceOrder([...places.surfaces.keys()], state.selectedOn).some((id) => {
           const { element, ...view } = places.surfaces.get(id);
-          const extent = view.size.width > 0 && extentOf(target, { ...view, units: mm ? 1 / mm : 1, here });
+          const extent = view.size.width > 0 && extentOf(target.kind === 'segment' ? { ...target, corners: cornersOf(target.mask, state.volume) } : target, { ...view, units: mm ? 1 / mm : 1, here });
           if (!extent) return false;
           const rect = element.getBoundingClientRect();
           const [dx, dy] = [rect.left - stage.left, rect.top - stage.top];
@@ -103,7 +103,8 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
       <div className="ws-bar-row">
         {kind === 'implant' && <ImplantSize implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
         {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
-        {!['implant', 'nerve'].includes(kind) && (
+        {kind === 'segment' && <SegmentShape segment={object} state={state} dispatch={dispatch} fixed={fixed} update={update} />}
+        {!['implant', 'nerve', 'segment'].includes(kind) && (
           <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}>
             <Glyph of={kind} size={18} />{!inWords && (value || nameOf(object, state.objects))}
             {lossMm !== null && <small title={lossMm < HEALTHY_CREST_MM ? copy.lossHealthy : undefined}>{copy.lossMm(lossMm, about)}</small>}
@@ -111,7 +112,7 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
         )}
         {inWords && note}
         {ON_A_TOOTH.includes(kind) && <ToothField object={object} state={state} fixed={fixed} update={update} />}
-        {(isTextual(kind) || kind === 'region' || kind === 'ellipse') && <Condition value={object.condition} fixed={fixed} onChange={(condition) => update({ condition })} />}
+        {(isTextual(kind) || ['region', 'ellipse', 'segment'].includes(kind)) && <Condition value={object.condition} fixed={fixed} onChange={(condition) => update({ condition })} />}
         <span className="ws-bar-acts">
           {kind === 'implant' && !volume.flat && state.layout !== 'implant' && act('layoutImplant', copy.align, () => dispatch({ type: 'layout', layout: 'implant' }))}
           {!inWords && !fixed && !['arch', 'shape'].includes(kind) && act('text', copy.note, () => setWriting((open) => !open), { 'aria-expanded': writing })}
@@ -154,6 +155,36 @@ function ToothField({ object, state, fixed, update }) {
       <label title={`${label} (FDI)`}><Glyph of={object.kind === 'implant' ? 'implant' : 'tooth'} size={16} /><input type="text" inputMode="numeric" maxLength={2} aria-label={label} placeholder="–" value={typed ?? tooth} disabled={fixed} onChange={type} onBlur={() => setTyped(null)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
       {guess && typed === null && <button type="button" className="ws-link" title={copy.toothGuess(guess)} aria-label={copy.toothGuess(guess)} onClick={() => update({ tooth: guess })}>{guess}?</button>}
     </span>
+  );
+}
+
+/** How far a click reached, and the hands that correct it. All of them work on this segment. */
+function SegmentShape({ segment, state, dispatch, fixed, update }) {
+  const { tunable, brushMm, tool, volume, seeding } = state;
+  const inHand = tool === 'segment' ? kindDrawn(state) : null;
+  const { value, extent } = measure(segment, volume);
+  const own = !fixed && !segment.locked && tunable?.id === segment.id ? tunable : null;
+  const take = (variant) => () => dispatch({ type: 'tool', tool: inHand === VARIANTS.segment[variant] ? 'select' : 'segment', variant });
+  const hand = (variant) => { const kind = VARIANTS.segment[variant]; return <button type="button" className="ws-btn is-icon" aria-label={t.kinds[kind]} title={t.kinds[kind]} aria-pressed={inHand === kind} disabled={fixed || segment.locked} onClick={take(variant)}><Glyph of={kind} size={17} /></button>; };
+  const done = () => dispatch({ type: 'segmentTuned' });
+  // Whatever ended the sliding, a moment of rest is the end of it.
+  useEffect(() => { if (!state.tuning || seeding) return undefined; const timer = setTimeout(done, 700); return () => clearTimeout(timer); }); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <>
+      <strong className="ws-bar-name" title={copy.segmentSize(extent.map((mm) => formatNumber(mm, 1)).join(' × '))} style={{ '--ws-wax': SEGMENT_COLOURS[segment.colour % SEGMENT_COLOURS.length] }}><Glyph of="segment" size={18} />{formatMeasurement({ value, unit: 'mm³', about: true })}</strong>
+      {own && own.last > own.first && (
+        <input type="range" className="ws-bar-range" aria-label={copy.tolerance} title={copy.tolerance} min={own.first} max={own.last} value={own.level} aria-busy={Boolean(seeding)} onChange={(event) => dispatch({ type: 'segmentTune', id: segment.id, level: Number(event.target.value) })} onPointerUp={done} onKeyUp={done} />
+      )}
+      <span className="ws-bar-hands">{hand('paint')}{hand('erase')}{hand('outline')}</span>
+      {isSegmentBrush(inHand) && (
+        <span className="ws-stepper" role="group" aria-label={copy.brushSize} title={`${copy.brushSize} ([ ])`}>
+          <button type="button" className="ws-btn" aria-label={`${copy.brushSize}: ${copy.smaller}`} onClick={() => dispatch({ type: 'brushSize', by: -1 })}>−</button>
+          <output>{formatNumber(brushMm * 2, 0)} mm</output>
+          <button type="button" className="ws-btn" aria-label={`${copy.brushSize}: ${copy.larger}`} onClick={() => dispatch({ type: 'brushSize', by: 1 })}>+</button>
+        </span>
+      )}
+      <button type="button" className="ws-btn is-icon" aria-pressed={segment.checked} aria-label={copy.edgeChecked} title={copy.edgeChecked} disabled={fixed} onClick={() => update({ checked: !segment.checked })}><Glyph of={segment.checked ? 'pass' : 'open'} size={16} /></button>
+    </>
   );
 }
 

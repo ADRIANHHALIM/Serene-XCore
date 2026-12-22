@@ -213,6 +213,11 @@
 .is-selected > .ws-mark:not(.is-guide) { stroke-width: 2; }
 .ws-brush { fill: none; stroke: var(--ws-wax); stroke-linecap: round; stroke-linejoin: round; opacity: 0.34; }
 .is-selected > .ws-brush { opacity: 0.5; }
+.ws-segment .is-filled { fill-opacity: 0.2; }
+.ws-segment.is-selected .is-filled { fill-opacity: 0.28; }
+.ws-ball { fill: rgb(255 255 255 / 8%); stroke: #fff; stroke-width: 1.25; pointer-events: none; }
+.ws-ball.is-erase { stroke-dasharray: 3 3; }
+.ws-brush.is-erase { stroke: #000; opacity: 0.55; }
 .ws-dot { fill: var(--ws-wax); stroke: #000; }
 .ws-dot.is-open { fill: #000; stroke: var(--ws-wax); stroke-width: 1.5; }
 /* What a hand can take hold of: the same ring on every kind of mark. */
@@ -335,6 +340,8 @@
 .ws .ws-bar-tooth input:focus { outline: 0; border-bottom-color: var(--ws-text); box-shadow: 0 1px 0 var(--ws-text); }
 .ws-bar-condition svg { transform: rotate(90deg); color: var(--ws-dim); }
 
+.ws-bar-hands { display: inline-flex; }
+.ws .ws-bar-range { width: 104px; height: 20px; margin: 0 6px; accent-color: var(--ws-text); }
 .ws-stepper { display: inline-flex; align-items: center; }
 .ws-stepper .ws-btn { width: 26px; padding: 0; font-size: 16px; }
 .ws-stepper output { min-width: 42px; text-align: center; }

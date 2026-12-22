@@ -7,6 +7,7 @@ import { ellipseEnds, fromRecord, kindDrawn, measure, reshapeEllipse, thinned, t
 import { archPosition, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
 import { COMMANDS, commandForEvent, formatKey, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
+import { painted, unpack } from '../volume/mask.mjs';
 import { toWireAnnotation } from '../../utils/wireFormat.mjs';
 
 const volume = createSourceVolume({
@@ -114,8 +115,11 @@ test('ukuran bertahan utuh lewat format simpan server', () => {
 });
 
 test('registri alat: pintasan unik, semua punya teks, studi baca-saja aman', () => {
-  const keys = COMMANDS.map((command) => command.key);
-  assert.equal(new Set(keys).size, keys.length);
+  ['scan', 'picture'].forEach((where) => {
+    const keys = COMMANDS.filter(({ only }) => !only || only === where).map((command) => command.key);
+    assert.equal(new Set(keys).size, keys.length);
+  });
+  assert.deepEqual([false, true].map((flat) => commandForEvent({ key: '[' }, { flat }).id), ['brushSmaller', 'rotateLeft']);
   COMMANDS.forEach(({ id }) => assert.ok(t.commands[id]?.[0], id));
   TOOL_GROUPS.forEach(({ id, families }) => {
     assert.ok(t.groups[id]);
@@ -241,9 +245,9 @@ test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
   const made = [
     ['distance', 'axial', 2], ['angle', 'coronal', 3], ['probe', 'sagittal', 1], ['distance', 'sections', 2],
     ['arrow', 'across', 2], ['text', 'sections', 1], ['arch', 'axial', 3], ['keyview', null, 1],
-    ['path', 'sections', 4], ['axes', 'coronal', 4], ['ellipse', 'axial', 4], ['region', 'coronal', 4], ['brush', 'sections', 3],
+    ['path', 'sections', 4], ['axes', 'coronal', 4], ['ellipse', 'axial', 4], ['region', 'coronal', 4], ['brush', 'sections', 3], ['segment', null, 1],
   ].map(([kind, planeId, count], i) => toWireAnnotation(toRecord({
-    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}), ...(kind === 'brush' ? { width: 1.5 } : {}),
+    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}), ...(kind === 'brush' ? { width: 1.5 } : {}), ...(kind === 'segment' ? { colour: 1, checked: true, keys: { axis: 2, at: [4, 9] }, mask: painted(null, jaw, [[20, 20, 20], [24, 20, 20]], 3, 1) } : {}),
   }, jaw)));
   const url = new URL('../../../../../../../contracts/workspace-records.json', import.meta.url);
   if (process.env.WRITE_CONTRACTS) fs.writeFileSync(url, `${JSON.stringify(made, null, 2)}\n`);
@@ -277,4 +281,47 @@ test('klik kanan membuang gambar yang belum selesai dan melepas alatnya; yang su
   const stopped = run(state, { type: 'stopDrawing' });
   assert.deepEqual([stopped.draft, stopped.tool, stopped.objects.length], [null, 'select', 1]);
   assert.equal(stopped.objects, state.objects);
+});
+
+test('segmentasi: dari klik, koreksi, dan batas per irisan; semuanya bisa diurungkan', () => {
+  const at = [40, 30, 20];
+  const mask = painted(null, jaw, [at], 4, 1);
+  const asked = run(open(), { type: 'tool', tool: 'segment', variant: 'click' }, { type: 'segmentSeed', id: 's1', point: at });
+  assert.deepEqual([asked.seeding.id, asked.objects.length], ['s1', 0], 'menunggu jawaban, belum ada objek');
+  assert.equal(run(asked, { type: 'segmentFound', id: 'lama', mask }).objects.length, 0, 'jawaban untuk klik lama diabaikan');
+  const found = run(asked, { type: 'segmentFound', id: 's1', mask, tolerance: { level: 9, first: 3, last: 20, sure: true } });
+  assert.deepEqual([found.objects[0].kind, found.selectedId, found.tool, found.objects[0].checked], ['segment', 's1', 'select', false]);
+  const { value, unit } = measure(found.objects[0], jaw);
+  assert.ok(unit === 'mm³' && Math.abs((value / ((4 / 3) * Math.PI * 64)) - 1) < 0.05);
+
+  // Sliding the tolerance is one step back, however many answers came in between.
+  const slid = [12, 15].reduce((state, level) => run(state, { type: 'segmentTune', id: 's1', level }, { type: 'segmentShape', id: 's1', level, mask: painted(null, jaw, [at], level / 3, 1) }), found);
+  const undone = run(slid, { type: 'segmentTuned' }, { type: 'undo' });
+  assert.equal(undone.objects[0].mask, mask);
+  assert.equal(run(slid, { type: 'segmentTuned' }, { type: 'update', id: 's1', patch: { checked: true } }, { type: 'segmentPaint', value: 1, points: [[45, 30, 20]], id: 'x' }).objects[0].checked, false, 'yang diubah harus dilihat lagi');
+
+  const erased = run(found, { type: 'segmentPaint', value: 0, points: [at], id: 'x' }, { type: 'brushSize', by: 1 });
+  assert.ok(erased.objects[0].mask.count < mask.count);
+  assert.deepEqual([erased.tunable, erased.brushMm], [null, 2.5]);
+  assert.equal(run(found, { type: 'update', id: 's1', patch: { locked: true } }, { type: 'segmentPaint', value: 0, points: [at], id: 'x' }).objects[0].mask, mask, 'yang dikunci tidak berubah');
+
+  const other = painted(null, jaw, [[52, 30, 20]], 4, 1);
+  const both = run(found, { type: 'tool', tool: 'segment', variant: 'click' }, { type: 'segmentSeed', id: 's2', point: [52, 30, 20], add: true }, { type: 'segmentFound', id: 's2', mask: other, tolerance: {} });
+  assert.deepEqual([both.objects.length, both.objects[0].id, both.objects[0].mask.count, both.selectedId], [1, 's1', mask.count + other.count, 's1'], 'Shift+klik menggabungkan');
+
+  const ring = (z) => [[30, 30, z], [40, 30, z], [40, 40, z], [30, 40, z]];
+  const drawing = run(open(), { type: 'tool', tool: 'segment', variant: 'outline' }, { type: 'drawn', kind: 'segmentOutline', planeId: 'axial', surfaceId: 'axial', id: 'g', points: ring(10) }, { type: 'drawn', kind: 'segmentOutline', planeId: 'axial', surfaceId: 'axial', id: 'h', points: ring(15) });
+  assert.deepEqual([drawing.objects.length, drawing.objects[0].keys, drawing.objects[0].mask.size[2], drawing.tool], [1, { axis: 2, at: [20, 30] }, 11, 'segment']);
+});
+
+test('segmentasi disimpan dan dibuka lagi dengan voxel yang sama', () => {
+  const mask = painted(null, jaw, [[40, 30, 20]], 5, 1);
+  const object = { id: 'seg', kind: 'segment', planeId: null, points: [[40, 30, 20]], mask, keys: null, colour: 2, checked: true, label: 'Kista', tooth: '36', locked: false };
+  const wire = JSON.parse(JSON.stringify(toWireAnnotation(toRecord(object, jaw))));
+  const back = fromRecord(wire, jaw);
+  assert.deepEqual([back.id, back.label, back.tooth, back.checked, back.colour, back.mask.count], ['seg', 'Kista', '36', true, 2, mask.count]);
+  assert.deepEqual(unpack(back.mask), unpack(mask));
+  assert.equal(wire.coordinates.world_points.length, 1);
+  wire.coordinates.mask.count += 5;
+  assert.equal(fromRecord(wire, jaw), null, 'yang rusak tidak ditampilkan, tetapi tetap dibawa');
 });

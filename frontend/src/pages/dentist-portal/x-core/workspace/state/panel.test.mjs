@@ -76,8 +76,10 @@ test('lencana: angka untuk batas yang dilanggar, titik untuk yang belum dinilai,
 test('setiap panel dan perintah punya nama', () => {
   PANELS.forEach(({ id }) => assert.ok(t.panels[id], id));
   COMMANDS.forEach(({ id }) => assert.ok(t.commands[id]?.[0], id));
-  const keys = COMMANDS.map(({ key }) => key);
-  assert.equal(new Set(keys).size, keys.length, 'satu tombol, satu arti');
+  ['scan', 'picture'].forEach((where) => {
+    const keys = COMMANDS.filter(({ only }) => !only || only === where).map(({ key }) => key);
+    assert.equal(new Set(keys).size, keys.length, 'satu tombol, satu arti di satu jenis citra');
+  });
 });
 
 test('nama objek tidak bergantung pada salinan mana yang ditanyakan', () => {

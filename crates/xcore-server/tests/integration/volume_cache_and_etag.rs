@@ -410,7 +410,7 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
     let storage_root = std::env::temp_dir().join(format!("xcore-zstd-e2e-{}", Uuid::new_v4()));
     fs::create_dir_all(&storage_root).unwrap();
 
-    let app = build_router(AppState::new(
+    let state = AppState::new(
         ServerConfig {
             port: 8080,
             database_url: None,
@@ -421,7 +421,9 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
             frontend_dist_dir: None,
         },
         Some(pool.clone()),
-    ));
+    );
+    let conversions = state.conversions.clone();
+    let app = build_router(state);
 
     let (reg_status, _, reg_bytes) = send(
         &app,
@@ -670,6 +672,12 @@ async fn zstd_upload_compression_end_to_end_and_lru_eviction_regeneration() {
     assert_eq!(regen_slice_status, StatusCode::OK);
     assert!(regen_slice_bytes.starts_with(&[0xFF, 0xD8]));
     assert!(s1_raw.is_file() && s1_meta.is_file());
+    // Regeneration by numeric ID must use the original upload's job key.
+    assert!(conversions.latest_for_study(&folder1).await.is_some());
+    assert!(conversions
+        .latest_for_study(&study1_id.to_string())
+        .await
+        .is_none());
 
     let (regen_vol_status, _, regen_vol_bytes) =
         send(&app, Method::GET, &vol1_uri, Some(&token), &[], None).await;

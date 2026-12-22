@@ -186,6 +186,13 @@ impl ConversionManager {
         series: SeriesInfo,
         quality: QualityPreset,
     ) -> JobOutcome {
+        // Uploads and immediate HTTP reads must share the same conversion job.
+        // Gallery status events also identify this study by its storage folder.
+        let study_id = study_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or(study_id);
         let series_uid = series.series_uid.clone();
 
         // Fast-path cache hit: skip re-conversion and WebSocket wait when the

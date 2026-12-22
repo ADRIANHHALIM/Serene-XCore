@@ -3950,7 +3950,7 @@ const SliceViewer = ({
             <div className="z-20 flex items-center justify-between border-b border-slate-800 bg-slate-900/95 p-3 backdrop-blur">
                 <div className="flex items-center gap-3">
                     {showBack && (
-                        <button onClick={handleBack} className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white">
+                        <button aria-label={analysisCaseContext ? "Back to case" : "Back to gallery"} onClick={handleBack} className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white">
                             <AppIcon name="ArrowLeft" size={20} />
                         </button>
                     )}

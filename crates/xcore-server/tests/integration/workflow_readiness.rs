@@ -1025,3 +1025,284 @@ async fn phase_8e1_case_sharing_resource_permissions_matrix() {
     .await;
     assert_eq!(st, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn phase_8e1a_explicit_implant_authorization_t16_to_t22() {
+    let Some(pool) = setup_test_pool().await else {
+        panic!("DATABASE_URL must be set for Phase 8E.1A PostgreSQL integration tests");
+    };
+
+    let cfg = test_config();
+    let app = build_router(AppState::new(cfg, Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    // Register clinic owner (radiologist), clinic director, and outsider
+    let (st, owner_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": format!("p8e1a-owner-{tag}@xcore.test"), "password": "Password123!", "full_name": "Clinic Owner" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let owner_id = owner_res["user"]["id"].as_i64().unwrap();
+    let owner_token = owner_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, dir_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": format!("p8e1a-dir-{tag}@xcore.test"), "password": "Password123!", "full_name": "Clinic Director" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let dir_id = dir_res["user"]["id"].as_i64().unwrap();
+
+    // Create clinic and add owner + director
+    let clinic_id: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_clinics (name, created_by) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(format!("Clinic {tag}"))
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query("INSERT INTO xcore_clinic_members (clinic_id, user_id, role, is_active) VALUES ($1, $2, 'clinic_owner', TRUE), ($1, $3, 'clinical_director', TRUE)")
+        .bind(clinic_id)
+        .bind(owner_id)
+        .bind(dir_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Re-login director so JWT carries active clinic membership
+    let (st, dir_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "email": format!("p8e1a-dir-{tag}@xcore.test"), "password": "Password123!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dir_token = dir_login["accessToken"].as_str().unwrap().to_string();
+
+    let (st, out_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "email": format!("p8e1a-out-{tag}@xcore.test"), "password": "Password123!", "full_name": "Outsider" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let out_id = out_res["user"]["id"].as_i64().unwrap();
+    let out_token = out_res["accessToken"].as_str().unwrap().to_string();
+
+    // Seed patient, study (with clinic_id), case, and implant plan (with nerve canal)
+    let pat_id: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, clinic_id, full_name) VALUES ($1, $2, 'Synthetic 8E1A') RETURNING id",
+    )
+    .bind(owner_id)
+    .bind(clinic_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_id: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, clinic_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, $3, CURRENT_DATE, 'CBCT 8E1A', 'CBCT', $4, 'ready') RETURNING id",
+    )
+    .bind(pat_id)
+    .bind(owner_id)
+    .bind(clinic_id)
+    .bind(format!("p8e1a_study_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let case_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status) VALUES ($1, $2, $3, 'Case 8E1A', 'FINALIZED')",
+    )
+    .bind(case_id)
+    .bind(pat_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES ($1, $2, $3, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(case_id)
+    .bind(study_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&owner_token),
+        Some(json!({
+            "seriesUid": "series_1",
+            "implants": [{ "id": "imp-16", "toothNumber": "16", "diameterMm": 4.0, "lengthMm": 10.0 }],
+            "nerveCanals": [{ "id": "ian-left", "side": "left", "points": [[5.0, 10.0, 15.0]] }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // T22: User without any valid implant grant is denied by default
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T16: Even if a case_bundle row exists in study_dentist_shares without an active include_implant_plan=TRUE case share,
+    // implant access MUST be denied.
+    sqlx::query(
+        "INSERT INTO study_dentist_shares (study_id, owner_dentist_id, recipient_dentist_id, created_by, source) VALUES ($1, $2, $3, $2, 'case_bundle')",
+    )
+    .bind(study_id)
+    .bind(owner_id)
+    .bind(out_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T17: Independent clinic role (clinical_director) retains implant access even if a restricted case share (include_implant_plan=FALSE) exists
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares"),
+        Some(&owner_token),
+        Some(json!({ "recipientDentistId": dir_id, "includeImplantPlan": false, "includeReports": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, dir_plan) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&dir_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dir_plan["implants"][0]["toothNumber"], "16");
+
+    // T19: Deactivating clinic membership removes independent clinic grant; restricted case share still denies implant
+    sqlx::query(
+        "UPDATE xcore_clinic_members SET is_active = FALSE WHERE clinic_id = $1 AND user_id = $2",
+    )
+    .bind(clinic_id)
+    .bind(dir_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, dir_relogin) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "email": format!("p8e1a-dir-{tag}@xcore.test"), "password": "Password123!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let dir_inactive_token = dir_relogin["accessToken"].as_str().unwrap().to_string();
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&dir_inactive_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // T18: Independent DPJP assignment grants implant read access per domain policy
+    sqlx::query(
+        "INSERT INTO student_supervisor_approvals (student_user_id, supervisor_dentist_id, patient_id, study_id, status) VALUES ($1, $2, $3, $4, 'pending')",
+    )
+    .bind(owner_id)
+    .bind(out_id)
+    .bind(pat_id)
+    .bind(study_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (st, dpjp_plan) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dpjp_plan["nerveCanals"][0]["side"], "left");
+
+    // T20 & T21: Remove DPJP assignment, then test overlapping case share updates (ON -> OFF)
+    sqlx::query("DELETE FROM student_supervisor_approvals WHERE student_user_id = $1 AND supervisor_dentist_id = $2")
+        .bind(owner_id)
+        .bind(out_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares"),
+        Some(&owner_token),
+        Some(json!({ "recipientDentistId": out_id, "includeImplantPlan": true, "includeReports": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares"),
+        Some(&owner_token),
+        Some(json!({ "recipientDentistId": out_id, "includeImplantPlan": false, "includeReports": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}

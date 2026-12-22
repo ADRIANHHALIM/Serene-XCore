@@ -358,6 +358,45 @@ pub async fn load_case_header(pool: &PgPool, case_id: Uuid) -> Result<CaseHeader
     .ok_or_else(|| ApiError::not_found("case_not_found", "Analysis case not found"))
 }
 
+pub async fn check_case_access_with_shares(
+    pool: &PgPool,
+    user: &AuthenticatedUser,
+    header: &CaseHeaderRow,
+    write: bool,
+) -> Result<(), ApiError> {
+    if check_case_access(user, header, write).is_ok() {
+        return Ok(());
+    }
+    if !write {
+        let has_case_share: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM analysis_case_shares
+                WHERE case_id = $1
+                  AND recipient_dentist_id = $2
+                  AND revoked_at IS NULL
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM student_supervisor_approvals
+                WHERE supervisor_dentist_id = $2
+                  AND analysis_case_id = $1
+            )
+            "#,
+        )
+        .bind(header.id)
+        .bind(user.id)
+        .fetch_one(pool)
+        .await?;
+
+        if has_case_share {
+            return Ok(());
+        }
+    }
+    check_case_access(user, header, write)
+}
+
 pub fn check_case_access(
     user: &AuthenticatedUser,
     header: &CaseHeaderRow,
@@ -598,6 +637,19 @@ pub async fn list_cases(
         INNER JOIN xcore_patients p ON p.id = c.patient_id
         WHERE c.created_by = $1
            OR ($2::BIGINT IS NOT NULL AND p.clinic_id = $2)
+           OR EXISTS (
+             SELECT 1
+             FROM analysis_case_shares acs
+             WHERE acs.case_id = c.id
+               AND acs.recipient_dentist_id = $1
+               AND acs.revoked_at IS NULL
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM student_supervisor_approvals ssa
+             WHERE ssa.analysis_case_id = c.id
+               AND ssa.supervisor_dentist_id = $1
+           )
         ORDER BY c.updated_at DESC
         "#,
     )
@@ -616,7 +668,7 @@ pub async fn get_case(
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
-    check_case_access(&user, &header, false)?;
+    check_case_access_with_shares(pool, &user, &header, false).await?;
     let detail = load_case_detail_json(pool, case_id).await?;
     Ok(Json(json!({ "case": detail })))
 }

@@ -42,3 +42,5 @@ mod volume_cache_and_etag;
 mod volume_scalar_stats;
 #[path = "integration/webhooks.rs"]
 mod webhooks;
+#[path = "integration/workflow_readiness.rs"]
+mod workflow_readiness;

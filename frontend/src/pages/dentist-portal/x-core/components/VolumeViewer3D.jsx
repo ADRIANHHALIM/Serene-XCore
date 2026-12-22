@@ -30,6 +30,7 @@ import {
 } from '../utils/volumeCache';
 import { toothOverlayCache } from '../utils/toothOverlayCache';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
+import { getStudyImplantPlan, saveStudyImplantPlan } from '../utils/studentApprovalsApi';
 import useStudyMetadata from '../hooks/useStudyMetadata';
 import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 
@@ -7251,6 +7252,75 @@ const VolumeViewer3D = ({
             setImplantBodyDragging(false);
         }
     }, [selectedImplantId]);
+
+    // ── Centralized server sync for Implant Planning & Nerve Canals (cross-device / cross-account) ──
+    const serverPlanHydratedRef = useRef(false);
+    const serverPlanSaveTimerRef = useRef(null);
+
+    useEffect(() => {
+        const numericStudyId = Number(study?.id);
+        if (!Number.isFinite(numericStudyId) || numericStudyId <= 0) return undefined;
+        let cancelled = false;
+        serverPlanHydratedRef.current = false;
+        const planSeriesUid = seriesUid || 'default';
+
+        getStudyImplantPlan(numericStudyId, planSeriesUid)
+            .then((plan) => {
+                if (cancelled || !plan) return;
+                if (plan.exists) {
+                    const serverImplants = Array.isArray(plan.implants)
+                        ? plan.implants.map((item) => normalizeImplant(item))
+                        : [];
+                    const serverCanals = normalizeNerveCanals(plan.nerveCanals);
+                    implantSkipPersistRef.current = true;
+                    nerveSkipPersistRef.current = true;
+                    setImplantPlacements(serverImplants);
+                    setSelectedImplantId(serverImplants[0]?.id ?? null);
+                    setNerveCanals(serverCanals);
+                    try {
+                        if (implantStorageKey) localStorage.setItem(implantStorageKey, JSON.stringify(serverImplants));
+                        if (nerveStorageKey) localStorage.setItem(nerveStorageKey, JSON.stringify(serverCanals));
+                    } catch (_) {}
+                } else if (!readOnly && !plan.readOnly) {
+                    // Migrate any pre-existing local browser planning up to the server once.
+                    const hasLocalImplants = Array.isArray(implantPlacements) && implantPlacements.length > 0;
+                    const hasLocalCanals = Array.isArray(nerveCanals) && nerveCanals.some((c) => Array.isArray(c?.points) && c.points.length > 0);
+                    if (hasLocalImplants || hasLocalCanals) {
+                        saveStudyImplantPlan(numericStudyId, {
+                            seriesUid: planSeriesUid,
+                            implants: implantPlacements,
+                            nerveCanals,
+                        }).catch(() => {});
+                    }
+                }
+                serverPlanHydratedRef.current = true;
+            })
+            .catch(() => {
+                serverPlanHydratedRef.current = true;
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [study?.id, seriesUid]);
+
+    useEffect(() => {
+        const numericStudyId = Number(study?.id);
+        if (readOnly || !Number.isFinite(numericStudyId) || numericStudyId <= 0) return undefined;
+        if (!serverPlanHydratedRef.current) return undefined;
+        if (serverPlanSaveTimerRef.current) clearTimeout(serverPlanSaveTimerRef.current);
+        const planSeriesUid = seriesUid || 'default';
+        serverPlanSaveTimerRef.current = setTimeout(() => {
+            saveStudyImplantPlan(numericStudyId, {
+                seriesUid: planSeriesUid,
+                implants: implantPlacements,
+                nerveCanals,
+            }).catch(() => {});
+        }, 450);
+        return () => {
+            if (serverPlanSaveTimerRef.current) clearTimeout(serverPlanSaveTimerRef.current);
+        };
+    }, [readOnly, study?.id, seriesUid, implantPlacements, nerveCanals]);
 
     useEffect(() => {
         if (readOnly || !implantStorageKey) return;

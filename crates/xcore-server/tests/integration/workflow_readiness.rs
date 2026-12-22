@@ -1,0 +1,507 @@
+use std::path::PathBuf;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use tower::ServiceExt;
+use uuid::Uuid;
+use xcore_server::config::ServerConfig;
+use xcore_server::{build_router, run_migrations, AppState};
+
+async fn setup_test_pool() -> Option<sqlx::PgPool> {
+    let url = std::env::var("DATABASE_URL").ok()?;
+    if url.trim().is_empty() {
+        return None;
+    }
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .expect("connect test db");
+    run_migrations(&pool).await.expect("run migrations");
+    Some(pool)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let req = match body {
+        Some(val) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(val.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, val)
+}
+
+fn test_config() -> ServerConfig {
+    ServerConfig {
+        port: 8080,
+        database_url: None,
+        jwt_secret: "workflow-readiness-test-secret".to_string(),
+        storage_root: PathBuf::from("./target/test_storage_workflow_readiness"),
+        frontend_dist_dir: Some(PathBuf::from("./frontend/dist")),
+        allowed_origins: vec![],
+        embed_frame_ancestors: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn student_to_dpjp_approval_isolation_revision_and_final_lock() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+
+    let app = build_router(AppState::new(test_config(), Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    // Register student, dpjp, outsider
+    let (st, stu_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("wf-stu-{tag}@xcore.test"),
+            "password": "Password123!",
+            "full_name": "Student Workflow"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let stu_id = stu_res["user"]["id"].as_i64().unwrap();
+
+    // Switch role to student and re-login so JWT carries student role
+    sqlx::query("UPDATE xcore_users SET roles = ARRAY['student']::TEXT[] WHERE id = $1")
+        .bind(stu_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (st, stu_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({
+            "email": format!("wf-stu-{tag}@xcore.test"),
+            "password": "Password123!"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let stu_token = stu_login["accessToken"].as_str().unwrap().to_string();
+
+    let (st, dpjp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("wf-dpjp-{tag}@xcore.test"),
+            "password": "Password123!",
+            "full_name": "Dr. DPJP"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let dpjp_id = dpjp_res["user"]["id"].as_i64().unwrap();
+    let dpjp_token = dpjp_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, out_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("wf-out-{tag}@xcore.test"),
+            "password": "Password123!",
+            "full_name": "Dr. Outsider"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let out_token = out_res["accessToken"].as_str().unwrap().to_string();
+
+    // Seed 2 patients, 2 studies, 2 series, 2 analysis cases for student
+    let pat_a: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'Patient A') RETURNING id",
+    )
+    .bind(stu_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let pat_b: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'Patient B') RETURNING id",
+    )
+    .bind(stu_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_a: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'CBCT A', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_a)
+    .bind(stu_id)
+    .bind(format!("wf_study_a_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO imaging_series (study_id, modality, description, num_slices, folder_path) VALUES ($1, 'CBCT', 'Axial A', 120, 'series_a')",
+    )
+    .bind(study_a)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let case_a = Uuid::new_v4();
+    let case_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, clinical_data, conclusion) VALUES ($1, $2, $3, 'Case A', 'DRAFT', '{\"clinical_notes\":\"Note A\"}'::jsonb, 'Diagnosis A')",
+    )
+    .bind(case_a)
+    .bind(pat_a)
+    .bind(stu_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, clinical_data, conclusion) VALUES ($1, $2, $3, 'Case B Secret', 'DRAFT', '{}'::jsonb, 'Secret B')",
+    )
+    .bind(case_b)
+    .bind(pat_b)
+    .bind(stu_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Student submits Case A + Study A to DPJP
+    let (st, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/student-supervisors",
+        Some(&stu_token),
+        Some(json!({
+            "supervisorDentistId": dpjp_id,
+            "patientId": pat_a,
+            "studyId": study_a,
+            "analysisCaseId": case_a,
+            "note": "Initial submission"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create approval failed: {created}");
+    let approval_id = created["assignment"]["id"].as_i64().unwrap();
+    assert_eq!(created["assignment"]["submissionVersion"], 1);
+
+    // Outsider cannot inspect detail
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/student-approvals/{approval_id}/detail"),
+        Some(&out_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // DPJP inspects detail: SQL works cleanly, and Case B is strictly isolated!
+    let (st, detail) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/student-approvals/{approval_id}/detail"),
+        Some(&dpjp_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "detail failed: {detail}");
+    assert_eq!(detail["read_only"], true);
+    assert_eq!(detail["studies"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["series"].as_array().unwrap().len(), 1);
+    let cases = detail["analysisCases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0]["title"], "Case A");
+    assert_eq!(cases[0]["diagnosisSummary"], "Diagnosis A");
+
+    // DPJP requests revision
+    let (st, rev) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_id}/decision"),
+        Some(&dpjp_token),
+        Some(json!({ "decision": "request_revision", "note": "Please refine nerve tracing" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "revision failed: {rev}");
+    assert_eq!(rev["approval"]["status"], "revision_requested");
+
+    // Student resubmits -> version increments to 2 and status returns to pending
+    let (st, resub) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_id}/resubmit"),
+        Some(&stu_token),
+        Some(json!({ "note": "Updated nerve tracing" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "resubmit failed: {resub}");
+    assert_eq!(resub["approval"]["status"], "pending");
+    assert_eq!(resub["approval"]["submissionVersion"], 2);
+
+    // DPJP approves
+    let (st, approved) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_id}/decision"),
+        Some(&dpjp_token),
+        Some(json!({ "decision": "approve", "note": "Approved" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(approved["approval"]["status"], "approved");
+
+    // Final decision lock: attempting to overwrite approved -> rejected returns 409 Conflict
+    let (st, locked) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_id}/decision"),
+        Some(&dpjp_token),
+        Some(json!({ "decision": "reject", "note": "Trying to overwrite" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "expected 409 conflict: {locked}");
+}
+
+#[tokio::test]
+async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
+    let Some(pool) = setup_test_pool().await else {
+        return;
+    };
+
+    let app = build_router(AppState::new(test_config(), Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    let rad_email = format!("wf-rad-{tag}@xcore.test");
+    let rec_email = format!("wf-rec-{tag}@xcore.test");
+
+    let (st, rad_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": rad_email,
+            "password": "Password123!",
+            "full_name": "Dr. Radiologist"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rad_id = rad_res["user"]["id"].as_i64().unwrap();
+    let rad_token = rad_res["accessToken"].as_str().unwrap().to_string();
+
+    let (st, rec_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": rec_email,
+            "password": "Password123!",
+            "full_name": "Dr. Specialist"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rec_id = rec_res["user"]["id"].as_i64().unwrap();
+    let rec_token = rec_res["accessToken"].as_str().unwrap().to_string();
+
+    // Seed patient, study, and analysis case owned by Radiologist
+    let pat_id: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'Implant Patient') RETURNING id",
+    )
+    .bind(rad_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let study_id: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'CBCT Implant', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_id)
+    .bind(rad_id)
+    .bind(format!("wf_imp_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let case_id = Uuid::new_v4();
+    let item_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status, conclusion) VALUES ($1, $2, $3, 'Implant Planning Case', 'FINALIZED', 'Ready for surgery')",
+    )
+    .bind(case_id)
+    .bind(pat_id)
+    .bind(rad_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES ($1, $2, $3, 'series_1', 'series:series_1:legacy', '3d', 'OTHER', 0)",
+    )
+    .bind(item_id)
+    .bind(case_id)
+    .bind(study_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Radiologist saves implant plan & nerve canals to server
+    let (st, saved_plan) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&rad_token),
+        Some(json!({
+            "seriesUid": "series_1",
+            "implants": [{ "id": "imp-36", "toothNumber": "36", "diameterMm": 4.1, "lengthMm": 10.0 }],
+            "nerveCanals": [{ "id": "ian-left", "side": "left", "points": [[10.0, 20.0, 30.0]] }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "save implant plan failed: {saved_plan}");
+    assert_eq!(saved_plan["version"], 1);
+
+    // Recipient cannot access implant plan or case before sharing
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Radiologist shares complete clinical case by email (cross-clinic / standalone)
+    let (st, shared) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares"),
+        Some(&rad_token),
+        Some(json!({
+            "email": rec_email,
+            "includeImplantPlan": true,
+            "includeReports": true,
+            "note": "Surgical implant plan attached"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "case share failed: {shared}");
+    assert_eq!(shared["bundledStudyIds"], json!([study_id]));
+
+    // Recipient can now read the full analysis case AND the server-stored implant plan (read-only)
+    let (st, rec_case) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "recipient get case failed: {rec_case}");
+    assert_eq!(rec_case["case"]["title"], "Implant Planning Case");
+
+    let (st, rec_plan) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "recipient get implant plan failed: {rec_plan}");
+    assert_eq!(rec_plan["readOnly"], true);
+    assert_eq!(rec_plan["implants"][0]["toothNumber"], "36");
+    assert_eq!(rec_plan["nerveCanals"][0]["side"], "left");
+
+    // Recipient cannot overwrite radiologist's implant plan
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
+        Some(&rec_token),
+        Some(json!({ "seriesUid": "series_1", "implants": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Radiologist revokes case share -> recipient loses access to both case and bundled study/plan
+    let (st, revoked) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}/shares/{rec_id}"),
+        Some(&rad_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "revoke failed: {revoked}");
+
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_id}"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/studies/{study_id}/implant-plan?seriesUid=series_1"),
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Direct email share on study also works (fixing Gallery.jsx <-> shares.rs mismatch)
+    let (st, email_share) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/studies/{study_id}/share"),
+        Some(&rad_token),
+        Some(json!({ "email": rec_email })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "email study share failed: {email_share}");
+    assert_eq!(email_share["share"]["recipientEmail"], rec_email);
+}

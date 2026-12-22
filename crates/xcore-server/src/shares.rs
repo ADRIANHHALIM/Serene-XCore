@@ -63,8 +63,45 @@ pub struct PublicShareView {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateDentistShareRequest {
-    #[serde(rename = "recipientDentistId", alias = "recipient_dentist_id")]
+    #[serde(default, rename = "recipientDentistId", alias = "recipient_dentist_id")]
+    pub recipient_dentist_id: Option<i64>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCaseShareRequest {
+    #[serde(default, alias = "recipient_dentist_id")]
+    pub recipient_dentist_id: Option<i64>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default = "default_true", alias = "include_implant_plan")]
+    pub include_implant_plan: bool,
+    #[serde(default = "default_true", alias = "include_reports")]
+    pub include_reports: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseShareView {
+    pub id: i64,
+    pub case_id: Uuid,
+    pub owner_dentist_id: i64,
     pub recipient_dentist_id: i64,
+    pub recipient_name: String,
+    pub recipient_email: String,
+    pub include_implant_plan: bool,
+    pub include_reports: bool,
+    pub note: Option<String>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,6 +170,50 @@ pub async fn get_eligible_dentists(
     Ok(Json(json!({ "dentists": dentists })))
 }
 
+async fn resolve_dentist_recipient_by_email(
+    pool: &sqlx::PgPool,
+    owner_user_id: i64,
+    email: &str,
+) -> Result<i64, ApiError> {
+    let trimmed = email.trim();
+    if trimmed.is_empty() || !trimmed.contains('@') {
+        return Err(ApiError::bad_request(
+            "invalid_email",
+            "A valid dentist email address is required",
+        ));
+    }
+
+    let recipient_id: Option<i64> = sqlx::query_scalar(
+        r#"
+        SELECT id
+        FROM xcore_users
+        WHERE LOWER(email) = LOWER($1)
+          AND is_active = TRUE
+          AND 'dentist' = ANY(roles)
+        LIMIT 1
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(id) = recipient_id else {
+        return Err(ApiError::not_found(
+            "recipient_not_found",
+            "No active registered dentist found for that email address",
+        ));
+    };
+
+    if id == owner_user_id {
+        return Err(ApiError::bad_request(
+            "cannot_share_with_self",
+            "You cannot share with yourself",
+        ));
+    }
+
+    Ok(id)
+}
+
 pub async fn create_dentist_share(
     State(state): State<AppState>,
     user: AuthenticatedUser,
@@ -140,7 +221,19 @@ pub async fn create_dentist_share(
     Json(payload): Json<CreateDentistShareRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    require_eligible_share_recipient(pool, &user, study_id, payload.recipient_dentist_id).await?;
+
+    let recipient_id = if let Some(id) = payload.recipient_dentist_id {
+        require_eligible_share_recipient(pool, &user, study_id, id).await?;
+        id
+    } else if let Some(email) = payload.email.as_deref() {
+        require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+        resolve_dentist_recipient_by_email(pool, user.id, email).await?
+    } else {
+        return Err(ApiError::bad_request(
+            "recipient_required",
+            "Either recipientDentistId or email is required",
+        ));
+    };
 
     let share = sqlx::query_as::<_, DentistShareView>(
         r#"
@@ -164,11 +257,218 @@ pub async fn create_dentist_share(
     )
     .bind(study_id)
     .bind(user.id)
-    .bind(payload.recipient_dentist_id)
+    .bind(recipient_id)
     .fetch_one(pool)
     .await?;
 
     Ok(Json(json!({ "share": share })))
+}
+
+pub async fn create_case_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(case_id): AxumPath<Uuid>,
+    Json(payload): Json<CreateCaseShareRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let pool = state.require_db()?;
+    let header = crate::analysis_cases::load_case_header(pool, case_id).await?;
+    crate::analysis_cases::check_case_access(&user, &header, true)?;
+
+    let recipient_id = if let Some(id) = payload.recipient_dentist_id {
+        if id == user.id {
+            return Err(ApiError::bad_request(
+                "cannot_share_with_self",
+                "You cannot share a case with yourself",
+            ));
+        }
+        let exists: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM xcore_users WHERE id = $1 AND is_active = TRUE AND 'dentist' = ANY(roles)",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+        if exists.is_none() {
+            return Err(ApiError::not_found(
+                "recipient_not_found",
+                "Recipient must be an active dentist",
+            ));
+        }
+        id
+    } else if let Some(email) = payload.email.as_deref() {
+        resolve_dentist_recipient_by_email(pool, user.id, email).await?
+    } else {
+        return Err(ApiError::bad_request(
+            "recipient_required",
+            "Either recipientDentistId or email is required",
+        ));
+    };
+
+    let note = payload
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut tx = pool.begin().await?;
+
+    let share = sqlx::query_as::<_, CaseShareView>(
+        r#"
+        WITH upserted AS (
+            INSERT INTO analysis_case_shares (
+                case_id, owner_dentist_id, recipient_dentist_id, created_by,
+                include_implant_plan, include_reports, note, revoked_at
+            )
+            VALUES ($1, $2, $3, $2, $4, $5, $6, NULL)
+            ON CONFLICT (case_id, recipient_dentist_id) DO UPDATE SET
+                include_implant_plan = EXCLUDED.include_implant_plan,
+                include_reports = EXCLUDED.include_reports,
+                note = EXCLUDED.note,
+                revoked_at = NULL
+            RETURNING id, case_id, owner_dentist_id, recipient_dentist_id,
+                      include_implant_plan, include_reports, note, revoked_at, created_at
+        )
+        SELECT up.id, up.case_id, up.owner_dentist_id, up.recipient_dentist_id,
+               u.full_name AS recipient_name, u.email AS recipient_email,
+               up.include_implant_plan, up.include_reports, up.note, up.revoked_at, up.created_at
+        FROM upserted up
+        INNER JOIN xcore_users u ON u.id = up.recipient_dentist_id
+        "#,
+    )
+    .bind(case_id)
+    .bind(user.id)
+    .bind(recipient_id)
+    .bind(payload.include_implant_plan)
+    .bind(payload.include_reports)
+    .bind(&note)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Bundle all referenced studies in the case so recipient gets DICOM/CBCT + implant plan + nerve tracing.
+    let study_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT study_id FROM xcore_analysis_case_items WHERE case_id = $1",
+    )
+    .bind(case_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for sid in &study_ids {
+        sqlx::query(
+            r#"
+            INSERT INTO study_dentist_shares (
+                study_id, owner_dentist_id, recipient_dentist_id, created_by, revoked_at
+            )
+            VALUES ($1, $2, $3, $2, NULL)
+            ON CONFLICT (study_id, recipient_dentist_id) DO UPDATE SET
+                revoked_at = NULL
+            "#,
+        )
+        .bind(sid)
+        .bind(user.id)
+        .bind(recipient_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "share": share,
+            "bundledStudyIds": study_ids
+        })),
+    ))
+}
+
+pub async fn list_case_shares(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(case_id): AxumPath<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let header = crate::analysis_cases::load_case_header(pool, case_id).await?;
+    crate::analysis_cases::check_case_access(&user, &header, true)?;
+
+    let shares = sqlx::query_as::<_, CaseShareView>(
+        r#"
+        SELECT s.id, s.case_id, s.owner_dentist_id, s.recipient_dentist_id,
+               u.full_name AS recipient_name, u.email AS recipient_email,
+               s.include_implant_plan, s.include_reports, s.note, s.revoked_at, s.created_at
+        FROM analysis_case_shares s
+        INNER JOIN xcore_users u ON u.id = s.recipient_dentist_id
+        WHERE s.case_id = $1 AND s.revoked_at IS NULL
+        ORDER BY s.created_at DESC
+        "#,
+    )
+    .bind(case_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({ "shares": shares })))
+}
+
+pub async fn revoke_case_share(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath((case_id, recipient_id)): AxumPath<(Uuid, i64)>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    let header = crate::analysis_cases::load_case_header(pool, case_id).await?;
+    crate::analysis_cases::check_case_access(&user, &header, true)?;
+
+    let mut tx = pool.begin().await?;
+
+    let revoked: Option<i64> = sqlx::query_scalar(
+        r#"
+        UPDATE analysis_case_shares
+        SET revoked_at = NOW()
+        WHERE case_id = $1 AND recipient_dentist_id = $2 AND revoked_at IS NULL
+        RETURNING id
+        "#,
+    )
+    .bind(case_id)
+    .bind(recipient_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if revoked.is_none() {
+        return Err(ApiError::not_found(
+            "case_share_not_found",
+            "Active case share not found",
+        ));
+    }
+
+    // Revoke bundled study shares for studies that are no longer shared via another active case share.
+    sqlx::query(
+        r#"
+        UPDATE study_dentist_shares sds
+        SET revoked_at = NOW()
+        WHERE sds.recipient_dentist_id = $2
+          AND sds.owner_dentist_id = $3
+          AND sds.revoked_at IS NULL
+          AND sds.study_id IN (
+            SELECT DISTINCT study_id FROM xcore_analysis_case_items WHERE case_id = $1
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM analysis_case_shares other_acs
+            INNER JOIN xcore_analysis_case_items other_ci ON other_ci.case_id = other_acs.case_id
+            WHERE other_acs.recipient_dentist_id = $2
+              AND other_acs.revoked_at IS NULL
+              AND other_ci.study_id = sds.study_id
+          )
+        "#,
+    )
+    .bind(case_id)
+    .bind(recipient_id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(json!({ "revoked": true, "recipientDentistId": recipient_id })))
 }
 
 pub async fn list_dentist_shares(

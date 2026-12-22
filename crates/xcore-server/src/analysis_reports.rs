@@ -20,8 +20,8 @@ use xcore_report::pdf::{
 use xcore_report::storage::ReportStorage;
 
 use crate::analysis_cases::{
-    check_case_access, load_case_header, load_scoped_annotations_for_fingerprint, CaseItemDbRow,
-    ItemRenderRow, ReportSummaryRow,
+    check_case_access, check_case_access_with_shares, load_case_header,
+    load_scoped_annotations_for_fingerprint, CaseItemDbRow, ItemRenderRow, ReportSummaryRow,
 };
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -237,7 +237,7 @@ pub async fn list_reports(
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
-    check_case_access(&user, &header, false)?;
+    check_case_access_with_shares(pool, &user, &header, false).await?;
 
     let reports = sqlx::query_as::<_, ReportSummaryRow>(
         r#"
@@ -645,7 +645,7 @@ pub async fn download_report_pdf(
 ) -> Result<Response, ApiError> {
     let pool = state.require_db()?;
     let header = load_case_header(pool, case_id).await?;
-    check_case_access(&user, &header, false)?;
+    check_case_access_with_shares(pool, &user, &header, false).await?;
 
     let row = sqlx::query_as::<_, ReportFileRow>(
         r#"

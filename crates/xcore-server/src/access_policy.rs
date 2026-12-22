@@ -83,12 +83,22 @@ pub async fn require_study_access(
                  WHERE m.user_id = s.dentist_id AND m.is_active = TRUE
                  LIMIT 1
                ) AS owner_clinic_id,
-               EXISTS (
-                 SELECT 1
-                 FROM study_dentist_shares ds
-                 WHERE ds.study_id = s.id
-                   AND ds.recipient_dentist_id = $2
-                   AND ds.revoked_at IS NULL
+               (
+                 EXISTS (
+                   SELECT 1
+                   FROM study_dentist_shares ds
+                   WHERE ds.study_id = s.id
+                     AND ds.recipient_dentist_id = $2
+                     AND ds.revoked_at IS NULL
+                 )
+                 OR EXISTS (
+                   SELECT 1
+                   FROM analysis_case_shares acs
+                   INNER JOIN xcore_analysis_case_items ci ON ci.case_id = acs.case_id
+                   WHERE ci.study_id = s.id
+                     AND acs.recipient_dentist_id = $2
+                     AND acs.revoked_at IS NULL
+                 )
                ) AS has_active_share,
                EXISTS (
                  SELECT 1
@@ -96,7 +106,22 @@ pub async fn require_study_access(
                  WHERE ssa.supervisor_dentist_id = $2
                    AND (
                      ssa.study_id = s.id
-                     OR (ssa.student_user_id = s.dentist_id AND ssa.patient_id IS NOT DISTINCT FROM s.patient_id)
+                     OR (
+                       ssa.analysis_case_id IS NOT NULL
+                       AND EXISTS (
+                         SELECT 1
+                         FROM xcore_analysis_case_items ci
+                         WHERE ci.case_id = ssa.analysis_case_id
+                           AND ci.study_id = s.id
+                       )
+                     )
+                     OR (
+                       ssa.study_id IS NULL
+                       AND ssa.analysis_case_id IS NULL
+                       AND ssa.student_user_id = s.dentist_id
+                       AND ssa.patient_id IS NOT NULL
+                       AND ssa.patient_id = s.patient_id
+                     )
                    )
                ) AS has_dpjp_assignment
         FROM imaging_studies s

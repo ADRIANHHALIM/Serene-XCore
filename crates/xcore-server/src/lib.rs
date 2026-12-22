@@ -9,6 +9,7 @@ pub mod config;
 pub mod conversion;
 pub mod error;
 pub mod imaging;
+pub mod implant_plans;
 pub mod patients;
 pub mod shares;
 pub mod storage_quota;
@@ -117,6 +118,10 @@ pub fn build_router(state: AppState) -> Router {
             post(student_approvals::decide_student_approval),
         )
         .route(
+            "/api/v1/student-approvals/{id}/resubmit",
+            post(student_approvals::resubmit_student_approval),
+        )
+        .route(
             "/api/v1/student-approvals/{id}/detail",
             get(student_approvals::get_student_approval_detail),
         )
@@ -128,6 +133,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/x-core/studies/{id}/calibration",
             axum::routing::patch(studies::update_series_calibration),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/implant-plan",
+            get(implant_plans::get_implant_plan).put(implant_plans::save_implant_plan),
         )
         .route(
             "/api/v1/x-core/studies/{id}/captures",
@@ -187,6 +196,14 @@ pub fn build_router(state: AppState) -> Router {
             get(analysis_cases::get_case)
                 .put(analysis_cases::update_case)
                 .delete(analysis_cases::delete_case),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/shares",
+            get(shares::list_case_shares).post(shares::create_case_share),
+        )
+        .route(
+            "/api/v1/x-core/analysis-cases/{case_id}/shares/{recipient_id}",
+            axum::routing::delete(shares::revoke_case_share),
         )
         .route(
             "/api/v1/x-core/analysis-cases/{case_id}/items/{item_id}/render",

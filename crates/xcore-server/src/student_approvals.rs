@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
 
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -30,7 +31,7 @@ pub struct CreateStudentSupervisorRequest {
     #[serde(alias = "study_id")]
     pub study_id: Option<i64>,
     #[serde(alias = "analysis_case_id")]
-    pub analysis_case_id: Option<uuid::Uuid>,
+    pub analysis_case_id: Option<Uuid>,
     pub note: Option<String>,
 }
 
@@ -45,6 +46,14 @@ pub struct ListApprovalsQuery {
 pub struct ApprovalDecisionRequest {
     pub decision: String,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResubmitApprovalRequest {
+    pub note: Option<String>,
+    #[serde(alias = "analysis_case_id")]
+    pub analysis_case_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -62,10 +71,12 @@ pub struct StudentApprovalRow {
     pub study_id: Option<i64>,
     pub study_uid: Option<String>,
     pub study_description: Option<String>,
-    pub analysis_case_id: Option<uuid::Uuid>,
+    pub analysis_case_id: Option<Uuid>,
     pub analysis_case_title: Option<String>,
     pub status: String,
     pub note: Option<String>,
+    pub submission_version: i32,
+    pub decision_history: Value,
     pub reviewed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -97,12 +108,25 @@ pub struct ReadOnlyStudyItem {
 #[derive(Debug, Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadOnlyAnalysisCaseItem {
-    pub id: uuid::Uuid,
+    pub id: Uuid,
     pub title: String,
     pub status: String,
+    pub clinical_data: Value,
+    pub conclusion: Option<String>,
     pub clinical_notes: Option<String>,
     pub diagnosis_summary: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyImplantPlanSummary {
+    pub study_id: i64,
+    pub series_uid: String,
+    pub implants: Value,
+    pub nerve_canals: Value,
+    pub version: i32,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -155,7 +179,8 @@ pub async fn list_student_supervisors(
     let pool = state.require_db()?;
     require_student_role(&user)?;
 
-    let items = fetch_approval_rows(pool, "WHERE ssa.student_user_id = $1", Some(user.id), None).await?;
+    let items =
+        fetch_approval_rows(pool, "WHERE ssa.student_user_id = $1", Some(user.id), None).await?;
     Ok(Json(json!({ "assignments": items })))
 }
 
@@ -171,6 +196,16 @@ pub async fn create_student_supervisor(
         return Err(ApiError::bad_request(
             "invalid_supervisor",
             "You cannot assign yourself as DPJP supervisor",
+        ));
+    }
+
+    if payload.patient_id.is_none()
+        && payload.study_id.is_none()
+        && payload.analysis_case_id.is_none()
+    {
+        return Err(ApiError::bad_request(
+            "submission_target_required",
+            "At least one of studyId, patientId, or analysisCaseId is required",
         ));
     }
 
@@ -194,12 +229,94 @@ pub async fn create_student_supervisor(
         ));
     }
 
+    let mut resolved_patient_id = payload.patient_id;
+
+    // Verify ownership of study if provided
+    if let Some(study_id) = payload.study_id {
+        let study_row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT dentist_id, patient_id FROM imaging_studies WHERE id = $1",
+        )
+        .bind(study_id)
+        .fetch_optional(pool)
+        .await?;
+
+        let Some((owner_id, study_patient_id)) = study_row else {
+            return Err(ApiError::not_found("study_not_found", "Study not found"));
+        };
+        if owner_id != Some(user.id) {
+            return Err(ApiError::forbidden(
+                "study_ownership_required",
+                "Students can only submit studies they own",
+            ));
+        }
+        if resolved_patient_id.is_none() {
+            resolved_patient_id = study_patient_id;
+        }
+    }
+
+    // Verify ownership of analysis case if provided
+    if let Some(case_id) = payload.analysis_case_id {
+        let case_row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT created_by, patient_id FROM xcore_analysis_cases WHERE id = $1",
+        )
+        .bind(case_id)
+        .fetch_optional(pool)
+        .await?;
+
+        let Some((created_by, case_patient_id)) = case_row else {
+            return Err(ApiError::not_found(
+                "case_not_found",
+                "Analysis case not found",
+            ));
+        };
+        if created_by != user.id {
+            return Err(ApiError::forbidden(
+                "case_ownership_required",
+                "Students can only submit analysis cases they created",
+            ));
+        }
+        if resolved_patient_id.is_none() {
+            resolved_patient_id = Some(case_patient_id);
+        }
+    }
+
+    // Verify ownership of patient if provided
+    if let Some(patient_id) = resolved_patient_id {
+        let patient_owner: Option<(i64,)> =
+            sqlx::query_as("SELECT owner_user_id FROM xcore_patients WHERE id = $1")
+                .bind(patient_id)
+                .fetch_optional(pool)
+                .await?;
+
+        let Some((owner_user_id,)) = patient_owner else {
+            return Err(ApiError::not_found(
+                "patient_not_found",
+                "Patient not found",
+            ));
+        };
+        if owner_user_id != user.id {
+            return Err(ApiError::forbidden(
+                "patient_ownership_required",
+                "Students can only submit patients they own",
+            ));
+        }
+    }
+
     let note = payload
         .note
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+
+    let initial_history = json!([{
+        "action": "submitted",
+        "status": "pending",
+        "version": 1,
+        "actorUserId": user.id,
+        "note": note,
+        "at": Utc::now().to_rfc3339(),
+    }]);
 
     let inserted_id: (i64,) = sqlx::query_as(
         r#"
@@ -210,18 +327,21 @@ pub async fn create_student_supervisor(
           study_id,
           analysis_case_id,
           status,
-          note
+          note,
+          submission_version,
+          decision_history
         )
-        VALUES ($1, $2, $3, $4, $5, 'pending', $6)
+        VALUES ($1, $2, $3, $4, $5, 'pending', $6, 1, $7)
         RETURNING id
         "#,
     )
     .bind(user.id)
     .bind(payload.supervisor_dentist_id)
-    .bind(payload.patient_id)
+    .bind(resolved_patient_id)
     .bind(payload.study_id)
     .bind(payload.analysis_case_id)
-    .bind(note)
+    .bind(&note)
+    .bind(&initial_history)
     .fetch_one(pool)
     .await?;
 
@@ -230,7 +350,7 @@ pub async fn create_student_supervisor(
             r#"
             UPDATE xcore_analysis_cases
             SET supervisor_dentist_id = $2
-            WHERE id = $1 AND dentist_id = $3
+            WHERE id = $1 AND created_by = $3
             "#,
         )
         .bind(case_id)
@@ -242,7 +362,10 @@ pub async fn create_student_supervisor(
 
     let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(inserted_id.0), None).await?;
     let assignment = rows.pop().ok_or_else(|| {
-        ApiError::not_found("approval_not_found", "Created supervisor assignment not found")
+        ApiError::not_found(
+            "approval_not_found",
+            "Created supervisor assignment not found",
+        )
     })?;
 
     Ok((StatusCode::CREATED, Json(json!({ "assignment": assignment }))))
@@ -262,10 +385,10 @@ pub async fn list_dpjp_approvals(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all")
         .map(|s| match s {
-            "pending" | "approved" | "rejected" => Ok(s.to_string()),
+            "pending" | "approved" | "rejected" | "revision_requested" => Ok(s.to_string()),
             _ => Err(ApiError::bad_request(
                 "invalid_status",
-                "status must be pending, approved, or rejected",
+                "status must be pending, approved, rejected, or revision_requested",
             )),
         })
         .transpose()?;
@@ -307,17 +430,18 @@ pub async fn decide_student_approval(
     let next_status = match payload.decision.trim().to_ascii_lowercase().as_str() {
         "approve" | "approved" => "approved",
         "reject" | "rejected" => "rejected",
+        "request_revision" | "revision_requested" | "revision" => "revision_requested",
         _ => {
             return Err(ApiError::bad_request(
                 "invalid_decision",
-                "decision must be approve or reject",
+                "decision must be approve, reject, or request_revision",
             ))
         }
     };
 
-    let existing: Option<(i64,)> = sqlx::query_as(
+    let existing: Option<(i64, String, i32)> = sqlx::query_as(
         r#"
-        SELECT supervisor_dentist_id
+        SELECT supervisor_dentist_id, status, submission_version
         FROM student_supervisor_approvals
         WHERE id = $1
         "#,
@@ -326,7 +450,7 @@ pub async fn decide_student_approval(
     .fetch_optional(pool)
     .await?;
 
-    let Some((supervisor_id,)) = existing else {
+    let Some((supervisor_id, current_status, submission_version)) = existing else {
         return Err(ApiError::not_found(
             "approval_not_found",
             "Student approval request not found",
@@ -340,6 +464,16 @@ pub async fn decide_student_approval(
         ));
     }
 
+    if current_status != "pending" {
+        return Err(ApiError::conflict(
+            "approval_already_finalized",
+            format!(
+                "Cannot change decision for approval in '{}' status; only pending submissions can be decided",
+                current_status
+            ),
+        ));
+    }
+
     let note = payload
         .note
         .as_deref()
@@ -347,18 +481,140 @@ pub async fn decide_student_approval(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let history_entry = json!([{
+        "action": "decided",
+        "status": next_status,
+        "version": submission_version,
+        "actorUserId": user.id,
+        "note": note,
+        "at": Utc::now().to_rfc3339(),
+    }]);
+
     sqlx::query(
         r#"
         UPDATE student_supervisor_approvals
         SET status = $2,
             note = COALESCE($3, note),
-            reviewed_at = NOW()
-        WHERE id = $1
+            reviewed_at = NOW(),
+            decision_history = decision_history || $4::jsonb
+        WHERE id = $1 AND status = 'pending'
         "#,
     )
     .bind(approval_id)
     .bind(next_status)
-    .bind(note)
+    .bind(&note)
+    .bind(&history_entry)
+    .execute(pool)
+    .await?;
+
+    let mut rows = fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(approval_id), None).await?;
+    let approval = rows.pop().ok_or_else(|| {
+        ApiError::not_found("approval_not_found", "Student approval request not found")
+    })?;
+
+    Ok(Json(json!({ "approval": approval })))
+}
+
+pub async fn resubmit_student_approval(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Path(approval_id): Path<i64>,
+    Json(payload): Json<ResubmitApprovalRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_student_role(&user)?;
+
+    let existing: Option<(i64, String, i32, i64)> = sqlx::query_as(
+        r#"
+        SELECT student_user_id, status, submission_version, supervisor_dentist_id
+        FROM student_supervisor_approvals
+        WHERE id = $1
+        "#,
+    )
+    .bind(approval_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((student_id, current_status, current_version, supervisor_id)) = existing else {
+        return Err(ApiError::not_found(
+            "approval_not_found",
+            "Student approval request not found",
+        ));
+    };
+
+    if student_id != user.id {
+        return Err(ApiError::forbidden(
+            "student_forbidden",
+            "Only the submitting student can resubmit this approval",
+        ));
+    }
+
+    if current_status != "revision_requested" {
+        return Err(ApiError::conflict(
+            "resubmit_not_allowed",
+            format!(
+                "Only submissions in 'revision_requested' status can be resubmitted (current: '{}')",
+                current_status
+            ),
+        ));
+    }
+
+    if let Some(case_id) = payload.analysis_case_id {
+        let case_owner: Option<(i64,)> =
+            sqlx::query_as("SELECT created_by FROM xcore_analysis_cases WHERE id = $1")
+                .bind(case_id)
+                .fetch_optional(pool)
+                .await?;
+        if case_owner.map(|r| r.0) != Some(user.id) {
+            return Err(ApiError::forbidden(
+                "case_ownership_required",
+                "Students can only attach analysis cases they created",
+            ));
+        }
+        let _ = sqlx::query(
+            "UPDATE xcore_analysis_cases SET supervisor_dentist_id = $2 WHERE id = $1 AND created_by = $3",
+        )
+        .bind(case_id)
+        .bind(supervisor_id)
+        .bind(user.id)
+        .execute(pool)
+        .await?;
+    }
+
+    let note = payload
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let next_version = current_version + 1;
+
+    let history_entry = json!([{
+        "action": "resubmitted",
+        "status": "pending",
+        "version": next_version,
+        "actorUserId": user.id,
+        "note": note,
+        "at": Utc::now().to_rfc3339(),
+    }]);
+
+    sqlx::query(
+        r#"
+        UPDATE student_supervisor_approvals
+        SET status = 'pending',
+            submission_version = $2,
+            note = COALESCE($3, note),
+            analysis_case_id = COALESCE($4, analysis_case_id),
+            reviewed_at = NULL,
+            decision_history = decision_history || $5::jsonb
+        WHERE id = $1 AND status = 'revision_requested'
+        "#,
+    )
+    .bind(approval_id)
+    .bind(next_version)
+    .bind(&note)
+    .bind(payload.analysis_case_id)
+    .bind(&history_entry)
     .execute(pool)
     .await?;
 
@@ -391,21 +647,68 @@ pub async fn get_student_approval_detail(
         ));
     }
 
-    let studies = sqlx::query_as::<_, ReadOnlyStudyItem>(
-        r#"
-        SELECT s.id, s.study_uid, s.study_description, s.modality, s.study_date, s.metadata, s.created_at
-        FROM imaging_studies s
-        WHERE s.dentist_id = $1
-          AND ($2::BIGINT IS NULL OR s.id = $2)
-          AND ($3::BIGINT IS NULL OR s.patient_id = $3)
-        ORDER BY s.created_at DESC
-        "#,
-    )
-    .bind(approval.student_user_id)
-    .bind(approval.study_id)
-    .bind(approval.patient_id)
-    .fetch_all(pool)
-    .await?;
+    // Strict study isolation: only studies explicitly scoped by study_id, analysis_case_id, or patient_id.
+    let studies: Vec<ReadOnlyStudyItem> = if let Some(study_id) = approval.study_id {
+        sqlx::query_as::<_, ReadOnlyStudyItem>(
+            r#"
+            SELECT s.id,
+                   s.folder_name AS study_uid,
+                   COALESCE(s.description, s.original_name, s.folder_name) AS study_description,
+                   s.modality,
+                   s.study_date::TEXT AS study_date,
+                   s.metadata,
+                   s.created_at
+            FROM imaging_studies s
+            WHERE s.dentist_id = $1 AND s.id = $2
+            ORDER BY s.created_at DESC
+            "#,
+        )
+        .bind(approval.student_user_id)
+        .bind(study_id)
+        .fetch_all(pool)
+        .await?
+    } else if let Some(case_id) = approval.analysis_case_id {
+        sqlx::query_as::<_, ReadOnlyStudyItem>(
+            r#"
+            SELECT DISTINCT s.id,
+                   s.folder_name AS study_uid,
+                   COALESCE(s.description, s.original_name, s.folder_name) AS study_description,
+                   s.modality,
+                   s.study_date::TEXT AS study_date,
+                   s.metadata,
+                   s.created_at
+            FROM imaging_studies s
+            INNER JOIN xcore_analysis_case_items ci ON ci.study_id = s.id
+            WHERE s.dentist_id = $1 AND ci.case_id = $2
+            ORDER BY s.created_at DESC
+            "#,
+        )
+        .bind(approval.student_user_id)
+        .bind(case_id)
+        .fetch_all(pool)
+        .await?
+    } else if let Some(patient_id) = approval.patient_id {
+        sqlx::query_as::<_, ReadOnlyStudyItem>(
+            r#"
+            SELECT s.id,
+                   s.folder_name AS study_uid,
+                   COALESCE(s.description, s.original_name, s.folder_name) AS study_description,
+                   s.modality,
+                   s.study_date::TEXT AS study_date,
+                   s.metadata,
+                   s.created_at
+            FROM imaging_studies s
+            WHERE s.dentist_id = $1 AND s.patient_id = $2
+            ORDER BY s.created_at DESC
+            "#,
+        )
+        .bind(approval.student_user_id)
+        .bind(patient_id)
+        .fetch_all(pool)
+        .await?
+    } else {
+        Vec::new()
+    };
 
     let study_ids: Vec<i64> = studies.iter().map(|s| s.id).collect();
     let series = if study_ids.is_empty() {
@@ -413,7 +716,17 @@ pub async fn get_student_approval_detail(
     } else {
         sqlx::query_as::<_, ReadOnlySeriesItem>(
             r#"
-            SELECT id, series_uid, modality, series_description, instance_count, metadata
+            SELECT id,
+                   folder_path AS series_uid,
+                   modality,
+                   description AS series_description,
+                   num_slices AS instance_count,
+                   jsonb_build_object(
+                     'pixelSpacing', pixel_spacing,
+                     'sliceThickness', slice_thickness,
+                     'seriesNumber', series_number,
+                     'bodyPart', body_part
+                   ) AS metadata
             FROM imaging_series
             WHERE study_id = ANY($1)
             ORDER BY id ASC
@@ -424,26 +737,84 @@ pub async fn get_student_approval_detail(
         .await?
     };
 
-    let analysis_cases = sqlx::query_as::<_, ReadOnlyAnalysisCaseItem>(
-        r#"
-        SELECT id, title, status, clinical_notes, diagnosis_summary, created_at, updated_at
-        FROM xcore_analysis_cases
-        WHERE dentist_id = $1
-          AND ($2::BIGINT IS NULL OR id = $2)
-        ORDER BY updated_at DESC
-        "#,
-    )
-    .bind(approval.student_user_id)
-    .bind(approval.analysis_case_id)
-    .fetch_all(pool)
-    .await?;
+    // Strict analysis case isolation: never leak unrelated cases belonging to the student.
+    let analysis_cases: Vec<ReadOnlyAnalysisCaseItem> = if let Some(case_id) =
+        approval.analysis_case_id
+    {
+        sqlx::query_as::<_, ReadOnlyAnalysisCaseItem>(
+            r#"
+            SELECT id,
+                   title,
+                   status,
+                   clinical_data,
+                   conclusion,
+                   COALESCE(clinical_data->>'clinical_notes', clinical_data->>'notes', clinical_data->>'chief_complaint') AS clinical_notes,
+                   conclusion AS diagnosis_summary,
+                   created_at,
+                   updated_at
+            FROM xcore_analysis_cases
+            WHERE created_by = $1 AND id = $2
+            ORDER BY updated_at DESC
+            "#,
+        )
+        .bind(approval.student_user_id)
+        .bind(case_id)
+        .fetch_all(pool)
+        .await?
+    } else if !study_ids.is_empty() || approval.patient_id.is_some() {
+        sqlx::query_as::<_, ReadOnlyAnalysisCaseItem>(
+            r#"
+            SELECT DISTINCT c.id,
+                   c.title,
+                   c.status,
+                   c.clinical_data,
+                   c.conclusion,
+                   COALESCE(c.clinical_data->>'clinical_notes', c.clinical_data->>'notes', c.clinical_data->>'chief_complaint') AS clinical_notes,
+                   c.conclusion AS diagnosis_summary,
+                   c.created_at,
+                   c.updated_at
+            FROM xcore_analysis_cases c
+            LEFT JOIN xcore_analysis_case_items ci ON ci.case_id = c.id
+            WHERE c.created_by = $1
+              AND (
+                (cardinality($2::BIGINT[]) > 0 AND ci.study_id = ANY($2::BIGINT[]))
+                OR ($3::BIGINT IS NOT NULL AND c.patient_id = $3)
+              )
+            ORDER BY c.updated_at DESC
+            "#,
+        )
+        .bind(approval.student_user_id)
+        .bind(&study_ids)
+        .bind(approval.patient_id)
+        .fetch_all(pool)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let implant_plans: Vec<ReadOnlyImplantPlanSummary> = if study_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, ReadOnlyImplantPlanSummary>(
+            r#"
+            SELECT study_id, series_uid, implants, nerve_canals, version, updated_at
+            FROM study_implant_plans
+            WHERE study_id = ANY($1)
+            ORDER BY updated_at DESC
+            "#,
+        )
+        .bind(&study_ids)
+        .fetch_all(pool)
+        .await?
+    };
 
     Ok(Json(json!({
         "read_only": true,
         "approval": approval,
         "studies": studies,
         "series": series,
-        "analysisCases": analysis_cases
+        "analysisCases": analysis_cases,
+        "implantPlans": implant_plans
     })))
 }
 
@@ -465,12 +836,14 @@ async fn fetch_approval_rows(
                ssa.patient_id,
                pat.full_name AS patient_name,
                ssa.study_id,
-               st.study_uid,
-               st.study_description,
+               st.folder_name AS study_uid,
+               COALESCE(st.description, st.original_name, st.folder_name) AS study_description,
                ssa.analysis_case_id,
                ac.title AS analysis_case_title,
                ssa.status,
                ssa.note,
+               ssa.submission_version,
+               ssa.decision_history,
                ssa.reviewed_at,
                ssa.created_at,
                ssa.updated_at

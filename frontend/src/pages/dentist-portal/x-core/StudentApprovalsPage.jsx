@@ -11,6 +11,7 @@ import {
 
 const STATUS_TABS = [
   { id: 'pending', label: 'Pending' },
+  { id: 'revision_requested', label: 'Revision' },
   { id: 'approved', label: 'Approved' },
   { id: 'rejected', label: 'Rejected' },
   { id: 'all', label: 'All' },
@@ -19,6 +20,7 @@ const STATUS_TABS = [
 const statusBadgeClass = (status) => {
   if (status === 'approved') return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40';
   if (status === 'rejected') return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40';
+  if (status === 'revision_requested') return 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/40';
   return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40';
 };
 
@@ -256,6 +258,22 @@ const StudentApprovalsPage = () => {
                       <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
                         Studies &amp; Series ({selectedDetail.series?.length || 0})
                       </h2>
+                      {(selectedDetail.studies || []).length > 0 && (
+                        <div className="mb-2 flex flex-wrap gap-2">
+                          {selectedDetail.studies.map((st) => (
+                            <a
+                              key={st.id}
+                              href={`/dentist-portal/x-core?studyId=${st.id}&readOnly=1`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/20"
+                            >
+                              <Icon name="ExternalLink" size={12} />
+                              Open Viewer (Read-Only): {st.studyDescription || st.studyUid}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                       <div className="space-y-2">
                         {(selectedDetail.series || []).map((ser) => (
                           <div key={ser.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs">
@@ -306,29 +324,65 @@ const StudentApprovalsPage = () => {
                       </div>
                     </div>
 
+                    {(selectedDetail.implantPlans || []).length > 0 && (
+                      <div>
+                        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">
+                          Implant &amp; Nerve Plans ({selectedDetail.implantPlans.length})
+                        </h2>
+                        <div className="space-y-1.5">
+                          {selectedDetail.implantPlans.map((plan, idx) => (
+                            <div key={`${plan.studyId}-${plan.seriesUid}-${idx}`} className="rounded-lg border border-primary bg-canvas p-2.5 text-xs">
+                              <span className="font-semibold text-primary">Series {plan.seriesUid}</span>
+                              <span className="ml-2 font-mono text-[11px] text-secondary">
+                                v{plan.version} · {Array.isArray(plan.implants) ? plan.implants.length : 0} implants · {Array.isArray(plan.nerveCanals) ? plan.nerveCanals.length : 0} nerve canals
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="border-t border-primary pt-3">
-                      <label className="block text-[11px] font-medium text-secondary">DPJP Review Note</label>
+                      <div className="mb-2 flex items-center justify-between">
+                        <label className="block text-[11px] font-medium text-secondary">
+                          DPJP Review Note (Submission v{selectedDetail.approval.submissionVersion || 1})
+                        </label>
+                        {selectedDetail.approval.status !== 'pending' && (
+                          <span className="font-mono text-[10px] uppercase text-amber-300">
+                            Decision Locked ({selectedDetail.approval.status})
+                          </span>
+                        )}
+                      </div>
                       <textarea
                         rows={2}
+                        disabled={selectedDetail.approval.status !== 'pending'}
                         value={decisionNote}
                         onChange={(e) => setDecisionNote(e.target.value)}
                         placeholder="Optional note for the student..."
-                        className="mt-1 w-full rounded-lg border border-primary bg-canvas px-3 py-2 text-xs text-primary focus:outline-none focus:ring-1 focus:ring-sky-500"
+                        className="mt-1 w-full rounded-lg border border-primary bg-canvas px-3 py-2 text-xs text-primary focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-50"
                       />
-                      <div className="mt-2.5 flex items-center gap-2">
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={submittingId === selectedDetail.approval.id}
+                          disabled={selectedDetail.approval.status !== 'pending' || submittingId === selectedDetail.approval.id}
                           onClick={() => handleDecision(selectedDetail.approval.id, 'approve')}
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
                         >
                           Approve
                         </button>
                         <button
                           type="button"
-                          disabled={submittingId === selectedDetail.approval.id}
+                          disabled={selectedDetail.approval.status !== 'pending' || submittingId === selectedDetail.approval.id}
+                          onClick={() => handleDecision(selectedDetail.approval.id, 'request_revision')}
+                          className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                        >
+                          Request Revision
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedDetail.approval.status !== 'pending' || submittingId === selectedDetail.approval.id}
                           onClick={() => handleDecision(selectedDetail.approval.id, 'reject')}
-                          className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                          className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
                         >
                           Reject
                         </button>

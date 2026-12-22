@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calibrate, createRadiograph, filteredImage, isUpright, scaleFrom, turn, turnedImage, unturn, UPRIGHT } from './radiograph.mjs';
+import { calibrate, createRadiograph, isAbout, offeredScale, filteredImage, isUpright, scaleFrom, turn, turnedImage, unturn, UPRIGHT } from './radiograph.mjs';
 import { buildWindowLut, buildWindowPresets } from './windowing.mjs';
 import { measure } from '../state/measurements.mjs';
 import { fromPictureRecord, toPictureRecord } from '../state/pictureRecords.mjs';
@@ -8,10 +8,11 @@ import { assessImplant, fromStoredPlan, implantFrom, insertAlongArch, toStoredPl
 import { openMatters } from '../state/guidance.mjs';
 import { createWorkspaceState, lookOf, workspaceReducer } from '../state/workspaceState.mjs';
 import { toWireAnnotation } from '../../utils/wireFormat.mjs';
-import { formatMeasurement } from '../strings.id.mjs';
+import { formatMeasurement, t } from '../strings.id.mjs';
+import { matterText, scaleText } from '../describe.mjs';
 
 const near = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) <= tolerance, `${a} ≠ ${b}`);
-const picture = (extra = {}, width = 400, height = 200) => createRadiograph({
+const picture = (extra = {}, width = 400, height = 300) => createRadiograph({
   seriesUid: 'foto', width, height, bytesPerPixel: 1, valueRange: [0, 255], window: [0, 255], ...extra,
 }, Uint8Array.from({ length: width * height }, (_, i) => i % 251).buffer);
 const manual = (mm) => ({ manualCalibration: { mm_per_pixel: mm, reference_label: 'Bola 5 mm', reference_length_mm: 5 } });
@@ -32,9 +33,66 @@ test('kalibrasi manusia mengalahkan berkas, dan mengoreksi semua ukuran sekaligu
   const file = { spacing: [0.15, 0.15], spacingSource: 'detector' };
   assert.equal(picture({ ...file, ...manual(0.12) }).scale.source, 'manual');
   const before = start(picture(file));
-  const after = run(before, { type: 'scale', scale: scaleFrom(manual(0.12)) });
+  const after = run(before, { type: 'scale', info: manual(0.12) });
   near(measure(line, before.volume).value, 15);
   near(measure(line, after.volume).value, 12);
+});
+
+const file = (spacingSource, mm = 0.1) => ({ spacing: [mm, mm], spacingSource });
+const device = (offered, mm = 0.09) => ({ deviceScale: { mm_per_pixel: mm, reference_label: 'Bola 5 mm', device_label: offered ? null : 'Contoh Sensor 2', offered } });
+
+test('hanya yang diukur pada foto itu sendiri ditulis tanpa tanda ≈', () => {
+  const shown = (extra) => formatMeasurement(measure(line, picture(extra)));
+  assert.equal(shown(manual(0.1)), '10,0 mm');
+  assert.equal(shown(file('object')), '10,0 mm');
+  ['corrected', 'detector', 'unstated'].forEach((source) => assert.equal(shown(file(source)), '≈ 10,0 mm', source));
+  assert.equal(shown(device(false)), '≈ 9,0 mm');
+  assert.equal(shown({ borrowedScale: { mm_per_pixel: 0.08 } }), '≈ 8,0 mm');
+  assert.equal(shown({}), '100 px');
+});
+
+test('urutan sumber skala: foto ini, alatnya sendiri, foto lain dari alat itu, lalu berkas', () => {
+  const source = (extra) => picture(extra).scale?.source ?? null;
+  assert.equal(source({ ...file('object'), ...device(false), ...manual(0.1) }), 'manual');
+  assert.equal(source({ ...file('object'), ...device(false) }), 'object');
+  assert.equal(source({ ...file('corrected'), ...device(false) }), 'device');
+  assert.equal(source({ ...file('detector'), borrowedScale: { mm_per_pixel: 0.1 } }), 'borrowed');
+  assert.equal(source(file('detector')), 'detector');
+});
+
+test('ukuran foto yang sama hanya menawarkan skala, tidak memasangnya', () => {
+  const offered = picture(device(true));
+  assert.equal(offered.scale, null);
+  assert.deepEqual(offeredScale(offered), { mm: 0.09, label: 'Bola 5 mm' });
+  assert.equal(offeredScale(picture({ ...device(true), ...manual(0.1) })), null, 'tidak perlu lagi setelah dikalibrasi');
+  assert.equal(offeredScale(picture(device(false))), null);
+  assert.equal(offeredScale(picture()), null);
+});
+
+test('panoramik: skala dari tempat lain hanya berlaku ke arah tegak', () => {
+  const wide = (extra) => picture(extra, 800, 300);
+  const [across, down] = [line, { kind: 'distance', points: [[100, 50, 0], [110, 150, 0]] }];
+  assert.deepEqual(measure(across, wide(device(false))), { value: 100, unit: 'px' });
+  assert.equal(measure(down, wide(device(false))).unit, 'mm');
+  assert.equal(measure(across, wide(manual(0.1))).unit, 'mm', 'dikalibrasi di foto ini');
+  assert.ok(isAbout(wide(manual(0.1))), 'tetapi di panoramik selalu perkiraan');
+  const lying = { kind: 'perio', points: [[10, 10, 0], [20, 12, 0], [110, 20, 0]] };
+  assert.equal(measure(lying, wide(device(false))).lossMm, null);
+  assert.ok(measure(lying, wide(device(false))).value > 0, 'persen tetap berlaku');
+  const stored = toPictureRecord({ ...across, id: 'a', label: '', planeId: 'image' }, wide(device(false)));
+  assert.equal(stored.metadata.calibration_method, 'uncalibrated');
+  assert.equal(stored.metadata.distance_mm ?? null, null, 'yang tidak ditampilkan dalam mm juga tidak disimpan dalam mm');
+});
+
+test('setiap sumber skala punya penjelasan, dan batas yang dilanggar menyebut angkanya dengan jujur', () => {
+  [manual(0.1), file('object'), file('corrected'), file('detector'), file('unstated'), device(false), { borrowedScale: { mm_per_pixel: 0.1 } }].forEach((extra) => {
+    const volume = picture(extra);
+    assert.ok(t.status.scale[volume.scale.source], volume.scale.source);
+    assert.ok(scaleText(volume).length > 20 && !/undefined|null/.test(scaleText(volume)), scaleText(volume));
+  });
+  const say = (extra) => matterText({ text: 'implantFail_nerve', value: 1.5, implant: { id: 'i', kind: 'implant', tooth: '36' } }, { objects: [], volume: picture(extra), limits: { nerveMm: 2, implantMm: 3 } });
+  assert.equal(say(manual(0.1)), 'Implan 36: 1,5 mm dari saraf, batasnya 2 mm.');
+  assert.equal(say(device(false)), 'Implan 36: ≈ 1,5 mm dari saraf, batasnya 2 mm.');
 });
 
 test('garis acuan: hasil dihitung, yang mustahil ditolak dengan alasannya', () => {
@@ -115,7 +173,7 @@ test('temuan klinis di rekaman lama tidak hilang saat catatannya diubah', () => 
   assert.deepEqual([saved.metadata.finding_type, saved.metadata.severity, saved.metadata.tooth_number], ['caries', 'S3', '36']);
   const region = { id: 'r', type: 'region', label: 'kista', coordinates: { path: [{ x: 0, y: 0 }, { x: 0.5, y: 0 }, { x: 0.5, y: 0.5 }] }, metadata: {} };
   const shape = fromPictureRecord(region, volume);
-  assert.deepEqual([shape.kind, shape.shape, shape.points[2]], ['shape', 'area', [200, 100, 0]]);
+  assert.deepEqual([shape.kind, shape.shape, shape.points[2]], ['shape', 'area', [200, 150, 0]]);
   assert.equal(toPictureRecord(shape, volume), region);
   const measured = { id: 'measurement-2d-7', type: 'measurement', label: '12.34 mm', metadata: { measurement_kind: 'distance_2d', measurement_source_id: '7' }, coordinates: { start: { x: 0, y: 0 }, end: { x: 0.5, y: 0 } } };
   assert.equal(fromPictureRecord(measured, volume).label, '', 'angka otomatis lama bukan catatan, karena bisa basi');
@@ -124,7 +182,7 @@ test('temuan klinis di rekaman lama tidak hilang saat catatannya diubah', () => 
 test('implan di foto: ukuran mm tetap saat skala berubah, titik lehernya diam', () => {
   const placed = { id: 'i', kind: 'implant', ...implantFrom([100, 50, 0], [100, 150, 0], { mm: 0.1 }) };
   assert.equal(placed.length, 10);
-  const state = run({ ...start(picture(manual(0.1))), objects: [placed] }, { type: 'scale', scale: scaleFrom(manual(0.2)) });
+  const state = run({ ...start(picture(manual(0.1))), objects: [placed] }, { type: 'scale', info: manual(0.2) });
   assert.deepEqual(state.objects[0].points, [[100, 50, 0], [100, 100, 0]]);
   assert.equal(state.objects[0].length, 10);
 });

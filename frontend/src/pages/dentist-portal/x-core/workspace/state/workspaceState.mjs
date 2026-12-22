@@ -1,7 +1,7 @@
 import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.mjs';
 import { stepSlice } from '../volume/planes.mjs';
 import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
-import { FILTERS, mmPerUnit, UPRIGHT } from '../volume/radiograph.mjs';
+import { FILTERS, mmPerUnit, scaleFrom, UPRIGHT } from '../volume/radiograph.mjs';
 import { POINTS_NEEDED } from './measurements.mjs';
 import {
   activeArch, archObject, DEFAULT_DIAMETER, implantFrom, insertAlongArch, jawOf, LIMITS, NERVE_DIAMETER, refitImplants, resizeImplant, sideOf, toothAt, toothSites,
@@ -246,7 +246,7 @@ export function workspaceReducer(state, action) {
       return position ? moveAlongArch(state, position.s + action.mm) : state;
     }
     case 'scale': {
-      const volume = { ...state.volume, scale: action.scale };
+      const volume = { ...state.volume, scaleInfo: action.info, scale: scaleFrom(action.info) };
       return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects) };
     }
     case 'rotate':

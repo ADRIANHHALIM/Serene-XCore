@@ -578,78 +578,132 @@ fn source_of_an_ordinary_picture_is_its_own_grey() {
     assert_eq!(source.value_range, [0.0, 255.0]);
 }
 
+/// One radiograph with exactly these tags, as the scanner reports it.
+fn scanned_with(
+    modality: &str,
+    tags_and_values: &[(dicom_core::Tag, VR, &str)],
+) -> xcore_imaging::types::SeriesInfo {
+    let dir = TempDirGuard::new("spacing_source");
+    let mut obj = build_synthetic_dicom_dataset(
+        modality,
+        "1.2.3.8",
+        "1.2.3.8.1",
+        1,
+        4,
+        4,
+        false,
+        "MONOCHROME2",
+        None,
+        None,
+        &[7; 16],
+    );
+    obj.remove_element(tags::IMAGER_PIXEL_SPACING);
+    obj.remove_element(tags::PIXEL_SPACING);
+    for (tag, vr, value) in tags_and_values {
+        obj.put(DataElement::new(*tag, *vr, PrimitiveValue::from(*value)));
+    }
+    write_part10_dicom(&dir.path().join("a.dcm"), obj, "1.2.3.8.1");
+    scan_study_directory(dir.path()).unwrap().series.remove(0)
+}
+
 #[test]
 fn a_pixel_size_is_only_reported_with_its_source() {
-    let cases: [(
-        &str,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<SpacingSource>,
-    ); 5] = [
-        ("tanpa skala", None, None, None, None),
+    const OBJECT: dicom_core::Tag = tags::PIXEL_SPACING;
+    const DETECTOR: dicom_core::Tag = tags::IMAGER_PIXEL_SPACING;
+    const TYPE: dicom_core::Tag = tags::PIXEL_SPACING_CALIBRATION_TYPE;
+    const FACTOR: dicom_core::Tag = tags::ESTIMATED_RADIOGRAPHIC_MAGNIFICATION_FACTOR;
+    type Case<'a> = (
+        &'a str,
+        Vec<(dicom_core::Tag, VR, &'a str)>,
+        Option<(f64, SpacingSource)>,
+    );
+    let ds = |tag, value| (tag, VR::DS, value);
+    let cases: Vec<Case> = vec![
+        ("tanpa skala", vec![], None),
         (
             "hanya detektor",
-            None,
-            Some("0.15\\0.15"),
-            None,
-            Some(SpacingSource::Detector),
+            vec![ds(DETECTOR, "0.15\\0.15")],
+            Some((0.15, SpacingSource::Detector)),
         ),
         (
             "belum dikoreksi",
-            Some("0.15\\0.15"),
-            Some("0.15\\0.15"),
-            None,
-            Some(SpacingSource::Detector),
+            vec![ds(OBJECT, "0.15\\0.15"), ds(DETECTOR, "0.150\\0.150")],
+            Some((0.15, SpacingSource::Detector)),
         ),
         (
             "sudah dikoreksi",
-            Some("0.11\\0.11"),
-            Some("0.15\\0.15"),
-            None,
-            Some(SpacingSource::Object),
+            vec![ds(OBJECT, "0.11\\0.11"), ds(DETECTOR, "0.15\\0.15")],
+            Some((0.11, SpacingSource::Corrected)),
         ),
         (
             "dikalibrasi fidusial",
-            Some("0.15\\0.15"),
-            Some("0.15\\0.15"),
-            Some("FIDUCIAL"),
-            Some(SpacingSource::Object),
+            vec![
+                ds(OBJECT, "0.15\\0.15"),
+                ds(DETECTOR, "0.15\\0.15"),
+                (TYPE, VR::CS, "FIDUCIAL"),
+            ],
+            Some((0.15, SpacingSource::Object)),
+        ),
+        (
+            "geometri yang diketahui",
+            vec![ds(OBJECT, "0.11\\0.11"), (TYPE, VR::CS, "GEOMETRY")],
+            Some((0.11, SpacingSource::Corrected)),
+        ),
+        (
+            "PixelSpacing tanpa keterangan",
+            vec![ds(OBJECT, "0.11\\0.11")],
+            Some((0.11, SpacingSource::Unstated)),
+        ),
+        (
+            "faktor pembesaran dibagi satu kali",
+            vec![ds(DETECTOR, "0.13\\0.13"), ds(FACTOR, "1.3")],
+            Some((0.1, SpacingSource::Corrected)),
+        ),
+        (
+            "yang sudah dikoreksi tidak dibagi lagi",
+            vec![
+                ds(OBJECT, "0.1\\0.1"),
+                ds(DETECTOR, "0.13\\0.13"),
+                ds(FACTOR, "1.3"),
+            ],
+            Some((0.1, SpacingSource::Corrected)),
+        ),
+        (
+            "faktor yang mustahil diabaikan",
+            vec![ds(DETECTOR, "0.13\\0.13"), ds(FACTOR, "0")],
+            Some((0.13, SpacingSource::Detector)),
         ),
     ];
-    for (name, object, detector, calibration, expected) in cases {
-        let dir = TempDirGuard::new("spacing_source");
-        let mut obj = build_synthetic_dicom_dataset(
-            "DX",
-            "1.2.3.8",
-            "1.2.3.8.1",
-            1,
-            4,
-            4,
-            false,
-            "MONOCHROME2",
-            None,
-            None,
-            &[7; 16],
-        );
-        obj.remove_element(tags::IMAGER_PIXEL_SPACING);
-        for (tag, value) in [
-            (tags::PIXEL_SPACING, object),
-            (tags::IMAGER_PIXEL_SPACING, detector),
-        ] {
-            if let Some(value) = value {
-                obj.put(DataElement::new(tag, VR::DS, PrimitiveValue::from(value)));
-            }
+    for (name, given, expected) in cases {
+        let series = scanned_with("DX", &given);
+        let found = series.instances[0].pixel_scale;
+        assert_eq!(found.map(|s| s.source), expected.map(|e| e.1), "{name}");
+        assert_eq!(series.spacing_source, expected.map(|e| e.1), "{name}");
+        if let (Some(found), Some((mm, _))) = (found, expected) {
+            assert!((found.mm[0] - mm).abs() < 1e-9, "{name}: {:?}", found.mm);
         }
-        if let Some(value) = calibration {
-            obj.put(DataElement::new(
-                tags::PIXEL_SPACING_CALIBRATION_TYPE,
-                VR::CS,
-                PrimitiveValue::from(value),
-            ));
-        }
-        write_part10_dicom(&dir.path().join("a.dcm"), obj, "1.2.3.8.1");
-        let scanned = scan_study_directory(dir.path()).unwrap();
-        assert_eq!(scanned.series[0].spacing_source, expected, "{name}");
     }
+    // A CT slice is no projection: its spacing is measured in the patient.
+    let slice = scanned_with("CT", &[ds(OBJECT, "0.25\\0.25")]);
+    assert_eq!(slice.spacing_source, Some(SpacingSource::Object));
+}
+
+#[test]
+fn a_machine_is_only_named_when_the_file_names_maker_and_model() {
+    let lo = |tag, value| (tag, VR::LO, value);
+    let named = scanned_with(
+        "IO",
+        &[
+            lo(tags::MANUFACTURER, "Contoh"),
+            lo(tags::MANUFACTURER_MODEL_NAME, "Sensor 2"),
+            lo(tags::DEVICE_SERIAL_NUMBER, "A-1"),
+        ],
+    );
+    let device = named.instances[0].device.clone().unwrap();
+    assert_eq!(
+        (device.model.as_str(), device.serial.as_deref()),
+        ("Sensor 2", Some("A-1"))
+    );
+    let maker_only = scanned_with("IO", &[lo(tags::MANUFACTURER, "Contoh")]);
+    assert_eq!(maker_only.instances[0].device, None);
 }

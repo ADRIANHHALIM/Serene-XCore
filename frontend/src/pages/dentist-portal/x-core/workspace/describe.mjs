@@ -1,5 +1,6 @@
 import { isTextual, measure } from './state/measurements.mjs';
 import { formatMeasurement, t } from './strings.id.mjs';
+import { isAbout, offeredScale } from './volume/radiograph.mjs';
 
 /** What people call an object: their own words first, then what it is and where. */
 export function nameOf(object, objects) {
@@ -17,7 +18,23 @@ export function valueOf(object, volume) {
   return formatMeasurement(measure(object, volume));
 }
 
-export const matterText = (matter, objects) => t.matters[matter.text]({ ...matter, name: matter.implant ? nameOf(matter.implant, objects) : '' });
+export const matterText = (matter, { objects, volume, limits }) => t.matters[matter.text]({
+  ...matter,
+  name: matter.implant ? nameOf(matter.implant, objects) : '',
+  about: isAbout(volume),
+  limit: { implantFail_nerve: limits.nerveMm, implantFail_implant: limits.implantMm }[matter.text],
+});
+
+/** Where the scale of a picture comes from and what that means for its lengths. */
+export function scaleText({ scale }) {
+  if (!scale) return t.status.noScaleHint;
+  const parts = [t.info.scaleFrom[scale.source](scale.label)];
+  if (scale.upright) parts.push(t.info.scaleUpright);
+  else if (scale.exact) parts.push(t.info.scaleHint);
+  else parts.push(scale.source === 'manual' || scale.source === 'object' ? t.info.panoHint : t.info.scaleAbout);
+  return parts.join(' ');
+}
+export { offeredScale };
 
 /** Settles an open matter: every entry leads straight to the place where it can be done. */
 export function settle(matter, action, { dispatch, run, flat }) {

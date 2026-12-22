@@ -27,6 +27,7 @@ export function createRadiograph(info, bytes) {
     strides: [1, width, width * height],
     data,
     planes: buildPlanes(geometry),
+    scaleInfo: info,
     scale: scaleFrom(info),
   };
 }
@@ -34,14 +35,55 @@ export function createRadiograph(info, bytes) {
 const SENSIBLE = [0.005, 5]; // mm per pixel, the range the server accepts
 const isSensible = (value) => Number.isFinite(value) && value >= SENSIBLE[0] && value <= SENSIBLE[1];
 
-/** A person's calibration wins over the file; the file only counts when it names a size. */
-export function scaleFrom({ spacing = null, spacingSource = null, manualCalibration = null }) {
-  const manual = Number(manualCalibration?.mm_per_pixel);
-  if (isSensible(manual)) {
-    return { mm: [manual, manual], source: 'manual', label: manualCalibration.reference_label || '', lengthMm: manualCalibration.reference_length_mm || null };
-  }
-  return spacingSource && spacing?.every(isSensible) ? { mm: spacing, source: spacingSource, label: '', lengthMm: null } : null;
+/** Only a picture wide enough to be a panoramic shows both sides of the jaw. */
+export const showsBothSides = ({ dimensions: [width, height] }) => width > height * 1.5;
+export const isPanoramic = ({ modality = '', width = 0, height = 1 }) => /^(PX|OPG|PAN)/i.test(modality) || showsBothSides({ dimensions: [width, height] });
+
+/**
+ * The most trustworthy size that is known, and how far it can be trusted:
+ *
+ *   source   manual    measured on this very picture by a person
+ *            object    measured on this very picture by the machine (fiducial)
+ *            device    remembered from another picture of the same machine
+ *            borrowed  taken over from another picture of the same size, by choice
+ *            corrected, detector, unstated   what the file says; see SpacingSource
+ *   exact    only what was measured on this picture; everything else is "about"
+ *   upright  a panoramic stretches sideways by an amount that changes along the jaw, so a
+ *            size from elsewhere holds for lines that run up and down, and for no others
+ */
+export function scaleFrom(info) {
+  const { spacing = null, spacingSource = null, manualCalibration = null, deviceScale = null, borrowedScale = null } = info;
+  const panoramic = isPanoramic(info);
+  const made = (mm, source, label = '', lengthMm = null) => {
+    const measuredHere = source === 'manual' || source === 'object';
+    return { mm, source, label: label || '', lengthMm, exact: measuredHere && !panoramic, upright: panoramic && !measuredHere };
+  };
+  const one = (entry, source, label) => {
+    const mm = Number(entry?.mm_per_pixel);
+    return isSensible(mm) ? made([mm, mm], source, label ?? entry.reference_label, entry.reference_length_mm || null) : null;
+  };
+  const inFile = spacingSource && spacing?.every(isSensible) ? made(spacing, spacingSource) : null;
+  return one(manualCalibration, 'manual')
+    || (inFile?.source === 'object' ? inFile : null)
+    || (deviceScale?.offered === false ? one(deviceScale, 'device', deviceScale.device_label) : null)
+    || one(borrowedScale, 'borrowed')
+    || inFile;
 }
+
+/** A scale from another picture of exactly this size: worth offering, never applied by itself. */
+export function offeredScale({ scale, scaleInfo }) {
+  const mm = Number(scaleInfo?.deviceScale?.mm_per_pixel);
+  return !scale && scaleInfo?.deviceScale?.offered && isSensible(mm) ? { mm, label: scaleInfo.deviceScale.reference_label || '' } : null;
+}
+
+const UPRIGHT_LIMIT = Math.tan(Math.PI / 6);
+/** Within 30 degrees of straight up and down on the picture as it was made. */
+export const isUprightLine = ([a, b]) => Math.abs(b[0] - a[0]) <= Math.abs(b[1] - a[1]) * UPRIGHT_LIMIT;
+
+/** Whether a line on this picture may be given in millimetres at all. */
+export const knowsLength = (volume, line) => !volume?.flat || Boolean(volume.scale && (!volume.scale.upright || isUprightLine(line)));
+/** Lengths on this picture are close, not measured: shown with a sign that says so. */
+export const isAbout = (volume) => Boolean(volume?.flat && volume.scale && !volume.scale.exact);
 
 /** Millimetres per unit of length: 1 in a scan, unknown (`null`) in an uncalibrated picture. */
 export const mmPerUnit = (volume) => (volume.flat ? volume.scale?.mm[0] ?? null : 1);
@@ -54,9 +96,6 @@ export function calibrate([a, b], lengthMm) {
   const mm = lengthMm / pixels;
   return isSensible(mm) ? { mm: Number(mm.toFixed(6)) } : { problem: 'range' };
 }
-
-/** Only a picture wide enough to be a panoramic shows both sides of the jaw. */
-export const showsBothSides = ({ dimensions: [width, height] }) => width > height * 1.5;
 
 /* ---- turning the picture ---- */
 

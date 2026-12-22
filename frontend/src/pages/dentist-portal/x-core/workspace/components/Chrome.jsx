@@ -5,7 +5,7 @@ import { hiddenCount } from '../state/workspaceState.mjs';
 import { POINTS_NEEDED } from '../state/measurements.mjs';
 import { toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from './ImagePane';
-import { matterText, nameOf as objectName, settle, valueOf } from '../describe.mjs';
+import { matterText, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
 import { openMatters } from '../state/guidance.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
@@ -102,7 +102,7 @@ export function createHoverStore() {
  * What has to be known with every panel closed: what the tool expects, the most serious
  * open matter in words, and anything about this picture that changes how to read it.
  */
-export function StatusBar({ state, dispatch, run, readOnly, hover, message, bare }) {
+export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, message, bare }) {
   const { volume, tool, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
@@ -122,7 +122,7 @@ export function StatusBar({ state, dispatch, run, readOnly, hover, message, bare
       {!volume.uniformSliceSpacing && warn(t.status.unevenSlices)}
       {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
       <span className="ws-status-end">
-        {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} />}
+        {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}
         {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.view.slabMean.toLowerCase()}</span>}
         <span className="ws-levels">W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
         <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.info.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
@@ -140,7 +140,7 @@ function TopMatter({ state, dispatch, run, readOnly }) {
   const [action] = first.actions;
   return (
     <span className={`ws-top-matter${failing ? ' is-warn' : ''}`}>
-      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterText(first, state.objects)}>{matterText(first, state.objects)}</span>
+      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterText(first, state)}>{matterText(first, state)}</span>
       {!readOnly && action && <button type="button" className="ws-link" onClick={() => settle(first, action, { dispatch, run, flat: state.volume.flat })}>{t.settle[action]}</button>}
       {others.length > 0 && <button type="button" className="ws-link" onClick={() => { if (state.panel !== 'case') dispatch({ type: 'panel', panel: 'case' }); }}>{t.status.more(others.length)}</button>}
     </span>
@@ -148,10 +148,13 @@ function TopMatter({ state, dispatch, run, readOnly }) {
 }
 
 /** How far a length on this picture can be trusted, in a few words. */
-function ScaleState({ volume: { scale }, readOnly, run }) {
+function ScaleState({ volume, readOnly, run, saveScale }) {
+  const { scale } = volume;
+  const offer = readOnly ? null : offeredScale(volume);
   return (
-    <span className="ws-scale-state" title={t.status.scaleHint[scale?.source || 'none']}>
-      {t.status.scale[scale?.source || 'none']}
+    <span className="ws-scale-state" title={scaleText(volume)}>
+      {scale && !scale.exact && '≈ '}{t.status.scale[scale?.source || 'none']}
+      {offer && <button type="button" className="ws-link" onClick={() => saveScale({ ...offer, sameSize: true })}>{t.info.borrowScale}</button>}
       {!scale && !readOnly && <button type="button" className="ws-link" onClick={() => run('calibrate')}>{t.settle.calibrate}</button>}
     </span>
   );

@@ -196,7 +196,9 @@ function judgeInPicture(state, implant) {
     else checks.push({ id: 'nerve', verdict: 'open', value: null, reason: 'nerveMissing', side: sideOf(volume, implant.points[0]) });
   }
   const others = objects.filter((o) => o.kind === 'implant' && o.id !== implant.id);
-  if (others.length) add('implant', others.map((other) => Math.max(0, gapToBody(implant, other.points, mm) - (other.diameter / 2))), limits.implantMm);
+  // Side by side on a panoramic is the one direction such a scale says nothing about.
+  if (others.length && volume.scale?.upright) checks.push({ id: 'implant', verdict: 'review', value: null, reason: 'sideways' });
+  else if (others.length) add('implant', others.map((other) => Math.max(0, gapToBody(implant, other.points, mm) - (other.diameter / 2))), limits.implantMm);
   const [width, height] = volume.dimensions;
   if (implant.points.some(([x, y]) => x < 0 || y < 0 || x > width - 1 || y > height - 1)) checks.push({ id: 'edge', verdict: 'fail', value: null });
   checks.push({ id: 'bone', verdict: implant.boneChecked ? 'pass' : 'open', value: null, reason: 'byEye' });

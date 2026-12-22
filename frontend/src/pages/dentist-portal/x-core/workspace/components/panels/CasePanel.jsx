@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import Glyph from '../Glyph';
 import { matterText, nameOf, settle, valueOf } from '../../describe.mjs';
 import { openMatters } from '../../state/guidance.mjs';
-import { formatNumber, t } from '../../strings.id.mjs';
+import { isAbout } from '../../volume/radiograph.mjs';
+import { formatMm, t } from '../../strings.id.mjs';
 
 const copy = t.casePanel;
 const ORDER = ['implant', 'nerve', 'arch', 'distance', 'angle', 'perio', 'probe', 'arrow', 'text', 'shape', 'keyview'];
@@ -20,7 +21,7 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
       {general.length > 0 && (
         <ul className="ws-general">
           {general.map((matter) => (
-            <li key={matter.id} title={matterText(matter, objects)}>
+            <li key={matter.id} title={matterText(matter, state)}>
               <Glyph of="open" size={16} /><span>{copy.general[matter.id]}</span>
               {matter.actions.map((action) => <button key={action} type="button" className="ws-link" onClick={() => settle(matter, action, { dispatch, run, flat: volume.flat })}>{t.settle[action]}</button>)}
             </li>
@@ -42,7 +43,8 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
               name={nameOf(object, objects)}
               value={valueOf(object, volume)}
               matter={own[0]}
-              meaning={own.map((matter) => matterText(matter, objects)).join(' ')}
+              about={isAbout(volume)}
+              meaning={own.map((matter) => matterText(matter, state)).join(' ')}
               hidden={hiddenIds.includes(object.id)}
               selected={object.id === selectedId}
               fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
@@ -55,7 +57,7 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
   );
 }
 
-function Row({ object, name, value, matter, meaning, hidden, selected, fixed, dispatch }) {
+function Row({ object, name, value, matter, about, meaning, hidden, selected, fixed, dispatch }) {
   const { id, kind, locked } = object;
   const failing = matter?.tone === 'fail';
   const act = (glyph, label, onClick, props = {}) => (
@@ -66,7 +68,7 @@ function Row({ object, name, value, matter, meaning, hidden, selected, fixed, di
       <button type="button" className="ws-row-main" title={meaning || t.bar.goTo} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
         <Glyph of={kind} size={16} /><span>{name}</span>
         {/* A broken limit is the number that matters now; the size is in the bar. */}
-        <output className={failing ? 'is-fail' : ''}>{failing && Number.isFinite(matter.value) ? `${formatNumber(matter.value, 1)} mm` : value}</output>
+        <output className={failing ? 'is-fail' : ''}>{failing && Number.isFinite(matter.value) ? formatMm(matter.value, about) : value}</output>
         {matter && <Glyph of={failing ? 'warn' : 'open'} size={16} className={failing ? 'is-fail' : 'is-open'} />}
       </button>
       <span className="ws-row-acts">

@@ -6,7 +6,7 @@ import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_M
 import { fitScale } from '../volume/arrange.mjs';
 import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame } from '../volume/frames.mjs';
 import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
-import { filteredImage, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
+import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
 import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
@@ -192,7 +192,7 @@ export function PicturePane({ pane, ...common }) {
       {({ perMm }) => (
         <>
           <div className="ws-pane-head"><span>{[filter !== 'none' && `${t.view.filter}: ${t.view.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
-          {volume.scale && <ScaleBar perMm={perMm / mmPerUnit(volume)} />}
+          {volume.scale && !volume.scale.upright && <ScaleBar perMm={perMm / mmPerUnit(volume)} about={isAbout(volume)} />}
         </>
       )}
     </ImagePane>
@@ -436,9 +436,9 @@ export function AlignedPane({ paneId, pane, ...common }) {
 
 /* ---- shared parts ---- */
 
-function ScaleBar({ perMm }) {
+function ScaleBar({ perMm, about = false }) {
   const { lengthMm, widthPx } = scaleBarFor(perMm);
-  return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{lengthMm} mm</span></div>;
+  return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{about && '≈ '}{lengthMm} mm</span></div>;
 }
 
 function EmptyPane({ id, title, text, action, onAction }) {

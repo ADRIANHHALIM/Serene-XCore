@@ -7,6 +7,7 @@ pub mod auth;
 pub mod captures;
 pub mod config;
 pub mod conversion;
+pub mod device_scales;
 pub mod error;
 pub mod imaging;
 pub mod implant_plans;
@@ -142,6 +143,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/x-core/studies/{id}/calibration",
             axum::routing::patch(studies::update_series_calibration),
+        )
+        .route(
+            "/api/v1/x-core/studies/{id}/device-scale",
+            axum::routing::put(device_scales::put_device_scale),
         )
         .route(
             "/api/v1/x-core/studies/{id}/implant-plan",

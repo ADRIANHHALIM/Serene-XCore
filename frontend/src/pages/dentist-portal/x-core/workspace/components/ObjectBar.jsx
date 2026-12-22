@@ -5,8 +5,8 @@ import { extentOf, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { isTextual, measure } from '../state/measurements.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
 import { crosshairWorld } from '../state/workspaceState.mjs';
-import { calibrate, mmPerUnit } from '../volume/radiograph.mjs';
-import { formatNumber, t } from '../strings.id.mjs';
+import { calibrate, isAbout, isPanoramic, isUprightLine, mmPerUnit } from '../volume/radiograph.mjs';
+import { formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const copy = t.bar;
 const RESTING_TOOL = 'select';
@@ -29,7 +29,7 @@ export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, sav
   return (
     <Floating key={asking ? 'scale' : object.id} state={state} target={loose ? null : target} places={places} stageRef={stageRef} label={asking ? copy.askLength : nameOf(object, objects)}>
       {asking
-        ? <AskLength line={calibrating} dispatch={dispatch} saveScale={saveScale} />
+        ? <AskLength line={calibrating} volume={state.volume} dispatch={dispatch} saveScale={saveScale} />
         : <Settings object={object} state={state} dispatch={dispatch} run={run} fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)} />}
     </Floating>
   );
@@ -104,7 +104,7 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
       {!inWords && (writing || object.label) && kind !== 'arch' && <div className="ws-bar-row">{note}</div>}
       {kind === 'implant' && <ImplantChecks implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
       {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
-      {kind === 'perio' && volume.scale && <p className="ws-bar-row ws-note">{copy.lossMm(measure(object, volume).lossMm)}</p>}
+      {kind === 'perio' && <BoneLoss object={object} volume={volume} />}
     </>
   );
 }
@@ -143,7 +143,7 @@ function ImplantChecks({ implant, state, dispatch, run, fixed, update }) {
         <label className="ws-check" title={jaw === 'upper' ? copy.sinusChecked : copy.boneChecked}><input type="checkbox" checked={Boolean(implant.boneChecked)} disabled={fixed} onChange={(event) => update({ boneChecked: event.target.checked })} />{jaw === 'upper' ? copy.sinusSeen : copy.boneSeen}</label>
         {checks.filter(({ id }) => id !== 'bone').map(({ id, verdict, value, reason, side }) => (
           <span key={id} className={`is-${verdict}`} title={[limitOf[id] && t.limit(limitOf[id]), reason && t.reasons[reason]?.(t.sides[side]), volume.flat && copy.projection].filter(Boolean).join('. ') || undefined}>
-            <Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} />{t.checks[id]} <b>{value !== null && verdict !== 'open' ? `${formatNumber(value, 1)} mm` : t.verdicts[verdict]}</b>
+            <Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} />{t.checks[id]} <b>{value !== null && verdict !== 'open' ? formatMm(value, isAbout(volume)) : t.verdicts[verdict]}</b>
             {id === 'nerve' && verdict === 'open' && !fixed && ['nerveMissing', 'nerveShort'].includes(reason) && <button type="button" className="ws-link" onClick={trace}>{t.settle.traceNerve}</button>}
           </span>
         ))}
@@ -168,12 +168,22 @@ function NerveCheck({ nerve, state, dispatch, fixed }) {
   return <p className="ws-bar-row" title={copy.nerveHint}>{copy.nerveOpen(current + 1, points.length)}<button type="button" className="ws-btn is-plate" onClick={confirm}>{copy.nerveRight}</button></p>;
 }
 
+function BoneLoss({ object, volume }) {
+  const { lossMm, about } = measure(object, volume);
+  return lossMm === null ? null : <p className="ws-bar-row ws-note">{copy.lossMm(lossMm, about)}</p>;
+}
+
 /** Two points are drawn; only the person knows how far apart they really are. */
-function AskLength({ line, dispatch, saveScale }) {
+function AskLength({ line, volume, dispatch, saveScale }) {
   const [text, setText] = useState('');
   const [label, setLabel] = useState('');
   const [problem, setProblem] = useState(null);
   const [saving, setSaving] = useState(false);
+  // A panoramic stretches sideways differently at every tooth: only an upright length says
+  // something about its other pictures.
+  const { device, mayRemember } = volume.scaleInfo || {};
+  const holdsElsewhere = !isPanoramic(volume.scaleInfo) || isUprightLine(line);
+  const [remember, setRemember] = useState(true);
   const inputRef = useRef(null);
   useEffect(() => { inputRef.current?.focus({ preventScroll: true }); }, []);
   const submit = async (event) => {
@@ -182,7 +192,7 @@ function AskLength({ line, dispatch, saveScale }) {
     const found = calibrate(line, lengthMm);
     if (found.problem) { setProblem(found.problem); return; }
     setSaving(true);
-    const done = await saveScale({ mm: found.mm, label: label || `${text} mm`, lengthMm });
+    const done = await saveScale({ mm: found.mm, label: label || `${text} mm`, lengthMm, remember: Boolean(mayRemember && holdsElsewhere && remember) });
     if (!done) { setSaving(false); setProblem('server'); }
   };
   return (
@@ -197,6 +207,12 @@ function AskLength({ line, dispatch, saveScale }) {
       <div className="ws-choices">
         {copy.references.map(([name, mm]) => <button key={name} type="button" className="ws-btn" onClick={() => { setText(String(mm)); setLabel(name); setProblem(null); inputRef.current?.focus(); }}>{name}</button>)}
       </div>
+      {mayRemember && (
+        <label className="ws-bar-row ws-check">
+          <input type="checkbox" checked={holdsElsewhere && remember} disabled={!holdsElsewhere} onChange={(event) => setRemember(event.target.checked)} />
+          {holdsElsewhere ? (device ? copy.rememberDevice(device) : copy.rememberSize) : copy.rememberUpright}
+        </label>
+      )}
       {problem && <p id="ws-length-problem" className="ws-bar-row ws-problem" role="alert"><Glyph of="warn" size={16} />{copy.scaleProblem[problem]}</p>}
     </form>
   );

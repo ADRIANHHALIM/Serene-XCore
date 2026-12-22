@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import Stage from './Stage';
-import { matterText, nameOf, valueOf } from '../describe.mjs';
+import { matterText, nameOf, scaleText, valueOf } from '../describe.mjs';
+import { isAbout } from '../volume/radiograph.mjs';
 import { isTextual } from '../state/measurements.mjs';
 import { assessImplant } from '../state/plan.mjs';
 import { openMatters } from '../state/guidance.mjs';
 import { applyLook } from '../state/workspaceState.mjs';
 import { buildWindowLut } from '../volume/windowing.mjs';
-import { formatNumber, t } from '../strings.id.mjs';
+import { formatMm, t } from '../strings.id.mjs';
 
 const copy = t.report;
 
@@ -37,7 +38,7 @@ export default function Report({ study, state, onClose }) {
     const found = checks.find((entry) => entry.id === id);
     if (!found) return copy.notApplicable;
     if (found.verdict === 'open') return copy.notAssessed;
-    const text = found.value === null ? t.verdicts[found.verdict] : `${formatNumber(found.value, 1)} mm`;
+    const text = found.value === null ? t.verdicts[found.verdict] : formatMm(found.value, isAbout(volume));
     return found.verdict === 'pass' ? text : <strong>{text}, {t.verdicts[found.verdict].toLowerCase()}</strong>;
   };
 
@@ -54,14 +55,14 @@ export default function Report({ study, state, onClose }) {
             <div><dt>{copy.patient}</dt><dd>{study.patient?.name || study.patientName || t.noPatient}</dd></div>
             <div><dt>{copy.study}</dt><dd>{study.originalName || study.description}</dd></div>
             <div><dt>{copy.made}</dt><dd>{new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeStyle: 'short' }).format(new Date())}</dd></div>
-            {volume.flat && <div><dt>{copy.scale}</dt><dd>{volume.scale ? `${t.info.scaleOf(volume.scale.mm[0])}. ${volume.scale.source === 'manual' ? t.info.scaleManual(volume.scale.label) : t.info.scaleFrom[volume.scale.source]}` : copy.scaleNone}</dd></div>}
+            {volume.flat && <div><dt>{copy.scale}</dt><dd>{volume.scale ? `${t.info.scaleOf(volume.scale.mm[0])}. ${scaleText(volume)}` : copy.scaleNone}</dd></div>}
           </dl>
           <p>{t.simulation}</p>
         </header>
 
         {objects.length === 0 && <p>{copy.empty}</p>}
         {matters.length > 0 && (
-          <section className="is-open"><h2>{copy.openTitle}</h2><ul>{matters.map((matter) => <li key={matter.id}>{matterText(matter, objects)}</li>)}</ul></section>
+          <section className="is-open"><h2>{copy.openTitle}</h2><ul>{matters.map((matter) => <li key={matter.id}>{matterText(matter, state)}</li>)}</ul></section>
         )}
         {implants.length > 0 && (
           <section>
@@ -96,7 +97,6 @@ export default function Report({ study, state, onClose }) {
         <footer>
           {hidden.length > 0 && <p>{copy.hiddenNote(hidden.join(', '))}</p>}
           <p>{volume.flat ? copy.pictureMethod : copy.method}{!volume.flat && !volume.scalarStats?.is_true_hu && ` ${t.info.relativeNote}`}</p>
-          {volume.scale?.source === 'detector' && <p><strong>{t.status.detectorScale}.</strong></p>}
           {!volume.flat && !volume.orientationKnown && <p><strong>{t.status.orientationUnknown}.</strong></p>}
         </footer>
       </article>

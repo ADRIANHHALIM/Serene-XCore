@@ -43,7 +43,7 @@ async function fetchPicture(studyKey, { seriesUid, instance }, shareToken, signa
   const info = JSON.parse(response.headers.get('X-Image-Info'));
   const total = info.width * info.height * info.bytesPerPixel;
   const picture = createRadiograph(info, await receive(response, total, (done) => onProgress(done, total)));
-  return { ...picture, calibrationKey: info.calibrationKey, fileSpacing: info.spacing, fileSpacingSource: info.spacingSource };
+  return { ...picture, calibrationKey: info.calibrationKey };
 }
 
 /** Loads one entry of `useStudyImages`: a scan, or a radiograph shaped like one. */

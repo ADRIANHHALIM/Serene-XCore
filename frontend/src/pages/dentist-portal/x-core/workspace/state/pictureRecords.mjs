@@ -1,5 +1,5 @@
 import { build2DMeasurementRecord, isPersistedMeasurementRecord, measurement2DFromRecord } from '../../utils/clinicalPersistenceRecords.mjs';
-import { toRecord } from './measurements.mjs';
+import { measure, toRecord } from './measurements.mjs';
 
 /**
  * Radiograph objects in the format the app has always stored them in: positions as a
@@ -7,7 +7,7 @@ import { toRecord } from './measurements.mjs';
  * anything a record says that this workspace does not know is carried along unchanged.
  */
 
-const METHOD = { manual: 'manual', object: 'dicom_header', detector: 'dicom_detector' };
+const METHOD = { manual: 'manual', object: 'dicom_header', device: 'device_profile', borrowed: 'same_size', corrected: 'dicom_corrected', detector: 'dicom_detector', unstated: 'dicom_unstated' };
 // Texts the older viewer wrote by itself. They would go stale, so they are not notes.
 const AUTOMATIC_LABEL = /^-?[\d.,]+\s*(mm|px|°|deg)(?!\w)|^[\d.,]+% • /;
 
@@ -29,11 +29,14 @@ export function toPictureRecord(object, volume) {
     // How it was calibrated then says nothing about now.
     const rest = { ...known, calibration_method: undefined, pixel_spacing_mm: undefined, persisted_annotation_id: undefined };
     const points = object.points.map(toXY);
+    // What is not shown in millimetres is not stored in millimetres either.
+    const found = measure(object, volume);
+    const inMm = object.kind === 'perio' ? found.lossMm !== null : found.unit !== 'px';
     const record = build2DMeasurementRecord({
       id: object.id, kind: object.kind, label: object.label, points, start: points[0], end: points[1], metadata: { ...rest, locked: Boolean(object.locked) },
     }, {
       viewerType: '2d', seriesUid: volume.seriesUid, sourceWidth, sourceHeight,
-      pixelSpacing: volume.scale?.mm[0] ?? null, calibrationMethod: METHOD[volume.scale?.source] || 'uncalibrated',
+      pixelSpacing: (inMm && volume.scale?.mm[0]) || null, calibrationMethod: (inMm && METHOD[volume.scale?.source]) || 'uncalibrated',
     });
     return record && { ...record, ...kept };
   }

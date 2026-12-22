@@ -137,9 +137,12 @@ export const t = Object.freeze({
     nerveOpen: (at, total) => `Titik ${at} dari ${total} di tengah kanal?`,
     nerveHint: 'Kalau belum pas, seret lingkarannya ke tengah kanal.',
     nerveRight: 'Sudah tepat',
-    lossMm: (mm) => `${formatNumber(mm, 1)} mm dari batas email`,
+    lossMm: (mm, about) => `${formatMm(mm, about)} dari batas email`,
     projection: 'Foto 2D tidak menunjukkan jarak ke arah pipi dan lidah.',
     askLength: 'Panjang sebenarnya',
+    rememberDevice: (device) => `Ingat untuk ${device}`,
+    rememberSize: 'Tawarkan di foto lain seukuran ini',
+    rememberUpright: 'Untuk diingat, pakai acuan yang tegak',
     useScale: 'Pakai',
     cancel: 'Batal',
     references: [['Bola 5 mm', 5], ['Implan 10 mm', 10], ['Implan 13 mm', 13]],
@@ -175,10 +178,23 @@ export const t = Object.freeze({
     scale: 'Skala',
     scaleNone: 'belum diketahui',
     scaleOf: (mm) => `${formatNumber(mm, 3)} mm/piksel`,
-    scaleFrom: { object: 'Tercatat di berkas foto.', detector: 'Tercatat untuk sensor, bukan untuk giginya.' },
-    scaleManual: (label) => (label ? `Dikalibrasi dengan ${label}.` : 'Dikalibrasi manual.'),
-    scaleHint: 'Kalibrasi hanya tepat untuk benda yang sejauh acuannya dari sensor.',
+    // Where the size of a pixel comes from, one sentence each; `about` and `upright` say what follows from it.
+    scaleFrom: {
+      manual: (label) => (label ? `Dikalibrasi dengan ${label}.` : 'Dikalibrasi manual.'),
+      object: () => 'Dikalibrasi oleh alatnya pada foto ini.',
+      device: (label) => `Diingat untuk ${label}.`,
+      borrowed: (label) => `Diambil dari foto lain seukuran ini${label ? `, dikalibrasi dengan ${label}` : ''}.`,
+      corrected: () => 'Tercatat di berkas, sudah dikoreksi untuk pembesaran.',
+      detector: () => 'Tercatat untuk sensornya. Gigi aslinya biasanya 5–10% lebih kecil.',
+      unstated: () => 'Tercatat di berkas tanpa keterangan asalnya.',
+    },
+    scaleHint: 'Tepat untuk benda yang sejauh acuannya dari sensor.',
+    scaleAbout: 'Karena itu ukurannya ditulis dengan tanda ≈.',
+    scaleUpright: 'Panoramik meregang ke samping tidak merata, jadi hanya ukuran tegak yang ditulis dalam mm.',
     panoHint: 'Panoramik meregang tidak merata. Ukuran mendatar tetap perkiraan.',
+    device: 'Alat',
+    forgetDevice: 'Lupakan skala alat ini',
+    borrowScale: 'Pakai skala foto seukuran',
     calibrate: 'Kalibrasi',
     recalibrate: 'Kalibrasi ulang',
     clearScale: 'Hapus kalibrasi',
@@ -204,6 +220,7 @@ export const t = Object.freeze({
     nerveUnchecked: () => 'Titik sarafnya belum dicek di potongan',
     noScale: () => 'Foto ini belum punya skala',
     projection: () => 'Jarak di foto, bukan jarak sebenarnya',
+    sideways: () => 'Skala ini tidak berlaku ke arah samping di panoramik',
   },
   verdicts: { pass: 'Cukup', review: 'Cek dulu', fail: 'Terlalu dekat', open: 'Belum dinilai' },
   limit: (mm) => `batas ${formatNumber(mm, 0)} mm`,
@@ -216,8 +233,8 @@ export const t = Object.freeze({
     noScaleYet: () => 'Foto ini belum punya skala, jadi ukurannya masih dalam piksel.',
     localPlan: ({ count }) => `Ada ${count} rencana lama yang hanya tersimpan di browser ini.`,
     byEye: ({ name, jaw }) => (jaw === 'upper' ? `${name}: akar gigi, dinding tulang, dan dasar sinus harus dilihat sendiri.` : `${name}: akar gigi dan dinding tulang harus dilihat sendiri.`),
-    implantFail_nerve: ({ name, value }) => `${name}: ${formatNumber(value, 1)} mm dari saraf, batasnya 2 mm.`,
-    implantFail_implant: ({ name, value }) => `${name}: ${formatNumber(value, 1)} mm dari implan lain, batasnya 3 mm.`,
+    implantFail_nerve: ({ name, value, about, limit }) => `${name}: ${formatMm(value, about)} dari saraf, batasnya ${formatNumber(limit, 0)} mm.`,
+    implantFail_implant: ({ name, value, about, limit }) => `${name}: ${formatMm(value, about)} dari implan lain, batasnya ${formatNumber(limit, 0)} mm.`,
     implantFail_edge: ({ name }) => `${name} keluar dari area pemindaian.`,
   },
   settle: { calibrate: 'Kalibrasi', adoptLocalPlan: 'Pindahkan ke kasus', acceptArch: 'Pakai kurva ini', editArch: 'Ubah', nextNervePoint: 'Cek titiknya', traceNerve: 'Lacak saraf', showImplant: 'Lihat' },
@@ -252,14 +269,12 @@ export const t = Object.freeze({
       arch: ['geser titiknya di aksial, atau klik untuk menambah. Esc bila selesai'],
     },
     orientationUnknown: 'Orientasi tidak diketahui: sisi kanan dan kiri tidak bisa dipastikan',
-    scale: { none: 'Tanpa skala', manual: 'Skala dikalibrasi', object: 'Skala dari berkas', detector: 'Skala di sensor' },
-    scaleHint: {
-      none: 'Ukuran ditulis dalam piksel dan persen.',
-      manual: 'Dikalibrasi pada foto ini.',
-      object: 'Tercatat di berkas foto.',
-      detector: 'Pembesaran belum dikoreksi. Ukuran asli bisa lebih kecil.',
+    scale: {
+      none: 'Tanpa skala', manual: 'Skala dikalibrasi', object: 'Skala dari alat', device: 'Skala diingat dari alat', borrowed: 'Skala foto seukuran',
+      corrected: 'Skala dari berkas', detector: 'Skala di sensor', unstated: 'Skala tanpa asal',
     },
-    detectorScale: 'Skala dari sensor: pembesaran belum dikoreksi, ukuran asli bisa lebih kecil',
+    noScaleHint: 'Ukuran ditulis dalam piksel dan persen.',
+    notRemembered: 'Skala foto ini tersimpan, tetapi tidak bisa diingat untuk alatnya',
     more: (count) => `+${count} lainnya`,
     showAll: 'Tampilkan semua',
     mirrored: 'Foto dicerminkan: kiri dan kanan tertukar dari aslinya',
@@ -300,10 +315,14 @@ export const formatNumber = (value, digits = 1) => {
   return decimal.get(digits).format(value);
 };
 
+/** Lengths that were not measured on this very picture carry the sign for "about". */
+export const formatMm = (value, about = false) => `${about ? '≈ ' : ''}${formatNumber(value, 1)} mm`;
+
 /** Precision never finer than the scan supports: 0.1 mm lengths, 0.1 degree, whole grey values. */
-export const formatMeasurement = ({ value, unit }) => {
+export const formatMeasurement = ({ value, unit, about }) => {
   if (value === null) return '–';
   if (unit === '°') return `${formatNumber(value, 1)}°`;
   if (unit === '%' || unit === 'px') return `${formatNumber(value, 0)}${unit === '%' ? '%' : ' px'}`;
+  if (unit === 'mm') return formatMm(value, about);
   return unit ? `${formatNumber(value, 1)} ${unit}` : formatNumber(value, 0);
 };

@@ -16,8 +16,8 @@ use crate::error::ImagingError;
 use crate::morita::{discover_jm_volumes, parse_morita_photo_proc};
 use crate::storage_io::{read_bytes_transparent, read_prefix_transparent};
 use crate::types::{
-    InstanceInfo, PatientMetadata, ScannedStudy, SeriesClassification, SeriesInfo, SpacingSource,
-    StudyMetadata,
+    DeviceIdentity, InstanceInfo, PatientMetadata, PixelScale, ScannedStudy, SeriesClassification,
+    SeriesInfo, SpacingSource, StudyMetadata,
 };
 use crate::vti::VOLUME_CACHE_DIR_NAME;
 
@@ -315,7 +315,8 @@ struct ParsedDicomFile {
     image_position_patient: Option<[f64; 3]>,
     image_orientation_patient: Option<[f64; 6]>,
     pixel_spacing: Option<[f64; 2]>,
-    spacing_source: Option<SpacingSource>,
+    pixel_scale: Option<PixelScale>,
+    device: Option<DeviceIdentity>,
     slice_thickness: Option<f64>,
     rows: Option<u32>,
     columns: Option<u32>,
@@ -350,15 +351,26 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
     };
     let detector_spacing = spacing_of(tags::IMAGER_PIXEL_SPACING);
     let object_spacing = spacing_of(tags::PIXEL_SPACING);
-    // In projection images equal values mean that nobody corrected for magnification,
-    // unless the file says how it was calibrated (PS3.3, 10.7.1.3).
-    let is_corrected = tag_string(&obj, tags::PIXEL_SPACING_CALIBRATION_TYPE).is_some()
-        || object_spacing != detector_spacing;
-    let (pixel_spacing, spacing_source) = match (object_spacing, detector_spacing) {
-        (Some(size), _) if is_corrected => (Some(size), Some(SpacingSource::Object)),
-        (Some(size), _) | (None, Some(size)) => (Some(size), Some(SpacingSource::Detector)),
-        (None, None) => (None, None),
+    let pixel_scale = if NATIVE_3D_MODALITIES.contains(&modality.trim().to_uppercase().as_str()) {
+        object_spacing.or(detector_spacing).map(|mm| PixelScale {
+            mm,
+            source: SpacingSource::Object,
+        })
+    } else {
+        projection_scale(
+            object_spacing,
+            detector_spacing,
+            tag_string(&obj, tags::PIXEL_SPACING_CALIBRATION_TYPE).as_deref(),
+            tag_f64(&obj, tags::ESTIMATED_RADIOGRAPHIC_MAGNIFICATION_FACTOR),
+        )
     };
+    let device = tag_string(&obj, tags::MANUFACTURER)
+        .zip(tag_string(&obj, tags::MANUFACTURER_MODEL_NAME))
+        .map(|(manufacturer, model)| DeviceIdentity {
+            manufacturer,
+            model,
+            serial: tag_string(&obj, tags::DEVICE_SERIAL_NUMBER),
+        });
 
     let has_pixel_data = obj.element(tags::PIXEL_DATA).is_ok();
     let number_of_frames = tag_i32(&obj, tags::NUMBER_OF_FRAMES)
@@ -389,14 +401,44 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
         slice_location: tag_f64(&obj, tags::SLICE_LOCATION),
         image_position_patient,
         image_orientation_patient,
-        pixel_spacing,
-        spacing_source,
+        pixel_spacing: pixel_scale.map(|scale| scale.mm),
+        pixel_scale,
+        device,
         slice_thickness: tag_f64(&obj, tags::SLICE_THICKNESS).filter(|&v| v > 0.0),
         rows: tag_u32(&obj, tags::ROWS),
         columns: tag_u32(&obj, tags::COLUMNS),
         number_of_frames,
         has_pixel_data,
     })
+}
+
+/// What a projection image says about its own scale (PS3.3, 10.7.1.3). Sizes at the
+/// detector and sizes in the patient differ by the magnification, so which of the two a
+/// number is matters as much as the number.
+fn projection_scale(
+    object: Option<[f64; 2]>,
+    detector: Option<[f64; 2]>,
+    calibration: Option<&str>,
+    magnification: Option<f64>,
+) -> Option<PixelScale> {
+    let differs =
+        |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > a.abs() * 1e-4);
+    let (mm, source) = match (object, detector) {
+        (Some(size), _) if calibration.is_some_and(|c| c.eq_ignore_ascii_case("FIDUCIAL")) => {
+            (size, SpacingSource::Object)
+        }
+        (Some(size), _) if calibration.is_some() => (size, SpacingSource::Corrected),
+        (Some(size), Some(at_detector)) if differs(size, at_detector) => {
+            (size, SpacingSource::Corrected)
+        }
+        (_, Some(at_detector)) => match magnification.filter(|m| *m > 1.0 && *m <= 5.0) {
+            Some(m) => (at_detector.map(|v| v / m), SpacingSource::Corrected),
+            None => (at_detector, SpacingSource::Detector),
+        },
+        (Some(size), None) => (size, SpacingSource::Unstated),
+        (None, None) => return None,
+    };
+    Some(PixelScale { mm, source })
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -541,6 +583,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 image_index: 0,
                 rows: Some(dims[1] as u32),
                 columns: Some(dims[0] as u32),
+                pixel_scale: None,
+                device: None,
                 source_instance_key: SourceInstanceKey::compute(&series_uid, None, None, Some(0)),
             }],
             morita_volume: Some(vol),
@@ -675,6 +719,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                         image_index,
                         rows: parsed.rows,
                         columns: parsed.columns,
+                        pixel_scale: parsed.pixel_scale,
+                        device: parsed.device.clone(),
                         source_instance_key: key,
                     });
                     image_index += 1;
@@ -696,6 +742,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                     image_index,
                     rows: parsed.rows,
                     columns: parsed.columns,
+                    pixel_scale: parsed.pixel_scale,
+                    device: parsed.device.clone(),
                     source_instance_key: key,
                 });
                 image_index += 1;
@@ -713,7 +761,11 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             source_kind: SourceKind::Dicom,
             num_slices: total_frames,
             spacing: [xy[0], xy[1], sz],
-            spacing_source: first.spacing_source,
+            // Slices of a volume are not projections: their spacing is that of the patient.
+            spacing_source: first.pixel_scale.map(|scale| match classification {
+                SeriesClassification::ThreeD => SpacingSource::Object,
+                _ => scale.source,
+            }),
             origin,
             direction,
             uniform_slice_spacing: slice_geometry.uniform,
@@ -742,6 +794,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                 image_index: idx as i32,
                 rows: None,
                 columns: None,
+                pixel_scale: None,
+                device: None,
                 source_instance_key: SourceInstanceKey::compute(
                     &series_uid,
                     None,
@@ -819,6 +873,8 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
                     image_index: 0,
                     rows: None,
                     columns: None,
+                    pixel_scale: None,
+                    device: None,
                     source_instance_key: SourceInstanceKey::compute(
                         &series_uid,
                         None,

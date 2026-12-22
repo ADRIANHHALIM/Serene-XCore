@@ -1,4 +1,5 @@
 import { computePerioBoneLoss } from '../../utils/annotationGeometry.mjs';
+import { isAbout, knowsLength } from '../volume/radiograph.mjs';
 import { sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 
 /** Points a tool needs before the object is complete. */
@@ -16,8 +17,12 @@ const scaled = (volume, vector) => (volume?.flat ? vector.map((value, axis) => v
 /** Value of a measurement from its points; never stored without them. */
 export function measure(object, volume = null) {
   const [a, b, c] = object.points;
-  const unit = volume?.flat && !volume.scale ? 'px' : 'mm';
-  if (object.kind === 'distance') return { value: length(scaled(volume, subtract(b, a))), unit };
+  const about = isAbout(volume);
+  if (object.kind === 'distance') {
+    return knowsLength(volume, [a, b])
+      ? { value: length(scaled(volume, subtract(b, a))), unit: 'mm', ...(about ? { about } : {}) }
+      : { value: length(subtract(b, a)), unit: 'px' };
+  }
   if (object.kind === 'angle') {
     const u = scaled(volume, subtract(a, b));
     const w = scaled(volume, subtract(c, b));
@@ -30,7 +35,7 @@ export function measure(object, volume = null) {
     // A share of the root length: right with or without a scale.
     const [cej, crest, apex] = object.points.map((point) => { const [x, y] = scaled(volume, point); return { x, y }; });
     const loss = computePerioBoneLoss(cej, crest, apex);
-    return { value: loss.valid ? loss.percentage : null, unit: '%', lossMm: volume?.scale && loss.valid ? loss.lossPx : null };
+    return { value: loss.valid ? loss.percentage : null, unit: '%', lossMm: volume?.scale && loss.valid && knowsLength(volume, [a, c]) ? loss.lossPx : null, ...(about ? { about } : {}) };
   }
   if (object.kind === 'probe' && volume) {
     const stored = sampleNearest(volume, worldToIndex(volume, a));

@@ -8,7 +8,6 @@ import { fromRecord, toRecord } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
-import { scaleFrom } from './volume/radiograph.mjs';
 import { http } from '../../../../utils/httpClient';
 import useStoredPlan from './useStoredPlan';
 import useStudyImages from './useStudyImages';
@@ -122,18 +121,40 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   }, [notes, plan]);
 
   // A calibration belongs to the picture, not to the drawing on it, so it is saved apart.
+  // `next`: a measured scale, one taken over (`sameSize`), `null` to clear, or `forget`
+  // for the one remembered for the machine.
   const saveScale = useCallback(async (next) => {
+    const base = `/x-core/studies/${study.id}`;
+    const toDevice = (mm) => http.put(`${base}/device-scale`, {
+      picture_key: volume.calibrationKey, mm_per_pixel: mm, reference_label: next?.label ?? null, reference_length_mm: next?.lengthMm ?? null,
+    });
+    let info = stateRef.current.volume.scaleInfo;
     try {
-      const { data } = await http.patch(`/x-core/studies/${study.id}/calibration`, {
-        series_uid: volume.calibrationKey, mm_per_pixel: next?.mm ?? null, reference_label: next?.label ?? null, reference_length_mm: next?.lengthMm ?? null,
-      });
-      dispatch({ type: 'scale', scale: scaleFrom({ spacing: volume.fileSpacing, spacingSource: volume.fileSpacingSource, manualCalibration: data.calibration }) });
-      return true;
+      if (next?.forget) {
+        await toDevice(null);
+        info = { ...info, deviceScale: null };
+      } else {
+        const { data } = await http.patch(`${base}/calibration`, {
+          series_uid: volume.calibrationKey, mm_per_pixel: next?.mm ?? null, reference_label: next?.label ?? null, reference_length_mm: next?.lengthMm ?? null, same_size: Boolean(next?.sameSize),
+        });
+        info = { ...info, manualCalibration: next?.sameSize ? null : data.calibration, borrowedScale: next?.sameSize ? data.calibration : null };
+      }
     } catch (error) {
       console.warn('[Workspace] Skala tidak tersimpan:', error);
       setMessage(t.bar.scaleProblem.server);
       return false;
     }
+    if (next?.remember) {
+      try {
+        const { data } = await toDevice(next.mm);
+        info = { ...info, deviceScale: data.device_scale };
+      } catch (error) {
+        console.warn('[Workspace] Skala tidak diingat untuk alatnya:', error);
+        setMessage(t.status.notRemembered);
+      }
+    }
+    dispatch({ type: 'scale', info });
+    return true;
   }, [study.id, volume]);
 
   const localPlanId = `${study.id}_${volume.seriesUid}_${image.instance?.sop_instance_uid || 'img'}`;
@@ -233,7 +254,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
       <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
       {strip}
       <SideRail {...shared} lut={lut} saveScale={saveScale} />
-      <StatusBar {...shared} hover={hover} message={message} bare={bare} />
+      <StatusBar {...shared} saveScale={saveScale} hover={hover} message={message} bare={bare} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}

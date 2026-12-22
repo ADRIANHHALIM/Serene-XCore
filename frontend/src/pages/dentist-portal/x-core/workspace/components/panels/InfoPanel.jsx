@@ -1,4 +1,5 @@
 import React from 'react';
+import { offeredScale, scaleText } from '../../describe.mjs';
 import { formatNumber, t } from '../../strings.id.mjs';
 
 const copy = t.info;
@@ -10,21 +11,24 @@ export default function InfoPanel({ state: { volume }, readOnly, run, saveScale 
 
 const Facts = ({ rows }) => <dl className="ws-facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 
-function Picture({ volume: { scale, modality, dimensions }, readOnly, run, saveScale }) {
-  const isPanoramic = /^(PX|OPG|PAN)/i.test(modality);
+function Picture({ volume, readOnly, run, saveScale }) {
+  const { scale, scaleInfo, modality, dimensions } = volume;
+  const offer = offeredScale(volume);
   return (
     <>
       <section className="ws-group">
         <h3>{copy.scale}<span>{scale ? copy.scaleOf(scale.mm[0]) : copy.scaleNone}</span></h3>
-        {scale && <p className="ws-note">{scale.source === 'manual' ? copy.scaleManual(scale.label) : copy.scaleFrom[scale.source]} {isPanoramic ? copy.panoHint : copy.scaleHint}</p>}
+        <p className="ws-note">{scaleText(volume)}</p>
         {!readOnly && (
           <div className="ws-choices">
             <button type="button" className="ws-btn" onClick={() => run('calibrate')}>{scale ? copy.recalibrate : copy.calibrate}</button>
-            {scale?.source === 'manual' && <button type="button" className="ws-btn" onClick={() => saveScale(null)}>{copy.clearScale}</button>}
+            {offer && <button type="button" className="ws-btn" onClick={() => saveScale({ ...offer, sameSize: true })}>{copy.borrowScale}</button>}
+            {['manual', 'borrowed'].includes(scale?.source) && <button type="button" className="ws-btn" onClick={() => saveScale(null)}>{copy.clearScale}</button>}
+            {scale?.source === 'device' && scaleInfo.mayRemember && <button type="button" className="ws-btn" onClick={() => saveScale({ forget: true })}>{copy.forgetDevice}</button>}
           </div>
         )}
       </section>
-      <section className="ws-group"><Facts rows={[[copy.pictureSize, `${dimensions[0]} × ${dimensions[1]} px`], [copy.pictureKind, copy.pictureKinds[modality] || modality || '–']]} /></section>
+      <section className="ws-group"><Facts rows={[[copy.pictureSize, `${dimensions[0]} × ${dimensions[1]} px`], [copy.pictureKind, copy.pictureKinds[modality] || modality || '–'], ...(scaleInfo?.device ? [[copy.device, scaleInfo.device]] : [])]} /></section>
     </>
   );
 }

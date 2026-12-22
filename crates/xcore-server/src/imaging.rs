@@ -21,7 +21,9 @@ use xcore_imaging::mmap_slice::{
     BoneDensityHistogram, MmapVolume, NormalizedRoi, WindowLevel,
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
-use xcore_imaging::types::{InstanceInfo, ScannedStudy, SeriesClassification, SeriesInfo};
+use xcore_imaging::types::{
+    InstanceInfo, ScannedStudy, SeriesClassification, SeriesInfo, SpacingSource,
+};
 use xcore_imaging::vti::{
     find_cached_vti_for_quality, has_volume_cache, touch_volume_cache_files, volume_cache_dir,
     volume_meta_path, QualityPreset, VolumeCacheMeta,
@@ -29,6 +31,7 @@ use xcore_imaging::vti::{
 
 use crate::access_policy::{require_study_access, validate_public_share_token};
 use crate::auth::{authenticate_token_str, AuthenticatedUser};
+use crate::device_scales::{calibration_key, find_device_scale, may_remember, ScaleSubject};
 use crate::error::ApiError;
 use crate::AppState;
 
@@ -126,7 +129,7 @@ struct StudyFolderRow {
     folder_name: String,
 }
 
-async fn resolve_authorized_study_dir(
+pub(crate) async fn resolve_authorized_study_dir(
     pool: &PgPool,
     storage_root: &Path,
     study_key: &str,
@@ -772,9 +775,10 @@ pub async fn get_study_metadata(
     };
 
     // Without a source the size is a placeholder and must not reach anything that measures.
+    // Readers of this field write plain millimetres, so approximations stay out as well.
     let spacing_source = selected.and_then(|s| s.spacing_source);
     let pixel_spacing = selected
-        .filter(|_| spacing_source.is_some())
+        .filter(|_| spacing_source == Some(SpacingSource::Object))
         .map(|s| [s.spacing[0], s.spacing[1]]);
     let slice_thickness = selected.map(|s| s.spacing[2]);
     let dimensions = selected.and_then(|s| {
@@ -1202,13 +1206,17 @@ pub async fn get_2d_image(
         let scanned = scan_study_directory(&study_dir)?;
         let index = query.index.or(query.instance);
         let sop = query.sop_instance_uid.as_deref();
-        let (series, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
+        let (_, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
         let frame = query
             .frame
             .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
         let png =
             render_2d_instance_png_with_options(&instance.file_path, frame, query.wc, query.ww)?;
-        Ok::<_, ImagingError>((png, series.spacing_source.map(|_| series.spacing[0])))
+        // This header is read as plain millimetres; an approximation must not pass for one.
+        let measured = instance
+            .pixel_scale
+            .filter(|scale| scale.source == SpacingSource::Object);
+        Ok::<_, ImagingError>((png, measured.map(|scale| scale.mm[0])))
     })
     .await
     .map_err(|e| ApiError::internal(format!("2D render task failed: {e}")))?
@@ -1246,15 +1254,15 @@ pub async fn get_image_source(
         query.share_token.as_deref(),
     )
     .await?;
-    let calibrations: Value = sqlx::query_scalar(
-        "SELECT COALESCE(metadata->'manual_calibrations', '{}'::jsonb) FROM imaging_studies WHERE id = $1",
+    let kept: Value = sqlx::query_scalar(
+        "SELECT COALESCE(metadata, '{}'::jsonb) FROM imaging_studies WHERE id = $1",
     )
     .bind(study_id)
     .fetch_optional(pool)
     .await?
     .unwrap_or_else(|| json!({}));
 
-    let (source, info) = tokio::task::spawn_blocking(move || {
+    let (source, mut info, subject) = tokio::task::spawn_blocking(move || {
         let scanned = scan_study_directory(&study_dir)?;
         let index = query.index.or(query.instance);
         let sop = query.sop_instance_uid.as_deref();
@@ -1266,17 +1274,14 @@ pub async fn get_image_source(
             .frame
             .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
         let source = load_2d_source(&instance.file_path, frame)?;
-        // Pictures of one series can differ in magnification, so each has its own entry.
         // One stored for the whole series by the older viewer still counts.
-        let calibration_key = if series.instances.len() > 1 {
-            format!("{}#{}", series.series_uid, instance.source_instance_key.0)
-        } else {
-            series.series_uid.clone()
-        };
+        let calibration_key = calibration_key(series, instance);
+        let subject = ScaleSubject::of(series, instance, source.width, source.height);
         let info = json!({
-            "manualCalibration": calibrations
+            "manualCalibration": kept["manual_calibrations"]
                 .get(&calibration_key)
-                .or_else(|| calibrations.get(&series.series_uid)),
+                .or_else(|| kept["manual_calibrations"].get(&series.series_uid)),
+            "borrowedScale": kept["borrowed_scales"].get(&calibration_key),
             "calibrationKey": calibration_key,
             "seriesUid": series.series_uid,
             "modality": series.dental_modality,
@@ -1285,14 +1290,17 @@ pub async fn get_image_source(
             "bytesPerPixel": source.bytes_per_pixel,
             "valueRange": source.value_range,
             "window": source.window,
-            "spacing": series.spacing_source.map(|_| [series.spacing[0], series.spacing[1]]),
-            "spacingSource": series.spacing_source,
+            "spacing": instance.pixel_scale.map(|scale| scale.mm),
+            "spacingSource": instance.pixel_scale.map(|scale| scale.source),
+            "device": subject.label,
         });
-        Ok::<_, ImagingError>((source, info))
+        Ok::<_, ImagingError>((source, info, subject))
     })
     .await
     .map_err(|e| ApiError::internal(format!("2D source task failed: {e}")))?
     .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
+    info["mayRemember"] = json!(may_remember(pool, auth_user.as_ref(), study_id).await);
+    info["deviceScale"] = json!(find_device_scale(pool, study_id, &subject).await?);
     // Header values are ASCII; labels typed by people are escaped as \uXXXX.
     let info: String = info
         .to_string()

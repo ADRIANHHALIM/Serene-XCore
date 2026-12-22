@@ -64,6 +64,11 @@ pub struct InstanceInfo {
     pub image_index: i32,
     pub rows: Option<u32>,
     pub columns: Option<u32>,
+    /// Pictures of one series may differ, so scale and device belong to each of them.
+    #[serde(default)]
+    pub pixel_scale: Option<PixelScale>,
+    #[serde(default)]
+    pub device: Option<DeviceIdentity>,
     pub source_instance_key: SourceInstanceKey,
 }
 
@@ -84,11 +89,31 @@ pub struct MoritaVolumeHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpacingSource {
-    /// Stated for the object itself (PixelSpacing), or measured by the scanner.
+    /// Measured on an object of known size in the picture itself, or by a CT scanner.
     Object,
+    /// Corrected for a known or assumed magnification: close, but not measured here.
+    Corrected,
     /// Stated at the detector only (ImagerPixelSpacing): real lengths are smaller by an
     /// unknown magnification.
     Detector,
+    /// PixelSpacing in a projection image without a word about what it refers to.
+    /// PS3.3 10.7.1.3: whether it was corrected can then not be determined.
+    Unstated,
+}
+
+/// Size of one pixel in millimetres (x, y), never without where it comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PixelScale {
+    pub mm: [f64; 2],
+    pub source: SpacingSource,
+}
+
+/// The machine a picture was made with, as far as the file names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceIdentity {
+    pub manufacturer: String,
+    pub model: String,
+    pub serial: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

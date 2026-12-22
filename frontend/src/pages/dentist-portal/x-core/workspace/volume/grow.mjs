@@ -116,7 +116,7 @@ export function flood(block, seed, { step, neckMm = 1, mostMm3 = 80000 }) {
     if (rest.broke && filled * voxelMm3 > rest.volume[rest.level] * 6) break;
   }
   // The level that was under way when it stopped is not complete.
-  return { cost, counts, first, last: filled < most ? last : Math.max(first, last - 1), full: filled >= most, reach, own, neckMm, voxelMm3 };
+  return { cost, counts, first, last: filled < most ? last : Math.max(first, last - 1), full: filled >= most, reach, own, smooth, neckMm, voxelMm3 };
 }
 
 /**
@@ -326,27 +326,34 @@ export function cut({ data, size: [w, h] }, origin, size) {
 }
 
 /**
- * For when nothing came to rest: how sharply the grey changes along the skin of the region at
- * a tolerance. Where the skin lies in the middle of something it hardly changes at all.
+ * How much of the skin of a region is no edge. A shape can stop growing in the middle of the
+ * air of a throat, where it is a little darker further on; then a good part of its skin has
+ * nearly the same grey on both sides. Compared are the greys half a millimetre inside and
+ * one and a half outside, with what is usual along this skin.
  */
-export function edgeStrength({ data, size, spacing }, { cost }, level) {
+export function weakSkin(block, run, level) {
+  const region = regionAt(block, run, level);
+  if (!region) return { share: 1, contrast: 0 };
+  const { origin, size } = region;
+  const mask = rounded(closeHoles(region.mask, size), size);
   const [w, h, d] = size;
-  const plane = w * h;
-  let [sum, count] = [0, 0];
-  for (let z = 1; z < d - 1; z += 1) for (let y = 1; y < h - 1; y += 1) for (let x = 1, o = 1 + (y * w) + (z * plane); x < w - 1; x += 1, o += 1) {
-    if (cost[o] > level) continue;
-    if (cost[o - 1] <= level && cost[o + 1] <= level && cost[o - w] <= level && cost[o + w] <= level && cost[o - plane] <= level && cost[o + plane] <= level) continue;
-    let steepest = 0;
-    // The flood keeps half a neck away from an edge, so look a little further out as well.
-    for (const [stride, at, n, mm] of [[1, x, w, spacing[0]], [w, y, h, spacing[1]], [plane, z, d, spacing[2]]]) for (const way of [-1, 1]) {
-      const far = Math.min(3, way > 0 ? n - 1 - at : at);
-      const change = Math.abs(data[o + (way * far * stride)] - data[o]) / (far * mm || 1);
-      if (change > steepest) steepest = change;
+  const [W, H, D] = block.size;
+  const { smooth } = run;
+  const grey = (x, y, z) => { const [i, j, k] = [x + origin[0], y + origin[1], z + origin[2]]; return i < 0 || j < 0 || k < 0 || i >= W || j >= H || k >= D ? null : smooth(i + (j * W) + (k * W * H), i, j, k); };
+  const [inner, outer] = [0.5, 1.5].map((mm) => block.spacing.map((one) => Math.max(1, Math.round(mm / one))));
+  const ways = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map((way) => [way, way[0] + (way[1] * w) + (way[2] * w * h)]);
+  const changes = [];
+  for (let z = 1; z < d - 1; z += 1) for (let y = 1; y < h - 1; y += 1) for (let x = 1, o = 1 + (y * w) + (z * w * h); x < w - 1; x += 1, o += 1) {
+    if (!mask[o]) continue;
+    for (const [[dx, dy, dz], stride] of ways) {
+      if (mask[o + stride]) continue;
+      const [out, own] = [grey(x + (dx * outer[0]), y + (dy * outer[1]), z + (dz * outer[2])), grey(x - (dx * inner[0]), y - (dy * inner[1]), z - (dz * inner[2]))];
+      if (out !== null && own !== null) changes.push(Math.abs(out - own)); // where the scan ends there is nothing to judge
     }
-    sum += steepest;
-    count += 1;
   }
-  return count ? sum / count : 0;
+  if (!changes.length) return { share: 1, contrast: 0 };
+  const contrast = Float64Array.from(changes).sort()[changes.length >> 1];
+  return { share: changes.filter((change) => change < contrast * 0.35).length / changes.length, contrast };
 }
 
 /** Half the resolution or so: enough to find a thing, quick enough for a whole scan. */

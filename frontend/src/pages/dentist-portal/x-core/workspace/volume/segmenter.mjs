@@ -1,4 +1,4 @@
-import { binned, closeHoles, edgeStrength, flood, mainPart, regionAt, rounded, snapToEdge, spread, stableLevel } from './grow.mjs';
+import { binned, closeHoles, flood, mainPart, regionAt, rounded, snapToEdge, spread, stableLevel, weakSkin } from './grow.mjs';
 
 /**
  * Finds what a click means and answers how it looks at any tolerance. Runs in a worker,
@@ -9,6 +9,10 @@ import { binned, closeHoles, edgeStrength, flood, mainPart, regionAt, rounded, s
  */
 export const NEAR_MM = 14; // around the click, for what is too small to be seen at half resolution
 const WIDE_NECK = 1.6;
+const WEAK = 0.18; // share of the skin that may lie on no edge, for a wall that is thin in places
+/** A sharp edge almost all around beats a faint one all around. */
+const firm = ({ share, contrast }) => contrast * (1 - share);
+const closest = (tries) => { const sharp = Math.max(...tries.map(({ contrast }) => contrast)); return tries.filter(({ contrast }) => contrast >= sharp / 2).reduce((a, b) => (b.share < a.share ? b : a)); };
 const NARROW = [{ neckMm: 0.8, mostMm3: 6000 }, { neckMm: 0.3, mostMm3: 1500 }];
 
 export function createSegmenter(spacing, dimensions) {
@@ -22,15 +26,14 @@ export function createSegmenter(spacing, dimensions) {
     return { level: rest.level, first: Math.min(rest.level, run.first + 1), last, sure };
   };
 
-  /** Without a resting point: the tolerance whose edge is sharpest, up to a few times larger. */
-  const sharpest = (one) => {
-    const { run, rest, block } = one;
-    const enough = Math.max(4, rest.volume[rest.level] * 0.3);
-    const range = [];
-    for (let level = run.first; level <= run.last; level += 1) if (rest.volume[level] >= enough && rest.volume[level] <= rest.volume[rest.level] * 4) range.push(level);
-    const step = Math.max(1, Math.floor(range.length / 12));
-    const best = range.filter((_, i) => i % step === 0).map((level) => ({ level, edge: edgeStrength(block, run, level) })).reduce((a, b) => (b.edge > a.edge ? b : a), { level: rest.level, edge: 0 });
-    return { ...one, rest: { ...rest, level: best.level } };
+  /** From where the volume rests: the tolerance with the firmest edge, all along the skin. */
+  const bestEdge = ({ run, block }, rest) => {
+    const most = rest.volume[rest.level] * 4;
+    const levels = [];
+    for (let level = Math.max(run.first, Math.round(rest.level * 0.7)); level <= run.last && rest.volume[level] <= most; level += 1) levels.push(level);
+    const step = Math.max(1, Math.ceil(levels.length / 7));
+    const tried = [...new Set([rest.level, ...levels.filter((_, i) => i % step === 0), ...levels.slice(-1)])];
+    return tried.map((level) => ({ level, ...weakSkin(block, run, level) })).reduce((a, b) => (firm(b) > firm(a) ? b : a));
   };
 
   return {
@@ -46,9 +49,10 @@ export function createSegmenter(spacing, dimensions) {
       const tries = [];
       const add = (one, sides) => {
         const rest = stableLevel(one.run);
+        const { level, share, contrast } = bestEdge(one, rest);
         // Coming to rest because there is nothing left to fill is not finding an edge.
-        const ends = rest.sure && regionAt(one.block, one.run, rest.level).touches >= sides;
-        tries.push({ ...one, seed, rest, mm3: rest.volume[rest.level], sure: rest.sure && !ends });
+        const ends = rest.sure && regionAt(one.block, one.run, level).touches >= sides;
+        tries.push({ ...one, seed, share, contrast, rest: { ...rest, level }, mm3: rest.volume[level], sure: rest.sure && !ends && share < WEAK });
         return tries.at(-1);
       };
       const small = seed.map((value, axis) => Math.min(coarse.size[axis] - 1, Math.floor(value / coarse.by[axis])));
@@ -61,8 +65,8 @@ export function createSegmenter(spacing, dimensions) {
           return one.sure && one.mm3 > (neckMm * 2.5) ** 3;
         });
       }
-      // The first that came to rest, else the calmest of them.
-      found = tries.find((one) => one.sure && one.mm3 > (one.run.neckMm * 2.5) ** 3) || sharpest(tries.reduce((a, b) => (b.rest.score < a.rest.score ? b : a)));
+      // The first that is sure of its edge, else the one that has most of an edge around it.
+      found = tries.find((one) => one.sure && one.mm3 > (one.run.neckMm * 2.5) ** 3) || closest(tries);
       return describe(found);
     },
 

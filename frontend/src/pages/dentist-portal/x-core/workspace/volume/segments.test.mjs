@@ -53,6 +53,15 @@ test('kalau tidak ada batas, dikatakan', () => {
   assert.equal(click(volume, [40, 40, 40]).sure, false);
 });
 
+test('berhenti di tengah udara yang makin gelap: diambil utuh, atau dikatakan ragu', () => {
+  const volume = scan((x, y, z) => (Math.hypot(x, y) < 4 ? 900 - (z * 22) : 2100), { noise: 60 });
+  [20, 40, 60].forEach((z) => {
+    const { packed, sure } = click(volume, [40, 40, z]);
+    if (sure) about(volumeOf(packed, volume), Math.PI * 16 * N * MM, 0.08, `dari ${z}`);
+  });
+  assert.equal(click(volume, [40, 40, 40]).sure, true, 'dari tengah harus bisa');
+});
+
 const empty = scan(() => false, { noise: 0 });
 const solid = (inside) => { const mask = new Uint8Array(N ** 3); for (let z = 0, o = 0; z < N; z += 1) for (let y = 0; y < N; y += 1) for (let x = 0; x < N; x += 1, o += 1) mask[o] = inside((x - 40) * MM, (y - 40) * MM, (z - 40) * MM) ? 1 : 0; return pack({ mask, origin: [0, 0, 0], size: [N, N, N] }); };
 

@@ -8220,7 +8220,10 @@ const VolumeViewer3D = ({
 
         const clearImplants = useCallback(() => {
         if (readOnly) return;
-        setImplantPlacements([]);
+        setImplantPlacements((current) => {
+            if (current.length > 0) setImplantHistory((h) => pushImplantSnapshot(h, current));
+            return [];
+        });
         setSelectedImplantId(null);
         setImplantCollisions([]);
         setImplantBoundaryWarnings([]);

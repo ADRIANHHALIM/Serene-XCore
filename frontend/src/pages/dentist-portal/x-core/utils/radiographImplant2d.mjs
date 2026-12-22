@@ -13,7 +13,7 @@ import {
 } from './implantGeometry.mjs';
 
 export const COORDINATE_SPACE_IMAGE_2D = 'image-2d';
-export const UNCALIBRATED_STATUS_LABEL = 'Uncalibrated (visual only)';
+export const UNCALIBRATED_STATUS_LABEL = 'Belum dikalibrasi, hanya visual';
 export const CALIBRATED_STATUS_LABEL = 'Calibrated';
 export const DEFAULT_VISUAL_PX_PER_MM = 10.0;
 
@@ -543,4 +543,55 @@ export function buildImage2DExportSummary({ imageId = '', calibration = null, im
     implantCount: Array.isArray(implants2d) ? implants2d.length : 0,
     nerveLineCount: Array.isArray(nerveLines2d) ? nerveLines2d.length : 0,
   };
+}
+
+/**
+ * Label drawn next to a 2D implant. Millimetres appear only on a calibrated image:
+ * without a scale the drawn size is an assumption and must not read as a measurement.
+ */
+export function implant2DLabel(implant2d, index, calibration = null, clearance = null) {
+  const name = `#${index + 1} Ø${implant2d.diameterMm}×${implant2d.lengthMm}`;
+  if (!calibration?.isCalibrated) return `${name} · ${UNCALIBRATED_STATUS_LABEL}`;
+  return `${name} mm${clearance?.label ? ` · Saraf ${clearance.label}` : ''}`;
+}
+
+const tracePolygon = (ctx, points) => {
+  ctx.beginPath();
+  points.forEach(([x, y], index) => (index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+  ctx.closePath();
+};
+
+/** Draws the implant and nerve plan in image pixel space, for screenshots and reports. */
+export function drawImage2DPlan(ctx, { implants2d = [], nerveLines2d = [], calibration = null, imageWidth = 1000 } = {}) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  nerveLines2d.forEach((line) => {
+    if ((line.pointsPx || []).length < 2) return;
+    ctx.beginPath();
+    line.pointsPx.forEach(([x, y], index) => (index === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+    ctx.strokeStyle = '#FF4D6D';
+    ctx.lineWidth = Math.max(2, imageWidth * 0.0025);
+    ctx.stroke();
+  });
+  implants2d.forEach((implant, index) => {
+    const geometry = computeImplant2DOverlayGeometry(implant, calibration);
+    if (!geometry) return;
+    const clearance = computeImage2DNerveClearance(implant, nerveLines2d, calibration);
+    ctx.lineWidth = Math.max(1.5, imageWidth * 0.002);
+    ctx.strokeStyle = clearance.hasWarning ? '#f87171' : '#38bdf8';
+    ctx.fillStyle = clearance.hasWarning ? 'rgba(239,68,68,0.28)' : 'rgba(56,189,248,0.24)';
+    tracePolygon(ctx, geometry.outlinePolygonPx);
+    ctx.fill();
+    ctx.stroke();
+    Object.values(geometry.attachmentsPx || {}).forEach((polygon) => {
+      tracePolygon(ctx, polygon);
+      ctx.strokeStyle = '#facc15';
+      ctx.stroke();
+    });
+    ctx.fillStyle = clearance.hasWarning ? '#fecaca' : '#e0f2fe';
+    ctx.font = `700 ${Math.max(10, imageWidth * 0.011)}px ui-monospace, monospace`;
+    ctx.fillText(implant2DLabel(implant, index, calibration, clearance), geometry.collarPx[0] + 6, geometry.collarPx[1] - 6);
+  });
+  ctx.restore();
 }

@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
+import { displayToImageNormalized } from '../utils/imageOrientation.mjs';
 import {
   computeImplant2DOverlayGeometry,
   computeImage2DNerveClearance,
   translateImage2DImplant,
   rotateImage2DImplant,
-  UNCALIBRATED_STATUS_LABEL,
+  implant2DLabel,
 } from '../utils/radiographImplant2d.mjs';
 
 const toPts = (pts) => pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
@@ -18,6 +19,8 @@ const RadiographImplant2DOverlay = ({
   selectedImplantId = null,
   showSafetyEnvelope = false,
   readOnly = false,
+  orientation = null,
+  onDragStart,
   onSelectImplant,
   onUpdateImplant,
 }) => {
@@ -36,17 +39,23 @@ const RadiographImplant2DOverlay = ({
     const toImageCoords = (clientX, clientY) => {
       const rect = svg.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
-      return [
-        ((clientX - rect.left) / rect.width) * imageWidth,
-        ((clientY - rect.top) / rect.height) * imageHeight,
-      ];
+      const point = displayToImageNormalized({
+        x: (clientX - rect.left) / rect.width,
+        y: (clientY - rect.top) / rect.height,
+      }, orientation);
+      return [point.x * imageWidth, point.y * imageHeight];
     };
     const startPt = toImageCoords(e.clientX, e.clientY);
     if (!startPt) return;
     const initial = implant;
+    let moved = false;
     const onMove = (ev) => {
       const cur = toImageCoords(ev.clientX, ev.clientY);
       if (!cur) return;
+      if (!moved) {
+        moved = true;
+        onDragStart?.(implant.id);
+      }
       if (mode === 'translate') {
         onUpdateImplant(implant.id, translateImage2DImplant(initial, [cur[0] - startPt[0], cur[1] - startPt[1]]));
       } else if (mode === 'rotate') {
@@ -203,8 +212,7 @@ const RadiographImplant2DOverlay = ({
                 fontFamily="ui-monospace, monospace"
                 fontWeight="700"
               >
-                #{idx + 1} Ø{imp.diameterMm}×{imp.lengthMm}mm
-                {clearance.label ? ` · IAN ${clearance.label}` : ''}
+                {implant2DLabel(imp, idx, calibration, clearance)}
               </text>
             )}
           </g>

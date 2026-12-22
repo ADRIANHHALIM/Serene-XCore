@@ -104,6 +104,7 @@ import {
   resizeImage2DImplant,
   createImage2DNerveLine,
   computeImage2DNerveClearance,
+  implant2DLabel,
   createImage2DHistory,
   pushImage2DSnapshot,
   undoImage2DHistory,
@@ -202,4 +203,12 @@ test('tapered vs cylindrical 2D contours, 5 attachments, and fixture dimension b
 
   const zygo = createImage2DImplantRecord({ imageId: 'pano_3', positionPx: [100, 100], geometryType: 'zygomatic', diameterMm: 4.2, lengthMm: 10 });
   assert.ok(zygo.lengthMm >= 30.0);
+});
+
+test('2D implant label never shows millimetres on an uncalibrated image', () => {
+  const implant = { diameterMm: 4.1, lengthMm: 10 };
+  const uncalibrated = implant2DLabel(implant, 0, { isCalibrated: false });
+  assert.match(uncalibrated, /Belum dikalibrasi/);
+  assert.doesNotMatch(uncalibrated, /\bmm\b/);
+  assert.equal(implant2DLabel(implant, 0, { isCalibrated: true }), '#1 Ø4.1×10 mm');
 });

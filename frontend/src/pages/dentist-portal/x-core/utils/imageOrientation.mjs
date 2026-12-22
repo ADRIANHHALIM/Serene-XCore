@@ -110,6 +110,13 @@ export function displayToImageNormalized(point, orientation) {
   return { x: cx + 0.5, y: cy + 0.5 };
 }
 
+/** Canvas equivalent of `buildOrientationCssTransform`; call with the origin at the image centre. */
+export function applyOrientationToCanvas(ctx, orientation) {
+  const o = normalizeOrientation(orientation);
+  if (o.rotation !== 0) ctx.rotate((o.rotation * Math.PI) / 180);
+  if (o.flipH || o.flipV) ctx.scale(o.flipH ? -1 : 1, o.flipV ? -1 : 1);
+}
+
 export function buildOrientationCssTransform(orientation) {
   const o = normalizeOrientation(orientation);
   const parts = [];

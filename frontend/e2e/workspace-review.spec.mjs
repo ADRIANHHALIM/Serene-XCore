@@ -41,6 +41,14 @@ test('Workspace review: send, ask for a revision, send again, approve', async ({
   await page.keyboard.press('d');
   await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.5);
   await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.5);
+  // A menu of the bar beside an object opens where it can be seen and pressed.
+  await page.locator('[data-panel="case"]').click();
+  if (!(await page.locator('.ws-row').count())) await page.locator('[data-panel="case"]').click();
+  await page.locator('.ws-row-main', { hasText: 'Implan 36' }).click();
+  await page.getByRole('button', { name: /^Mahkota dan abutment/ }).click();
+  await expect(page.locator('.ws-menu')).toBeInViewport({ ratio: 1 });
+  await page.mouse.click(...await page.locator('.ws-menu').getByText('Mahkota', { exact: true }).boundingBox().then((b) => [b.x + b.width / 2, b.y + b.height / 2]));
+  await expect(page.getByRole('button', { name: 'Mahkota dan abutment: Mahkota' })).toBeVisible();
   const send = page.locator('.ws-submit');
   await expect(send).toHaveText('Kirim ke DPJP');
   await expect(send).toBeDisabled(); // still saving

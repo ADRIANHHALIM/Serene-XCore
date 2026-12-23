@@ -7,6 +7,8 @@ import { buildWindowPresets } from '../volume/windowing.mjs';
 import { COPILOT_WIDTH, PANEL_WIDTH, PANELS, panelFromPrefs } from '../panelRegistry.mjs';
 import { COMMANDS } from '../toolRegistry.mjs';
 import { nameOf } from '../describe.mjs';
+import { openMatters } from './guidance.mjs';
+import { matterText } from '../describe.mjs';
 import { t } from '../strings.id.mjs';
 
 const volume = createSourceVolume({
@@ -136,4 +138,10 @@ test('luas objek di citra: hanya kalau memang ada di irisan itu', () => {
   const nerve = { kind: 'nerve', points: [[5, 5, 0], [30, 30, 0], [35, 5, 9]] };
   const seen = extentOf(nerve, { ...view, here: [31, 31, 0] });
   assert.ok(seen.left < 300 && seen.right > 300 && seen.right - seen.left < 60, 'hanya titik yang sedang dilihat');
+});
+
+test('saraf yang baru satu titik disebut dengan sisinya', () => {
+  const nerve = { id: 'n', kind: 'nerve', side: 'left', points: [[1, 2, 3]], unchecked: [], diameter: 3 };
+  const state = { objects: [nerve], volume: { flat: false }, proposal: null, localPlan: null, layout: 'arch', limits: {} };
+  assert.deepEqual(openMatters(state).map((matter) => matterText(matter, state)), ['Saraf kiri baru satu titik.']);
 });

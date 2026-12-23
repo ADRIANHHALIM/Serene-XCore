@@ -21,7 +21,7 @@ export function openMatters(state) {
     matters.push({ id: 'arch', about: null, text: 'archProposed', actions: ['acceptArch'] });
   }
   nerves.forEach((nerve) => {
-    if (nerve.points.length < 2) matters.push({ id: `${nerve.id}-short`, about: nerve.id, text: 'nerveOnePoint', actions: [] });
+    if (nerve.points.length < 2) matters.push({ id: `${nerve.id}-short`, about: nerve.id, text: 'nerveOnePoint', side: nerve.side, actions: [] });
     else if (nerve.unchecked?.length) {
       matters.push({ id: `${nerve.id}-unchecked`, about: nerve.id, text: 'nerveUnchecked', count: nerve.unchecked.length, side: nerve.side, actions: ['nextNervePoint'], nerveId: nerve.id });
     }

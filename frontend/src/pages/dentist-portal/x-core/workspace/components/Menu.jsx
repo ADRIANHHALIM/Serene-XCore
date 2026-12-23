@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Glyph from './Glyph';
 import { formatKey } from '../toolRegistry.mjs';
 
@@ -39,7 +40,9 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
     const buttons = [...ref.current.querySelectorAll('button:not(:disabled)')];
     buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
   };
-  return (
+  // Hung on the workspace itself: inside a bar that is moved into place, its position would
+  // count from that bar and the menu would open somewhere off the screen.
+  return createPortal(
     <div ref={ref} className="ws-menu" role="menu" aria-label={label} style={at} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()}>
       {items.map((item, i) => (item ? (
         <button
@@ -55,7 +58,8 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
           {item.swatch ? <Swatch range={item.swatch} /> : item.glyph && <Glyph of={item.glyph} size={18} />}<span>{item.name}</span>{item.keys && <Key of={item.keys} />}
         </button>
       ) : <hr key={`line-${i}`} />))}
-    </div>
+    </div>,
+    document.querySelector('.ws') || document.body,
   );
 }
 

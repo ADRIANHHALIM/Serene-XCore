@@ -79,8 +79,10 @@ export const COMMANDS = Object.freeze([
 const BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));
 export const getCommand = (id) => BY_ID.get(id);
 
-export const isAvailable = (command, { readOnly = false, flat = false } = {}) => (
-  !(readOnly && command.writes) && (!command.only || command.only === (flat ? 'picture' : 'scan'))
+/** Implants and canals belong to the plan of the case, which can be closed to somebody who may draw. */
+const PLANS = ['nerve', 'implant'];
+export const isAvailable = (command, { readOnly = false, canPlan = true, flat = false } = {}) => (
+  !(readOnly && command.writes) && (canPlan || !PLANS.includes(command.id)) && (!command.only || command.only === (flat ? 'picture' : 'scan'))
 );
 
 /** Normalises a keyboard event to the notation used by `key` above. */

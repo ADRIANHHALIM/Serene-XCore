@@ -1,13 +1,13 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { hand } from '../copilot/hand.mjs';
 import useHand from '../copilot/useHand';
-import { nameOf } from '../describe.mjs';
+import { nameOf, valueOf } from '../describe.mjs';
 import { isOutline, isSegmentBrush, isTextual, kindDrawn, measure } from '../state/measurements.mjs';
 import { labelAt, placeLabels, wrapped } from '../state/barPlace.mjs';
 import { centreOfJoint, endsOf, halfOf, jointPane, readingOf } from '../state/joints.mjs';
 import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
 import { usePointed } from '../state/pointed';
-import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
+import { asIfTaken, SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
 import { TILTED_MM } from '../volume/planes.mjs';
@@ -18,6 +18,9 @@ import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs'
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const SHAPED = ['nerve', 'implant', 'arch', 'keyview', 'segment', 'joint']; // drawn in a way of their own
+/** What of a draft can be seen on a picture. Taking something away is seen on that thing itself. */
+const isVisible = ({ kind, removes, offered }) => !removes && !offered && kind !== 'words';
+const drawnAs = (kind) => (kind === 'calibrate' ? 'distance' : kind); // a length as well, only a known one
 const looks = (kind, selected, lit) => `${kind}${selected ? ' is-selected' : ''}${lit ? ' is-lit' : ''}`;
 const flat = (points) => points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
 const line = (points) => `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join('L')}`;
@@ -41,8 +44,9 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
   };
   const arch = useMemo(() => (state.volume.flat ? null : activeArch(state)), [state.objects, state.proposal, state.volume]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = { mm, perMm, diameter: state.nextImplant.diameter };
+  const taken = useMemo(() => (state.proposals?.length ? asIfTaken(state) : state), [state.objects, state.proposals, state.limits]); // eslint-disable-line react-hooks/exhaustive-deps
   const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id] && o.kind !== 'joint').map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
-  const drafts = !state.density && !state.bare && state.proposals?.length > 0 ? state.proposals : [];
+  const drafts = !state.density && !state.bare ? (state.proposals || []).filter(isVisible) : [];
   const onPlane = new Map([...shown, ...drafts].filter(({ kind }) => !SHAPED.includes(kind)).map((o) => {
     const points = o.points.map(toScreen);
     // A mark belongs to a picture only when all of it lies in that plane.
@@ -54,7 +58,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
     <>
       {list.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} lit={o.id === lit} number={numbers?.[o.id]} />)}
       {list.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o, still); return <NerveMark key={key} {...rest} />; })}
-      {list.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o, still); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
+      {list.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o, still); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(o.replaces || drafts.includes(o) ? taken : state, o).verdict === 'fail'} />; })}
       {list.filter((o) => o.kind === 'joint').map((o) => { const { key, ...rest } = common(o, still); return <JointMark key={key} {...rest} volume={state.volume} always={state.layout === 'tmj'} />; })}
       {list.filter((o) => onPlane.get(o.id)).map((o) => { const { key, ...rest } = common(o, still); return <PlainMark key={key} {...rest} points={onPlane.get(o.id)} spot={spots[o.id]} />; })}
       {/* Words come after every line, so no neighbour runs through them. */}
@@ -65,7 +69,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
     <>
       {drawn(shown)}
       {/* What the assistant proposes looks like nothing a person drew, and is not in the way of drawing. */}
-      {drafts.length > 0 && <g className="ws-proposed">{drawn(drafts, true)}</g>}
+      {drafts.length > 0 && <g className="ws-proposed">{surface.planeId === 'axial' && drafts.filter((o) => o.kind === 'arch').map((o) => <ArchMark key={o.id} object={o} volume={state.volume} toScreen={toScreen} selected={o.id === selectedId} lit={o.id === lit} pick={tool === 'select'} />)}{drawn(drafts, true)}</g>}
       {state.proposals && !state.density && !state.bare && <HandStroke id={id} volume={state.volume} surface={surface} toScreen={toScreen} width={width} size={size} />}
       {state.calibrating && surface.planeId === 'image' && <Draft kind="distance" points={state.calibrating.map(toScreen)} />}
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
@@ -77,15 +81,28 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
   );
 }
 
+/** A line of the jaw that is only proposed. The one in use is part of the axial picture itself. */
+function ArchMark({ object, volume, toScreen, selected, lit, pick }) {
+  const course = useMemo(() => { const { xs, ys, count } = activeArch({ volume, objects: [object] }); return Array.from({ length: Math.ceil(count / 5) + 1 }, (_, i) => { const at = Math.min(count - 1, i * 5); return fromFlat(volume, [xs[at], ys[at], 0]); }); }, [object, volume]);
+  const d = line(course.map(toScreen));
+  return (
+    <g className={looks('', selected, lit)} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
+      <path className="ws-mark-halo" d={d} />
+      <path className="ws-mark" d={d} />
+      {object.points.map(toScreen).map(([x, y], i) => <circle key={i} className="ws-node" cx={x} cy={y} r={3} />)}
+      <path className="ws-hit" d={d} style={{ fill: 'none', strokeWidth: 14, pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
+    </g>
+  );
+}
+
 /** What the assistant is drawing right now, the way a person's own drawing looks while it is made. */
 function HandStroke({ id, volume, surface, toScreen, width, size }) {
   const ref = useRef(null);
-  const stroke = useHand((shown) => (shown?.stroke?.pane === id && hand.volume === volume ? shown.stroke : null));
+  const stroke = useHand((shown) => (shown?.stroke?.pane === id && shown.stroke.volume === volume ? shown.stroke : null));
   useLayoutEffect(() => {
-    const place = { element: ref.current.closest('.ws-pane'), surface, toScreen, volume };
-    if (hand.volume && hand.volume !== volume) return undefined;
-    hand.surfaces.set(id, place);
-    return () => { if (hand.surfaces.get(id) === place) hand.surfaces.delete(id); };
+    const place = { id, volume, element: ref.current.closest('.ws-pane'), surface, toScreen };
+    hand.surfaces.add(place);
+    return () => { hand.surfaces.delete(place); };
   }, [id, surface, toScreen, volume]);
   const { kind, points = [], pointer, diameter } = stroke || {};
   return (
@@ -180,6 +197,7 @@ function wordsOf(object, volume, selected) {
   const { kind } = object;
   if (isTextual(kind)) return object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[kind]; // eslint-disable-line no-nested-ternary
   if (kind === 'shape' || kind === 'brush') return object.label || '';
+  if (kind === 'calibrate') return valueOf(object, volume);
   return formatMeasurement(measure(object, volume)) || '';
 }
 
@@ -192,7 +210,7 @@ function labelsOf(marks, { width, height }, asked) {
   const wordy = marks.filter(([, points, text]) => text && points.some(seen)).map(([{ id, kind }, points, text]) => {
     lines[id] = wrapped(text, most, widthOf);
     const size = { width: Math.max(...lines[id].map(labelWidth)), height: 3 + (lines[id].length * LINE) };
-    return { id, points, lines: linesOf(kind, points), wanted: labelAt(kind, points, size), ...size };
+    return { id, points, lines: linesOf(kind, points), wanted: labelAt(drawnAs(kind), points, size), ...size };
   });
   // What the pane says itself stays readable: its name, and which side is which.
   const right = width - RULER;
@@ -272,7 +290,7 @@ function meeting([a, b, c, d]) {
 }
 
 function PlainMark({ object, points, spot, selected, lit, number, pick, grab, perMm }) {
-  const { kind } = object;
+  const kind = drawnAs(object.kind);
   const wide = kind === 'brush' ? Math.max(4, object.width * perMm) : 0;
   let shape = linesOf(kind, points).map(line).join('');
   let head = null;

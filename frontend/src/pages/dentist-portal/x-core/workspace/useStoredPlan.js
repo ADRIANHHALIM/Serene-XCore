@@ -99,5 +99,5 @@ export default function useStoredPlan({ study, seriesUid, volume, objects, dragg
     if (phase === 'unread') reload();
     else { savedRef.current = ''; pushRef.current(); }
   }, [phase, reload]);
-  return { empty: phase !== 'loading' && phase !== 'unread' && !plan.implants.length && !plan.nerve_canals.length, phase: pending ? 'saving' : phase, readOnly, retry, reload, waiting };
+  return { empty: phase !== 'loading' && phase !== 'unread' && !plan.implants.length && !plan.nerve_canals.length, phase: pending ? 'saving' : phase, ready: phase !== 'loading', readOnly, retry, reload, waiting };
 }

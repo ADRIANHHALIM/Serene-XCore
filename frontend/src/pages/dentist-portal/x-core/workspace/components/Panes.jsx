@@ -8,7 +8,7 @@ import { extractFrame, implantFrames, intoFrame, move, outOfFrame, panoramicGeom
 import { scaleBarFor, sliceNumber } from '../volume/planes.mjs';
 import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
-import { jointAt, jointPane, planesOf, readingOf } from '../state/joints.mjs';
+import { jointPane, planesOf, readingOf, shownJoint } from '../state/joints.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
 import { archPosition, chosenImplant, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
@@ -65,7 +65,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], d
   const name = t.planes[planeId];
   const marks = [...new Set(objects.filter((o) => o.planeId === planeId && o.kind !== 'arch' && !hiddenIds.includes(o.id))
     .map((o) => sliceNumber(plane, worldToIndex(volume, o.points[0])[plane.n.axis])))];
-  const showsArch = planeId === 'axial' && !state.bare && !date && (!['mpr', 'tmj'].includes(layout) || tool === 'arch');
+  const showsArch = planeId === 'axial' && !state.bare && !date && (!['mpr', 'tmj'].includes(layout) || tool === 'arch' || (!state.density && state.proposals.some((o) => o.kind === 'arch'))); // a new line is judged beside the old one
 
   return (
     <ImagePane
@@ -461,7 +461,7 @@ export function JointPane({ paneId, pane, scale = null, ...common }) {
   const { state, dispatch, run, readOnly } = common;
   const { volume, slab } = state;
   const { side, cut } = jointPane(paneId);
-  const joint = jointAt(state, side);
+  const joint = shownJoint(state, side);
   const [shift, setShift] = useState(0);
   useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift, state.resets]);
   // Something measured beside the middle is shown on the slice it was measured in.

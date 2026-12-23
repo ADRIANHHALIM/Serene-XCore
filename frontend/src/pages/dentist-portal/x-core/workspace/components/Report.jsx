@@ -5,21 +5,17 @@ import { StillPane } from './CompareStage';
 import Stage from './Stage';
 import { itemOf } from '../officialItem.mjs';
 import useAlone from '../useAlone';
-import { findCase, makeReport, patientOf } from '../officialReport.mjs';
+import { makeReport, patientOf } from '../officialReport.mjs';
 import { rasterize } from '../raster.mjs';
 import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
 import { drawnOn, findingOf, ON_PAPER, openPoints, planFigures, renumbered, techniqueOf } from '../state/figures.mjs';
 import { toRecord } from '../state/measurements.mjs';
 import { toPictureRecord } from '../state/pictureRecords.mjs';
+import { keepTyped, NO_WORDS, typedFor, wordsFor } from '../state/reportWords.mjs';
 import { buildWindowLut } from '../volume/windowing.mjs';
 import { t } from '../strings.id.mjs';
 
 const copy = t.report;
-const WORDS = ['chief_complaint', 'clinical_indication', 'clinical_notes', 'general_findings', 'conclusion', 'recommendation'];
-const NO_WORDS = Object.fromEntries(WORDS.map((key) => [key, '']));
-// Text that was typed outlives the sheet for as long as the app is open. It is about a
-// patient, so it is not written to the browser's storage.
-const typed = new Map();
 
 /**
  * The report as a sheet of paper that can be written on. It has the order and the words of
@@ -28,7 +24,7 @@ const typed = new Map();
  */
 export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose }) {
   const { volume } = state;
-  const [words, setWords] = useState(() => typed.get(study.id) || NO_WORDS);
+  const [words, setWords] = useState(() => typedFor(study) || NO_WORDS);
   const [left, setLeft] = useState([]);
   const [work, setWork] = useState(null); // { step, all } | { version, url } | { problem }
   const compared = useCompared({ state, comparison, far });
@@ -42,18 +38,14 @@ export default function Report({ study, state, comparison, far, instance, saved,
   const busy = Boolean(work?.all);
   const waiting = comparison.attached && !compared ? comparison.waiting || t.compare.aligning : null;
 
-  useEffect(() => { if (words !== NO_WORDS) typed.set(study.id, words); }, [study.id, words]);
+  useEffect(() => { if (words !== NO_WORDS) keepTyped(study, words); }, [study, words]);
   // What was written for an earlier version of the report of this study is still there.
   useEffect(() => {
-    if (!patient || readOnly || typed.has(study.id)) return undefined;
+    if (readOnly) return undefined;
     let current = true;
-    findCase(study).then((known) => {
-      if (!current || !known) return;
-      const before = { ...known.clinical_data, conclusion: known.conclusion };
-      setWords((now) => (now === NO_WORDS ? Object.fromEntries(WORDS.map((key) => [key, String(before[key] || '')])) : now));
-    }).catch((error) => console.warn('[Laporan] Isian sebelumnya tidak terbaca:', error));
+    wordsFor(study).then((before) => { if (current) setWords((now) => (now === NO_WORDS ? before : now)); }).catch((error) => console.warn('[Laporan] Isian sebelumnya tidak terbaca:', error));
     return () => { current = false; };
-  }, [patient, readOnly, study]);
+  }, [readOnly, study]);
 
   useEffect(() => {
     const onKeyDown = (event) => {

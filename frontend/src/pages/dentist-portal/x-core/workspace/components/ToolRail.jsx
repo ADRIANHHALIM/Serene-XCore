@@ -7,7 +7,6 @@ import { kindDrawn, toolFor } from '../state/measurements.mjs';
 import { clearable } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
 
-export const PLAN_TOOLS = ['nerve', 'implant'];
 const nameOf = (kind) => t.commands[kind]?.[0] || t.kinds[kind];
 const hintOf = (kind) => t.commands[kind]?.[1] || t.bar.variantHints[toolFor(kind).variant];
 /** A second way of using a tool is the same key pressed again. */
@@ -27,7 +26,7 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
   const close = useCallback(() => setOpen(null), []);
   const usable = (kind) => {
     const { tool } = toolFor(kind);
-    return isAvailable(getCommand(tool), { readOnly, flat: state.volume.flat }) && (canPlan || !PLAN_TOOLS.includes(tool));
+    return isAvailable(getCommand(tool), { readOnly, canPlan, flat: state.volume.flat });
   };
   const take = (kind) => { const { tool, variant } = toolFor(kind); run(tool, variant); };
   const unfold = (id) => ({ currentTarget }) => {

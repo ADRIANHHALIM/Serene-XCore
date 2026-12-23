@@ -38,7 +38,7 @@ test('pikiran, alat, dan citra tercatat berurutan, dan jawabannya terpisah', () 
       ['Menggambar jarak', 'Ditolak, dicari cara lain', undefined],
       ['Menggambar jarak', 'Tinggi tulang, 4,9\u00a0mm', undefined],
       ['Membaca nilai abu', '2 titik, -351 sampai 1.044', undefined],
-      ['Menghapus draf', 'Tinggi tulang', undefined],
+      ['Menghapus', 'Tinggi tulang', undefined],
     ]],
   ]);
 });
@@ -57,4 +57,19 @@ test('jawaban polos terbaca sebagai paragraf dan daftar', () => {
   assert.deepEqual(blocksOf('Yang mendesak **gigi 24**.\n\nAda dua hal:\nBahan di 11.\nAkar 26.\n\n- Satu\n- Dua\nTutup.\n\nSelesai:'), [
     { text: 'Yang mendesak gigi 24.' }, { text: 'Ada dua hal:' }, { items: ['Bahan di 11.', 'Akar 26.'] }, { items: ['Satu', 'Dua', 'Tutup.'] }, { text: 'Selesai:' },
   ]);
+});
+
+test('langkah alat baru punya nama dan hasilnya sendiri', () => {
+  trail = [];
+  step('draw', { kind: 'joint' }, { drafts: [{ ref: 'o4', name: 'Sendi kanan' }, { ref: 'o5', name: 'Sendi kiri' }] });
+  step('draw', { ref: 'o2', diameter: 3.5 }, { ref: 'o6', name: 'Implan 36', value: 'Ø3,5 × 10 mm' });
+  step('erase', { ref: 'o1' }, { ref: 'o7', name: 'Hapus Jarak 1', removes: 'o1' });
+  step('show', { screen: { layout: 'volume' } }, { shown: 'layar diatur' });
+  step('compare', { exam: 'e1' }, { changes: [{ older: '1 mm', newer: '2 mm' }, { older: '1 mm', newer: null }] });
+  step('write', { part: 'conclusion' }, { ref: 'o8', name: 'Kesimpulan klinis' });
+  const { groups: [{ rows }], drawn } = readTrail(trail);
+  assert.deepEqual(rows.map(({ title, more }) => [title, more]), [
+    ['Mencari sendi rahang', 'Sendi kanan, Sendi kiri'], ['Mengubah', 'Implan 36, Ø3,5\u00a0×\u00a010\u00a0mm'], ['Menghapus', 'Hapus Jarak 1'], ['Mengatur layar', ''], ['Membandingkan pemeriksaan', '1 ukuran di keduanya'], ['Menulis draf laporan', 'Kesimpulan klinis'],
+  ]);
+  assert.equal(drawn, 5, 'dua sendi, satu ukuran, satu usulan hapus, satu bagian laporan');
 });

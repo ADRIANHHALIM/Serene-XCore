@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Glyph from './Glyph';
 import Menu, { DropButton, Key, Tip } from './Menu';
-import { PLAN_TOOLS } from './ToolRail';
 import { COMMANDS, getCommand, isAvailable } from '../toolRegistry.mjs';
 import { hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
-import { matterShown, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
+import { doubtsAbout, matterShown, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
 import { mainAction, openMatters } from '../state/guidance.mjs';
 import { holdBack } from '../state/approval.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
@@ -155,10 +154,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
       {waiting > 0 && warn(t.status.waiting(waiting))}
       {orientation.mirrored && warn(t.status.mirrored)}
-      {!volume.spacingKnown && warn(t.status.placeholderScale)}
-      {!volume.flat && !volume.orientationKnown && warn(t.status.orientationUnknown)}
-      {!volume.uniformSliceSpacing && warn(t.status.unevenSlices)}
-      {volume.missingSlices > 0 && warn(t.status.missingSlices(volume.missingSlices))}
+      {doubtsAbout(volume).map((text) => <React.Fragment key={text}>{warn(text)}</React.Fragment>)}
       {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
       <span className="ws-status-end">
         {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}
@@ -255,7 +251,7 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
       : [];
     const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
     const commands = COMMANDS
-      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)))
+      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, canPlan, flat }))
       .filter(({ id }) => fits(t.commands[id].join(' ')))
       .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
     return [...teeth, ...things, ...commands];
@@ -301,7 +297,7 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
 const TASKS = ['window', 'distance', 'implant', 'capture', 'report'];
 
 export function ShortcutHelp({ state: { volume: { flat } }, readOnly, canPlan, run, onClose }) {
-  const usable = COMMANDS.filter((command) => isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)));
+  const usable = COMMANDS.filter((command) => isAvailable(command, { readOnly, canPlan, flat }));
   const tasks = TASKS.map((id) => usable.find((command) => command.id === id)).filter(Boolean);
   const section = (title, commands) => (
     <>

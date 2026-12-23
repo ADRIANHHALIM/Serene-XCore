@@ -10,7 +10,8 @@ import { t } from '../strings.id.mjs';
 const copy = t.copilot;
 
 /** Questions and answers about the open case. What an answer drew waits under it for a yes or no. */
-export default function CopilotTalk({ talk: { turns, busy, send, sendWritten, written: { draft, files, trouble, unsent, reading }, write, attach, detach, stop, models, model, effort }, state, dispatch, may }) {
+export default function CopilotTalk({ talk, sides, dispatch }) {
+  const { turns, busy, send, sendWritten, written: { draft, files, trouble, unsent, reading }, write, attach, detach, stop, models, model, effort } = talk;
   const pickRef = useRef(null);
   const endRef = useRef(null);
   const last = turns.at(-1);
@@ -38,7 +39,7 @@ export default function CopilotTalk({ talk: { turns, busy, send, sendWritten, wr
             {copy.starts.map((start) => <button key={start} type="button" className="ws-btn" onClick={() => send(start)}><Glyph of="assistant" size={16} />{start}</button>)}
           </div>
         )}
-        {turns.map((turn) => <Turn key={turn.id} turn={turn} state={state} dispatch={dispatch} may={may} />)}
+        {turns.map((turn) => <Turn key={turn.id} turn={turn} talk={talk} sides={sides} />)}
         <span ref={endRef} />
       </div>
       {away && <div className="ws-talk-latest"><button type="button" className="ws-btn is-icon" aria-label={copy.latest} title={copy.latest} onClick={toEnd}><Glyph of="send" size={16} /></button></div>}
@@ -91,7 +92,7 @@ function Files({ files, onRemove = null }) {
   );
 }
 
-function Turn({ turn: { question, files, trail, about, status, reason, fresh, began, took }, state, dispatch, may }) {
+function Turn({ turn: { question, files, trail, about, status, reason, fresh, began, took }, talk, sides }) {
   const working = status === 'working';
   const { answer, groups, seen, drawn } = useMemo(() => readTrail(trail), [trail]);
   const came = [!working && copy.took(took), seen && copy.pictures(seen), drawn && copy.sketches(drawn)].filter(Boolean).join(' · ');
@@ -109,14 +110,14 @@ function Turn({ turn: { question, files, trail, about, status, reason, fresh, be
             {groups.map(({ said, rows }, i) => (
               <li key={i}>
                 {said && <p>{said.replaceAll('**', '').trim()}</p>}
-                {rows.length > 0 && <ul>{rows.map((row, k) => <Row key={row.call || k} row={row} live={working && !answer && i === groups.length - 1 && k === rows.length - 1} dispatch={dispatch} />)}</ul>}
+                {rows.length > 0 && <ul>{rows.map((row, k) => <Row key={row.call || k} row={row} live={working && !answer && i === groups.length - 1 && k === rows.length - 1} onSee={talk.see} />)}</ul>}
               </li>
             ))}
           </ol>
         </details>
       )}
       {answer && <div className="ws-answer">{blocksOf(answer).map(({ text, items }, i) => (items ? <ul key={i}>{items.map((item, k) => <li key={k}>{item}</li>)}</ul> : <p key={i}>{text}</p>))}</div>}
-      <Drawn of={about} state={state} dispatch={dispatch} may={may} />
+      <Drawn of={about} talk={talk} sides={sides} />
       {working && <p className="ws-note ws-turn-now" role="status"><Glyph of="assistant" size={16} />{copy.working}<Since began={began} /></p>}
       {status === 'failed' && <p className="ws-note" role="status">{copy.failed[reason] || copy.failed.failed}</p>}
     </div>
@@ -131,7 +132,7 @@ function Since({ began }) {
 }
 
 /** One thing on the way: what it thought, or what it did with which tool, and the pictures it saw. */
-function Row({ row, live, dispatch }) {
+function Row({ row, live, onSee }) {
   if (row.kind === 'thought') {
     return (
       <li className="is-thought">
@@ -148,7 +149,7 @@ function Row({ row, live, dispatch }) {
       {row.pictures?.length > 0 && (
         <div>
           {row.pictures.map(({ call, image, look, wide, name, about }) => (
-            <button key={call} type="button" className={wide ? 'is-wide' : ''} aria-label={copy.seen(about)} title={copy.seen(about)} onClick={() => dispatch({ type: 'look', look })}><img src={image} alt="" />{name && <small>{name}</small>}</button>
+            <button key={call} type="button" className={wide ? 'is-wide' : ''} aria-label={copy.seen(about)} title={copy.seen(about)} onClick={() => onSee(look)}><img src={image} alt="" />{name && <small>{name}</small>}</button>
           ))}
         </div>
       )}
@@ -157,43 +158,57 @@ function Row({ row, live, dispatch }) {
 }
 
 /**
- * What an answer drew or points to, a line each that leads there. A proposal waits in it for a
- * yes or no; taking one over makes it an ordinary object, and its line stays where it is.
+ * What an answer made or points to, a line each that leads there: on the open picture, on the
+ * examination beside it, or on another picture of the study. A proposal waits in it for a yes or
+ * no; taking one over makes it an ordinary object, and its line stays where it is.
  */
-function Drawn({ of, state: { objects, proposals, volume, selectedId }, dispatch, may }) {
-  const all = [...objects, ...proposals];
-  const there = of.map((id) => all.find((object) => object.id === id)).filter(Boolean);
-  if (!there.length) return null;
-  const oldOf = ({ replaces }) => replaces && objects.find(({ id }) => id === replaces);
-  const drafts = there.filter((object) => proposals.includes(object));
-  const fixed = (object) => !may(object) || Boolean(oldOf(object)?.locked);
-  const free = drafts.filter((object) => !fixed(object));
-  const idsOf = (list) => list.map(({ id }) => id);
+function Drawn({ of, talk, sides }) {
+  const found = of.map((id) => {
+    const side = sides.find(({ state: { objects, proposals } }) => [...objects, ...proposals].some((one) => one.id === id));
+    if (!side) { const away = talk.elsewhere(id); return away && { object: away.object, all: away.list, away }; }
+    const { objects, proposals } = side.state;
+    const object = [...objects, ...proposals].find((one) => one.id === id);
+    const old = object.replaces && objects.find((one) => one.id === object.replaces);
+    const draft = proposals.includes(object);
+    return { object, side, old, draft, all: [...objects, ...proposals], fixed: draft && (!side.may(object) || Boolean(old?.locked)) };
+  }).filter(Boolean);
+  if (!found.length) return null;
+  const drafts = found.filter(({ draft }) => draft);
+  const free = drafts.filter(({ fixed }) => !fixed);
+  const refuse = (list) => sides.forEach(({ state: { proposals }, dispatch }) => { const ids = proposals.filter(({ id }) => list.some(({ object }) => object.id === id)).map(({ id }) => id); if (ids.length) dispatch({ type: 'clear', ids }); });
   return (
     <section aria-label={copy.drafts}>
       {drafts.length > 1 && (
         <div className="ws-drafts-all">
           <span>{copy.waiting(drafts.length)}</span>
-          <button type="button" className="ws-btn is-small is-quiet" disabled={!free.length} onClick={() => dispatch({ type: 'adopt', ids: idsOf(free) })}><Glyph of="pass" size={16} />{copy.acceptAll}</button>
-          <button type="button" className="ws-btn is-small is-quiet" onClick={() => dispatch({ type: 'clear', ids: idsOf(drafts) })}><Glyph of="close" size={14} />{copy.discardAll}</button>
+          <button type="button" className="ws-btn is-small is-quiet" disabled={!free.length} onClick={() => talk.accept(free.map(({ object }) => object.id))}><Glyph of="pass" size={16} />{copy.acceptAll}</button>
+          <button type="button" className="ws-btn is-small is-quiet" onClick={() => refuse(drafts)}><Glyph of="close" size={14} />{copy.discardAll}</button>
         </div>
       )}
       <ul className="ws-drafts">
-        {there.map((object) => <Line key={object.id} object={object} name={oldOf(object) ? copy.instead(nameOf(oldOf(object), all)) : nameOf(object, all)} value={valueOf(object, volume)} shown={object.id === selectedId} draft={drafts.includes(object)} fixed={fixed(object)} dispatch={dispatch} />)}
+        {found.map((one) => <Line key={one.object.id} {...one} talk={talk} onRefuse={() => refuse([one])} />)}
       </ul>
     </section>
   );
 }
 
-function Line({ object: { id, kind }, name, value, shown, draft, fixed, dispatch }) {
-  const [lit, pointing] = usePointing(id);
+function Line({ object, side = null, old = null, away = null, draft = false, fixed = false, all, talk, onRefuse }) {
+  const target = object.removes ? object.replaces : object.id; // taking something away is about that thing
+  const [lit, pointing] = usePointing(target);
+  const own = nameOf(object, all);
+  const name = !object.removes && (old || object.instead) ? copy.instead(old ? nameOf(old, all) : own) : own;
+  const value = [side && valueOf(object, side.state.volume), side?.name, away && copy.onImage(away.number)].filter(Boolean).join(', ');
+  const go = () => { if (away) talk.see({ image: away.key }, object.id); else (side.focus || side.dispatch)({ type: 'focus', id: target }); };
+  const sign = <Glyph of={(object.removes && 'trash') || { words: 'report' }[object.kind] || object.kind} size={16} />;
   return (
-    <li className={`${draft ? 'is-draft' : ''}${shown ? ' is-shown' : ''}${lit ? ' is-lit' : ''}`} {...pointing}>
-      <button type="button" className="ws-draft-main" title={name} onClick={() => dispatch({ type: 'focus', id })}><Glyph of={kind} size={16} /><span>{name}</span>{value && <output>{value}</output>}</button>
+    <li className={`${draft || away ? 'is-draft' : ''}${side && target === side.state.selectedId ? ' is-shown' : ''}${lit ? ' is-lit' : ''}`} {...pointing}>
+      {object.kind === 'words'
+        ? <p className="ws-draft-main">{sign}<span><strong>{name}</strong>{object.text}</span></p>
+        : <button type="button" className="ws-draft-main" title={name} onClick={go}>{sign}<span>{name}</span>{value && <output>{value}</output>}</button>}
       {draft && (
         <>
-          <button type="button" className="ws-btn is-icon is-quiet" disabled={fixed} aria-label={copy.accept(name)} title={copy.accept(name)} onClick={() => dispatch({ type: 'adopt', ids: [id] })}><Glyph of="pass" size={16} /></button>
-          <button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.discard(name)} title={copy.discard(name)} onClick={() => dispatch({ type: 'clear', ids: [id] })}><Glyph of="close" size={14} /></button>
+          <button type="button" className="ws-btn is-icon is-quiet" disabled={fixed} aria-label={copy.accept(name)} title={copy.accept(name)} onClick={() => talk.accept([object.id])}><Glyph of="pass" size={16} /></button>
+          <button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.discard(name)} title={copy.discard(name)} onClick={onRefuse}><Glyph of="close" size={14} /></button>
         </>
       )}
     </li>

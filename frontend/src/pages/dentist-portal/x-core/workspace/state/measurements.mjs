@@ -78,6 +78,9 @@ export function thinned(points, tolerance) {
   return far <= tolerance ? [a, b] : [...thinned(points.slice(0, at + 1), tolerance).slice(0, -1), ...thinned(points.slice(at), tolerance)];
 }
 
+/** What of a case the solid scan shows. */
+export const solids = ({ objects, hiddenIds = [] }) => objects.filter((o) => (['implant', 'segment'].includes(o.kind) || (o.kind === 'nerve' && o.points.length > 1)) && !hiddenIds.includes(o.id));
+
 /** Notes say something in words; they have no value to compute. */
 export const isTextual = (kind) => kind === 'arrow' || kind === 'text';
 

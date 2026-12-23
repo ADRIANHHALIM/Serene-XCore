@@ -17,7 +17,7 @@ test('ringkasan memuat nilai yang sama dengan yang tampak di panel', () => {
   assert.equal(brief.picture, 'CBCT');
   assert.equal(brief.items[0].value, '12,5 mm');
   assert.equal(brief.items[1].tooth, '46');
-  assert.equal(brief.items[1].verdict, 'open');
+  assert.equal(brief.items[1].verdict, 'belum dinilai');
   assert.ok(brief.open.some(({ ref, text }) => ref === 'o2' && /saraf belum dinilai/.test(text)));
 });
 
@@ -40,6 +40,6 @@ test('batas yang dilanggar ditandai, dan kasus kosong tetap terbaca', () => {
   const { items, open } = briefOf(state([implant, beside]), naming());
   assert.ok(open.some(({ broken, text }) => broken && /dari implan lain/.test(text)));
   // Centres 5 mm apart, each 4.1 mm wide.
-  assert.deepEqual(items[0].checks.find(({ what }) => /implan/.test(what)), { what: 'jarak ke implan terdekat', verdict: 'fail', value: '0,9 mm' });
+  assert.deepEqual(items[0].checks.find(({ what }) => /implan/.test(what)), { what: 'jarak ke implan terdekat', verdict: 'melanggar batas', value: '0,9 mm' });
   assert.deepEqual(briefOf(state([]), naming()).items, []);
 });

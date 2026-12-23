@@ -13,6 +13,8 @@ import { FEWEST, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
+import { createTalk } from './copilot/talk';
+import { wordsFor } from './state/reportWords.mjs';
 import useAlone from './useAlone';
 import useApproval from './useApproval';
 import useJoints from './useJoints';
@@ -47,6 +49,9 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   const approval = useApproval({ study, submission, onSubmit });
   const images = useStudyImages(study);
   const [chosenKey, setChosenKey] = useState(null);
+  // With the assistant, about the study: it goes on while one picture makes place for another.
+  const talk = useMemo(createTalk, [study.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => talk.close(), [talk]);
   // A scan can load before the list is known. A radiograph waits: which picture of its
   // series it is decides where its measurements are kept.
   const known = images?.length ? images : null;
@@ -63,7 +68,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   }, [image?.key, known]);
 
   if (volume && image && key === sourceKey(study, image)) {
-    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} approval={approval} onBack={onBack} />;
+    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} openImage={setChosenKey} talk={talk} approval={approval} onBack={onBack} />;
   }
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
@@ -98,7 +103,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
 /** The words other pages use for an arrangement, as in a link to one series. */
 const ASKED_LAYOUT = { '3d': 'volume', slice: 'mpr', linked: 'mpr' };
 
-function LoadedWorkspace({ study, image, images, volume, strip, go, approval, onBack }) {
+function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, talk, approval, onBack }) {
   const { flat = false } = volume;
   const studyReadOnly = Boolean(study.readOnly);
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
@@ -111,6 +116,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
     resume,
     layout: image.seriesUid === study.selectedSeriesUid ? ASKED_LAYOUT[study.preferredViewerType] : null,
     proposal: flat ? null : proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
+    proposals: talk.draftsOf(image.key),
   }));
   const [dialog, setDialog] = useState(null);
   const [menu, setMenu] = useState(null);
@@ -319,9 +325,9 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
         else dispatch({ type: 'delete', id: stateRef.current.selectedId });
         return;
       }
-      const command = commandForEvent(event, { readOnly, flat });
+      const command = commandForEvent(event, { readOnly, canPlan, flat });
       if (command?.id === 'peek') { event.preventDefault(); setPeeking(true); return; }
-      if (command && (canPlan || !['nerve', 'implant'].includes(command.id))) {
+      if (command) {
         event.preventDefault();
         run(command, variantByKey(stateRef.current, command.id));
       }
@@ -348,6 +354,9 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   }, [localPlanId, plan.empty, state.localPlan]);
 
   const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
+  // Whatever a person can reach here, the assistant can: this is all it gets, as it is now.
+  talk.sit({ ...shared, study, image, images, openImage, ready: notes.ready && plan.ready, covered, setCovered, dialog, setDialog, comparison, compare: comparison.exams.length > 0, other, there, saveScale, approval, report: () => wordsFor(study) });
+  useEffect(() => () => talk.leave(image.key, stateRef.current.proposals), [image.key, talk]);
   const hint = (comparison.nudging && { name: t.compare.nudge, hint: t.compare.hint.nudge })
     || (comparison.spotting && { name: t.compare.spots, hint: t.compare.hint.spots(...nextSpot(comparison)) });
   // Pressed with the mouse, a button gives the keys back to the pictures: Space moves them again
@@ -376,7 +385,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
         {strip}
         <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
-      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} />
+      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} other={other} talk={talk} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
@@ -417,7 +426,7 @@ function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
     if (!far) return;
     if (action.type === 'window') { dispatch({ ...action, patch: windowAcross(action.patch, far.presets, presets) }); return; }
     if (action.type === 'focus') {
-      const object = far.state.objects.find(({ id }) => id === action.id);
+      const object = [...far.state.objects, ...far.state.proposals].find(({ id }) => id === action.id);
       if (object && home) dispatch({ type: 'lookAt', point: through(home, placeOf(object)) });
       return;
     }

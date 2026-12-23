@@ -17,14 +17,14 @@ export default function OtherExam({ exam, volume, onChange }) {
   const [state, dispatch] = useReducer(reducer, null, () => createWorkspaceState({ volume, presets }));
   const { study } = exam;
   const planOnly = useMemo(() => ({ ...study, readOnly: true }), [study]);
-  const { status, retry } = useStoredObjects({ study, volume: state.volume, instance: exam.image.instance, objects: state.objects, dispatch });
-  useStoredPlan({ study: planOnly, seriesUid: volume.calibrationKey || volume.seriesUid, volume: state.volume, objects: state.objects, dragging: state.dragging, dispatch });
+  const { status, ready, retry } = useStoredObjects({ study, volume: state.volume, instance: exam.image.instance, objects: state.objects, dispatch });
+  const plan = useStoredPlan({ study: planOnly, seriesUid: volume.calibrationKey || volume.seriesUid, volume: state.volume, objects: state.objects, dragging: state.dragging, dispatch });
   const retryRef = useRef(retry);
   retryRef.current = retry;
   const readOnly = Boolean(study.readOnly);
   useLayoutEffect(() => {
-    onChange({ id: exam.id, state, dispatch, presets, status, retry: () => retryRef.current(), readOnly });
-  }, [exam.id, onChange, presets, readOnly, state, status]);
+    onChange({ id: exam.id, state, dispatch, presets, status, ready: ready && plan.ready, retry: () => retryRef.current(), readOnly });
+  }, [exam.id, onChange, plan.ready, presets, readOnly, ready, state, status]);
   useEffect(() => () => onChange(null), [onChange]);
   return null;
 }

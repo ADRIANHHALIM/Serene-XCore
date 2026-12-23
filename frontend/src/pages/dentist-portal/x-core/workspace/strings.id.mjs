@@ -223,13 +223,16 @@ export const t = Object.freeze({
     way: 'Langkah',
     sketches: (n) => `${n} draf`,
     latest: 'Ke bagian terbaru',
-    did: { read_case: 'Membaca kasus', look: (view) => `Melihat ${view}`, probe: 'Membaca nilai abu', draw: (kind) => `Menggambar ${kind}`, segment: 'Menandai area', erase: 'Menghapus draf', show: 'Mengarahkan layar' },
+    did: { read_case: 'Membaca kasus', look: (view) => `Melihat ${view}`, probe: 'Membaca nilai abu', draw: (kind) => `Menggambar ${kind}`, change: 'Mengubah', keyview: 'Menyimpan tampilan', calibrate: 'Mengkalibrasi foto', joint: 'Mencari sendi rahang', segment: 'Menandai area', erase: 'Menghapus', show: 'Mengatur layar', compare: 'Membandingkan pemeriksaan', write: 'Menulis draf laporan' },
+    compared: (n) => (n ? `${n} ukuran di keduanya` : 'belum ada ukuran yang sama'),
     refused: 'Ditolak, dicari cara lain',
     objects: (n) => `${n} objek`,
     greys: (n, least, most) => `${n} titik, ${least} sampai ${most}`,
     seen: (what) => `${what}: buka di layar`,
     drafts: 'Draf dari AI',
     instead: (name) => `Pengganti ${name}`,
+    removal: (name) => `Hapus ${name}`,
+    onImage: (n) => `di citra ${n}`,
     accept: (name) => `Terima ${name}`,
     discard: (name) => `Tolak ${name}`,
     waiting: (count) => `${count} draf`,
@@ -330,6 +333,8 @@ export const t = Object.freeze({
     filterHint: 'Filter hanya untuk melihat. Data fotonya tidak berubah.',
     direction: 'Arah',
     from: 'Arah pandang',
+    sides: { front: 'Depan', back: 'Belakang', right: 'Kanan', left: 'Kiri', top: 'Atas', bottom: 'Bawah' },
+    unsureSides: { right: 'Sisi 1', left: 'Sisi 2' }, // while nobody knows which is which
   },
 
   info: {
@@ -393,7 +398,7 @@ export const t = Object.freeze({
     long: (side) => `Sendi rahang ${t.sides[side]}`,
   },
   segment: { nothing: 'Tidak ada area di titik itu.', unsure: 'Batasnya tidak jelas di sini. Geser luasnya, Shift+klik bagian yang belum ikut, atau koreksi dengan kuas.', failed: 'Segmentasi gagal. Coba lagi.', working: 'mencari batas…' },
-  kinds: { joint: 'Sendi rahang', jointPoles: 'Sendi rahang, dua kutub', segment: 'Segmentasi', segmentOutline: 'Segmentasi per irisan', segmentPaint: 'Tambah segmentasi', segmentErase: 'Hapus segmentasi', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Garis rahang', keyview: 'Tampilan' },
+  kinds: { calibrate: 'Skala', words: 'Teks laporan', joint: 'Sendi rahang', jointPoles: 'Sendi rahang, dua kutub', segment: 'Segmentasi', segmentOutline: 'Segmentasi per irisan', segmentPaint: 'Tambah segmentasi', segmentErase: 'Hapus segmentasi', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', distance: 'Jarak', path: 'Panjang lengkung', angle: 'Sudut', axes: 'Sudut dua garis', probe: 'Nilai abu', perio: 'Kehilangan tulang', shape: 'Tanda', arrow: 'Panah', text: 'Catatan', nerve: 'Saraf', implant: 'Implan', arch: 'Garis rahang', keyview: 'Tampilan' },
   sides: { right: 'kanan', left: 'kiri', unknown: 'sisi tidak diketahui', imageLeft: 'di kiri foto', imageRight: 'di kanan foto', picture: 'di foto ini' },
   checks: { nerve: 'Saraf', implant: 'Implan lain', edge: 'Tepi pemindaian', bone: 'Akar dan tulang' },
   reasons: {

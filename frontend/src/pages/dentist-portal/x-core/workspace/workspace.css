@@ -502,6 +502,9 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-drafts li.is-draft:not(.is-shown) .ws-draft-main svg { color: var(--ws-accent-soft); }
 .ws-draft-main span { padding: 6px 0; line-height: 20px; overflow-wrap: anywhere; }
 .ws-draft-main output { flex: none; margin-left: auto; color: var(--ws-dim); }
+p.ws-draft-main { align-items: flex-start; padding: 2px 8px; cursor: default; }
+p.ws-draft-main svg { margin-top: 8px; }
+.ws-draft-main strong { display: block; font-weight: 600; }
 .ws-talk-ask { display: flex; flex: none; flex-direction: column; margin: 0 16px 16px; padding: 5px; border: 1px solid var(--ws-line-strong); border-radius: 6px; background: var(--ws-field); }
 .ws-talk-ask:has(textarea:focus) { border-color: var(--ws-accent-soft); box-shadow: 0 0 0 1px var(--ws-accent-soft); }
 .ws-talk-ask > div { display: flex; align-items: center; min-width: 0; }

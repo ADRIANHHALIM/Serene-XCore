@@ -10,7 +10,7 @@ import { readingOf, SPACES } from '../state/joints.mjs';
 import { activeArch, assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
 import { abutmentAngle, facing, PART_IDS, partsOn, partSurfaces, switchPart } from '../volume/superstructure.mjs';
 import { crosshairWorld, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
-import { calibrate, isAbout, isPanoramic, isUprightLine, mmPerUnit } from '../volume/radiograph.mjs';
+import { isAbout, mmPerUnit, scaleOf } from '../volume/radiograph.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
 const copy = t.bar;
@@ -376,19 +376,14 @@ function AskLength({ line, volume, dispatch, saveScale }) {
   const [text, setText] = useState('');
   const [problem, setProblem] = useState(null);
   const [saving, setSaving] = useState(false);
-  // One calibration serves every picture of the machine, without a question about it. Not on
-  // a panoramic along a level line: it stretches sideways differently at every tooth.
-  const { mayRemember } = volume.scaleInfo || {};
-  const holdsElsewhere = !isPanoramic(volume.scaleInfo) || isUprightLine(line);
   const inputRef = useRef(null);
   useEffect(() => { inputRef.current?.focus({ preventScroll: true }); }, []);
   const submit = async (event) => {
     event.preventDefault();
-    const lengthMm = Number(text.replace(',', '.'));
-    const found = calibrate(line, lengthMm);
-    if (found.problem) { setProblem(found.problem); return; }
+    const next = scaleOf(volume, line, Number(text.replace(',', '.')), copy.reference(text));
+    if (next.problem) { setProblem(next.problem); return; }
     setSaving(true);
-    const done = await saveScale({ mm: found.mm, label: copy.reference(text), lengthMm, remember: Boolean(mayRemember && holdsElsewhere) });
+    const done = await saveScale(next);
     if (!done) { setSaving(false); setProblem('server'); }
   };
   return (

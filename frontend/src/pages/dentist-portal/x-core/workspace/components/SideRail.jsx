@@ -8,7 +8,8 @@ import ApprovalPanel from './panels/ApprovalPanel';
 import ComparePanel from './panels/ComparePanel';
 import AgentHand from './AgentHand';
 import Copilot from './Copilot';
-import useCopilot, { COPILOT_READY } from '../copilot/useCopilot';
+import { COPILOT_READY } from '../copilot/talk';
+import useTalk from '../copilot/useTalk';
 import { FIRST_PANEL, PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
 import { getCommand } from '../toolRegistry.mjs';
 import { t } from '../strings.id.mjs';
@@ -21,9 +22,9 @@ const CONTENT = { case: CasePanel, view: ViewPanel, compare: ComparePanel, info:
  * here opens by itself, and nothing slides: a panel is there or it is not.
  */
 export default function SideRail(props) {
-  const { state, dispatch, run } = props;
+  const { state, dispatch, run, other, there } = props;
   const { panelWidth, railNames } = state;
-  const talk = useCopilot(state, dispatch); // kept while its panel is closed
+  const talk = useTalk(props.talk, state);
   const usable = PANELS.filter(({ needs }) => !needs || props[needs]);
   const exists = (id) => usable.some((item) => item.id === id);
   // A panel kept open from another study may not exist in this one.
@@ -63,7 +64,17 @@ export default function SideRail(props) {
           </div>
         </nav>
       </div>
-      {state.copilot && <Copilot state={state} dispatch={dispatch} may={(object) => !props.readOnly && (object.kind !== 'implant' || props.canPlan)} talk={COPILOT_READY ? talk : null} />}
+      {state.copilot && (
+        <Copilot
+          state={state}
+          dispatch={dispatch}
+          talk={COPILOT_READY ? talk : null}
+          sides={[
+            { state, dispatch, may: ({ kind }) => !props.readOnly && (!['implant', 'nerve'].includes(kind) || props.canPlan) },
+            ...(other ? [{ state: other.state, dispatch: other.dispatch, focus: there?.dispatch, may: () => !other.readOnly, name: props.compare?.date }] : []),
+          ]}
+        />
+      )}
       {talk.busy && <AgentHand />}
     </>
   );

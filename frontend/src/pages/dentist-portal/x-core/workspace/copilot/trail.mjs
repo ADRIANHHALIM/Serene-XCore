@@ -10,12 +10,12 @@ export function withWords(trail, kind, text) {
 }
 
 const copy = t.copilot;
-const PLANE = { panoramic: 'pano', section: 'sections', cut: 'oblique', photo: 'image' };
+const PLANE = { panoramic: 'pano', section: 'sections', cut: 'oblique', photo: 'image' }; // the others are called the same here
 const lower = (text) => (/^[A-Z][a-z]/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
-const glyphOf = (name, args) => (name === 'draw' ? args.kind : { read_case: 'case', look: 'eye', probe: 'probe', segment: 'segment', erase: 'trash', show: 'crosshairVisible' }[name]);
+const glyphOf = (name, args) => (name === 'draw' ? args.kind || 'text' : { read_case: 'case', look: 'eye', probe: 'probe', segment: 'segment', erase: 'trash', show: args.screen ? 'view' : 'crosshairVisible', compare: 'compare', write: 'report' }[name]);
 const doingOf = (name, args) => ({
   look: () => copy.did.look(lower(t.planes[PLANE[args.view] || args.view] || '')),
-  draw: () => copy.did.draw(lower(t.kinds[args.kind] || '')),
+  draw: () => copy.did[args.kind || 'change'] || copy.did.draw(lower(t.kinds[args.kind] || '')),
 }[name]?.() || copy.did[name]);
 
 export const withStep = (trail, { call, name, args = {} }) => [...trail, { kind: 'step', call, name, args, glyph: glyphOf(name, args), title: doingOf(name, args), more: '', working: true }];
@@ -30,10 +30,12 @@ function outcome(trail, { name, args }, { text, error }) {
     read_case: () => ({ more: copy.objects(got.items.length) }),
     look: () => ({ more: args.tooth || got.slice?.split(' ')[0] || [got.toothUpper, got.toothLower].filter(Boolean).join('/'), zoom: args.zoom > 1 ? `×${formatNumber(args.zoom, args.zoom % 1 ? 1 : 0)}` : '' }),
     probe: () => { const known = got.values.filter(Number.isFinite); return { more: known.length ? copy.greys(known.length, formatNumber(Math.min(...known), 0), formatNumber(Math.max(...known), 0)) : '' }; },
-    draw: () => ({ more: about, ref: got.ref, object: got.name }),
+    draw: () => (got.drafts ? { more: got.drafts.map((one) => one.name).join(', '), ref: got.drafts.map((one) => one.ref) } : { more: about, ref: got.ref, object: got.name }),
     segment: () => ({ more: about, ref: got.ref, object: got.name }),
-    erase: () => ({ more: named(got.erased) }),
-    show: () => ({ more: args.ref ? got.shown : '' }),
+    erase: () => (got.erased ? { more: named(got.erased) } : { more: got.name, ref: got.ref }),
+    show: () => ({ more: args.ref || args.image ? got.shown : '' }),
+    compare: () => ({ more: got.closed ? '' : copy.compared(got.changes.filter(({ older, newer }) => older && newer).length) }),
+    write: () => ({ more: got.name, ref: got.ref, object: got.name }),
   }[name]();
 }
 
@@ -77,7 +79,7 @@ export function readTrail(trail) {
       if (entry.kind !== 'text') rows.push(entry);
     }
   }
-  const drawn = new Set(trail.filter(({ name, ref }) => ref && (name === 'draw' || name === 'segment')).map(({ ref }) => ref));
+  const drawn = new Set(trail.flatMap(({ ref }) => ref ?? []));
   trail.filter(({ name, refused }) => name === 'erase' && !refused).forEach(({ args }) => drawn.delete(args.ref));
   return { answer, groups, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
 }

@@ -38,6 +38,9 @@ export function directionLetters(vector) {
     .join('');
 }
 
+/** The same for a direction in the frame of the scan; nothing when it is not known how the patient lay in it. */
+export const lettersIn = ({ direction }, vector) => (direction ? directionLetters([0, 1, 2].map((axis) => vector.reduce((sum, value, i) => sum + (value * direction[i][axis]), 0))) : '');
+
 /** For each patient axis: which volume axis follows it best, and in which sense. */
 export function matchPatientAxes(direction) {
   let best = null;
@@ -124,4 +127,14 @@ const SCALE_STEPS_MM = [1, 2, 5, 10, 20, 50, 100];
 export function scaleBarFor(pxPerMm, maxPx = 130) {
   const lengthMm = SCALE_STEPS_MM.filter((mm) => mm * pxPerMm <= maxPx).pop() ?? SCALE_STEPS_MM[0];
   return { lengthMm, widthPx: lengthMm * pxPerMm };
+}
+
+/** Where the solid scan can be looked at from (LPS), and which way is up on the screen then. */
+export const SIDES = Object.freeze({
+  front: [0, -1, 0], back: [0, 1, 0], right: [-1, 0, 0], left: [1, 0, 0], top: [0, 0, 1], bottom: [0, 0, -1],
+});
+/** Two or three sides together are the direction between them: front and left is from the front left. */
+export function towards(sides) {
+  const from = [0, 1, 2].map((axis) => sides.reduce((sum, side) => sum + SIDES[side][axis], 0));
+  return { from, up: from[0] || from[1] ? [0, 0, 1] : [0, -1, 0] };
 }

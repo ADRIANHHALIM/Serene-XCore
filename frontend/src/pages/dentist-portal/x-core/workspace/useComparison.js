@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { http } from '../../../../utils/httpClient';
 import { causeOf } from './state/problem.mjs';
-import { fitSpots } from './volume/through.mjs';
+import { through } from './volume/align.mjs';
+import { dragged, fitSpots } from './volume/through.mjs';
 import { refinePicture } from './volume/refine.mjs';
 import useSourceVolume, { sourceKey } from './volume/useSourceVolume';
 import useAlignment from './useAlignment';
@@ -97,11 +98,18 @@ export default function useComparison({ study, image, images, volume, readOnly }
     const own = now[side].length > now[other].length ? now[side].slice(0, -1) : now[side];
     return { ...now, [side]: [...own, [x, y, 0]] };
   }), []);
+  /** Lays both by spots that are the same: two pairs for photographs, one for scans, which are then only moved. */
+  const match = useCallback((mine, theirs) => {
+    if (volume.flat) { const found = fitSpots(mine, theirs); if (found) lay(refinePicture(volume, loaded, found), 'spots'); return Boolean(found); }
+    const next = dragged(fit, theirs[0], through(fit, mine[0]));
+    lay(next);
+    settle(next);
+    return true;
+  }, [fit, lay, loaded, settle, volume]);
   useEffect(() => {
     if (hand !== 'spots' || spots.here.length < 2 || spots.here.length !== spots.there.length) return;
-    const found = fitSpots(spots.here, spots.there);
-    if (found) { lay(refinePicture(volume, loaded, found), 'spots'); rest(); } else setSpots({ here: spots.here.slice(0, 1), there: spots.there.slice(0, 1) });
-  }, [hand, lay, loaded, rest, spots, volume]);
+    if (match(spots.here, spots.there)) rest(); else setSpots({ here: spots.here.slice(0, 1), there: spots.there.slice(0, 1) });
+  }, [hand, match, rest, spots]);
   const settleNow = useCallback(() => settle(fit), [fit, settle]);
 
   let waiting = null;
@@ -118,13 +126,13 @@ export default function useComparison({ study, image, images, volume, readOnly }
   }
   return {
     ...alignment,
-    exams, exam: shown ? exam : null, attached: exam, loaded, open, choose, close, attach, recalled, waiting, retry: error ? retry : null,
+    day, exams, exam: shown ? exam : null, attached: exam, loaded, open, choose, close, attach, recalled, waiting, retry: error ? retry : null,
     active: Boolean(shown && exam),
     date,
     hereDate,
     olderFirst: Boolean(exam && !exam.own && exam.day && day && exam.day < day),
     stacked, setStacked,
-    nudging: hand === 'nudge', spotting: hand === 'spots', spots, spot,
+    nudging: hand === 'nudge', spotting: hand === 'spots', spots, spot, match,
     takeHand: useCallback((which) => { setSpots(NO_SPOTS); startRef.current = null; setHand((now) => (now === which ? null : which)); }, []),
     rest, startRef, settle: settleNow,
   };

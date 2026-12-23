@@ -9,7 +9,7 @@ import { t } from './strings.id.mjs';
 const pause = () => new Promise((done) => { setTimeout(done, 0); });
 
 /** The worker that recognises condyles, with its questions and answers. */
-function openFinder(volume) {
+export function openFinder(volume) {
   const worker = new Worker(new URL('./volume/joint.worker.mjs', import.meta.url), { type: 'module' });
   const waiting = new Map();
   let last = 0;

@@ -11,7 +11,7 @@ const copy = t.copilot;
  * toward the pictures, the assistant away from them. Without a `talk` there is nothing
  * behind it yet, and the only thing it says about that is said large.
  */
-export default function Copilot({ state, dispatch, may, talk = null }) {
+export default function Copilot({ state, dispatch, sides, talk = null }) {
   const { copilotWidth, copilotWide } = state;
   const dragRef = useRef(null);
   const end = () => { dragRef.current = null; };
@@ -40,7 +40,7 @@ export default function Copilot({ state, dispatch, may, talk = null }) {
           {icon('close', copy.close, () => dispatch({ type: 'copilot' }))}
         </span>
       </header>
-      {talk ? <CopilotTalk talk={talk} state={state} dispatch={dispatch} may={may} /> : <p className="ws-copilot-soon">{copy.soon}</p>}
+      {talk ? <CopilotTalk talk={talk} sides={sides} dispatch={dispatch} /> : <p className="ws-copilot-soon">{copy.soon}</p>}
     </aside>
   );
 }

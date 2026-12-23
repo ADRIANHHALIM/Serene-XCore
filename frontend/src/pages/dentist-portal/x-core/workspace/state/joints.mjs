@@ -18,6 +18,11 @@ const middle = ([a, b]) => a.map((value, axis) => (value + b[axis]) / 2);
 /** The half of the axial picture it is on: known even when the scan does not say which side is right. */
 export const halfOf = (volume, point) => (toFlat(volume, point)[0] < ((volume.planes.axial.width - 1) * volume.planes.axial.uSpacing) / 2 ? 'right' : 'left');
 export const jointAt = ({ objects, volume }, side) => objects.find((o) => o.kind === 'joint' && halfOf(volume, middle(o.points)) === side) || null;
+/** The one whose planes are on the screen. One that is only proposed is seen when it is selected, or alone. */
+export function shownJoint({ objects, proposals = [], volume, selectedId }, side) {
+  const [mine, draft] = [objects, proposals].map((list) => jointAt({ objects: list, volume }, side));
+  return draft && (!mine || draft.id === selectedId) ? draft : mine;
+}
 export const centreOfJoint = ({ points }) => middle(points);
 
 /** The planes of a joint in the scan's own millimetres. */

@@ -97,6 +97,16 @@ export function calibrate([a, b], lengthMm) {
   return isSensible(mm) ? { mm: Number(mm.toFixed(6)) } : { problem: 'range' };
 }
 
+/** The scale to save once a line on a picture is known to be `lengthMm` long, or the reason it cannot be right. */
+export function scaleOf(volume, line, lengthMm, label) {
+  const { mm, problem } = calibrate(line, lengthMm);
+  if (problem) return { problem };
+  // One calibration serves every picture of the machine, without a question about it. Not on
+  // a panoramic along a level line: it stretches sideways differently at every tooth.
+  const holdsElsewhere = !isPanoramic(volume.scaleInfo) || isUprightLine(line);
+  return { mm, label, lengthMm, remember: Boolean(volume.scaleInfo?.mayRemember && holdsElsewhere) };
+}
+
 /* ---- turning the picture ---- */
 
 export const UPRIGHT = Object.freeze({ rotation: 0, mirrored: false });

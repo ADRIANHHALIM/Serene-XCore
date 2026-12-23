@@ -9,7 +9,7 @@ import {
 } from './plan.mjs';
 import { clampCopilot, COPILOT_WIDTH, panelFromPrefs, resizePanel } from '../panelRegistry.mjs';
 import { familyOf } from '../toolRegistry.mjs';
-import { centreOfJoint, halfOf, JOINT_PANES, jointAt, jointPane } from './joints.mjs';
+import { centreOfJoint, halfOf, JOINT_PANES, jointAt, jointPane, shownJoint } from './joints.mjs';
 
 /**
  * One reducer for the whole workspace. There is one active tool, one position in the
@@ -45,7 +45,7 @@ const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.
 const isPlace = (at) => Boolean(at) && [at.x, at.y].every((share) => Number.isFinite(share) && share >= 0 && share <= 1);
 
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
-export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null }) {
+export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null, proposals = [] }) {
   const state = {
     volume,
     presets,
@@ -77,12 +77,13 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     view: wholeScan(volume),
     frames: freshFrames(),
     resets: 0, // counts for the pictures that keep their own direction or slice
+    facing: null, // { sides, at, zoom }: where the solid scan was asked to be seen from; turned by hand it goes its own way
     seeThrough: null, // null: solid until there is a plan inside the bone to look at
     jaw: 'lower',
     limits: LIMITS,
     nextImplant: { diameter: DEFAULT_DIAMETER },
     objects: [],
-    proposals: [], // drawn by the assistant; nothing stores or reports them until a person takes them over
+    proposals, // made by the assistant; nothing stores or reports them until a person takes them over
     hiddenIds: [],
     selectedId: null,
     selectedOn: null, // the picture it was picked in, so its bar appears there
@@ -332,11 +333,11 @@ export function workspaceReducer(state, action) {
       return state.maximized ? { ...state, maximized: null } : state;
     }
     case 'layout':
-      return intoJoint(intoJaw({ ...state, layout: action.layout, maximized: null }));
+      return intoJoint(intoJaw({ ...state, layout: action.layout, maximized: null, facing: null }));
     case 'split':
       return { ...state, splits: { ...state.splits, [state.layout]: action.split } };
     case 'maximize':
-      return { ...state, maximized: state.maximized === action.pane ? null : action.pane };
+      return { ...state, maximized: action.to === undefined ? (state.maximized !== action.pane && action.pane) || null : action.to };
 
     case 'crosshair': {
       // After a click, planes that are zoomed in show the spot; during a drag they stand still.
@@ -346,7 +347,7 @@ export function workspaceReducer(state, action) {
     case 'lookAt':
       return lookAt(state, action.point);
     case 'crosshairVisible':
-      return { ...state, crosshairVisible: !state.crosshairVisible };
+      return { ...state, crosshairVisible: action.value ?? !state.crosshairVisible };
     case 'scroll': {
       const plane = state.volume.planes[action.planeId];
       const crosshair = [...state.crosshair];
@@ -364,8 +365,9 @@ export function workspaceReducer(state, action) {
       return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects), proposals: refitImplants(volume, state.proposals) };
     }
     case 'rotate':
-      return { ...state, orientation: { ...state.orientation, rotation: (state.orientation.rotation + action.by + 360) % 360 }, view: wholeScan(state.volume) };
+      return { ...state, orientation: { ...state.orientation, rotation: action.to ?? (state.orientation.rotation + action.by + 360) % 360 }, view: wholeScan(state.volume) };
     case 'mirror':
+      if (action.value === state.orientation.mirrored) return state;
       // Mirroring what is on screen: a turned picture then has to turn the other way.
       return { ...state, orientation: { rotation: (360 - state.orientation.rotation) % 360, mirrored: !state.orientation.mirrored }, view: wholeScan(state.volume) };
     case 'localPlan':
@@ -385,7 +387,7 @@ export function workspaceReducer(state, action) {
         ? { ...state, window: { ...state.window, ...state.presets[action.preset], preset: action.preset } }
         : state;
     case 'invert':
-      return { ...state, window: { ...state.window, invert: !state.window.invert } };
+      return { ...state, window: { ...state.window, invert: action.value ?? !state.window.invert } };
     case 'slab':
       return { ...state, slab: { ...state.slab, ...action.patch } };
     case 'pano':
@@ -411,6 +413,7 @@ export function workspaceReducer(state, action) {
         view: wholeScan(state.volume),
         frames: freshFrames(),
         resets: state.resets + 1,
+        facing: null,
         splits: { ...state.splits, [state.layout]: undefined },
         maximized: null,
         window: { ...state.presets.auto, preset: 'auto', invert: false },
@@ -419,7 +422,9 @@ export function workspaceReducer(state, action) {
         filter: 'none',
       });
     case 'look':
-      return { ...applyLook(state, action.look), selectedId: action.id ?? state.selectedId };
+      return { ...applyLook(state, action.look), facing: action.look.facing ?? null, selectedId: action.id ?? state.selectedId };
+    case 'face':
+      return { ...state, facing: { sides: action.sides } };
 
     case 'draftPoint': {
       const kind = kindDrawn(state);
@@ -559,20 +564,22 @@ export function workspaceReducer(state, action) {
       // However many there are, it is one step to undo.
       const taken = state.proposals.filter(({ id, replaces }) => action.ids.includes(id) && !(replaces && find(state, replaces)?.locked));
       if (!taken.length) return state;
-      const objects = taken.reduce((all, { replaces, ...made }) => {
-        // One that is meant for something already there takes its place.
+      const objects = taken.reduce((all, { replaces, removes, ...made }) => {
+        // One that is meant for something already there takes its place, or only takes it away.
         const old = replaces && all.find(({ id }) => id === replaces);
-        return old ? all.map((o) => (o === old ? { ...old, ...made, id: old.id } : o)) : [...all, made];
+        if (removes) return all.filter(({ id }) => id !== replaces);
+        if (old) return all.map((o) => (o === old ? { ...old, ...made, id: old.id } : o));
+        return [...all, made.kind === 'arch' ? { ...made, id: 'arch' } : made]; // a scan has one, always called that
       }, state.objects);
       const next = withObjects(state, objects, taken);
       // From here on it is theirs: a single one is selected, so its bar is there to correct it with.
-      return taken.length > 1 ? next : focusOn(next, objects.find(({ id }) => id === taken[0].id) || find(next, taken[0].replaces));
+      const mine = find(next, taken[0].id) || find(next, taken[0].replaces);
+      return taken.length > 1 || !mine ? next : focusOn(next, mine);
     }
     case 'clear': {
       // Drawings and proposals alike, and however many: one step to undo. What is locked stays.
-      const gone = ({ id, locked }) => !locked && action.ids.includes(id);
-      const settled = state.proposals.filter(gone);
-      const objects = state.objects.filter((o) => !gone(o));
+      const settled = state.proposals.filter(({ id }) => action.ids.includes(id)); // the lock of a proposal begins when it is taken over
+      const objects = state.objects.filter(({ id, locked }) => locked || !action.ids.includes(id));
       if (!settled.length && objects.length === state.objects.length) return state;
       return { ...withObjects(state, objects, settled), selectedId: action.ids.includes(state.selectedId) ? null : state.selectedId };
     }
@@ -587,12 +594,15 @@ export function workspaceReducer(state, action) {
       };
     case 'showAll':
       return { ...state, hiddenIds: [] };
+    case 'hidden':
+      return { ...state, hiddenIds: action.ids };
     case 'focus': {
       const object = find(state, action.id);
       if (object) return focusOn(state, object, action.pointIndex);
       const proposal = state.proposals.find(({ id }) => id === action.id);
       // The planes along an implant follow the ones of the plan; a proposal is seen in the section.
-      return proposal ? focusOn(state, proposal.kind === 'implant' ? { ...proposal, kind: 'distance' } : proposal) : state;
+      if (!proposal?.points) return state; // words for the report are in no place
+      return focusOn(state, proposal.kind === 'implant' ? { ...proposal, kind: 'distance' } : proposal);
     }
     case 'hydrate': {
       const kept = state.objects.filter((o) => !action.kinds.includes(o.kind));
@@ -615,7 +625,8 @@ export function workspaceReducer(state, action) {
     case 'panel': {
       // The same sign opens and closes; without a name it is the panel used last.
       const panel = action.panel ?? state.panel ?? state.lastPanel;
-      return state.panel === panel ? { ...state, panel: null } : { ...state, panel, lastPanel: panel };
+      const next = action.to === undefined ? (state.panel !== panel && panel) || null : action.to;
+      return { ...state, panel: next, lastPanel: next ?? state.lastPanel };
     }
     case 'panelWidth':
       return resizePanel(state, action);
@@ -631,7 +642,7 @@ export function workspaceReducer(state, action) {
       if (action.width === COPILOT_WIDTH.start) return { ...state, copilotWide: false, copilotWidth: action.width };
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
     case 'railNames':
-      return { ...state, railNames: !state.railNames };
+      return { ...state, railNames: action.value ?? !state.railNames };
     case 'barAt':
       return { ...state, barAt: isPlace(action.at) ? action.at : null };
     default:
@@ -662,10 +673,13 @@ function focusOn(state, object, pointIndex = null) {
 /** Without a joint there is one place that says how to get them, instead of four empty pictures. */
 export const visiblePanes = (state) => {
   if (state.maximized) return [state.maximized];
-  return state.layout === 'tmj' && !state.objects.some((o) => o.kind === 'joint') ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
+  return state.layout === 'tmj' && !['right', 'left'].some((side) => shownJoint(state, side)) ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
 };
-/** The implant whose planes are shown: the one that is asked for or selected, or else the last. */
-export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+/** The implant whose planes are shown: the one that is asked for or selected, also when it is only proposed, or else the last. */
+export const chosenImplant = ({ objects, proposals = [], selectedId, shownImplant = selectedId }) => [...objects, ...proposals].find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+
+/** The case as it would be with every proposal taken over: what a proposal has to be judged by. */
+export const asIfTaken = (state) => ({ ...state, objects: [...state.objects.filter(({ id }) => !state.proposals.some(({ replaces }) => replaces === id)), ...state.proposals.filter(({ removes }) => !removes)] });
 
 const PLANNED = ['implant', 'nerve'];
 /**

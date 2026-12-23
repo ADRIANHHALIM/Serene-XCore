@@ -23,7 +23,7 @@ test('agent hanya punya alat workspace dan tidak memuat setelan mesin', () => {
   openConversation(config, { start: (given) => { options = given.options; return fake(async function* () {})(given); } });
   assert.deepEqual(options.tools, []);
   assert.deepEqual(options.settingSources, []);
-  assert.deepEqual(options.allowedTools, ['read_case', 'look', 'probe', 'draw', 'segment', 'erase', 'show'].map((name) => `mcp__case__${name}`));
+  assert.deepEqual(options.allowedTools, ['read_case', 'look', 'probe', 'draw', 'segment', 'erase', 'show', 'compare', 'write'].map((name) => `mcp__case__${name}`));
   assert.equal(options.permissionMode, 'dontAsk');
   assert.equal(options.strictMcpConfig, true);
   assert.equal(options.persistSession, false);

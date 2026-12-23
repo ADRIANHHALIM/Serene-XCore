@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { applyLut, applyTint } from '../volume/windowing.mjs';
 import { BRUSH_MM, ellipseEnds, FEWEST, isOutline, isSegmentBrush, isStroke, kindDrawn, POINTS_NEEDED, thinned } from '../state/measurements.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
+import { point as light } from '../state/pointed';
 import { clampZoom } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
 import { newId } from '../ids.mjs';
@@ -10,6 +11,25 @@ import Marks from './Marks';
 
 const SAME_SPOT = 8; // pixels within which a second click means "done"
 const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'default' };
+
+/** Pixels between a place in the window and the line of something drawn. */
+function farFrom(element, x, y) {
+  const { a, e, f } = element.getScreenCTM();
+  if (element.cx) return Math.hypot((element.cx.baseVal.value * a) + e - x, (element.cy.baseVal.value * a) + f - y);
+  const long = element.getTotalLength();
+  const steps = Math.min(200, Math.ceil((long * a) / 3));
+  return Array.from({ length: steps + 1 }, (_, i) => element.getPointAtLength((long * i) / (steps || 1))).reduce((least, spot) => Math.min(least, Math.hypot((spot.x * a) + e - x, (spot.y * a) + f - y)), Infinity);
+}
+
+/** What a press here picks. Drawings reach a little further than they show; where several do, it is the nearest. */
+function hitAt({ target, clientX, clientY }) {
+  if (!target.classList?.contains('ws-hit')) return target.dataset || {};
+  const hits = document.elementsFromPoint(clientX, clientY).filter((element) => element.classList.contains('ws-hit'));
+  if (hits.every(({ dataset }) => dataset.object === target.dataset.object)) return target.dataset;
+  const far = hits.map((element) => farFrom(element, clientX, clientY));
+  const nearest = hits[far.indexOf(Math.min(...far))].dataset.object;
+  return hits.find(({ dataset }) => dataset.object === nearest).dataset; // the topmost of it, which is its handle where it has one
+}
 
 /**
  * Every grey picture in the workspace: axial, coronal, sagittal, panoramic, jaw section
@@ -175,10 +195,11 @@ export default function ImagePane({
     if (mode === tool && onSpot) { if (inside(mm)) onSpot(surface.toWorld(...mm)); return; }
     if (mode === tool && onNudge) { begin({ mode: 'nudge' }); return; }
 
-    const { object: hitId, handle } = event.target.dataset || {};
+    const { object: hitId, handle } = hitAt(event);
     const mayGrab = mode === 'select' || (mode === 'nerve' && handle !== undefined) || (mode === 'arch' && handle !== undefined);
     if (mayGrab && hitId) {
       dispatch({ type: 'select', id: hitId, on: id });
+      if (state.proposals?.some((item) => item.id === hitId)) return; // a draft is taken over or not, never moved
       const object = state.objects.find((item) => item.id === hitId);
       const movable = handle !== undefined || !['nerve', 'arch', 'shape', 'segment', 'joint'].includes(object?.kind);
       if (!movable || readOnly || object?.locked) return;
@@ -202,6 +223,7 @@ export default function ImagePane({
     if (keyed && !event.movementX && !event.movementY) return; // the picture moved, not the mouse
     if (keyed) setKeyed(null);
     if (!drag) {
+      light(hitAt(event).object ?? null);
       setPointer(draft?.surfaceId === id || isSegmentBrush(inHand) ? [x, y] : null);
       hover.set(inside(mm) ? { value: surface.valueAt(...mm), refusal } : { outside: true, refusal });
       return;
@@ -315,7 +337,7 @@ export default function ImagePane({
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
-      onPointerLeave={() => { setPointer(null); hover.set(null); }}
+      onPointerLeave={() => { setPointer(null); hover.set(null); light(null); }}
       onDoubleClick={(event) => { if (tool === 'select' && !event.target.closest('button, input') && !event.target.dataset?.object) onEnlarge?.(); }}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={onKeyDown}
@@ -325,7 +347,7 @@ export default function ImagePane({
       <canvas ref={canvasRef} />
       <svg className="ws-overlay" aria-hidden="true">
         {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
-        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm / (surface.enlarged ?? 1)} width={size.width} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
+        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm / (surface.enlarged ?? 1)} size={size} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
         {keyed && <Aim at={keyed} />}
       </svg>
       {typeof children === 'function' ? children({ perMm, size, toScreen }) : children}

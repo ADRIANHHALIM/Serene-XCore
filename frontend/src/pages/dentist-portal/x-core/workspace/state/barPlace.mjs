@@ -16,10 +16,11 @@ export const surfaceOrder = (ids, chosen) => {
 const LABEL = { width: 72, height: 20 };
 /**
  * Middle of the words that belong to an object: beside it, clear of its own lines, and on
- * the side where the thing that was measured is not.
+ * the side where the thing that was measured is not. `size` is that of the words.
  */
-export function labelAt(kind, points) {
+export function labelAt(kind, points, { width, height } = LABEL) {
   const [a, b, c] = points;
+  const [halfX, halfY] = [width / 2, height / 2];
   const last = points.at(-1);
   const middle = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
   if (kind === 'distance') {
@@ -39,17 +40,79 @@ export function labelAt(kind, points) {
   }
   if (kind === 'axes') return middle(middle(a, b), middle(c, points[3]));
   if (kind === 'perio') return [b[0] + 44, b[1]];
-  if (kind === 'ellipse') return [points[3][0], Math.max(...points.map(([, y]) => y)) + 16];
+  if (kind === 'ellipse') return [points[3][0], Math.max(...points.map(([, y]) => y)) + halfY + 6];
   if (kind === 'region' || kind === 'brush' || kind === 'shape') {
     const [xs, ys] = [0, 1].map((axis) => points.map((point) => point[axis]));
-    return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 16];
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - halfY - 6];
   }
   if (kind === 'arrow') {
     const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    return [a[0] - (((b[0] - a[0]) / long) * 52), a[1] - (((b[1] - a[1]) / long) * 18)];
+    const back = [((b[0] - a[0]) / long) * (halfX + 16), ((b[1] - a[1]) / long) * (halfY + 8)];
+    // Words of several lines are taller, and still have to end where the arrow begins.
+    const clear = Math.max(1, 1 / Math.max(Math.abs(back[0]) / halfX, Math.abs(back[1]) / halfY));
+    return [a[0] - (back[0] * clear), a[1] - (back[1] * clear)];
   }
-  if (kind === 'text') return [a[0], a[1] - 18];
+  if (kind === 'text') return [a[0], a[1] - halfY - 8];
   return [last[0] + 46, last[1] - 12];
+}
+
+/** Words over as many lines as they need, none cut off and none left alone on the last. `widthOf` measures a line. */
+export function wrapped(text, most, widthOf) {
+  const words = text.split(/\s+/);
+  const within = (limit) => words.slice(1).reduce((lines, word) => {
+    const longer = `${lines.at(-1)} ${word}`;
+    return widthOf(longer) <= limit ? [...lines.slice(0, -1), longer] : [...lines, word];
+  }, [words[0]]);
+  let lines = within(most);
+  // The narrowest that takes no more lines has them about equally long.
+  for (let limit = most - 8; limit > 40; limit -= 8) { const next = within(limit); if (next.length > lines.length) break; lines = next; }
+  return lines;
+}
+
+const overlap = (a, b, gap = 0) => Math.max(0, Math.min(a.right, b.right) + gap - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) + gap - Math.max(a.top, b.top));
+const boxAt = ([x, y], { width, height }) => ({ left: x - (width / 2), right: x + (width / 2), top: y - (height / 2), bottom: y + (height / 2) });
+/** How much of a line lies under a box, in steps along it. */
+const under = (box, points) => points.slice(1).reduce((sum, [x, y], i) => {
+  const [u, v] = points[i];
+  return sum + [0, 0.25, 0.5, 0.75, 1].filter((f) => { const [p, q] = [u + ((x - u) * f), v + ((y - v) * f)]; return p > box.left && p < box.right && q > box.top && q < box.bottom; }).length;
+}, 0);
+
+const NEAR = 12;
+const STEPS = Array.from({ length: 25 * 7 }, (_, i) => [(i % 7) - 3, Math.floor(i / 7) - 12]).sort((a, b) => Math.hypot(a[0] * 4, a[1]) - Math.hypot(b[0] * 4, b[1]));
+/**
+ * Where the words of every drawing stand: whole, inside `room`, close to what they belong to,
+ * and off each other, the other drawings and `taken`. Words without such a place are left out,
+ * so a picture full of drawings stays a picture. They come when they are `asked` for, by
+ * pointing at the drawing or selecting it: then any free place will do, and `away` is the
+ * point a line leads back to. `marks` are { id, points, lines, wanted, width, height }.
+ */
+export function placeLabels(marks, room, taken = [], asked = []) {
+  const runs = marks.map((mark) => mark.lines.map((run) => run.filter((_, i) => i === run.length - 1 || i % Math.ceil(run.length / 24) === 0)));
+  const placed = {};
+  const full = [...taken];
+  const place = (mark, reach) => {
+    const own = marks.indexOf(mark);
+    const [halfX, halfY] = [mark.width / 2, mark.height / 2];
+    let best = null;
+    STEPS.forEach(([along, down]) => {
+      const x = Math.max(room.left + halfX, Math.min(room.right - halfX, mark.wanted[0] + (along * (halfX + 8))));
+      const y = Math.max(room.top + halfY, Math.min(room.bottom - halfY, mark.wanted[1] + (down * 14)));
+      const far = Math.hypot(x - mark.wanted[0], y - mark.wanted[1]);
+      if (best && far >= best.cost) return;
+      const gapTo = ([u, v]) => Math.hypot(Math.max(0, Math.abs(u - x) - halfX), Math.max(0, Math.abs(v - y) - halfY));
+      const near = mark.points.reduce((a, b) => (gapTo(b) < gapTo(a) ? b : a));
+      const box = boxAt([x, y], mark);
+      if (gapTo(near) > reach || full.some((other) => overlap(box, other, 3)) || runs.some((lines, i) => i !== own && lines.some((run) => under(box, run)))) return;
+      const cost = far + (runs[own].reduce((sum, run) => sum + under(box, run), 0) * 30);
+      if (!best || cost < best.cost) best = { cost, box, at: [x, y], away: gapTo(near) > NEAR + mark.height ? near : null };
+    });
+    if (!best) return;
+    full.push(best.box);
+    placed[mark.id] = { at: best.at, away: best.away };
+  };
+  marks.forEach((mark) => place(mark, NEAR + mark.height)); // one other label may stand between them
+  marks.filter(({ id }) => !placed[id] && asked.includes(id)).forEach((mark) => place(mark, Infinity));
+  return placed;
 }
 
 const around = (points, by = 0) => {

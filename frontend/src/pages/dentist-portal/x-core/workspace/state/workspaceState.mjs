@@ -35,6 +35,7 @@ const ZOOM_RANGE = [0.5, 20];
 const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
+const middle = (volume) => volume.dimensions.map((size) => Math.floor(size / 2));
 const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
 const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: REST });
 
@@ -67,7 +68,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
     railNames: Boolean(prefs.railNames),
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
-    crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
+    crosshair: middle(volume),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
@@ -75,11 +76,13 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     sections: { gapMm: 1, thicknessMm: 1 },
     view: wholeScan(volume),
     frames: freshFrames(),
+    resets: 0, // counts for the pictures that keep their own direction or slice
     seeThrough: null, // null: solid until there is a plan inside the bone to look at
     jaw: 'lower',
     limits: LIMITS,
     nextImplant: { diameter: DEFAULT_DIAMETER },
     objects: [],
+    proposals: [], // drawn by the assistant; nothing stores or reports them until a person takes them over
     hiddenIds: [],
     selectedId: null,
     selectedOn: null, // the picture it was picked in, so its bar appears there
@@ -119,10 +122,12 @@ export function applyLook(state, look) {
   };
 }
 
-const withObjects = (state, objects) => ({
+/** A step back holds what there was, and the proposals that this step took away, if any. */
+const withObjects = (state, objects, settled = []) => ({
   ...state,
   objects,
-  past: [...state.past, state.objects].slice(-HISTORY_LIMIT),
+  proposals: state.proposals.filter((o) => !settled.includes(o)),
+  past: [...state.past, { objects: state.objects, settled }].slice(-HISTORY_LIMIT),
   future: [],
 });
 
@@ -179,7 +184,7 @@ function lookAt(state, world) {
 }
 
 /** Which canal a point belongs to, also in a scan that does not say which side is right. */
-const half = (state, point) => { if (state.volume.flat) return sideOf(state.volume, point); return toFlat(state.volume, point)[0] < ((state.volume.planes.axial.width - 1) * state.volume.planes.axial.uSpacing) / 2 ? 'right' : 'left'; };
+export const half = (state, point) => { if (state.volume.flat) return sideOf(state.volume, point); return toFlat(state.volume, point)[0] < ((state.volume.planes.axial.width - 1) * state.volume.planes.axial.uSpacing) / 2 ? 'right' : 'left'; };
 
 /** A canal belongs to one side; clicking on the other side starts, or continues, that one. */
 function addNervePoint(state, { point, checked: seen, id }) {
@@ -292,6 +297,12 @@ function intoJoint(state) {
   return joints.length && !near ? lookAt(state, joints[0]) : state;
 }
 
+/** Where a layout begins: at the implant it shows, at a joint, at the front of the jaw. */
+function intoPlace(state) {
+  const implant = state.layout === 'implant' && chosenImplant(state);
+  return implant ? lookAt(state, middleOf(implant.points)) : intoJoint(intoJaw(state));
+}
+
 /** The rail keeps showing the member of a family that was used last. */
 function remember(state, tool = state.tool) {
   const kind = kindDrawn({ ...state, tool });
@@ -350,7 +361,7 @@ export function workspaceReducer(state, action) {
     }
     case 'scale': {
       const volume = { ...state.volume, scaleInfo: action.info, scale: scaleFrom(action.info) };
-      return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects) };
+      return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects), proposals: refitImplants(volume, state.proposals) };
     }
     case 'rotate':
       return { ...state, orientation: { ...state.orientation, rotation: (state.orientation.rotation + action.by + 360) % 360 }, view: wholeScan(state.volume) };
@@ -394,17 +405,19 @@ export function workspaceReducer(state, action) {
     case 'frame':
       return { ...state, frames: { ...state.frames, [action.frame]: action.view } };
     case 'resetViews':
-      return {
+      return intoPlace({
         ...state,
+        crosshair: middle(state.volume),
         view: wholeScan(state.volume),
         frames: freshFrames(),
+        resets: state.resets + 1,
         splits: { ...state.splits, [state.layout]: undefined },
         maximized: null,
         window: { ...state.presets.auto, preset: 'auto', invert: false },
         slab: { thicknessMm: 0, mode: 'mean' },
         orientation: UPRIGHT,
         filter: 'none',
-      };
+      });
     case 'look':
       return { ...applyLook(state, action.look), selectedId: action.id ?? state.selectedId };
 
@@ -504,7 +517,7 @@ export function workspaceReducer(state, action) {
     }
     case 'midline': {
       const next = ownArch(state);
-      return { ...next, past: [...state.past, state.objects].slice(-HISTORY_LIMIT), future: [], objects: next.objects.map((o) => (o.kind === 'arch' ? { ...o, midline: action.s } : o)) };
+      return { ...next, past: [...state.past, { objects: state.objects, settled: [] }].slice(-HISTORY_LIMIT), future: [], objects: next.objects.map((o) => (o.kind === 'arch' ? { ...o, midline: action.s } : o)) };
     }
 
     case 'select':
@@ -539,6 +552,32 @@ export function workspaceReducer(state, action) {
         : state;
     case 'add':
       return withObjects(state, [...state.objects, action.object]);
+    case 'propose':
+      // Under a known id it is the same proposal, drawn better.
+      return { ...state, proposals: state.proposals.some(({ id }) => id === action.object.id) ? state.proposals.map((o) => (o.id === action.object.id ? action.object : o)) : [...state.proposals, action.object] };
+    case 'adopt': {
+      // However many there are, it is one step to undo.
+      const taken = state.proposals.filter(({ id, replaces }) => action.ids.includes(id) && !(replaces && find(state, replaces)?.locked));
+      if (!taken.length) return state;
+      const objects = taken.reduce((all, { replaces, ...made }) => {
+        // One that is meant for something already there takes its place.
+        const old = replaces && all.find(({ id }) => id === replaces);
+        return old ? all.map((o) => (o === old ? { ...old, ...made, id: old.id } : o)) : [...all, made];
+      }, state.objects);
+      const next = withObjects(state, objects, taken);
+      // From here on it is theirs: a single one is selected, so its bar is there to correct it with.
+      return taken.length > 1 ? next : focusOn(next, objects.find(({ id }) => id === taken[0].id) || find(next, taken[0].replaces));
+    }
+    case 'clear': {
+      // Drawings and proposals alike, and however many: one step to undo. What is locked stays.
+      const gone = ({ id, locked }) => !locked && action.ids.includes(id);
+      const settled = state.proposals.filter(gone);
+      const objects = state.objects.filter((o) => !gone(o));
+      if (!settled.length && objects.length === state.objects.length) return state;
+      return { ...withObjects(state, objects, settled), selectedId: action.ids.includes(state.selectedId) ? null : state.selectedId };
+    }
+    case 'discard':
+      return { ...state, proposals: action.id ? state.proposals.filter(({ id }) => id !== action.id) : [] };
     case 'toggleHidden':
       return {
         ...state,
@@ -550,7 +589,10 @@ export function workspaceReducer(state, action) {
       return { ...state, hiddenIds: [] };
     case 'focus': {
       const object = find(state, action.id);
-      return object ? focusOn(state, object, action.pointIndex) : state;
+      if (object) return focusOn(state, object, action.pointIndex);
+      const proposal = state.proposals.find(({ id }) => id === action.id);
+      // The planes along an implant follow the ones of the plan; a proposal is seen in the section.
+      return proposal ? focusOn(state, proposal.kind === 'implant' ? { ...proposal, kind: 'distance' } : proposal) : state;
     }
     case 'hydrate': {
       const kept = state.objects.filter((o) => !action.kinds.includes(o.kind));
@@ -558,14 +600,16 @@ export function workspaceReducer(state, action) {
     }
     case 'undo': {
       if (!state.past.length) return state;
-      const objects = refitImplants(state.volume, state.past[state.past.length - 1]);
-      return { ...state, objects, past: state.past.slice(0, -1), future: [state.objects, ...state.future], selectedId: keepSelection(state, objects) };
+      const { objects: before, settled } = state.past.at(-1);
+      const objects = refitImplants(state.volume, before);
+      return { ...state, objects, proposals: [...state.proposals, ...refitImplants(state.volume, settled)], past: state.past.slice(0, -1), future: [{ objects: state.objects, settled }, ...state.future], selectedId: keepSelection(state, objects) };
     }
     case 'redo': {
       if (!state.future.length) return state;
       const [again, ...future] = state.future;
-      const objects = refitImplants(state.volume, again);
-      return { ...state, objects, past: [...state.past, state.objects], future, selectedId: keepSelection(state, objects) };
+      const objects = refitImplants(state.volume, again.objects);
+      const settled = state.proposals.filter(({ id }) => again.settled.some((o) => o.id === id));
+      return { ...state, objects, proposals: state.proposals.filter((o) => !settled.includes(o)), past: [...state.past, { objects: state.objects, settled }], future, selectedId: keepSelection(state, objects) };
     }
 
     case 'panel': {
@@ -579,7 +623,12 @@ export function workspaceReducer(state, action) {
       return { ...state, copilot: !state.copilot, copilotWide: false };
     case 'copilotWide':
       return { ...state, copilotWide: !state.copilotWide };
+    case 'copilotModel':
+      return { ...state, copilotModel: action.model };
+    case 'copilotEffort':
+      return { ...state, copilotEffort: action.effort };
     case 'copilotWidth':
+      if (action.width === COPILOT_WIDTH.start) return { ...state, copilotWide: false, copilotWidth: action.width };
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
     case 'railNames':
       return { ...state, railNames: !state.railNames };
@@ -615,4 +664,25 @@ export const visiblePanes = (state) => {
   if (state.maximized) return [state.maximized];
   return state.layout === 'tmj' && !state.objects.some((o) => o.kind === 'joint') ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
 };
+/** The implant whose planes are shown: the one that is asked for or selected, or else the last. */
+export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+
+const PLANNED = ['implant', 'nerve'];
+/**
+ * What can be cleared from the pictures at once, by group. The line of the jaw and saved views
+ * are no drawings. What is locked stays, and is counted so that this can be said.
+ */
+export function clearable({ objects, proposals }, canPlan) {
+  const drawn = objects.filter(({ kind }) => !['arch', 'keyview'].includes(kind) && (canPlan || !PLANNED.includes(kind)));
+  const free = drawn.filter(({ locked }) => !locked);
+  const groups = {
+    marks: free.filter(({ kind }) => !PLANNED.includes(kind)),
+    ...Object.fromEntries(PLANNED.map((plan) => [plan, free.filter(({ kind }) => kind === plan)])),
+    drafts: proposals,
+  };
+  return {
+    groups: Object.entries(groups).filter(([, list]) => list.length > 0).map(([id, list]) => ({ id, ids: list.map((one) => one.id) })),
+    locked: drawn.length - free.length,
+  };
+}
 export const hiddenCount = (state) => state.objects.filter((o) => state.hiddenIds.includes(o.id)).length;

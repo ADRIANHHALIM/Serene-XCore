@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import Glyph from '../Glyph';
 import { matterShown, nameOf, settle, valueOf } from '../../describe.mjs';
 import { mainAction, openMatters } from '../../state/guidance.mjs';
+import { usePointing } from '../../state/pointed';
 import { SEGMENT_COLOURS } from '../../state/workspaceState.mjs';
 import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
@@ -63,12 +64,13 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
 
 function Row({ object, name, value, matter, about, meaning, hidden, selected, fixed, dispatch }) {
   const { id, kind, locked } = object;
+  const [lit, pointing] = usePointing(id);
   const failing = matter?.tone === 'fail';
   const act = (glyph, label, onClick, props = {}) => (
     <button type="button" className="ws-btn is-icon is-quiet" aria-label={`${label}: ${name}`} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>
   );
   return (
-    <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`} data-matter={matter ? matter.tone || 'open' : undefined}>
+    <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}${lit ? ' is-lit' : ''}`} {...pointing} data-matter={matter ? matter.tone || 'open' : undefined}>
       <button type="button" className="ws-row-main" title={meaning || `${name}. ${t.bar.goTo}`} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
         <Glyph of={kind} size={16} style={kind === 'segment' ? { color: SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length] } : undefined} /><span>{name}</span>
         {/* A broken limit is the number that matters now; the size is in the bar. */}

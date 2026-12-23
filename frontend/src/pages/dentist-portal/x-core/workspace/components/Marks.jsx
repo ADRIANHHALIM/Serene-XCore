@@ -1,9 +1,12 @@
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import { hand } from '../copilot/hand.mjs';
+import useHand from '../copilot/useHand';
 import { nameOf } from '../describe.mjs';
 import { isOutline, isSegmentBrush, isTextual, kindDrawn, measure } from '../state/measurements.mjs';
-import { labelAt } from '../state/barPlace.mjs';
+import { labelAt, placeLabels, wrapped } from '../state/barPlace.mjs';
 import { centreOfJoint, endsOf, halfOf, jointPane, readingOf } from '../state/joints.mjs';
 import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
+import { usePointed } from '../state/pointed';
 import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
@@ -14,15 +17,17 @@ import { cutSurface, facing, partSurfaces, shadowOf } from '../volume/superstruc
 import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
-/** A long note would lie across the anatomy; in full it is in the list and in the report. */
-const onPicture = (text = '') => (text.length > 26 ? `${text.slice(0, 24).trimEnd()}…` : text);
+const SHAPED = ['nerve', 'implant', 'arch', 'keyview', 'segment', 'joint']; // drawn in a way of their own
+const looks = (kind, selected, lit) => `${kind}${selected ? ' is-selected' : ''}${lit ? ' is-lit' : ''}`;
 const flat = (points) => points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
 const line = (points) => `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join('L')}`;
 const toward = ([x, y], [u, v], by) => { const long = Math.hypot(u - x, v - y) || 1; return [x + (((u - x) / long) * by), y + (((v - y) / long) * by)]; };
 
 /** Everything people drew that this picture passes through. */
-export default function Marks({ id, state, surface, toScreen, perMm, width, pointer, stroke = null, readOnly }) {
+export default function Marks({ id, state, surface, toScreen, perMm, size: { width, height }, pointer, stroke = null, readOnly }) {
   const { objects, hiddenIds, selectedId, draft, tool, numbers = null } = state;
+  const pointed = usePointed();
+  const lit = state.density ? null : pointed; // nobody points at a picture for paper
   const shown = objects.filter((object) => !hiddenIds.includes(object.id));
   const draftPoints = draft?.surfaceId === id ? [...draft.points.map(toScreen), ...(pointer ? [pointer] : [])] : null;
   // Sizes given in millimetres (canals, implants) in the units of the picture.
@@ -30,27 +35,38 @@ export default function Marks({ id, state, surface, toScreen, perMm, width, poin
   const units = mm ? 1 / mm : null;
   // Neighbouring sections show the same objects again; names and handles are on the middle one.
   const aside = id.startsWith('section') && id !== 'section0';
-  const common = (object) => ({
-    key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, number: numbers?.[object.id],
-    grab: !readOnly && !object.locked && (tool === 'select' || (tool === 'nerve' && object.kind === 'nerve')), pick: tool === 'select' || (tool === 'nerve' && object.kind === 'nerve'),
-  });
+  const common = (object, still) => {
+    const pick = tool === 'select' || (!still && tool === 'nerve' && object.kind === 'nerve');
+    return { key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, lit: object.id === lit, number: numbers?.[object.id], pick, grab: pick && !still && !object.locked };
+  };
   const arch = useMemo(() => (state.volume.flat ? null : activeArch(state)), [state.objects, state.proposal, state.volume]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = { mm, perMm, diameter: state.nextImplant.diameter };
   const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id] && o.kind !== 'joint').map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
+  const drafts = !state.density && !state.bare && state.proposals?.length > 0 ? state.proposals : [];
+  const onPlane = new Map([...shown, ...drafts].filter(({ kind }) => !SHAPED.includes(kind)).map((o) => {
+    const points = o.points.map(toScreen);
+    // A mark belongs to a picture only when all of it lies in that plane.
+    const near = o.planeId === 'oblique' ? Math.max(TILTED_MM, surface.near) : surface.near;
+    return [o.id, surface.curved || points.some(([, , off]) => Math.abs(off) > near) ? null : points];
+  }));
+  const labels = labelsOf([...shown, ...drafts].filter((o) => onPlane.get(o.id) && !numbers?.[o.id]).map((o) => [o, onPlane.get(o.id), wordsOf(o, state.volume, o.id === selectedId)]), { width, height }, [lit, selectedId]);
+  const drawn = (list, still = readOnly) => (
+    <>
+      {list.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} lit={o.id === lit} number={numbers?.[o.id]} />)}
+      {list.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o, still); return <NerveMark key={key} {...rest} />; })}
+      {list.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o, still); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
+      {list.filter((o) => o.kind === 'joint').map((o) => { const { key, ...rest } = common(o, still); return <JointMark key={key} {...rest} volume={state.volume} always={state.layout === 'tmj'} />; })}
+      {list.filter((o) => onPlane.get(o.id)).map((o) => { const { key, ...rest } = common(o, still); return <PlainMark key={key} {...rest} points={onPlane.get(o.id)} spot={spots[o.id]} />; })}
+      {/* Words come after every line, so no neighbour runs through them. */}
+      {list.filter((o) => labels[o.id]).map((o) => <Words key={`w${o.id}`} {...labels[o.id]} id={o.id} selected={o.id === selectedId} lit={o.id === lit} pick={tool === 'select'} />)}
+    </>
+  );
   return (
     <>
-      {shown.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} number={numbers?.[o.id]} />)}
-      {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
-      {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
-      {shown.filter((o) => o.kind === 'joint').map((o) => { const { key, ...rest } = common(o); return <JointMark key={key} {...rest} volume={state.volume} always={state.layout === 'tmj'} />; })}
-      {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment', 'joint'].includes(o.kind)).map((o) => {
-        const points = o.points.map(toScreen);
-        // A mark belongs to a picture only when all of it lies in that plane.
-        const near = o.planeId === 'oblique' ? Math.max(TILTED_MM, surface.near) : surface.near;
-        if (surface.curved || points.some(([, , off]) => Math.abs(off) > near)) return null;
-        const { key, ...rest } = common(o);
-        return <PlainMark key={key} {...rest} points={points} volume={state.volume} spot={spots[o.id]} />;
-      })}
+      {drawn(shown)}
+      {/* What the assistant proposes looks like nothing a person drew, and is not in the way of drawing. */}
+      {drafts.length > 0 && <g className="ws-proposed">{drawn(drafts, true)}</g>}
+      {state.proposals && !state.density && !state.bare && <HandStroke id={id} volume={state.volume} surface={surface} toScreen={toScreen} width={width} size={size} />}
       {state.calibrating && surface.planeId === 'image' && <Draft kind="distance" points={state.calibrating.map(toScreen)} />}
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
         ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} room={width} {...size} />
@@ -58,6 +74,26 @@ export default function Marks({ id, state, surface, toScreen, perMm, width, poin
       {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={isSegmentBrush(stroke.kind) ? 2 * state.brushMm * perMm : (stroke.kind === 'brush' && Math.max(4, 1.5 * perMm * (units ?? 1))) || 0} />}
       {pointer && isSegmentBrush(kindDrawn(state)) && !readOnly && <circle className={`ws-ball${kindDrawn(state) === 'segmentErase' ? ' is-erase' : ''}`} cx={pointer[0]} cy={pointer[1]} r={state.brushMm * perMm} />}
     </>
+  );
+}
+
+/** What the assistant is drawing right now, the way a person's own drawing looks while it is made. */
+function HandStroke({ id, volume, surface, toScreen, width, size }) {
+  const ref = useRef(null);
+  const stroke = useHand((shown) => (shown?.stroke?.pane === id && hand.volume === volume ? shown.stroke : null));
+  useLayoutEffect(() => {
+    const place = { element: ref.current.closest('.ws-pane'), surface, toScreen, volume };
+    if (hand.volume && hand.volume !== volume) return undefined;
+    hand.surfaces.set(id, place);
+    return () => { if (hand.surfaces.get(id) === place) hand.surfaces.delete(id); };
+  }, [id, surface, toScreen, volume]);
+  const { kind, points = [], pointer, diameter } = stroke || {};
+  return (
+    <g ref={ref} className="ws-proposed" style={{ pointerEvents: 'none' }}>
+      {stroke && (kind === 'implant'
+        ? <DraftImplant draft={stroke} pointer={pointer || toScreen(points.at(-1))} toScreen={toScreen} room={width} {...size} diameter={diameter} />
+        : <Draft kind={kind} points={[...points.map(toScreen), ...(pointer ? [pointer] : [])]} placed={points.length} />)}
+    </g>
   );
 }
 
@@ -129,7 +165,7 @@ function Draft({ kind, points, placed = points.length }) {
 }
 
 let pen = null;
-/** Real width of the words, so the plate behind them fits. */
+/** Real width of the words, so they can be given room. */
 function widthOf(text) {
   pen ??= document.createElement('canvas').getContext('2d');
   pen.font = "13px 'IBM Plex Sans', sans-serif";
@@ -137,8 +173,48 @@ function widthOf(text) {
 }
 
 const labelWidth = (text) => Math.ceil(widthOf(text)) + 12;
+const LINE = 17;
 
-/** Words beside a mark, on a plate of their own so any grey behind them will do. `from`: `at` is the left end. */
+/** What stands beside a drawing: its words if it is there to say something, otherwise its size. */
+function wordsOf(object, volume, selected) {
+  const { kind } = object;
+  if (isTextual(kind)) return object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[kind]; // eslint-disable-line no-nested-ternary
+  if (kind === 'shape' || kind === 'brush') return object.label || '';
+  return formatMeasurement(measure(object, volume)) || '';
+}
+
+const RULER = 30; // the slices are along the right edge
+/** The words of the drawings on one picture, whole, each with a place of its own; `asked` are shown wherever there is room. */
+function labelsOf(marks, { width, height }, asked) {
+  const seen = ([x, y]) => x > 0 && x < width && y > 0 && y < height;
+  const most = Math.max(90, Math.min(240, Math.max(150, width * 0.45), width - RULER - 20));
+  const lines = {};
+  const wordy = marks.filter(([, points, text]) => text && points.some(seen)).map(([{ id, kind }, points, text]) => {
+    lines[id] = wrapped(text, most, widthOf);
+    const size = { width: Math.max(...lines[id].map(labelWidth)), height: 3 + (lines[id].length * LINE) };
+    return { id, points, lines: linesOf(kind, points), wanted: labelAt(kind, points, size), ...size };
+  });
+  // What the pane says itself stays readable: its name, and which side is which.
+  const right = width - RULER;
+  const said = [[70, 17, 140, 34], [width / 2, 33, 28, 46], [width / 2, height - 23, 28, 30], [18, height / 2, 28, 28], [right - 18, height / 2, 28, 28]]
+    .map(([x, y, wide, high]) => ({ left: x - (wide / 2), right: x + (wide / 2), top: y - (high / 2), bottom: y + (high / 2) }));
+  const places = placeLabels(wordy, { left: 4, top: 4, right: right - 4, bottom: height - 4 }, said, asked);
+  return Object.fromEntries(wordy.filter(({ id }) => places[id]).map(({ id, width: wide, height: high }) => [id, { ...places[id], lines: lines[id], wide, high }]));
+}
+
+function Words({ id, at: [x, y], away, lines, wide, high, selected, lit, pick }) {
+  return (
+    <g className={looks('', selected, lit)}>
+      {away && <path className="ws-mark is-guide" d={line([[x, y], away])} />}
+      <g className="ws-label">
+        <rect x={x - (wide / 2)} y={y - (high / 2)} width={wide} height={high} rx={3} data-object={id} style={{ pointerEvents: pick ? 'all' : 'none', cursor: 'pointer' }} />
+        {lines.map((words, i) => <text key={i} x={x} y={y - (high / 2) + 14.5 + (i * LINE)} textAnchor="middle">{words}</text>)}
+      </g>
+    </g>
+  );
+}
+
+/** Words beside a mark, readable on any grey. `from`: `at` is the left end. */
 export function Label({ at: [x, y], text, from = false }) {
   if (!text) return null;
   const width = labelWidth(text);
@@ -195,9 +271,8 @@ function meeting([a, b, c, d]) {
   return ends.some((end) => Math.hypot(end[0] - point[0], end[1] - point[1]) > 260) ? '' : ends.map((end) => line([end, point])).join('');
 }
 
-function PlainMark({ object, points, spot, selected, number, pick, grab, volume, perMm }) {
+function PlainMark({ object, points, spot, selected, lit, number, pick, grab, perMm }) {
   const { kind } = object;
-  const words = isTextual(kind);
   const wide = kind === 'brush' ? Math.max(4, object.width * perMm) : 0;
   let shape = linesOf(kind, points).map(line).join('');
   let head = null;
@@ -212,14 +287,11 @@ function PlainMark({ object, points, spot, selected, number, pick, grab, volume,
     head = [tip, back(14, 0.36), back(10, 0), back(14, -0.36)];
     shape = line([tail, back(9, 0)]);
   }
-  let text = '';
-  if (words) text = object.label || object.condition ? nameOf(object, []) : selected ? '' : t.kinds[kind]; // eslint-disable-line no-nested-ternary
-  else if (kind === 'shape' || kind === 'brush') text = object.label;
-  else text = formatMeasurement(measure(object, volume));
-  const at = labelAt(kind, points);
-  const handles = kind === 'region' || kind === 'brush' ? (points.length <= 40 && kind === 'region' ? points : []) : points;
+  // Ends reach further than the line, for a hand that wants to move one. What cannot be moved takes no more room than it shows.
+  const ends = grab || points.length === 1 ? points : [];
+  const handles = kind === 'region' || kind === 'brush' ? (ends.length <= 40 && kind === 'region' ? ends : []) : ends;
   return (
-    <g className={selected ? 'is-selected' : ''} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
+    <g className={looks('', selected, lit)} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       {kind === 'brush' && <path className="ws-brush" d={shape} strokeWidth={wide} />}
       {kind !== 'brush' && shape && (
         <>
@@ -239,7 +311,7 @@ function PlainMark({ object, points, spot, selected, number, pick, grab, volume,
         </g>
       ))}
       {spot?.to && <path className="ws-mark is-guide" d={line([spot.at, spot.to])} />}
-      {number && spot ? <Numeral at={spot.at}>{number}</Numeral> : <Label at={at} text={onPicture(text)} />}
+      {number && spot && <Numeral at={spot.at}>{number}</Numeral>}
     </g>
   );
 }
@@ -248,7 +320,7 @@ function PlainMark({ object, points, spot, selected, number, pick, grab, volume,
  * A segment where this picture cuts it. Its edge is worked out once for a slice, in the
  * picture's own millimetres; zooming and moving only change where that is drawn.
  */
-function SegmentMark({ object, state, surface, toScreen, named, pick, selected, number }) {
+function SegmentMark({ object, state, surface, toScreen, named, pick, selected, lit, number }) {
   const { volume, pano } = state;
   const arch = surface.curved ? activeArch(state) : null;
   const loops = useMemo(
@@ -265,7 +337,7 @@ function SegmentMark({ object, state, surface, toScreen, named, pick, selected, 
   const top = [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 16];
   const place = { d: shape, transform: `translate(${zero[0]} ${zero[1]}) scale(${perMm})`, vectorEffect: 'non-scaling-stroke' };
   return (
-    <g className={`ws-segment${selected ? ' is-selected' : ''}`} style={{ '--ws-wax': SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length], pointerEvents: pick ? 'auto' : 'none' }}>
+    <g className={looks('ws-segment', selected, lit)} style={{ '--ws-wax': SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length], pointerEvents: pick ? 'auto' : 'none' }}>
       <path className="ws-mark-halo" {...place} />
       <path className="ws-mark is-filled" fillRule="evenodd" {...place} />
       {/* Only the edge can be picked: inside it people still aim, as anywhere else. */}
@@ -281,7 +353,7 @@ function SegmentMark({ object, state, surface, toScreen, named, pick, selected, 
  * dark ring in the bone. On the panoramic the whole course is drawn. Points not yet seen
  * in a section stay hollow.
  */
-function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, grab }) {
+function NerveMark({ object, toScreen, perMm, units, surface, selected, lit, pick, grab }) {
   const course = nerveLine(object).map(toScreen);
   const radius = units ? Math.max(3, (object.diameter / 2) * units * perMm) : 3;
   const piercings = [];
@@ -298,7 +370,7 @@ function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, gr
   }
   const points = object.points.map(toScreen);
   return (
-    <g className={`ws-nerve${selected ? ' is-selected' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
+    <g className={looks('ws-nerve', selected, lit)} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       {courses.filter((run) => run.length > 1).map((run, i) => (
         <g key={`c${i}`}>
           <polygon className="ws-mark-halo" points={flat(tubeOutline(run, radius))} />
@@ -327,7 +399,7 @@ const CROSS_MM = 11;
  * A joint. In axial slices the long axis of the condyle, with the plane that cuts it drawn
  * across; along the axis its width; across it the three spaces, each with its millimetres.
  */
-function JointMark({ object, toScreen, perMm, surface, selected, number, pick, grab, volume, always }) {
+function JointMark({ object, toScreen, perMm, surface, selected, lit, number, pick, grab, volume, always }) {
   const view = jointPane(surface.planeId);
   const mine = view?.side === halfOf(volume, centreOfJoint(object));
   const poles = object.points.slice(0, 2).map(toScreen);
@@ -340,7 +412,7 @@ function JointMark({ object, toScreen, perMm, surface, selected, number, pick, g
       <circle className="ws-hit" cx={x} cy={y} r={10} style={{ cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={from + i} />
     </g>
   ));
-  const group = (children) => <g className={`ws-joint${selected ? ' is-selected' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>{children}</g>;
+  const group = (children) => <g className={looks('ws-joint', selected, lit)} style={{ pointerEvents: pick ? 'auto' : 'none' }}>{children}</g>;
   const [a, b] = poles;
   const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const axis = <><path className="ws-mark-halo" d={line(poles)} /><path className="ws-mark" d={line(poles)} /><path className="ws-hit" d={line(poles)} style={{ fill: 'none', strokeWidth: 12, pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} /></>;
@@ -402,7 +474,7 @@ function Superstructure({ surfaces, toScreen, shadow }) {
   });
 }
 
-function ImplantMark({ object, arch, volume, aside, toScreen, perMm, units, surface, selected, number, pick, grab, margin, deeper, failing }) {
+function ImplantMark({ object, arch, volume, aside, toScreen, perMm, units, surface, selected, lit, number, pick, grab, margin, deeper, failing }) {
   const { points } = object;
   const surfaces = useMemo(() => (units && object.parts ? partSurfaces(object, facing(volume, arch, object), units) : []), [arch, object, units, volume]);
   if (!units) return null; // drawn to size or not at all
@@ -419,7 +491,7 @@ function ImplantMark({ object, arch, volume, aside, toScreen, perMm, units, surf
   const middle = [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
   const right = Math.max(...body.map(([x]) => x));
   return (
-    <g className={`ws-implant${selected ? ' is-selected' : ''}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
+    <g className={`${looks('ws-implant', selected, lit)}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       <polygon className="ws-implant-zone" points={flat(zone)} />
       {top}
       {shape ? <Fixture shape={shape} /> : (

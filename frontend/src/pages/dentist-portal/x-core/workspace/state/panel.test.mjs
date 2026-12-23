@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extentOf, keepInside, placeBar, surfaceOrder } from './barPlace.mjs';
+import { extentOf, keepInside, labelAt, placeBar, placeLabels, surfaceOrder, wrapped } from './barPlace.mjs';
 import { createWorkspaceState, workspaceReducer } from './workspaceState.mjs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
@@ -55,6 +55,10 @@ test('copilot berdiri sendiri: tidak menutup panel, dan punya batas lebarnya sen
   const wide = run(open, { type: 'copilotWide' });
   assert.deepEqual([wide.copilotWide, run(wide, { type: 'copilot' }, { type: 'copilot' }).copilotWide], [true, false]);
   assert.equal(start({ copilot: true, copilotWidth: 500 }).copilotWidth, 500);
+  assert.equal(start({ copilotWidth: 420 }).copilotWidth, null, 'lebar bawaan lama bukan pilihan siapa pun');
+  assert.equal(run(start({ copilotWidth: 500 }), { type: 'copilotWidth', width: COPILOT_WIDTH.start }).copilotWidth, null);
+  const chosen = run(open, { type: 'copilotModel', model: 'm' }, { type: 'copilotEffort', effort: 'low' });
+  assert.deepEqual([open.copilotModel, chosen.copilotModel, start(chosen).copilotEffort], [null, 'm', 'low']);
 });
 
 test('lebar panel punya batas, dan panel yang diseret terlalu sempit menutup', () => {
@@ -186,4 +190,28 @@ test('a failure is told in words to act on, never as a raw error', () => {
   assert.match(causeOf({ response: { status: 401 } }), /Masuk lagi/);
   assert.match(causeOf({ response: { status: 403 } }), /izin/);
   assert.match(causeOf({ response: { status: 404 } }), /tidak ditemukan/);
+});
+
+test('kata di samping gambar utuh, di dalam citra, dan tidak saling menutupi', () => {
+  const widthOf = (text) => text.length * 7;
+  assert.deepEqual(wrapped('Gigi 26, Ujung akar menempel di dasar sinus', 170, widthOf), ['Gigi 26, Ujung akar', 'menempel di dasar sinus']);
+  assert.equal(wrapped('satu kata yang sangatpanjangsekalitanpaspasi', 60, widthOf).join(' '), 'satu kata yang sangatpanjangsekalitanpaspasi');
+  const size = { width: 160, height: 37 };
+  const arrow = (id, x) => { const points = [[x, 100], [x, 150]]; return { id, points, lines: [points], wanted: labelAt('arrow', points, size), ...size }; };
+  const room = { left: 4, top: 4, right: 300, bottom: 400 };
+  const marks = [arrow('a', 90), arrow('b', 110), arrow('c', 250)];
+  const places = Object.values(placeLabels(marks, room)).map(({ at: [x, y] }) => ({ left: x - 80, right: x + 80, top: y - 18.5, bottom: y + 18.5 }));
+  assert.equal(places.length, 3);
+  places.forEach((one, i) => {
+    assert.ok(one.left >= room.left && one.right <= room.right && one.top >= room.top && one.bottom <= room.bottom);
+    places.slice(i + 1).forEach((other) => assert.ok(one.right <= other.left || other.right <= one.left || one.bottom <= other.top || other.bottom <= one.top));
+  });
+  const crowd = Array.from({ length: 12 }, (_, i) => arrow(`k${i}`, 90 + (i * 9)));
+  const calm = placeLabels(crowd, room);
+  assert.ok(Object.keys(calm).length < 12, 'yang tidak muat di dekat gambarnya tidak tampil');
+  const hidden = crowd.find(({ id }) => !calm[id]);
+  assert.ok(placeLabels(crowd, room, [], [hidden.id])[hidden.id], 'tetapi tampil saat ditunjuk');
+  const [tail] = marks[0].points;
+  const [, y] = labelAt('arrow', marks[0].points, { width: 160, height: 80 });
+  assert.ok(y + 40 <= tail[1], 'kata yang tinggi berhenti sebelum pangkal panah');
 });

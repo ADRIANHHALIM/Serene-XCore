@@ -4,13 +4,13 @@ import ImagePane from './ImagePane';
 import SliceRuler from './SliceRuler';
 import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_MM, toFlat } from '../volume/arch.mjs';
 import { fitScale } from '../volume/arrange.mjs';
-import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame } from '../volume/frames.mjs';
-import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
+import { extractFrame, implantFrames, intoFrame, move, outOfFrame, panoramicGeometry, sectionFrame, sliceGeometry } from '../volume/frames.mjs';
+import { scaleBarFor, sliceNumber } from '../volume/planes.mjs';
 import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { jointAt, jointPane, planesOf, readingOf } from '../state/joints.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
-import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
+import { archPosition, chosenImplant, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
@@ -24,22 +24,6 @@ export const grey = (volume, point) => {
 export const reticle = ([x, y], { width, height }) => `M${x} 0V${y - RETICLE_GAP}M${x} ${y + RETICLE_GAP}V${height}M0 ${y}H${x - RETICLE_GAP}M${x + RETICLE_GAP} ${y}H${width}`;
 
 /* ---- axial, coronal, sagittal ---- */
-
-/** How the pixels of slice `n` relate to the scan. Shared with the other examination. */
-export function sliceGeometry(volume, plane, n) {
-  const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
-  const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
-  return {
-    pixel: [plane.uSpacing, plane.vSpacing],
-    toWorld,
-    geometry: toWorld, // the same for whatever else is shown on these pixels
-    project: (point) => {
-      const index = worldToIndex(volume, point);
-      const { u, v } = indexToPlane(plane, index);
-      return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
-    },
-  };
-}
 
 export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], date = null, ...common }) {
   const { state, dispatch } = common;
@@ -226,22 +210,17 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
   const image = useMemo(() => (arch ? extractPanoramic(volume, arch, { ...pano, coarse }) : null), [arch, coarse, pano, volume]);
   const surface = useMemo(() => {
     if (!image) return null;
-    const toWorld = (x, y) => fromFlat(volume, [...arch.at(x + (arch.length / 2)).point, (tall / 2) - y]);
+    const geometry = panoramicGeometry(volume, arch);
     return {
+      ...geometry,
       image,
       curved: true,
       shadow: true,
       pixel: [image.uSpacing, image.vSpacing],
-      toWorld,
-      project: (point) => {
-        const flat = toFlat(volume, point);
-        const { s, outside } = arch.locate(flat);
-        return [s - (arch.length / 2), (tall / 2) - flat[2], outside];
-      },
-      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      valueAt: (x, y) => grey(volume, geometry.toWorld(x, y)),
       refuses: (name) => (name === 'nerve' ? null : (name === 'arch' && t.refuse.arch) || t.refuse.pano),
     };
-  }, [arch, image, tall, volume]);
+  }, [arch, image, volume]);
 
   if (!surface) return <EmptyPane id="pano" title={t.planes.pano} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
   const here = archPosition(state).s;
@@ -427,15 +406,13 @@ const flatSurface = (volume, frame, image) => ({
 
 /* ---- planes that follow an implant ---- */
 
-export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
-
 export function AlignedPane({ paneId, pane, ...common }) {
   const { state, dispatch, run, readOnly } = common;
   const { volume, slab } = state;
   const implant = chosenImplant(state);
   const arch = activeArch(state);
   const [shift, setShift] = useState(0);
-  useEffect(() => { setShift(0); }, [implant?.id]);
+  useEffect(() => { setShift(0); }, [implant?.id, state.resets]);
   // While the implant is dragged the picture stands still, so the hand has something to aim at.
   const heldRef = useRef(null);
   const held = state.drag?.id === implant?.id && state.dragging;
@@ -486,7 +463,7 @@ export function JointPane({ paneId, pane, scale = null, ...common }) {
   const { side, cut } = jointPane(paneId);
   const joint = jointAt(state, side);
   const [shift, setShift] = useState(0);
-  useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift]);
+  useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift, state.resets]);
   // Something measured beside the middle is shown on the slice it was measured in.
   const chosen = state.objects.find(({ id, planeId }) => id === state.selectedId && planeId === paneId);
   useEffect(() => { if (chosen && joint) setShift(Math.round(intoFrame(planesOf(volume, joint)[cut], chosen.points[0])[2] * 4) / 4); }, [chosen?.id]); // eslint-disable-line react-hooks/exhaustive-deps

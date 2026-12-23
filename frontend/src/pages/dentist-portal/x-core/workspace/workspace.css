@@ -361,11 +361,30 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-implant.is-fail { --ws-wax: var(--ws-warn); }
 .ws-implant-zone { fill: none; stroke: var(--ws-wax); stroke-width: 1; stroke-dasharray: 2 4; opacity: 0.5; pointer-events: none; }
 .ws-hit { fill: transparent; stroke: transparent; stroke-width: 14; pointer-events: all; }
+/* Proposed by the assistant: never the yellow of a person, and broken lines besides. */
+.ws-proposed { --ws-wax: #8fb1ff; }
+/* A volume brings its own colour; as a proposal it has the one of proposals. */
+.ws-proposed .ws-segment { --ws-wax: #8fb1ff !important; }
+/* Under the hand: the one that a press picks has a slightly heavier line, and that is all. */
+.is-lit .ws-mark:not(.is-guide), .is-lit .ws-implant-body { stroke-width: 2.25; }
+/* The assistant at work: its own pointer, and the tool it took from the rail. */
+.ws-hand { position: fixed; left: 0; top: 0; z-index: 70; color: #8fb1ff; pointer-events: none; will-change: transform; }
+.ws-hand > svg { position: absolute; left: -2px; top: -2px; overflow: visible; }
+.ws-hand > svg path { fill: #8fb1ff; stroke: #0b0d12; stroke-width: 1.5; stroke-linejoin: round; }
+.ws-hand > span { position: absolute; left: 16px; top: 16px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; background: var(--ws-bg); }
+.ws-hand > i { position: absolute; left: -12px; top: -12px; width: 24px; height: 24px; border: 2px solid #8fb1ff; border-radius: 50%; opacity: 0; animation: ws-press 320ms ease-out; }
+@keyframes ws-press { from { transform: scale(0.3); opacity: 1; } to { transform: scale(1); opacity: 0; } }
+.ws-rail.is-tools .ws-tool.is-agent > .ws-cell { color: #8fb1ff; }
+.ws-rail.is-tools .ws-tool.is-agent > .ws-cell::before { background: rgb(143 177 255 / 24%); }
+.ws-proposed :is(.ws-mark, .ws-implant-body) { stroke-dasharray: 5 4; }
 .ws-label { pointer-events: none; }
-.ws-label rect { fill: #0d0e10; fill-opacity: 0.78; }
-.ws-label text { fill: var(--ws-wax); font-size: 13px; }
-.is-selected > .ws-label rect { fill: var(--ws-wax); fill-opacity: 1; }
-.is-selected > .ws-label text { fill: var(--ws-ink); }
+/* No plate behind the words: what they stand on stays visible, and a dark edge keeps them readable on enamel. */
+.ws-label rect { fill: none; }
+.ws-label text { fill: var(--ws-wax); stroke: #000; stroke-width: 3; stroke-linejoin: round; paint-order: stroke; font-size: 13px; }
+:is(.is-selected, .is-lit) > .ws-label text { fill: #fff; }
+/* On paper they keep it. */
+.is-still .ws-label rect { fill: #0d0e10; fill-opacity: 0.78; }
+.is-still .ws-label text { stroke: none; }
 .ws-numeral circle { fill: var(--ws-wax); stroke: #000; stroke-width: 1; }
 .ws-numeral text { fill: var(--ws-ink); font-size: 13px; font-weight: 600; }
 
@@ -416,12 +435,93 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 
 /* ---- the assistant, on the outer side of the rail ---- */
 .ws-rail.is-end hr { height: 1px; margin: 6px 9px; border: 0; background: var(--ws-line); }
-.ws-copilot { grid-area: copilot; position: relative; display: flex; flex-direction: column; min-width: 0; max-width: calc(100vw - 800px); min-height: 0; background: var(--ws-bg) !important; }
+.ws-copilot { grid-area: copilot; position: relative; display: flex; flex-direction: column; width: max(420px, 29vw); min-width: 0; max-width: calc(100vw - 800px); min-height: 0; background: var(--ws-bg) !important; }
 .ws-copilot.is-wide { width: min(50vw, 1100px); }
-.ws-copilot > header { display: flex; flex: none; align-items: center; gap: 10px; height: 46px; padding: 0 7px 0 16px; }
-.ws-copilot > header > svg { color: var(--ws-dim); }
+/* A quiet bar for the panel, in line with the top bar; what the talk is about stands under it, in line with the titles of the panes. */
+.ws-copilot > header { display: flex; flex: none; align-items: center; gap: 10px; height: 44px; margin-bottom: 4px; padding: 0 7px 0 16px; }
+.ws .ws-copilot > header h2 { color: var(--ws-dim); font-size: 13px; font-weight: 400; }
 .ws-copilot > header > span { display: flex; margin-left: auto; }
 .ws-copilot-soon { display: grid; flex: 1; place-content: center; min-height: 0; font-size: clamp(32px, 3vw, 52px); font-weight: 600; line-height: 1.1; text-align: center; }
+.ws-talk { --measure: 68ch; flex: 1; min-height: 0; padding: 0 16px 16px; overflow-y: auto; scroll-padding-top: 64px; }
+.ws-talk h3 { padding: 12px 0; color: var(--ws-text); font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.ws-talk-start { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 100%; }
+.ws-talk-start h3 { margin-bottom: auto; }
+.ws-talk-start .ws-btn { height: auto; padding-block: 5px; border-color: transparent; text-align: left; }
+.ws-talk-start .ws-btn svg { color: var(--ws-accent-soft); }
+.ws-turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0 -8px; padding: 0 8px 24px; user-select: text; }
+/* A person speaks from the right in a filled shape; the assistant answers from the left, bare and as wide as the
+   panel, because steps and pictures need the room. The question stays in sight while its answer is being read. */
+.ws .ws-turn h3 { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-end; padding: 7px 0; background: var(--ws-bg); font-size: 14px; font-weight: 400; }
+.ws-turn h3 > span { max-width: 85%; padding: 5px 12px; border-radius: 8px; background: var(--ws-tint); color: var(--ws-on-tint); }
+.ws-turn h3 > span > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.ws .ws-turn > .ws-files { justify-content: flex-end; }
+/* Everything written starts at one edge, with the icons of the steps under it; what a step says hangs beside its icon. */
+.ws-trail { color: var(--ws-dim); font-size: 13px; line-height: 20px; }
+.ws-trail > summary { display: flex; align-items: center; gap: 6px; width: max-content; max-width: 100%; min-height: 24px; list-style: none; cursor: pointer; }
+.ws-trail summary::-webkit-details-marker { display: none; }
+.ws-trail > summary:hover { color: var(--ws-text); }
+.ws-trail[open] > summary svg { transform: rotate(90deg); }
+.ws .ws-trail :is(ol, ul) { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
+.ws .ws-trail ol { gap: 18px; margin-top: 8px; }
+.ws .ws-trail ul { gap: 8px; }
+.ws-trail ol p { max-width: var(--measure); color: var(--ws-text); font-size: 14px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ws .ws-trail ol p + ul { margin-top: 8px; }
+.ws-trail[open] { margin-bottom: 8px; }
+.ws-trail ul > li { position: relative; padding-left: 24px; }
+.ws-trail ul > li > svg { position: absolute; left: 0; top: 2px; }
+.ws-trail ul > li > small { margin-left: 8px; color: var(--ws-text); font-size: inherit; overflow-wrap: anywhere; }
+.ws-trail .is-working > :is(svg, span) { color: var(--ws-accent-soft); }
+/* A thought is there in full while it is being thought; afterwards its beginning says which one it was. */
+.ws-trail .is-thought summary { display: -webkit-box; max-width: var(--measure); overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; list-style: none; white-space: pre-line; overflow-wrap: anywhere; cursor: pointer; }
+.ws-trail .is-thought [open] summary { -webkit-line-clamp: none; }
+.ws-trail .is-thought summary:hover { color: var(--ws-text); }
+.ws-trail li > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; margin-top: 6px; }
+.ws-trail li button { position: relative; aspect-ratio: 1; min-width: 0; padding: 0; overflow: hidden; border: 0; border-radius: 3px; background: #000; cursor: pointer; }
+.ws-trail li button.is-wide { grid-column: span 2; aspect-ratio: auto; }
+.ws-trail li button:hover { outline: 1px solid var(--ws-dim); }
+.ws-trail li img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ws-trail li button small { position: absolute; left: 0; bottom: 0; max-width: 100%; padding: 0 4px; overflow: hidden; background: rgb(0 0 0 / 72%); color: #fff; font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.ws-answer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: var(--measure); line-height: 22px; overflow-wrap: anywhere; }
+.ws .ws-answer ul { display: grid; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
+.ws-answer li { position: relative; padding-left: 24px; }
+.ws-answer li::before { content: ''; position: absolute; left: 6px; top: 9px; width: 4px; height: 4px; border-radius: 50%; background: var(--ws-dim); }
+.ws-turn-now { display: flex; align-items: center; gap: 8px; }
+.ws-turn-now svg { color: var(--ws-accent-soft); }
+.ws-talk-latest { position: relative; z-index: 1; flex: none; height: 0; }
+.ws-talk-latest .ws-btn { position: absolute; left: 50%; bottom: 10px; translate: -50% 0; border-radius: 50%; }
+.ws-talk-latest svg { rotate: 180deg; }
+.ws-drafts-all { display: flex; align-items: center; gap: 4px; min-height: 32px; margin-right: -8px; color: var(--ws-dim); }
+.ws-drafts-all span { margin-right: auto; }
+.ws .ws-drafts { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0 -8px; padding: 0; list-style: none; }
+.ws-drafts li { display: flex; align-items: center; min-height: 32px; padding-right: 2px; border-radius: 4px; }
+.ws-drafts li:is(:hover, .is-lit) { background: var(--ws-key); }
+.ws-drafts li.is-shown { background: var(--ws-tint); color: var(--ws-on-tint); }
+.ws-drafts li.is-shown :is(output, svg) { color: inherit; }
+.ws-draft-main { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding: 0 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ws-draft-main svg { flex: none; color: var(--ws-wax); }
+.ws-drafts li.is-draft:not(.is-shown) .ws-draft-main svg { color: var(--ws-accent-soft); }
+.ws-draft-main span { padding: 6px 0; line-height: 20px; overflow-wrap: anywhere; }
+.ws-draft-main output { flex: none; margin-left: auto; color: var(--ws-dim); }
+.ws-talk-ask { display: flex; flex: none; flex-direction: column; margin: 0 16px 16px; padding: 5px; border: 1px solid var(--ws-line-strong); border-radius: 6px; background: var(--ws-field); }
+.ws-talk-ask:has(textarea:focus) { border-color: var(--ws-accent-soft); box-shadow: 0 0 0 1px var(--ws-accent-soft); }
+.ws-talk-ask > div { display: flex; align-items: center; min-width: 0; }
+.ws-talk-ask > div > :last-child { margin-left: 4px; }
+.ws-talk-ask > div > :first-child { margin-right: auto; }
+.ws-btn.is-pick { gap: 6px; min-width: 0; padding: 0 8px; }
+.ws-btn.is-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-talk-ask textarea { field-sizing: content; min-width: 0; min-height: 32px; max-height: 172px; padding: 6px 8px; resize: none; border: 0; background: none; color: var(--ws-text); font: inherit; line-height: 20px; user-select: text; }
+.ws .ws-talk-ask textarea:focus { outline: 0; box-shadow: none; }
+.ws-talk-ask .ws-btn { border-color: transparent; }
+.ws-talk-ask .ws-btn.is-icon { flex: none; }
+.ws-talk-ask .ws-btn:disabled { background: none; }
+.ws .ws-talk-trouble { flex: none; margin: 0 16px 8px; }
+.ws .ws-files { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.ws-talk-ask .ws-files { padding: 3px 3px 5px; }
+.ws-files li { display: flex; align-items: center; gap: 6px; max-width: 220px; height: 32px; padding: 0 8px 0 4px; border-radius: 4px; background: var(--ws-key); font-size: 13px; }
+.ws-files li:has(button) { padding-right: 0; }
+.ws-files img { width: 24px; height: 24px; border-radius: 2px; object-fit: cover; }
+.ws-files span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-files .ws-btn.is-icon { width: 28px; }
 
 .ws-top-end .ws-submit { margin-left: 6px; }
 .ws-submit[data-status='revision_requested'] svg { color: var(--ws-warn); }
@@ -475,7 +575,7 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-spot .is-middle { fill: var(--ws-wax); stroke: none; }
 .ws-spot text { fill: var(--ws-wax); stroke: #000; stroke-width: 3; font-size: 13px; font-weight: 600; }
 .ws-row { display: flex; align-items: center; min-height: 36px; padding: 0 8px; }
-.ws-row:hover, .ws-row:focus-within { background: var(--ws-key); }
+.ws-row:is(:hover, :focus-within, .is-lit) { background: var(--ws-key); }
 .ws-row.is-selected { background: var(--ws-tint); color: var(--ws-on-tint); }
 .ws-row.is-selected output { color: #d5dbe6; }
 .ws-row-main { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 4px 8px; border: 0; background: none; color: inherit; font: inherit; line-height: 1.3; text-align: left; cursor: pointer; }
@@ -483,7 +583,7 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-row-main:focus-visible { outline: 0; }
 .ws-row:has(> .ws-row-main:focus-visible) { outline: 1px solid var(--ws-accent-soft); outline-offset: -1px; }
 .ws-row-main svg:first-child { color: var(--ws-wax); }
-.ws-row-main span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; word-break: break-all; }
+.ws-row-main span { overflow-wrap: anywhere; }
 .ws-row-main output { margin-left: auto; color: var(--ws-dim); white-space: nowrap; }
 .ws-row-main .is-fail { color: var(--ws-warn); }
 .ws-row-main .is-open { color: var(--ws-dim); }
@@ -637,11 +737,17 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
   .ws-top:has(.ws-submit):has(.is-conflict, .is-failed) > .is-drop { width: 52px; }
   .ws-top:has(.ws-submit):has(.is-conflict, .is-failed) > .is-drop span { display: none; }
 }
-@container (max-width: 1032px) {
+@container (max-width: 1152px) {
+  .ws-top:has(.ws-submit, .is-conflict, .is-failed) > .is-drop { width: 52px; }
+  .ws-top:has(.ws-submit, .is-conflict, .is-failed) > .is-drop span { display: none; }
+}
+@container (max-width: 1072px) {
   .ws-top .ws-identity.ws-identity { flex-basis: 120px; }
   .ws-top .ws-btn.is-drop { width: 52px; }
   .ws-top .ws-btn.is-drop span { display: none; }
 }
+@container (max-width: 900px) { .ws-top .ws-cell { width: 34px; } }
+@container (max-width: 848px) { .ws-top > .ws-sep { display: none; } }
 @media (max-width: 1040px) { .ws-status :is(.ws-levels, .ws-reading) { display: none; } }
 @media (max-width: 640px) { .ws-status > :first-child { flex: 0 1 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
 /* On a phone, where a shared study may be opened, the bar takes a second line. */
@@ -651,7 +757,15 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
   .ws-top .ws-identity.ws-identity { flex: 1 1 240px; }
   .ws-dock, .ws-copilot, .ws-top-end > .ws-sep { display: none; }
 }
-@media (max-height: 640px) { .ws-rail:not(.is-end) .ws-cell { height: 32px; } .ws-rail .ws-cell::before { top: 1px; height: 30px; } .ws-more { top: 1px; height: 30px; } .ws-rail [role='group'] + [role='group']:not(:empty) { margin-top: 9px; } .ws-rail [role='group'] + [role='group']:not(:empty)::before { top: -5px; } }
+/* On a low screen the tools move closer together, in two steps, so that every sign of a scan stays in sight. */
+@media (max-height: 746px) {
+  .ws-rail.is-tools { --ws-place: 32px; --ws-apart: 9px; }
+  .ws-rail.is-tools .ws-cell { height: var(--ws-place); }
+  .ws-rail.is-tools .ws-cell::before, .ws-rail.is-tools .ws-more { top: 1px; height: calc(var(--ws-place) - 2px); }
+  .ws-rail.is-tools [role='group'] + [role='group']:not(:empty) { margin-top: var(--ws-apart); }
+  .ws-rail.is-tools [role='group'] + [role='group']:not(:empty)::before { top: calc((var(--ws-apart) + 1px) / -2); }
+}
+@media (max-height: 632px) { .ws-rail.is-tools { --ws-place: 28px; --ws-apart: 7px; } .ws-rail-names { height: 28px; } }
 
 /* ---- pictures of the report ---- */
 /* One fixed size on screen and on paper: pictures are drawn for it, so printing cannot re-flow them. */

@@ -22,7 +22,9 @@ export const PANELS = Object.freeze([
 
 /** Dragged narrower than half of `least`, the panel closes. */
 export const PANEL_WIDTH = Object.freeze({ least: 240, start: 280, most: 480 });
-export const COPILOT_WIDTH = Object.freeze({ least: 320, start: 420, most: 760 });
+/** The assistant takes a share of the screen (`.ws-copilot`) until someone gives it a width. */
+export const COPILOT_WIDTH = Object.freeze({ least: 320, start: null, most: 1100 });
+const OLD_START = 420; // was stored for everyone, so it says nothing about what anyone chose
 const within = ({ least, most }) => (width) => Math.round(Math.max(least, Math.min(most, width)));
 const clampWidth = within(PANEL_WIDTH);
 export const clampCopilot = within(COPILOT_WIDTH);
@@ -50,7 +52,9 @@ export function panelFromPrefs(prefs = {}) {
     panelWidth: Number.isFinite(prefs.panelWidth) ? clampWidth(prefs.panelWidth) : PANEL_WIDTH.start,
     copilot: prefs.copilot === true,
     copilotWide: false,
-    copilotWidth: Number.isFinite(prefs.copilotWidth) ? clampCopilot(prefs.copilotWidth) : COPILOT_WIDTH.start,
+    copilotModel: typeof prefs.copilotModel === 'string' ? prefs.copilotModel : null, // null: whatever the agent starts with
+    copilotEffort: typeof prefs.copilotEffort === 'string' ? prefs.copilotEffort : null,
+    copilotWidth: Number.isFinite(prefs.copilotWidth) && prefs.copilotWidth !== OLD_START ? clampCopilot(prefs.copilotWidth) : COPILOT_WIDTH.start,
   };
   if ('panel' in prefs) return { panel: isPanel(prefs.panel) ? prefs.panel : null, ...kept };
   return { panel: prefs.inspectorOpen === false ? null : FIRST_PANEL, ...kept };

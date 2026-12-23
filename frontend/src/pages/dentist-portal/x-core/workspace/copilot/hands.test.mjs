@@ -274,7 +274,7 @@ test('banyak draf diterima atau ditolak sekaligus, dan satu kali urung mengembal
   work.dispatch({ type: 'redo' });
   assert.deepEqual([work.state.objects.length - before.length, work.state.proposals.length], [3, 0]);
   work.dispatch({ type: 'undo' });
-  work.dispatch({ type: 'reject', ids });
+  work.dispatch({ type: 'clear', ids });
   assert.deepEqual([work.state.objects, work.state.proposals], [before, []]);
   work.dispatch({ type: 'undo' });
   assert.deepEqual(work.state.proposals, drafts, 'yang ditolak juga kembali');

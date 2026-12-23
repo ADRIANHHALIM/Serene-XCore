@@ -737,11 +737,17 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
   .ws-top:has(.ws-submit):has(.is-conflict, .is-failed) > .is-drop { width: 52px; }
   .ws-top:has(.ws-submit):has(.is-conflict, .is-failed) > .is-drop span { display: none; }
 }
-@container (max-width: 1032px) {
+@container (max-width: 1152px) {
+  .ws-top:has(.ws-submit, .is-conflict, .is-failed) > .is-drop { width: 52px; }
+  .ws-top:has(.ws-submit, .is-conflict, .is-failed) > .is-drop span { display: none; }
+}
+@container (max-width: 1072px) {
   .ws-top .ws-identity.ws-identity { flex-basis: 120px; }
   .ws-top .ws-btn.is-drop { width: 52px; }
   .ws-top .ws-btn.is-drop span { display: none; }
 }
+@container (max-width: 900px) { .ws-top .ws-cell { width: 34px; } }
+@container (max-width: 848px) { .ws-top > .ws-sep { display: none; } }
 @media (max-width: 1040px) { .ws-status :is(.ws-levels, .ws-reading) { display: none; } }
 @media (max-width: 640px) { .ws-status > :first-child { flex: 0 1 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
 /* On a phone, where a shared study may be opened, the bar takes a second line. */
@@ -751,7 +757,15 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
   .ws-top .ws-identity.ws-identity { flex: 1 1 240px; }
   .ws-dock, .ws-copilot, .ws-top-end > .ws-sep { display: none; }
 }
-@media (max-height: 640px) { .ws-rail:not(.is-end) .ws-cell { height: 32px; } .ws-rail .ws-cell::before { top: 1px; height: 30px; } .ws-more { top: 1px; height: 30px; } .ws-rail [role='group'] + [role='group']:not(:empty) { margin-top: 9px; } .ws-rail [role='group'] + [role='group']:not(:empty)::before { top: -5px; } }
+/* On a low screen the tools move closer together, in two steps, so that every sign of a scan stays in sight. */
+@media (max-height: 746px) {
+  .ws-rail.is-tools { --ws-place: 32px; --ws-apart: 9px; }
+  .ws-rail.is-tools .ws-cell { height: var(--ws-place); }
+  .ws-rail.is-tools .ws-cell::before, .ws-rail.is-tools .ws-more { top: 1px; height: calc(var(--ws-place) - 2px); }
+  .ws-rail.is-tools [role='group'] + [role='group']:not(:empty) { margin-top: var(--ws-apart); }
+  .ws-rail.is-tools [role='group'] + [role='group']:not(:empty)::before { top: calc((var(--ws-apart) + 1px) / -2); }
+}
+@media (max-height: 632px) { .ws-rail.is-tools { --ws-place: 28px; --ws-apart: 7px; } .ws-rail-names { height: 28px; } }
 
 /* ---- pictures of the report ---- */
 /* One fixed size on screen and on paper: pictures are drawn for it, so printing cannot re-flow them. */

@@ -30,7 +30,8 @@ export function Identity({ study, onBack }) {
 }
 
 /**
- * From left to right: whose picture, which arrangement, how it is shown, one step back.
+ * From left to right: whose picture, which arrangement, how it is shown and back to how it
+ * was at first, one step back.
  * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
  * control is in the same spot for every patient.
  */
@@ -81,6 +82,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
           items={FILTERS.map((id) => ({ id, name: t.view.filters[id], checked: filter === id, onPress: () => dispatch({ type: 'filter', filter: id }) }))}
         />
       )}
+      {icon('resetViews')}
       {!readOnly && <><Line />{icon('undo', { disabled: !steps.past })}{icon('redo', { disabled: !steps.future })}</>}
       <div className="ws-top-end">
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
@@ -141,7 +143,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
     ? !onShow && <strong>{t.status.held}</strong>
     : resting
       ? !state.objects.length && (readOnly ? t.status.idleReadOnly : t.status.idle)
-      : <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{message ? <span className="ws-message-line">{message}</span> : hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
+      : <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{message ? <span className="ws-message-line">{message.text ?? message}{message.undo && <> <button type="button" className="ws-link" onClick={() => run('undo')}>{t.clear.undo}</button></>}</span> : hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">

@@ -248,6 +248,8 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
     };
   }, [volume]);
 
+  useEffect(() => { if (state.resets) sceneRef.current?.look(VIEWS.front); }, [state.resets]);
+
   const planned = useMemo(() => state.objects.filter((o) => (o.kind === 'implant' || o.kind === 'segment' || (o.kind === 'nerve' && o.points.length > 1)) && !state.hiddenIds.includes(o.id)), [state.objects, state.hiddenIds]);
   const stateRef = useRef(state);
   stateRef.current = state;

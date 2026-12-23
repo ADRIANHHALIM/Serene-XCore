@@ -175,7 +175,7 @@ function Drawn({ of, state: { objects, proposals, volume, selectedId }, dispatch
         <div className="ws-drafts-all">
           <span>{copy.waiting(drafts.length)}</span>
           <button type="button" className="ws-btn is-small is-quiet" disabled={!free.length} onClick={() => dispatch({ type: 'adopt', ids: idsOf(free) })}><Glyph of="pass" size={16} />{copy.acceptAll}</button>
-          <button type="button" className="ws-btn is-small is-quiet" onClick={() => dispatch({ type: 'reject', ids: idsOf(drafts) })}><Glyph of="close" size={14} />{copy.discardAll}</button>
+          <button type="button" className="ws-btn is-small is-quiet" onClick={() => dispatch({ type: 'clear', ids: idsOf(drafts) })}><Glyph of="close" size={14} />{copy.discardAll}</button>
         </div>
       )}
       <ul className="ws-drafts">
@@ -193,7 +193,7 @@ function Line({ object: { id, kind }, name, value, shown, draft, fixed, dispatch
       {draft && (
         <>
           <button type="button" className="ws-btn is-icon is-quiet" disabled={fixed} aria-label={copy.accept(name)} title={copy.accept(name)} onClick={() => dispatch({ type: 'adopt', ids: [id] })}><Glyph of="pass" size={16} /></button>
-          <button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.discard(name)} title={copy.discard(name)} onClick={() => dispatch({ type: 'reject', ids: [id] })}><Glyph of="close" size={14} /></button>
+          <button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.discard(name)} title={copy.discard(name)} onClick={() => dispatch({ type: 'clear', ids: [id] })}><Glyph of="close" size={14} /></button>
         </>
       )}
     </li>

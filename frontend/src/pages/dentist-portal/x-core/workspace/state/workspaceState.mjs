@@ -35,6 +35,7 @@ const ZOOM_RANGE = [0.5, 20];
 const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
+const middle = (volume) => volume.dimensions.map((size) => Math.floor(size / 2));
 const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
 const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: REST });
 
@@ -67,7 +68,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
     railNames: Boolean(prefs.railNames),
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
-    crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
+    crosshair: middle(volume),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
@@ -75,6 +76,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     sections: { gapMm: 1, thicknessMm: 1 },
     view: wholeScan(volume),
     frames: freshFrames(),
+    resets: 0, // counts for the pictures that keep their own direction or slice
     seeThrough: null, // null: solid until there is a plan inside the bone to look at
     jaw: 'lower',
     limits: LIMITS,
@@ -295,6 +297,12 @@ function intoJoint(state) {
   return joints.length && !near ? lookAt(state, joints[0]) : state;
 }
 
+/** Where a layout begins: at the implant it shows, at a joint, at the front of the jaw. */
+function intoPlace(state) {
+  const implant = state.layout === 'implant' && chosenImplant(state);
+  return implant ? lookAt(state, middleOf(implant.points)) : intoJoint(intoJaw(state));
+}
+
 /** The rail keeps showing the member of a family that was used last. */
 function remember(state, tool = state.tool) {
   const kind = kindDrawn({ ...state, tool });
@@ -397,17 +405,19 @@ export function workspaceReducer(state, action) {
     case 'frame':
       return { ...state, frames: { ...state.frames, [action.frame]: action.view } };
     case 'resetViews':
-      return {
+      return intoPlace({
         ...state,
+        crosshair: middle(state.volume),
         view: wholeScan(state.volume),
         frames: freshFrames(),
+        resets: state.resets + 1,
         splits: { ...state.splits, [state.layout]: undefined },
         maximized: null,
         window: { ...state.presets.auto, preset: 'auto', invert: false },
         slab: { thicknessMm: 0, mode: 'mean' },
         orientation: UPRIGHT,
         filter: 'none',
-      };
+      });
     case 'look':
       return { ...applyLook(state, action.look), selectedId: action.id ?? state.selectedId };
 
@@ -558,8 +568,14 @@ export function workspaceReducer(state, action) {
       // From here on it is theirs: a single one is selected, so its bar is there to correct it with.
       return taken.length > 1 ? next : focusOn(next, objects.find(({ id }) => id === taken[0].id) || find(next, taken[0].replaces));
     }
-    case 'reject':
-      return withObjects(state, state.objects, state.proposals.filter(({ id }) => action.ids.includes(id)));
+    case 'clear': {
+      // Drawings and proposals alike, and however many: one step to undo. What is locked stays.
+      const gone = ({ id, locked }) => !locked && action.ids.includes(id);
+      const settled = state.proposals.filter(gone);
+      const objects = state.objects.filter((o) => !gone(o));
+      if (!settled.length && objects.length === state.objects.length) return state;
+      return { ...withObjects(state, objects, settled), selectedId: action.ids.includes(state.selectedId) ? null : state.selectedId };
+    }
     case 'discard':
       return { ...state, proposals: action.id ? state.proposals.filter(({ id }) => id !== action.id) : [] };
     case 'toggleHidden':
@@ -648,4 +664,25 @@ export const visiblePanes = (state) => {
   if (state.maximized) return [state.maximized];
   return state.layout === 'tmj' && !state.objects.some((o) => o.kind === 'joint') ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
 };
+/** The implant whose planes are shown: the one that is asked for or selected, or else the last. */
+export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+
+const PLANNED = ['implant', 'nerve'];
+/**
+ * What can be cleared from the pictures at once, by group. The line of the jaw and saved views
+ * are no drawings. What is locked stays, and is counted so that this can be said.
+ */
+export function clearable({ objects, proposals }, canPlan) {
+  const drawn = objects.filter(({ kind }) => !['arch', 'keyview'].includes(kind) && (canPlan || !PLANNED.includes(kind)));
+  const free = drawn.filter(({ locked }) => !locked);
+  const groups = {
+    marks: free.filter(({ kind }) => !PLANNED.includes(kind)),
+    ...Object.fromEntries(PLANNED.map((plan) => [plan, free.filter(({ kind }) => kind === plan)])),
+    drafts: proposals,
+  };
+  return {
+    groups: Object.entries(groups).filter(([, list]) => list.length > 0).map(([id, list]) => ({ id, ids: list.map((one) => one.id) })),
+    locked: drawn.length - free.length,
+  };
+}
 export const hiddenCount = (state) => state.objects.filter((o) => state.hiddenIds.includes(o.id)).length;

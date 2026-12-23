@@ -10,7 +10,7 @@ import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { jointAt, jointPane, planesOf, readingOf } from '../state/joints.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
-import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
+import { archPosition, chosenImplant, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
 import { newId } from '../ids.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
@@ -406,15 +406,13 @@ const flatSurface = (volume, frame, image) => ({
 
 /* ---- planes that follow an implant ---- */
 
-export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
-
 export function AlignedPane({ paneId, pane, ...common }) {
   const { state, dispatch, run, readOnly } = common;
   const { volume, slab } = state;
   const implant = chosenImplant(state);
   const arch = activeArch(state);
   const [shift, setShift] = useState(0);
-  useEffect(() => { setShift(0); }, [implant?.id]);
+  useEffect(() => { setShift(0); }, [implant?.id, state.resets]);
   // While the implant is dragged the picture stands still, so the hand has something to aim at.
   const heldRef = useRef(null);
   const held = state.drag?.id === implant?.id && state.dragging;
@@ -465,7 +463,7 @@ export function JointPane({ paneId, pane, scale = null, ...common }) {
   const { side, cut } = jointPane(paneId);
   const joint = jointAt(state, side);
   const [shift, setShift] = useState(0);
-  useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift]);
+  useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift, state.resets]);
   // Something measured beside the middle is shown on the slice it was measured in.
   const chosen = state.objects.find(({ id, planeId }) => id === state.selectedId && planeId === paneId);
   useEffect(() => { if (chosen && joint) setShift(Math.round(intoFrame(planesOf(volume, joint)[cut], chosen.points[0])[2] * 4) / 4); }, [chosen?.id]); // eslint-disable-line react-hooks/exhaustive-deps

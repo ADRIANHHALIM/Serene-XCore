@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
 import { buildWindowPresets } from '../volume/windowing.mjs';
 import { ellipseEnds, fromRecord, kindDrawn, measure, reshapeEllipse, thinned, toolFor, toRecord, variantByKey } from './measurements.mjs';
-import { archPosition, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
+import { archPosition, clearable, createWorkspaceState, hiddenCount, lookOf, visiblePanes, workspaceReducer } from './workspaceState.mjs';
 import { COMMANDS, commandForEvent, formatKey, TOOL_GROUPS } from '../toolRegistry.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 import { painted, unpack } from '../volume/mask.mjs';
@@ -180,6 +180,49 @@ test('memilih alat rencana membawa tata letak yang diperlukan, alat lain tidak m
   assert.equal(run(open(), { type: 'tool', tool: 'nerve' }).layout, 'arch');
   assert.equal(run(open(), { type: 'tool', tool: 'distance' }).layout, 'mpr');
   assert.equal(run(open(), { type: 'layout', layout: 'implant' }, { type: 'tool', tool: 'implant' }).layout, 'implant');
+});
+
+test('kembalikan tampilan membawa pulang dari mana pun, di setiap tata letak, tanpa menyentuh coretan', () => {
+  const mark = (kind, id, points, more = {}) => ({ type: 'add', object: { id, kind, planeId: null, points, label: '', locked: false, ...more } });
+  const lost = [
+    { type: 'crosshair', index: [3, 150, 2] }, { type: 'view', zoom: 9, centre: [0, 0, 0] }, { type: 'maximize', pane: 'axial' }, { type: 'split', split: { x: 0.9 } },
+    { type: 'window', patch: { width: 3, center: 9 } }, { type: 'invert' }, { type: 'slab', patch: { thicknessMm: 20 } }, ...['pano', 'sections', 'aligned', 'joint'].map((frame) => ({ type: 'frame', frame, view: { zoom: 7, x: 90, y: -90 } })),
+  ];
+  for (const layout of ['mpr', 'arch', 'implant', 'volume', 'tmj']) {
+    const fresh = run(open(), { type: 'layout', layout });
+    const back = run(fresh, ...lost, { type: 'resetViews' });
+    assert.deepEqual(lookOf(back), lookOf(fresh), layout);
+    assert.deepEqual([back.splits[layout], back.resets], [undefined, 1], 'juga ukuran bidang, dan arah 3D diberi tahu');
+  }
+  // What a layout is about is where it begins, however far away that is.
+  const near = (state, place) => Math.hypot(...state.crosshair.map((at, axis) => (at / 2) - place[axis])) < 0.5;
+  const planned = run(open(), mark('implant', 'i', [[16, 34, 30], [16, 34, 20]], { diameter: 4, length: 10, tooth: '46' }), mark('implant', 'j', [[64, 34, 30], [64, 34, 20]], { diameter: 4, length: 10, tooth: '36' }), { type: 'layout', layout: 'implant' }, { type: 'select', id: 'i' });
+  assert.ok(near(run(planned, ...lost, { type: 'resetViews' }), [16, 34, 25]), 'implan yang dipilih');
+  assert.ok(near(run(planned, { type: 'select', id: null }, ...lost, { type: 'resetViews' }), [64, 34, 25]), 'atau yang terakhir');
+  const reset = run(planned, ...lost, { type: 'resetViews' });
+  assert.deepEqual([reset.objects, reset.selectedId, reset.past.length], [planned.objects, 'i', planned.past.length], 'coretan dan pilihan tetap');
+});
+
+test('hapus sekaligus: jumlahnya disebut per jenis, yang dikunci tetap, dan sekali urung mengembalikan semuanya', () => {
+  const kinds = { d: 'distance', a: 'arrow', s: 'segment', b: 'shape', i: 'implant', n: 'nerve', k: 'implant', arch: 'arch', v: 'keyview' };
+  const objects = Object.entries(kinds).map(([id, kind]) => ({ id, kind, planeId: null, points: [[16, 34, 30], [16, 34, 20]], diameter: 4, length: 10, locked: id === 'k', label: '', unchecked: [] }));
+  const proposals = ['p', 'q'].map((id) => ({ id, kind: 'distance', planeId: 'axial', points: [[1, 1, 1], [5, 5, 1]], label: '', locked: false }));
+  const state = { ...open(), objects, proposals, selectedId: 'd' };
+  const { groups, locked } = clearable(state, true);
+  assert.deepEqual(groups, [{ id: 'marks', ids: ['d', 'a', 's', 'b'] }, { id: 'implant', ids: ['i'] }, { id: 'nerve', ids: ['n'] }, { id: 'drafts', ids: ['p', 'q'] }]);
+  assert.equal(locked, 1);
+  assert.deepEqual(clearable(state, false), { groups: [groups[0], groups[3]], locked: 0 }, 'tanpa izin mengubah rencana, implan dan saraf tidak ditawarkan');
+  assert.deepEqual(clearable(open(), true), { groups: [], locked: 0 });
+
+  const cleared = run(state, { type: 'clear', ids: [...groups.flatMap(({ ids }) => ids), 'k'] });
+  assert.deepEqual([cleared.objects.map(({ id }) => id), cleared.proposals, cleared.selectedId, cleared.past.length], [['k', 'arch', 'v'], [], null, 1]);
+  const back = run(cleared, { type: 'undo' });
+  assert.deepEqual([back.objects, back.proposals], [objects, proposals]);
+  const again = run(back, { type: 'redo' });
+  assert.deepEqual([again.objects.length, again.proposals.length], [3, 0]);
+  const some = run(state, { type: 'clear', ids: ['p'] });
+  assert.deepEqual([some.objects, some.proposals.length, some.selectedId], [objects, 1, 'd'], 'yang lain tidak tersentuh, juga pilihannya');
+  assert.equal(run(state, { type: 'clear', ids: ['k', 'tidak ada'] }), state, 'tidak ada yang terhapus, tidak ada langkah urung yang kosong');
 });
 
 test('usulan kurva tidak menjadi data sebelum diterima atau diubah', () => {

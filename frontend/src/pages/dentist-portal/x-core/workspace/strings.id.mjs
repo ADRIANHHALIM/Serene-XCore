@@ -23,6 +23,17 @@ export const t = Object.freeze({
   showNames: 'Tampilkan nama alat',
   hideNames: 'Ciutkan: sembunyikan nama alat',
   fold: 'Ciutkan',
+  // Everything of a kind taken off the pictures at once.
+  clear: {
+    name: 'Hapus coretan',
+    short: 'Hapus',
+    group: { marks: (n) => `Hapus ${n} ukuran dan tanda`, implant: (n) => `Hapus ${n} implan`, nerve: (n) => `Hapus ${n} saraf`, drafts: (n) => `Hapus ${n} draf AI` },
+    all: (n) => `Hapus semua, ${n} coretan`,
+    locked: (n) => `${n} yang dikunci tetap ada`,
+    allLocked: 'Semua coretan dikunci',
+    done: (n) => `${n} coretan dihapus.`,
+    undo: 'Urungkan',
+  },
   moreLike: (name) => `Pilihan lain untuk ${name}`,
   layouts: 'Tata letak',
 
@@ -63,7 +74,7 @@ export const t = Object.freeze({
     keepTool: ['Alat tetap aktif', 'Pakai alat berulang tanpa memilihnya lagi.'],
     invert: ['Balik hitam putih', ''],
     crosshairVisible: ['Garis posisi', 'Garis yang menunjukkan tempat yang sama di semua irisan.'],
-    resetViews: ['Kembalikan tampilan', 'Pembesaran, posisi, kecerahan, dan tebal irisan ke awal. Coretan tidak berubah.'],
+    resetViews: ['Kembalikan tampilan', 'Pembesaran, posisi, arah 3D, kecerahan, dan tebal irisan ke awal. Coretan tidak berubah.'],
     layoutMpr: ['Irisan', 'MPR: aksial, koronal, sagital, dan 3D pada satu skala.'],
     layoutArch: ['Panoramik', 'Panoramik dan potongan melintang di sepanjang lengkung rahang.'],
     layoutImplant: ['Implan', 'Dua bidang yang sejajar dengan implan terpilih.'],

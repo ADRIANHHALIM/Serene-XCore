@@ -249,7 +249,14 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
       if (stateRef.current.panel !== 'compare') dispatch({ type: 'panel', panel: 'compare' });
       return;
     }
+    if (command.id === 'clear') {
+      dispatch({ type: 'tool', tool: 'select' }); // with whatever was half drawn
+      dispatch({ type: 'clear', ids: command.ids });
+      setMessage({ text: t.clear.done(command.ids.length), undo: true });
+      return;
+    }
     if (command.id === 'undo' || command.id === 'redo') {
+      setMessage(null);
       const far = thereRef.current;
       const which = command.id === 'undo' ? 'past' : 'future';
       const farHas = Boolean(far?.state[which].length);
@@ -343,9 +350,12 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
   const hint = (comparison.nudging && { name: t.compare.nudge, hint: t.compare.hint.nudge })
     || (comparison.spotting && { name: t.compare.spots, hint: t.compare.hint.spots(...nextSpot(comparison)) });
+  // Pressed with the mouse, a button gives the keys back to the pictures: Space moves them again
+  // instead of pressing it once more, and its name does not come up over them.
+  const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
   return (
-    <div ref={alone} className={`ws${state.railNames ? ' has-names' : ''}`}>
+    <div ref={alone} className={`ws${state.railNames ? ' has-names' : ''}`} onClick={handBack}>
       <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
       <ToolRail {...shared} bare={bare} />
       <div className="ws-center">

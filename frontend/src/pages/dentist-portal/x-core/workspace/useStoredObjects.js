@@ -63,7 +63,7 @@ export default function useStoredObjects({ study, volume, instance, objects, dis
 
   let status = 'idle';
   if (persistence.error) status = 'failed';
-  else if (persistence.saving) status = 'saving';
+  else if (persistence.saving || (persistence.waiting && everSaved)) status = 'saving';
   else if (everSaved) status = 'saved';
   return { status, retry: () => persistence.flushPendingSave().catch(() => {}) };
 }

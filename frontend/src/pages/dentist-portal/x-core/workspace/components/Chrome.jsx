@@ -140,7 +140,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
       {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
       {!pointed && (reading?.refusal
         ? warn(reading.refusal)
-        : <span role="status"><strong>{nameOf(bare ? 'peek' : kind)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>)}
+        : <span role="status"><strong>{nameOf(bare ? 'peek' : kind)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{!bare && (message ? <span className="ws-message-line">{message}</span> : hint && `: ${hint}`)}</span>)}
       {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
       {waiting > 0 && warn(t.status.waiting(waiting))}

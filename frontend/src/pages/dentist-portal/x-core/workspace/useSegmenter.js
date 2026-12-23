@@ -74,6 +74,7 @@ export default function useSegmenter({ volume, state, dispatch, setMessage }) {
     if (!seeding || !ref.current) return undefined;
     let current = true;
     const { id, point, level } = seeding;
+    if (point) setMessage(null);
     // One at a time, and only the newest is still worth asking when it is its turn.
     chain.current = chain.current.then(async () => {
       if (!current || !ref.current) return;

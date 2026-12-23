@@ -256,6 +256,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
     }
     if (command.id === 'imageBack' || command.id === 'imageNext') go(command.id === 'imageNext' ? 1 : -1);
     else if (command.kind === 'tool') {
+      setMessage(null); // whatever was said was about something else
       if (command.writes) setCovered(false); // nobody draws on what they cannot see
       dispatch({ type: 'tool', tool: command.id, variant: variant ?? variantByKey({}, command.id) });
     } else if (command.id === 'peek') setCovered((now) => !now);

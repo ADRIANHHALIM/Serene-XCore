@@ -46,6 +46,8 @@ export default function usePersistentAnnotations({
 }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // A change is on its way as soon as it is made, not only once its request has left.
+  const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState(null);
   const [hydrated, setHydrated] = useState(false);
   const hydratedRef = useRef(false);
@@ -337,6 +339,8 @@ export default function usePersistentAnnotations({
       }
     });
     saveQueueRef.current = queuedSave;
+    const sent = () => { if (!saveTimerRef.current) setWaiting(false); };
+    queuedSave.then(sent, sent);
     return queuedSave;
   }, [buildSaveSnapshot, canSaveToApi, cancelScheduledLocalWrite, clearDraftBackup, enabled, isClinicalRecord, markAdoptedFromServer, seriesUid, setAnnotations, studyId, viewerType, writeDraftBackup, writeLocalCache]);
 
@@ -448,6 +452,7 @@ export default function usePersistentAnnotations({
     if (!enabled || !seriesUid || !viewerType || !hydratedRef.current) return undefined;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
+      setWaiting(false);
       return undefined;
     }
 
@@ -461,7 +466,9 @@ export default function usePersistentAnnotations({
     }
 
     if (canSaveToApi) {
+      setWaiting(true);
       saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
         flushPendingSave().catch(() => {});
       }, SAVE_DEBOUNCE_MS);
     }
@@ -507,5 +514,5 @@ export default function usePersistentAnnotations({
     };
   }, [cancelScheduledLocalWrite, enabled]);
 
-  return { loading, hydrated, saving, error, flushPendingSave };
+  return { loading, hydrated, saving, waiting, error, flushPendingSave };
 }

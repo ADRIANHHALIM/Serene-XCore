@@ -14,7 +14,7 @@ import { endStep, withStep, withWords } from './trail.mjs';
  * only when that was started with the address of a running `xcore-agent`. A build for
  * others never has it, whatever its settings, because the sign-in behind it is personal.
  */
-export const COPILOT_READY = Boolean(import.meta.env.DEV && import.meta.env.VITE_COPILOT_PROXY);
+export const COPILOT_READY = import.meta.env.DEV && Boolean(import.meta.env.VITE_COPILOT_PROXY);
 
 const NOTHING = { draft: '', files: [], trouble: null, unsent: false, reading: 0 };
 const post = (path, body, signal) => fetch(`/copilot/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
@@ -28,7 +28,7 @@ const unlessStopped = (work, signal) => new Promise((resolve, reject) => { signa
  *
  * `desk` is what the picture that is open lets a person do. It is put here anew with every change.
  */
-export function createTalk() {
+function openTalk() {
   let shown = { offer: null, turns: [], written: NOTHING }; // turns: { id, question, files, trail, about, status, reason, fresh, began, took }
   const listeners = new Set();
   const show = (next) => { shown = { ...shown, ...next(shown) }; listeners.forEach((listener) => listener()); };
@@ -173,3 +173,8 @@ export function createTalk() {
     close: () => { stop(); engines.close(); },
   };
 }
+
+const SILENCE = { offer: null, turns: [], written: NOTHING };
+/** Where there is no assistant: nothing is said and nothing proposed, and a build carries none of the above along. */
+const nobody = () => ({ get: () => SILENCE, subscribe: () => () => {}, sit() {}, draftsOf: () => [], leave() {}, meet() {}, close() {} });
+export const createTalk = COPILOT_READY ? openTalk : nobody;

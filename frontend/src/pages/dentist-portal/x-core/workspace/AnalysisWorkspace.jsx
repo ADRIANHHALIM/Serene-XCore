@@ -218,8 +218,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames, barAt: state.barAt });
-  }, [flat, state.barAt, state.copilot, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames, barAt: state.barAt });
+  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);

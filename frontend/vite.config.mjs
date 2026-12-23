@@ -5,6 +5,7 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 const backendTarget = process.env.E2E_PROXY || process.env.VITE_API_BASE_URL || 'http://localhost:8080';
 
 export default defineConfig({
+  ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   build: {
     outDir: 'dist',
     chunkSizeWarningLimit: 3000,
@@ -18,6 +19,8 @@ export default defineConfig({
     host: '0.0.0.0',
     strictPort: true,
     proxy: {
+      // The draft of the assistant, a program of its own on this computer: see xcore-agent.
+      ...(process.env.VITE_COPILOT_PROXY ? { '/copilot/': { target: process.env.VITE_COPILOT_PROXY, changeOrigin: true } } : {}),
       '/api': {
         target: backendTarget,
         changeOrigin: true,

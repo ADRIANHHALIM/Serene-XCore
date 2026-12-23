@@ -1,5 +1,6 @@
 import { flatDirection, flatHeight, fromFlat, SECTION_WIDTH_MM, toFlat } from './arch.mjs';
-import { STORED_MAX, worldToIndex } from './sourceVolume.mjs';
+import { indexToPlane, planeToIndex } from './planes.mjs';
+import { indexToWorld, STORED_MAX, worldToIndex } from './sourceVolume.mjs';
 
 /**
  * Flat pictures through the scan at any angle. A frame has a centre and three unit
@@ -53,6 +54,51 @@ export function implantFrames(volume, arch, implant, sizeMm = 34) {
   return {
     across: { centre, u: across, v: down, n: right, ...size },
     along: { centre, u: right, v: down, n: across, ...size },
+  };
+}
+
+/**
+ * The plane through the line `a`-`b` that stands upright on the picture it was drawn in;
+ * `right` and `down` are the directions of that picture. What runs most up and down in the
+ * patient is upright in it.
+ */
+export function cutFrame(volume, [a, b], [right, down], offsetMm = 0) {
+  const up = flatDirection(volume, [0, 0, 1]);
+  const line = unit(minus(b, a));
+  const into = unit(cross(right, down));
+  const [wide, tall] = Math.abs(dot(line, up)) > Math.abs(dot(into, up)) ? [into, line] : [line, into];
+  const v = dot(tall, up) > 0 ? tall.map((value) => -value) : tall;
+  const n = unit(cross(wide, v));
+  const side = Math.max(24, Math.min(90, Math.hypot(...minus(b, a)) * 1.6));
+  return { centre: move(a.map((value, axis) => (value + b[axis]) / 2), n, offsetMm), u: wide, v, n, widthMm: side, heightMm: side };
+}
+
+/** How the pixels of slice `n` relate to the scan. Shared with the other examination. */
+export function sliceGeometry(volume, plane, n) {
+  const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
+  const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
+  return {
+    pixel: [plane.uSpacing, plane.vSpacing],
+    toWorld,
+    geometry: toWorld, // the same for whatever else is shown on these pixels
+    project: (point) => {
+      const index = worldToIndex(volume, point);
+      const { u, v } = indexToPlane(plane, index);
+      return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
+    },
+  };
+}
+
+/** The same for the panoramic: along the arch, and down from the middle of its height. */
+export function panoramicGeometry(volume, arch) {
+  const middle = flatHeight(volume) / 2;
+  return {
+    toWorld: (x, y) => fromFlat(volume, [...arch.at(x + (arch.length / 2)).point, middle - y]),
+    project: (point) => {
+      const flat = toFlat(volume, point);
+      const { s, outside } = arch.locate(flat);
+      return [s - (arch.length / 2), middle - flat[2], outside];
+    },
   };
 }
 

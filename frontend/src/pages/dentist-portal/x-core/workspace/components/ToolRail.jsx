@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import Glyph from './Glyph';
 import Menu, { Tip } from './Menu';
 import { getCommand, isAvailable, RAIL_MODES, TOOL_GROUPS } from '../toolRegistry.mjs';
+import useHand from '../copilot/useHand';
 import { kindDrawn, toolFor } from '../state/measurements.mjs';
 import { t } from '../strings.id.mjs';
 
@@ -19,6 +20,7 @@ const keysOf = (kind) => { const { tool } = toolFor(kind); const { key } = getCo
  */
 export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare }) {
   const { railNames } = state;
+  const agents = useHand((hand) => hand?.tool ?? null); // the tool the assistant is using, beside the person's own
   const [open, setOpen] = useState(null); // { family, anchor }
   const close = useCallback(() => setOpen(null), []);
   const usable = (kind) => {
@@ -36,7 +38,7 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
       setOpen(open?.family === family ? null : { family, anchor: tool.querySelector('.ws-cell'), box: tool.getBoundingClientRect() });
     };
     return (
-      <div key={family[0]} className="ws-tool" data-tool={shown}>
+      <div key={family[0]} className={`ws-tool${family.includes(agents) ? ' is-agent' : ''}`} data-tool={shown} data-kinds={family.join(' ')}>
         <button
           type="button"
           className="ws-cell"
@@ -46,7 +48,7 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
           onContextMenu={(event) => { event.preventDefault(); if (many) unfold(event); }}
           onKeyDown={(event) => { if (many && event.key === 'ArrowRight') { event.preventDefault(); unfold(event); } }}
         >
-          <Glyph of={shown} size={railNames ? 20 : 22} />{railNames && <span>{t.short[shown]}</span>}
+          <Glyph of={family.includes(agents) ? agents : shown} size={railNames ? 20 : 22} />{railNames && <span>{t.short[shown]}</span>}
         </button>
         {many && <button type="button" className="ws-more" tabIndex={-1} aria-label={t.moreLike(nameOf(shown))} title={railNames ? t.moreLike(nameOf(shown)) : undefined} aria-haspopup="menu" aria-expanded={open?.family === family} onClick={unfold}><Glyph of="more" size={9} /></button>}
         {!railNames && <Tip keys={keysOf(shown)}>{nameOf(shown)}</Tip>}

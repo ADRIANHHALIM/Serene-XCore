@@ -78,6 +78,8 @@ function Floating({ state, target, places, stageRef, dispatch, label, children }
           const extent = view.size.width > 0 && extentOf(target.kind === 'segment' ? { ...target, corners: cornersOf(target.mask, state.volume) } : { ...target, tops }, { ...view, units: perUnit ? 1 / perUnit : 1, here });
           if (!extent) return false;
           const rect = element.getBoundingClientRect();
+          const words = element.querySelector(`.ws-label [data-object="${target.id}"]`)?.getBoundingClientRect(); // they can be anywhere near it
+          if (words) Object.assign(extent, { left: Math.min(extent.left, words.left - rect.left), right: Math.max(extent.right, words.right - rect.left), top: Math.min(extent.top, words.top - rect.top), bottom: Math.max(extent.bottom, words.bottom - rect.top) });
           const [dx, dy] = [rect.left - stage.left, rect.top - stage.top];
           box = { left: extent.left + dx, right: extent.right + dx, top: extent.top + dy, bottom: extent.bottom + dy };
           pane = { top: dy, bottom: dy + rect.height };

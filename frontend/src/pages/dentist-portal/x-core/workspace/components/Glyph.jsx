@@ -84,8 +84,11 @@ const GLYPHS = {
   approval: <><path d="M8.500 5H6v15.500h12V5h-2.500" /><path d="M8.500 3.500h7v3.200h-7z" /><path d="m9 13.200 2.200 2.200 4-4.400" /></>,
   help: <><circle cx="12" cy="12" r="8.5" /><path d="M9.3 9.600a2.7 2.7 0 1 1 4 2.400c-.9.5-1.3 1-1.3 2" />{dot(12, 16.7, .95)}</>,
   assistant: <path d={star} />,
+  send: <path d="M12 19V5.500M6 11.5l6-6 6 6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  file: <><path d="M6.500 3.500h7l4 4v13h-11z" /><path d="M13.500 3.500v4h4" /></>,
+  halt: <rect x="7" y="7" width="10" height="10" rx="1.5" />,
   panel: <>{frame}<path d="M14.5 4.500v15" /></>,
-  dockOut: <>{frame}<path d="M9 4.500v15M17.5 12h-5M14.5 9.5 12 12l2.5 2.5" /></>,
   minimize: <path d="M6 17.500h12" />,
 
   pass: <path d="m5 12.5 4.7 4.700L19 7.5" />,

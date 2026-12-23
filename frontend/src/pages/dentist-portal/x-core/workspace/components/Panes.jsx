@@ -4,8 +4,8 @@ import ImagePane from './ImagePane';
 import SliceRuler from './SliceRuler';
 import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_MM, toFlat } from '../volume/arch.mjs';
 import { fitScale } from '../volume/arrange.mjs';
-import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame } from '../volume/frames.mjs';
-import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
+import { extractFrame, implantFrames, intoFrame, move, outOfFrame, panoramicGeometry, sectionFrame, sliceGeometry } from '../volume/frames.mjs';
+import { scaleBarFor, sliceNumber } from '../volume/planes.mjs';
 import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { jointAt, jointPane, planesOf, readingOf } from '../state/joints.mjs';
@@ -24,22 +24,6 @@ export const grey = (volume, point) => {
 export const reticle = ([x, y], { width, height }) => `M${x} 0V${y - RETICLE_GAP}M${x} ${y + RETICLE_GAP}V${height}M0 ${y}H${x - RETICLE_GAP}M${x + RETICLE_GAP} ${y}H${width}`;
 
 /* ---- axial, coronal, sagittal ---- */
-
-/** How the pixels of slice `n` relate to the scan. Shared with the other examination. */
-export function sliceGeometry(volume, plane, n) {
-  const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
-  const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
-  return {
-    pixel: [plane.uSpacing, plane.vSpacing],
-    toWorld,
-    geometry: toWorld, // the same for whatever else is shown on these pixels
-    project: (point) => {
-      const index = worldToIndex(volume, point);
-      const { u, v } = indexToPlane(plane, index);
-      return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
-    },
-  };
-}
 
 export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], date = null, ...common }) {
   const { state, dispatch } = common;
@@ -226,22 +210,17 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
   const image = useMemo(() => (arch ? extractPanoramic(volume, arch, { ...pano, coarse }) : null), [arch, coarse, pano, volume]);
   const surface = useMemo(() => {
     if (!image) return null;
-    const toWorld = (x, y) => fromFlat(volume, [...arch.at(x + (arch.length / 2)).point, (tall / 2) - y]);
+    const geometry = panoramicGeometry(volume, arch);
     return {
+      ...geometry,
       image,
       curved: true,
       shadow: true,
       pixel: [image.uSpacing, image.vSpacing],
-      toWorld,
-      project: (point) => {
-        const flat = toFlat(volume, point);
-        const { s, outside } = arch.locate(flat);
-        return [s - (arch.length / 2), (tall / 2) - flat[2], outside];
-      },
-      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      valueAt: (x, y) => grey(volume, geometry.toWorld(x, y)),
       refuses: (name) => (name === 'nerve' ? null : (name === 'arch' && t.refuse.arch) || t.refuse.pano),
     };
-  }, [arch, image, tall, volume]);
+  }, [arch, image, volume]);
 
   if (!surface) return <EmptyPane id="pano" title={t.planes.pano} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
   const here = archPosition(state).s;

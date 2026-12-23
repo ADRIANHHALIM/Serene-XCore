@@ -6,7 +6,9 @@ import ViewPanel from './panels/ViewPanel';
 import InfoPanel from './panels/InfoPanel';
 import ApprovalPanel from './panels/ApprovalPanel';
 import ComparePanel from './panels/ComparePanel';
+import AgentHand from './AgentHand';
 import Copilot from './Copilot';
+import useCopilot, { COPILOT_READY } from '../copilot/useCopilot';
 import { FIRST_PANEL, PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
 import { getCommand } from '../toolRegistry.mjs';
 import { t } from '../strings.id.mjs';
@@ -21,6 +23,7 @@ const CONTENT = { case: CasePanel, view: ViewPanel, compare: ComparePanel, info:
 export default function SideRail(props) {
   const { state, dispatch, run } = props;
   const { panelWidth, railNames } = state;
+  const talk = useCopilot(state, dispatch); // kept while its panel is closed
   const usable = PANELS.filter(({ needs }) => !needs || props[needs]);
   const exists = (id) => usable.some((item) => item.id === id);
   // A panel kept open from another study may not exist in this one.
@@ -60,7 +63,8 @@ export default function SideRail(props) {
           </div>
         </nav>
       </div>
-      {state.copilot && <Copilot state={state} dispatch={dispatch} />}
+      {state.copilot && <Copilot state={state} dispatch={dispatch} may={(object) => !props.readOnly && (object.kind !== 'implant' || props.canPlan)} talk={COPILOT_READY ? talk : null} />}
+      {talk.busy && <AgentHand />}
     </>
   );
 }

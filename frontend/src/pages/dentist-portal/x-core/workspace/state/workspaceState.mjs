@@ -80,6 +80,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     limits: LIMITS,
     nextImplant: { diameter: DEFAULT_DIAMETER },
     objects: [],
+    proposals: [], // drawn by the assistant; nothing stores or reports them until a person takes them over
     hiddenIds: [],
     selectedId: null,
     selectedOn: null, // the picture it was picked in, so its bar appears there
@@ -119,10 +120,12 @@ export function applyLook(state, look) {
   };
 }
 
-const withObjects = (state, objects) => ({
+/** A step back holds what there was, and the proposals that this step took away, if any. */
+const withObjects = (state, objects, settled = []) => ({
   ...state,
   objects,
-  past: [...state.past, state.objects].slice(-HISTORY_LIMIT),
+  proposals: state.proposals.filter((o) => !settled.includes(o)),
+  past: [...state.past, { objects: state.objects, settled }].slice(-HISTORY_LIMIT),
   future: [],
 });
 
@@ -179,7 +182,7 @@ function lookAt(state, world) {
 }
 
 /** Which canal a point belongs to, also in a scan that does not say which side is right. */
-const half = (state, point) => { if (state.volume.flat) return sideOf(state.volume, point); return toFlat(state.volume, point)[0] < ((state.volume.planes.axial.width - 1) * state.volume.planes.axial.uSpacing) / 2 ? 'right' : 'left'; };
+export const half = (state, point) => { if (state.volume.flat) return sideOf(state.volume, point); return toFlat(state.volume, point)[0] < ((state.volume.planes.axial.width - 1) * state.volume.planes.axial.uSpacing) / 2 ? 'right' : 'left'; };
 
 /** A canal belongs to one side; clicking on the other side starts, or continues, that one. */
 function addNervePoint(state, { point, checked: seen, id }) {
@@ -350,7 +353,7 @@ export function workspaceReducer(state, action) {
     }
     case 'scale': {
       const volume = { ...state.volume, scaleInfo: action.info, scale: scaleFrom(action.info) };
-      return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects) };
+      return { ...state, volume, calibrating: null, objects: refitImplants(volume, state.objects), proposals: refitImplants(volume, state.proposals) };
     }
     case 'rotate':
       return { ...state, orientation: { ...state.orientation, rotation: (state.orientation.rotation + action.by + 360) % 360 }, view: wholeScan(state.volume) };
@@ -504,7 +507,7 @@ export function workspaceReducer(state, action) {
     }
     case 'midline': {
       const next = ownArch(state);
-      return { ...next, past: [...state.past, state.objects].slice(-HISTORY_LIMIT), future: [], objects: next.objects.map((o) => (o.kind === 'arch' ? { ...o, midline: action.s } : o)) };
+      return { ...next, past: [...state.past, { objects: state.objects, settled: [] }].slice(-HISTORY_LIMIT), future: [], objects: next.objects.map((o) => (o.kind === 'arch' ? { ...o, midline: action.s } : o)) };
     }
 
     case 'select':
@@ -539,6 +542,26 @@ export function workspaceReducer(state, action) {
         : state;
     case 'add':
       return withObjects(state, [...state.objects, action.object]);
+    case 'propose':
+      // Under a known id it is the same proposal, drawn better.
+      return { ...state, proposals: state.proposals.some(({ id }) => id === action.object.id) ? state.proposals.map((o) => (o.id === action.object.id ? action.object : o)) : [...state.proposals, action.object] };
+    case 'adopt': {
+      // However many there are, it is one step to undo.
+      const taken = state.proposals.filter(({ id, replaces }) => action.ids.includes(id) && !(replaces && find(state, replaces)?.locked));
+      if (!taken.length) return state;
+      const objects = taken.reduce((all, { replaces, ...made }) => {
+        // One that is meant for something already there takes its place.
+        const old = replaces && all.find(({ id }) => id === replaces);
+        return old ? all.map((o) => (o === old ? { ...old, ...made, id: old.id } : o)) : [...all, made];
+      }, state.objects);
+      const next = withObjects(state, objects, taken);
+      // From here on it is theirs: a single one is selected, so its bar is there to correct it with.
+      return taken.length > 1 ? next : focusOn(next, objects.find(({ id }) => id === taken[0].id) || find(next, taken[0].replaces));
+    }
+    case 'reject':
+      return withObjects(state, state.objects, state.proposals.filter(({ id }) => action.ids.includes(id)));
+    case 'discard':
+      return { ...state, proposals: action.id ? state.proposals.filter(({ id }) => id !== action.id) : [] };
     case 'toggleHidden':
       return {
         ...state,
@@ -550,7 +573,10 @@ export function workspaceReducer(state, action) {
       return { ...state, hiddenIds: [] };
     case 'focus': {
       const object = find(state, action.id);
-      return object ? focusOn(state, object, action.pointIndex) : state;
+      if (object) return focusOn(state, object, action.pointIndex);
+      const proposal = state.proposals.find(({ id }) => id === action.id);
+      // The planes along an implant follow the ones of the plan; a proposal is seen in the section.
+      return proposal ? focusOn(state, proposal.kind === 'implant' ? { ...proposal, kind: 'distance' } : proposal) : state;
     }
     case 'hydrate': {
       const kept = state.objects.filter((o) => !action.kinds.includes(o.kind));
@@ -558,14 +584,16 @@ export function workspaceReducer(state, action) {
     }
     case 'undo': {
       if (!state.past.length) return state;
-      const objects = refitImplants(state.volume, state.past[state.past.length - 1]);
-      return { ...state, objects, past: state.past.slice(0, -1), future: [state.objects, ...state.future], selectedId: keepSelection(state, objects) };
+      const { objects: before, settled } = state.past.at(-1);
+      const objects = refitImplants(state.volume, before);
+      return { ...state, objects, proposals: [...state.proposals, ...refitImplants(state.volume, settled)], past: state.past.slice(0, -1), future: [{ objects: state.objects, settled }, ...state.future], selectedId: keepSelection(state, objects) };
     }
     case 'redo': {
       if (!state.future.length) return state;
       const [again, ...future] = state.future;
-      const objects = refitImplants(state.volume, again);
-      return { ...state, objects, past: [...state.past, state.objects], future, selectedId: keepSelection(state, objects) };
+      const objects = refitImplants(state.volume, again.objects);
+      const settled = state.proposals.filter(({ id }) => again.settled.some((o) => o.id === id));
+      return { ...state, objects, proposals: state.proposals.filter((o) => !settled.includes(o)), past: [...state.past, { objects: state.objects, settled }], future, selectedId: keepSelection(state, objects) };
     }
 
     case 'panel': {
@@ -579,7 +607,12 @@ export function workspaceReducer(state, action) {
       return { ...state, copilot: !state.copilot, copilotWide: false };
     case 'copilotWide':
       return { ...state, copilotWide: !state.copilotWide };
+    case 'copilotModel':
+      return { ...state, copilotModel: action.model };
+    case 'copilotEffort':
+      return { ...state, copilotEffort: action.effort };
     case 'copilotWidth':
+      if (action.width === COPILOT_WIDTH.start) return { ...state, copilotWide: false, copilotWidth: action.width };
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
     case 'railNames':
       return { ...state, railNames: !state.railNames };

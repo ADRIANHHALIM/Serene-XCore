@@ -7,7 +7,10 @@ import { t } from './strings.id.mjs';
 const pause = () => new Promise((done) => { setTimeout(done, 0); });
 
 /** The worker with its questions and answers, and the parts of the scan it asks for. */
-function openSegmenter({ data, dimensions, spacing }) {
+export function openSegmenter(volume) {
+  const { data, dimensions, spacing } = volume;
+  const [low, high] = storedPercentiles(volume, [0.005, 0.9925]);
+  const contrast = high - low;
   const worker = new Worker(new URL('./volume/segmenter.worker.mjs', import.meta.url), { type: 'module' });
   const waiting = new Map();
   let last = 0;
@@ -40,7 +43,9 @@ function openSegmenter({ data, dimensions, spacing }) {
     return box && ask('shape', block(box.origin, box.size));
   };
   return {
-    async find(seed, contrast) {
+    /** `point` is in the patient; the answer is what lies there up to its edge. */
+    async find(point) {
+      const seed = worldToIndex(volume, point).map((value, axis) => Math.max(0, Math.min(dimensions[axis] - 1, Math.round(value))));
       await ready;
       const reach = spacing.map((mm) => Math.round(NEAR_MM / mm));
       const from = seed.map((value, axis) => Math.max(0, value - reach[axis]));
@@ -66,8 +71,7 @@ export default function useSegmenter({ volume, state, dispatch, setMessage }) {
   // Got ready as soon as the tool is taken up, so the first click does not have to wait.
   useEffect(() => {
     if (!inUse || ref.current) return;
-    const [low, high] = storedPercentiles(volume, [0.005, 0.9925]);
-    ref.current = { ...openSegmenter(volume), contrast: high - low };
+    ref.current = openSegmenter(volume);
   }, [inUse, volume]);
 
   useEffect(() => {
@@ -79,8 +83,7 @@ export default function useSegmenter({ volume, state, dispatch, setMessage }) {
     chain.current = chain.current.then(async () => {
       if (!current || !ref.current) return;
       if (point) {
-        const seed = worldToIndex(volume, point).map((value, axis) => Math.max(0, Math.min(volume.dimensions[axis] - 1, Math.round(value))));
-        const { mask, ...found } = await ref.current.find(seed, ref.current.contrast);
+        const { mask, ...found } = await ref.current.find(point);
         if (!current) return;
         dispatch({ type: 'segmentFound', id, mask, tolerance: found });
         setMessage(!mask && t.segment.nothing || (!found.sure && t.segment.unsure) || null);

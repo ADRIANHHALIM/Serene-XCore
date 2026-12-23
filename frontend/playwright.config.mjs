@@ -1,6 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
 import { API_BASE, target } from './e2e/fixtures.mjs';
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 target(process.env.DATABASE_URL);
@@ -11,13 +12,16 @@ for (const url of [backend, frontend]) {
     throw Error('Use an explicit HTTP loopback port for E2E');
 }
 
+const storageRoot = resolve('test-results', 'uploads-' + randomUUID());
+
 export default defineConfig({
+  metadata: { storageRoot },
   globalSetup: './e2e/ready.mjs',
   webServer: [
     {
       command: process.platform === 'win32' ? '..\\target\\debug\\xcore-server.exe' : '../target/debug/xcore-server',
       env: { PORT: backend.port, ALLOWED_ORIGINS: frontend.origin, JWT_SECRET: randomUUID(),
-        STORAGE_ROOT: 'test-results/uploads-' + randomUUID() },
+        STORAGE_ROOT: storageRoot },
       url: API_BASE + '/health',
     },
     {

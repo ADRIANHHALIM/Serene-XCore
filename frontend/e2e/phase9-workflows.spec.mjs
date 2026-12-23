@@ -1,7 +1,40 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { uploadPhantom } from './phantom.mjs';
 import { API_BASE, psql, runId } from './fixtures.mjs';
 import { toStoredPlan } from '../src/pages/dentist-portal/x-core/workspace/state/plan.mjs';
+
+// Persist a small, valid synthetic PDF. Report generation has a separate integration suite.
+async function seedReport(storageRoot, caseId, authorId) {
+  const stream = 'BT /F1 12 Tf 20 70 Td (Phase 9G synthetic report) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const id = randomUUID();
+  const path = `${id}.pdf`;
+  const checksum = createHash('sha256').update(pdf).digest('hex');
+  const directory = join(storageRoot, 'analysis-reports');
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, path), pdf, { flag: 'wx' });
+  psql`INSERT INTO xcore_analysis_reports
+    (id, case_id, version, status, storage_path, checksum, case_snapshot, created_by)
+    VALUES (${id}, ${caseId}, 1, 'DRAFT', ${path}, ${checksum}, '{}'::jsonb, ${authorId});`;
+  return { id, checksum };
+}
 
 async function registerAndLogin(request, email, fullName, role = 'dentist') {
   const password = 'Password123!';
@@ -110,7 +143,7 @@ test('Phase 9E Academic Rejection & Concurrent Decision Lock via Latest Analysis
   await dpjpCtx.close();
 });
 
-test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, Permission Toggles, Direct Preservation & Logout Cleanup', async ({ browser, request }) => {
+test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, Permission Toggles, Direct Preservation & Logout Cleanup', async ({ browser, request }, testInfo) => {
   const tag = runId().slice(0, 8);
   const rad = await registerAndLogin(request, `e2e-p9c-rad-${tag}@xcore.test`, `Dr. Rad P9E ${tag}`);
   const rec = await registerAndLogin(request, `e2e-p9c-rec-${tag}@xcore.test`, `Dr. Rec P9E ${tag}`);
@@ -122,7 +155,10 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   const { studyId, uid } = await uploadPhantom(request, rad, patId);
 
   // Seed canonical implant + nerve plan on server
-  const plan = toStoredPlan([{ id: 'imp-p9e', kind: 'implant', points: [[2, 2, 12], [2, 2, 2]], diameter: 4.1, length: 10, tooth: '36', label: '', locked: false }]);
+  const plan = toStoredPlan([
+    { id: 'imp-p9e', kind: 'implant', points: [[2, 2, 12], [2, 2, 2]], diameter: 4.1, length: 10, tooth: '36', label: '', locked: false },
+    { id: 'ian-p9e', kind: 'nerve', side: 'left', points: [[5, 2, 2], [5, 5, 2], [5, 8, 2]], diameter: 2.5, label: 'Synthetic IAN', locked: false },
+  ]);
   const savePlan = await request.put(`${API_BASE}/x-core/studies/${studyId}/implant-plan`, {
     headers: { Authorization: `Bearer ${rad.token}` },
     data: { series_uid: uid, ...plan, expected_version: 0 },
@@ -150,6 +186,17 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   expect(createdRes.status()).toBe(201);
   const createdCase = (await createdRes.json()).case;
   const caseId = createdCase.id;
+  const conclusion = `Kesimpulan sintetis ${tag}`;
+  const ownerHeaders = { Authorization: `Bearer ${rad.token}` };
+  const saved = await request.put(`${API_BASE}/x-core/analysis-cases/${caseId}`, {
+    headers: ownerHeaders,
+    data: { title: createdCase.title, conclusion, clinical_data: {}, items: createdCase.items },
+  });
+  expect(saved.status()).toBe(200);
+  const savedCase = (await saved.json()).case;
+  expect(savedCase.conclusion).toBe(conclusion);
+  const report = await seedReport(testInfo.config.metadata.storageRoot, caseId, rad.id);
+  const pdfUrl = `${API_BASE}/x-core/analysis-cases/${caseId}/reports/${report.id}/pdf`;
 
   await radPage.getByRole('button', { name: /Share Complete Case/i }).click();
   await radPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
@@ -165,6 +212,21 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   await recPage.getByRole('button', { name: /Shared With Me/i }).click();
   await expect(recPage.getByText(/Shared Complete Cases — Read-Only/i)).toBeVisible();
   await expect(recPage.getByText(new RegExp(`Dari: Dr\\. Rad P9E ${tag}`))).toBeVisible();
+  const detailPage = await recCtx.newPage();
+  await detailPage.goto('/');
+  await detailPage.getByRole('button', { name: /Shared With Me/i }).click();
+  await detailPage.getByRole('button', { name: 'Detail & PDF', exact: true }).first().click();
+  const sharedConclusion = detailPage.getByRole('textbox', { name: 'Kesimpulan', exact: true });
+  await expect(sharedConclusion).toHaveValue(conclusion);
+  await expect(sharedConclusion).toBeDisabled();
+  const browserPdf = detailPage.waitForResponse(response => response.url().endsWith(`/reports/${report.id}/pdf`));
+  await detailPage.getByRole('button', { name: /Versi 1.*DRAFT/ }).click();
+  const pdfResponse = await browserPdf;
+  expect(pdfResponse.status()).toBe(200);
+  expect(pdfResponse.headers()['content-type']).toBe('application/pdf');
+  expect(createHash('sha256').update(await pdfResponse.body()).digest('hex')).toBe(report.checksum);
+  await detailPage.close();
+
   await recPage.getByRole('button', { name: /Buka Workstation \(Read-Only\)/i }).first().click();
   await expect(recPage.locator('.ws canvas').first()).toBeVisible({ timeout: 60_000 });
   await expect(recPage.locator('.ws-top-end')).toContainText(/Hanya lihat/i);
@@ -184,13 +246,45 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   });
   expect(recMutateAnn.status()).toBe(403);
 
-  // Owner toggles Implant & Nerve permission OFF via UI -> active recipient session gets 403 immediately
-  await radPage.getByRole('button', { name: /Implant & Nerve: Ya/i }).click();
-  await expect(radPage.getByRole('button', { name: /Implant & Nerve: Tidak/i })).toBeVisible();
-  const afterToggle = await request.get(`${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=${uid}`, {
-    headers: { Authorization: `Bearer ${rec.token}` },
-  });
-  expect(afterToggle.status()).toBe(403);
+  const recipientHeaders = { Authorization: `Bearer ${rec.token}` };
+  const caseUrl = `${API_BASE}/x-core/analysis-cases/${caseId}`;
+  const planUrl = `${API_BASE}/x-core/studies/${studyId}/implant-plan?seriesUid=${uid}`;
+  expect(recPlan.nerveCanals).toEqual(canonicalPlan.nerveCanals);
+  expect(recPlan.nerveCanals).toHaveLength(1);
+
+  // Change one permission at a time through the owner UI. Keep the same recipient session.
+  for (const [button, implant, reports] of [
+    [null, true, true],
+    ['Implant & Nerve: Ya', false, true],
+    ['Laporan PDF: Ya', false, false],
+    ['Implant & Nerve: Tidak', true, false],
+    ['Implant & Nerve: Ya', false, false],
+  ]) {
+    if (button) await radPage.getByRole('button', { name: button, exact: true }).click();
+    await expect(radPage.getByRole('button', { name: `Implant & Nerve: ${implant ? 'Ya' : 'Tidak'}`, exact: true })).toBeVisible();
+    await expect(radPage.getByRole('button', { name: `Laporan PDF: ${reports ? 'Ya' : 'Tidak'}`, exact: true })).toBeVisible();
+
+    const detail = await request.get(caseUrl, { headers: recipientHeaders });
+    expect(detail.status()).toBe(200);
+    const sharedCase = (await detail.json()).case;
+    expect(sharedCase.conclusion).toBe(savedCase.conclusion);
+    expect(sharedCase.items).toEqual(savedCase.items);
+    const list = await request.get(`${API_BASE}/x-core/analysis-cases`, { headers: recipientHeaders });
+    expect(list.status()).toBe(200);
+    const sharedEntry = (await list.json()).cases.find(entry => entry.id === caseId);
+    expect(sharedEntry.shared_include_implant_plan).toBe(implant);
+    expect(sharedEntry.shared_include_reports).toBe(reports);
+    expect(sharedCase.reports.map(item => item.id)).toEqual(reports ? [report.id] : []);
+    const sharedPdf = await request.get(pdfUrl, { headers: recipientHeaders });
+    expect(sharedPdf.status()).toBe(reports ? 200 : 403);
+    const sharedPlan = await request.get(planUrl, { headers: recipientHeaders });
+    expect(sharedPlan.status()).toBe(implant ? 200 : 403);
+    if (implant) {
+      const body = await sharedPlan.json();
+      expect(body.implants).toEqual(canonicalPlan.implants);
+      expect(body.nerveCanals).toEqual(canonicalPlan.nerveCanals);
+    }
+  }
 
   // Owner revokes case share via UI -> D loses access (403), F (directPeer) retains study & implant access (200)
   await radPage.getByRole('button', { name: /^Revoke$/i }).first().click();

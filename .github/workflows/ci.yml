@@ -89,3 +89,54 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
+
+  browser-e2e:
+    name: Browser E2E Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: xcore
+          POSTGRES_PASSWORD: xcore_ci_password
+          POSTGRES_DB: xcore_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://xcore:xcore_ci_password@127.0.0.1:5432/xcore_e2e
+      E2E_BACKEND_URL: http://127.0.0.1:18081
+      E2E_FRONTEND_URL: http://127.0.0.1:15174
+      VOLUME_CACHE_MAX_MB: "256"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+      - run: cargo build -p xcore-server
+      - run: npm --prefix frontend ci
+      - run: npx --prefix frontend playwright install --with-deps chromium
+      - run: |
+          cd frontend
+          ./node_modules/.bin/playwright test \
+            e2e/academic-workflow.spec.mjs \
+            e2e/workspace-review.spec.mjs \
+            e2e/multi-device-and-revocation.spec.mjs \
+            e2e/phase9-workflows.spec.mjs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-failure-artifacts
+          path: frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

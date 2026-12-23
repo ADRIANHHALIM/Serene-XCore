@@ -799,9 +799,21 @@ const Gallery = ({
                 onOpenAnalysisCase?.(caseEntry.id);
                 return;
             }
-            const matchedStudy = studiesWithSeries.find(
+            let matchedStudy = studiesWithSeries.find(
                 (s) => Number(s.id) === Number(firstItem.study_id)
             );
+            if (!matchedStudy) {
+                const token = getAccessToken();
+                const res = await fetch(`${studiesEndpoint}/${firstItem.study_id}`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                }).catch(() => null);
+                if (res?.ok) {
+                    const payload = await res.json().catch(() => null);
+                    if (Number(payload?.study?.id) === Number(firstItem.study_id)) {
+                        matchedStudy = formatGalleryStudy(payload.study);
+                    }
+                }
+            }
             if (!matchedStudy) {
                 onOpenAnalysisCase?.(caseEntry.id);
                 return;

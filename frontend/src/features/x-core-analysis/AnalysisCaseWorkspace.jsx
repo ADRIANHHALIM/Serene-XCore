@@ -448,14 +448,15 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
       let targetStudy = studies.find((study) => String(study.id) === String(item.study_id)) || null;
       if (!targetStudy) {
         try {
-          const res = await fetch(studiesEndpoint || '/api/v1/x-core/studies', {
+          const endpoint = studiesEndpoint || '/api/v1/x-core/studies';
+          const res = await fetch(`${endpoint}/${item.study_id}`, {
             headers: { Authorization: `Bearer ${getAccessToken()}` },
           });
           if (res.ok) {
-            const rawStudies = await res.json();
-            const refreshedStudies = Array.isArray(rawStudies) ? rawStudies.map(formatGalleryStudy) : [];
-            setStudies(refreshedStudies);
-            targetStudy = refreshedStudies.find((study) => String(study.id) === String(item.study_id)) || null;
+            const payload = await res.json();
+            if (String(payload?.study?.id) === String(item.study_id)) {
+              targetStudy = formatGalleryStudy(payload.study);
+            }
           }
         } catch {
           // Handled below if study is unavailable

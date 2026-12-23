@@ -33,3 +33,12 @@ Pengujian dijalankan pada database PostgreSQL 16 terisolasi (`xcore_phase9_test`
 | Frontend Node Tests (`52` file `*.test.mjs`) | `469/470` lokal (macOS ARM64) / `470/470` CI (Ubuntu) | 1 gagal lokal di `radiograph.test.mjs:146` (`Math.max(...seen)` V8 stack overflow; lihat `GAP-9E-01`) |
 | Frontend Production Build (`vite build`) | PASS (`6.13s`) | Ada chunk-size warning existing (>3 MB) |
 | GitHub Actions CI (`51405153728`) | PASS (`4/4` jobs success) | `rust-fmt`, `rust-test`, `frontend-test`, `frontend-build` (belum ada job browser E2E) |
+
+## Penerimaan dan UAT
+
+- [Alur akademik](./academic-workflow.md)
+- [Alur kolaborasi klinis](./clinical-workflow.md)
+- [Laporan penerimaan AC01–AC30](./acceptance-report.md)
+- [Runbook pengujian](./testing-runbook.md)
+- [Checklist UAT internal](./uat-checklist.md)
+- [Batas verifikasi](./known-limitations.md)

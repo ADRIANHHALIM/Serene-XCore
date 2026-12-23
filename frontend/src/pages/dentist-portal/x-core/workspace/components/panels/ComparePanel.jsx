@@ -13,6 +13,7 @@ export default function ComparePanel({ state, dispatch, run, compare, there, rea
   const { exams, exam, choose } = compare;
   return (
     <>
+      {!exam && <p className="ws-note">{copy.pick}</p>}
       <ul className="ws-list" role="radiogroup" aria-label={copy.exams}>
         {exams.map((item) => (
           <li key={item.id} className={`ws-row${item.id === exam?.id ? ' is-selected' : ''}`}>
@@ -27,7 +28,7 @@ export default function ComparePanel({ state, dispatch, run, compare, there, rea
           <section className="ws-group">
             <div className="ws-choices" role="radiogroup" aria-label={copy.how}>
               {[[false, copy.beside], [true, copy.stacked]].map(([value, name]) => <button key={name} type="button" role="radio" aria-checked={compare.stacked === value} className="ws-btn" onClick={() => compare.setStacked(value)}>{name}</button>)}
-              <button type="button" className="ws-btn" onClick={compare.close}>{copy.close}</button>
+              <button type="button" className="ws-btn is-apart" onClick={compare.close}>{copy.close}</button>
             </div>
           </section>
           {compare.fit && <Fit state={state} compare={compare} />}
@@ -93,7 +94,7 @@ function Changes({ state, dispatch, run, compare, there, readOnly }) {
                 <small>{[older, newer].map((value) => (value ? formatMeasurement(value) : '–')).join(' → ')}</small>
                 {change && <strong className={change.same ? 'is-same' : ''}>{change.same ? copy.same : formatChange(change)}</strong>}
               </button>
-              {mayMeasure && <button type="button" className="ws-link" title={copy.measureHint(missing)} onClick={() => measure(row)}>{copy.measure}</button>}
+              {mayMeasure && <button type="button" className="ws-btn is-small" title={copy.measureHint(missing)} onClick={() => measure(row)}>{copy.measure}</button>}
             </li>
           );
         })}

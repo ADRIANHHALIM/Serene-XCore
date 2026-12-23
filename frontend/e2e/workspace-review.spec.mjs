@@ -72,13 +72,13 @@ test('Workspace review: send, ask for a revision, send again, approve', async ({
   await expect(review.getByText('Ø4.1 × L10.0 mm')).toBeVisible();
   await expect(review.getByText(/^Jarak 1, /)).toBeVisible();
   await expect(review.getByText(/Severity:/)).toHaveCount(0);
-  for (const [mode, layout] of [['3d', '3D'], ['slice', 'MPR'], ['linked', 'MPR']]) {
+  for (const [mode, layout] of [['3d', '3D'], ['slice', 'Irisan'], ['linked', 'Irisan']]) {
     await review.goto(`/?studyId=${studyId}&seriesUid=${encodeURIComponent(uid)}&viewMode=${mode}&readOnly=1`);
     await expect(review.getByRole('radio', { name: layout, exact: true })).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
   }
   await review.locator('[data-panel="approval"]').click();
   await expect(review.getByRole('button', { name: 'Minta perbaikan' })).toBeDisabled();
-  await review.getByPlaceholder('Catatan untuk mahasiswa').fill('Geser implan 2 mm ke lingual.');
+  await review.getByLabel('Catatan untuk mahasiswa').fill('Geser implan 2 mm ke lingual.');
   await review.getByRole('button', { name: 'Minta perbaikan' }).click();
   await expect(review.locator('.ws-approval-state')).toContainText('Perlu perbaikan');
 

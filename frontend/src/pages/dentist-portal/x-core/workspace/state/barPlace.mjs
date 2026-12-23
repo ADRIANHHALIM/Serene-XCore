@@ -65,7 +65,11 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
   let box = null;
   if (object.kind === 'implant') {
     const outline = cylinderOutline(object.points, (object.diameter / 2) * units, toScreen, surface.shadow);
-    if (outline.length) box = around(outline);
+    if (outline.length) {
+      // What stands on it belongs to it, where this picture cuts it or shows its shadow.
+      const tops = (object.tops || []).map((points) => points.map(toScreen)).filter((spots) => surface.shadow || surface.curved || (spots.some(([, , off]) => off >= 0) && spots.some(([, , off]) => off <= 0)));
+      box = around([...outline, ...tops.flat()]);
+    }
   } else if (object.kind === 'nerve') {
     const seen = object.points.map(toScreen).filter(([, , off]) => surface.curved || Math.abs(off) < 0.75);
     if (seen.length) {
@@ -100,18 +104,22 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
   return box;
 }
 
+/** Whatever is asked for, the bar stays whole and on the pictures. */
+export const keepInside = ({ left, top }, { stage, bar }) => ({
+  left: Math.max(EDGE, Math.min(stage.width - bar.width - EDGE, left)),
+  top: Math.max(EDGE, Math.min(stage.height - bar.height - EDGE, top)),
+});
+
 /**
  * Above the object if there is room in its own picture, otherwise below or beside it.
  * Never over the object itself; without any room it goes to the lower edge.
  * `box` and `pane` are in the coordinates of the stage.
  */
 export function placeBar({ box, pane, stage, bar }) {
-  const inX = (left) => Math.max(EDGE, Math.min(stage.width - bar.width - EDGE, left));
-  const inY = (top) => Math.max(EDGE, Math.min(stage.height - bar.height - EDGE, top));
-  const docked = { left: inX((stage.width - bar.width) / 2), top: inY(stage.height), docked: true };
+  const inside = (at) => keepInside(at, { stage, bar });
+  const docked = { ...inside({ left: (stage.width - bar.width) / 2, top: stage.height }), docked: true };
   if (!box) return docked;
-  const x = inX(((box.left + box.right) / 2) - (bar.width / 2));
-  const y = inY(((box.top + box.bottom) / 2) - (bar.height / 2));
+  const { left: x, top: y } = inside({ left: ((box.left + box.right) / 2) - (bar.width / 2), top: ((box.top + box.bottom) / 2) - (bar.height / 2) });
   const above = { left: x, top: box.top - GAP - bar.height };
   const below = { left: x, top: box.bottom + GAP };
   const within = ({ top }, { from, to }) => top >= from + EDGE && top + bar.height <= to - EDGE;

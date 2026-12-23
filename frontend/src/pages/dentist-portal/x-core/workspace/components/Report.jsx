@@ -4,6 +4,7 @@ import Glyph from './Glyph';
 import { StillPane } from './CompareStage';
 import Stage from './Stage';
 import { itemOf } from '../officialItem.mjs';
+import useAlone from '../useAlone';
 import { findCase, makeReport, patientOf } from '../officialReport.mjs';
 import { rasterize } from '../raster.mjs';
 import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
@@ -35,6 +36,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
   const shown = useMemo(() => renumbered(figures.filter(({ id }) => !left.includes(id))), [figures, left]);
   const open = useMemo(() => openPoints(state), [state]);
   const technique = useMemo(() => techniqueOf(state), [state]);
+  const alone = useAlone();
   const sheets = useRef(new Map());
   const patient = patientOf(study);
   const busy = Boolean(work?.all);
@@ -109,14 +111,14 @@ export default function Report({ study, state, comparison, far, instance, saved,
   ]);
 
   return createPortal(
-    <div className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
+    <div ref={alone} className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
       <div className="ws-report-bar">
-        <button type="button" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
+        <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
         <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (!patient && !readOnly && copy.noPatient)}</p>
-        <button type="button" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
+        <button type="button" className="ws-btn" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
         {work?.url
-          ? <a className="is-main" href={work.url} target="_blank" rel="noreferrer">{copy.open}</a>
-          : !readOnly && <button type="button" className="is-main" disabled={busy || !patient || Boolean(waiting)} onClick={make}>{copy.make}</button>}
+          ? <a className="ws-btn is-plate" href={work.url} target="_blank" rel="noreferrer">{copy.open}</a>
+          : !readOnly && <button type="button" className="ws-btn is-plate" disabled={busy || !patient || Boolean(waiting)} onClick={make}>{busy ? copy.busy : copy.make}</button>}
       </div>
       <article>
         <h1>{copy.heading} ({copy.draft})</h1>
@@ -151,8 +153,8 @@ export default function Report({ study, state, comparison, far, instance, saved,
         {!readOnly && !busy && comparison.exams.some(({ own }) => !own) && (
           <p className="ws-report-choice">
             {compared && !changes.length && !shown.some(({ parts }) => parts[0].side) && <span>{copy.compared.nothing}</span>}
-            {comparison.exams.filter(({ id, own }) => !own && id !== comparison.attached?.id).map(({ id, date }) => <button key={id} type="button" className="ws-report-back" onClick={() => { setWork(null); comparison.attach(id); }}>{copy.compared.include(date)}</button>)}
-            {comparison.attached && <button type="button" className="ws-report-back" onClick={() => { setWork(null); comparison.attach(null); }}>{copy.compared.leaveOut}</button>}
+            {comparison.exams.filter(({ id, own }) => !own && id !== comparison.attached?.id).map(({ id, date }) => <button key={id} type="button" className="ws-btn" onClick={() => { setWork(null); comparison.attach(id); }}>{copy.compared.include(date)}</button>)}
+            {comparison.attached && <button type="button" className="ws-btn" onClick={() => { setWork(null); comparison.attach(null); }}>{copy.compared.leaveOut}</button>}
           </p>
         )}
         {open.length > 0 && <><h2>{copy.open_points}</h2><ol>{open.map((text) => <li key={text}>{text}</li>)}</ol></>}
@@ -166,7 +168,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
         {shown.map((figure, index) => (
           <Figure key={figure.id} figure={figure} index={index} state={state} compared={compared} changes={changes} keep={(element) => { if (element) sheets.current.set(figure.id, element); else sheets.current.delete(figure.id); }} onLeave={readOnly || busy ? null : () => { setWork(null); setLeft((ids) => [...ids, figure.id]); }} />
         ))}
-        {left.length > 0 && <button type="button" className="ws-report-back" onClick={() => { setWork(null); setLeft([]); }}>{copy.putBack(left.length)}</button>}
+        {left.length > 0 && <button type="button" className="ws-btn ws-report-back" onClick={() => { setWork(null); setLeft([]); }}>{copy.putBack(left.length)}</button>}
       </article>
     </div>,
     document.body,
@@ -198,7 +200,7 @@ function useCompared({ state, comparison, far }) {
 function Written({ label, value, readOnly, onChange }) {
   const ref = useRef(null);
   // As tall as what is written in it, so the sheet reads like the page it becomes.
-  useEffect(() => { ref.current.style.height = 'auto'; ref.current.style.height = `${ref.current.scrollHeight}px`; }, [value]);
+  useEffect(() => { ref.current.style.height = 'auto'; ref.current.style.height = `${ref.current.scrollHeight + 2}px`; }, [value]); // and its two borders
   return <textarea ref={ref} rows={1} aria-label={label} placeholder={readOnly ? '' : copy.write} value={value} readOnly={readOnly} onChange={(event) => onChange(event.target.value)} />;
 }
 
@@ -218,7 +220,7 @@ function Figure({ figure, index, state, compared, changes, keep, onLeave }) {
             ? figure.parts.map((part) => <div key={`${part.side}${part.maximized || ''}`} style={{ width, height }}><SidePart state={state} compared={compared} objects={objects} part={part} figure={figure} /></div>)
             : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: figure.tiled ? width : wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
         </div>
-        {onLeave && <button type="button" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
+        {onLeave && <button type="button" className="ws-btn is-icon" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
       </div>
       <figcaption>
         <strong>{copy.figure} {index + 1}. {figure.title}</strong>

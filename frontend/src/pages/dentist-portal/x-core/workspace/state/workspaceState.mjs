@@ -40,6 +40,9 @@ const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: R
 
 const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
 
+/** A spot on the stage, as shares of its size: it still makes sense in another window. */
+const isPlace = (at) => Boolean(at) && [at.x, at.y].every((share) => Number.isFinite(share) && share >= 0 && share <= 1);
+
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
 export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null }) {
   const state = {
@@ -63,6 +66,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     tuning: false,
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
     railNames: Boolean(prefs.railNames),
+    barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
     crosshair: volume.dimensions.map((size) => Math.floor(size / 2)),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
@@ -125,6 +129,7 @@ const withObjects = (state, objects) => ({
 const find = (state, id) => state.objects.find((item) => item.id === id);
 const editable = (state, id) => { const object = find(state, id); return object && !object.locked ? object : null; };
 const keepSelection = (state, objects) => (objects.some((o) => o.id === state.selectedId) ? state.selectedId : null);
+/** One use, then the hand is free: a tool that stays is drawn with by accident. */
 const afterDrawing = (state) => (state.keepTool ? state.tool : RESTING_TOOL);
 const plus = (a, b) => a.map((value, axis) => value + b[axis]);
 
@@ -246,7 +251,7 @@ function reshape(state, id, patch) {
   return { ...withObjects(state, known ? state.objects.map((o) => (o === known ? object : o)) : [...state.objects, object]), selectedId: id };
 }
 
-/** An outline stays in hand: a shape takes several of them, a few slices apart. */
+/** A shape takes several outlines, a few slices apart: it stays selected, so the next one joins it. */
 function outlineSegment(state, { planeId, points, id }) {
   const plane = state.volume.planes[planeId];
   if (!plane) return { ...state, draft: null };
@@ -255,7 +260,7 @@ function outlineSegment(state, { planeId, points, id }) {
   const n = Math.round(worldToIndex(state.volume, points[0])[axis]);
   const keys = held?.keys?.axis === axis ? held.keys.at : [];
   const next = outlined(held?.mask || null, state.volume, { axis, n, polygon: points }, keys);
-  return { ...reshape(state, held?.id || id, { mask: next.mask, keys: { axis, at: next.keys } }), draft: null, tunable: null };
+  return { ...reshape(state, held?.id || id, { mask: next.mask, keys: { axis, at: next.keys } }), draft: null, tunable: null, tool: afterDrawing(state) };
 }
 
 /** Joints that were found or marked. Each side has one; a new one takes the place of the old. */
@@ -304,6 +309,9 @@ export function workspaceReducer(state, action) {
     }
     case 'keepTool':
       return { ...state, keepTool: action.value ?? !state.keepTool };
+    case 'handled':
+      // Brightness, moving and enlarging are done when the button comes up.
+      return { ...state, tool: afterDrawing(state) };
     case 'cancel': {
       // Escape peels one layer at a time: unfinished drawing, tool, selection, enlarged pane.
       if (state.calibrating) return { ...state, calibrating: null };
@@ -464,10 +472,11 @@ export function workspaceReducer(state, action) {
       return { ...state, tuning: false };
     case 'segmentPaint': {
       const held = heldSegment(state);
-      if (!held && !action.value) return state;
+      const tool = afterDrawing(state);
+      if (!held && !action.value) return { ...state, tool };
       const mask = painted(held?.mask || null, state.volume, action.points, state.brushMm, action.value);
-      if (!held && !mask) return state;
-      return { ...reshape(state, held?.id || action.id, { mask }), tunable: null };
+      if (!held && !mask) return { ...state, tool };
+      return { ...reshape(state, held?.id || action.id, { mask }), tunable: null, tool };
     }
     case 'brushSize':
       return { ...state, brushMm: Math.max(0.5, Math.min(12, Math.round((state.brushMm + (action.by * (state.brushMm < 3 ? 0.5 : 1))) * 2) / 2)) };
@@ -574,6 +583,8 @@ export function workspaceReducer(state, action) {
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
     case 'railNames':
       return { ...state, railNames: !state.railNames };
+    case 'barAt':
+      return { ...state, barAt: isPlace(action.at) ? action.at : null };
     default:
       return state;
   }

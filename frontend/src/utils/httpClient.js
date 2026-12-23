@@ -20,6 +20,8 @@ function attachBearer(instance) {
 }
 
 export const http = attachBearer(axios.create({ baseURL }));
+/** The name the dashboard uses for the same client. */
+export const aiHttp = http;
 
 http.interceptors.response.use((response) => {
   const contentType = String(response.headers?.['content-type'] || '');

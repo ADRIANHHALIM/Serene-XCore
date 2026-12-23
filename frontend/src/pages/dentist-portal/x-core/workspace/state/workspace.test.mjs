@@ -311,7 +311,26 @@ test('segmentasi: dari klik, koreksi, dan batas per irisan; semuanya bisa diurun
 
   const ring = (z) => [[30, 30, z], [40, 30, z], [40, 40, z], [30, 40, z]];
   const drawing = run(open(), { type: 'tool', tool: 'segment', variant: 'outline' }, { type: 'drawn', kind: 'segmentOutline', planeId: 'axial', surfaceId: 'axial', id: 'g', points: ring(10) }, { type: 'drawn', kind: 'segmentOutline', planeId: 'axial', surfaceId: 'axial', id: 'h', points: ring(15) });
-  assert.deepEqual([drawing.objects.length, drawing.objects[0].keys, drawing.objects[0].mask.size[2], drawing.tool], [1, { axis: 2, at: [20, 30] }, 11, 'segment']);
+  assert.deepEqual([drawing.objects.length, drawing.objects[0].keys, drawing.objects[0].mask.size[2], drawing.tool], [1, { axis: 2, at: [20, 30] }, 11, 'select']);
+});
+
+test('setiap alat lepas setelah sekali pakai, kecuali dibuat tetap aktif', () => {
+  const at = [40, 30, 20];
+  const found = run(open(), { type: 'segmentSeed', id: 's1', point: at }, { type: 'segmentFound', id: 's1', mask: painted(null, jaw, [at], 4, 1), tolerance: {} });
+  const uses = {
+    paint: [{ type: 'tool', tool: 'segment', variant: 'paint' }, { type: 'segmentPaint', value: 1, points: [[45, 30, 20]], id: 'x' }],
+    erase: [{ type: 'tool', tool: 'segment', variant: 'erase' }, { type: 'segmentPaint', value: 0, points: [at], id: 'x' }],
+    outline: [{ type: 'tool', tool: 'segment', variant: 'outline' }, { type: 'drawn', kind: 'segmentOutline', planeId: 'axial', surfaceId: 'axial', id: 'g', points: [[30, 30, 10], [40, 30, 10], [40, 40, 10]] }],
+    window: [{ type: 'tool', tool: 'window' }, { type: 'handled' }],
+    pan: [{ type: 'tool', tool: 'pan' }, { type: 'handled' }],
+    zoom: [{ type: 'tool', tool: 'zoom' }, { type: 'handled' }],
+  };
+  for (const [name, actions] of Object.entries(uses)) {
+    const once = run(found, ...actions);
+    assert.deepEqual([once.tool, once.selectedId], ['select', 's1'], `${name}: tangan bebas, areanya tetap terpilih`);
+    assert.equal(run(found, { type: 'keepTool' }, ...actions).tool, actions[0].tool, `${name}: tetap aktif bila diminta`);
+  }
+  assert.equal(run(open(), ...uses.erase).tool, 'select', 'menghapus tanpa area pun melepas alatnya');
 });
 
 test('segmentasi disimpan dan dibuka lagi dengan voxel yang sama', () => {

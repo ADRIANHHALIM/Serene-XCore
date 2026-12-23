@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import Glyph from '../Glyph';
 import { canDecide, holdBack, lastWord } from '../../state/approval.mjs';
 import { formatWhen, t } from '../../strings.id.mjs';
 
@@ -58,7 +59,8 @@ function Decision({ decide }) {
   const press = (decision) => () => { if (decision === 'request_revision' || asked === decision) go(decision); else setAsked(decision); };
   return (
     <div className="ws-decision">
-      <textarea rows={4} value={note} disabled={busy} aria-label={copy.note} placeholder={copy.note} onChange={(event) => { setNote(event.target.value); setAsked(null); }} />
+      <label htmlFor="ws-decision-note">{copy.note}</label>
+      <textarea id="ws-decision-note" rows={4} value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setAsked(null); }} />
       <div>
         {['approve', 'request_revision', 'reject'].map((decision) => (
           <button key={decision} type="button" className={`ws-btn${asked === decision || (!asked && decision === 'approve') ? ' is-plate' : ''}`} disabled={busy || !canDecide(decision, note)} title={canDecide(decision, note) ? undefined : copy.needsNote} onClick={press(decision)}>
@@ -67,7 +69,7 @@ function Decision({ decide }) {
         ))}
       </div>
       {asked && <p className="ws-note" role="status">{copy.final}</p>}
-      {problem && <p className="ws-problem" role="alert">{problem}</p>}
+      {problem && <p className="ws-problem" role="alert"><Glyph of="warn" size={16} />{problem}</p>}
     </div>
   );
 }

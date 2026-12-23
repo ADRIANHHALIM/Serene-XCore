@@ -33,6 +33,9 @@ export const matterText = (matter, { objects, volume, limits }) => t.matters[mat
   limit: { implantFail_nerve: limits.nerveMm, implantFail_implant: limits.implantMm }[matter.text],
 });
 
+/** The same on screen, where plain words come before the ones a report uses. */
+export const matterShown = (matter, state) => t.mattersOnScreen[matter.text] || matterText(matter, state);
+
 /** Where the scale of a picture comes from and what that means for its lengths. */
 export function scaleText({ scale }) {
   if (!scale) return t.status.noScaleHint;

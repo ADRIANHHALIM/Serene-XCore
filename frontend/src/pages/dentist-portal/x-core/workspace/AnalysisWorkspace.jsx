@@ -3,6 +3,7 @@ import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
 import { buildWindowLut, buildWindowPresets, windowAcross } from './volume/windowing.mjs';
 import { through } from './volume/align.mjs';
+import { causeOf } from './state/problem.mjs';
 import { placeOf } from './state/changes.mjs';
 import useComparison from './useComparison';
 import CompareStage from './components/CompareStage';
@@ -12,6 +13,7 @@ import { FEWEST, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
+import useAlone from './useAlone';
 import useApproval from './useApproval';
 import useJoints from './useJoints';
 import useSegmenter from './useSegmenter';
@@ -28,8 +30,6 @@ import StudyStrip from './components/StudyStrip';
 import SideRail from './components/SideRail';
 import ToolRail from './components/ToolRail';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, TopBar } from './components/Chrome';
-import '@fontsource/b612/latin-400.css';
-import '@fontsource/b612/latin-700.css';
 import './workspace.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
@@ -43,6 +43,7 @@ const toMegabytes = (bytes) => formatNumber(bytes / 1048576, 0);
 
 /** One study, whatever is in it: scans and radiographs open in the same place. */
 export default function AnalysisWorkspace({ study, flat = false, submission = null, onSubmit = null, onBack }) {
+  const alone = useAlone();
   const approval = useApproval({ study, submission, onSubmit });
   const images = useStudyImages(study);
   const [chosenKey, setChosenKey] = useState(null);
@@ -67,7 +68,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
   return (
-    <div className="ws">
+    <div ref={alone} className="ws">
       <header className="ws-top">
         <Identity study={study} onBack={onBack} />
       </header>
@@ -75,10 +76,10 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
         <main className="ws-message">
           {error ? (
             <>
-              <Glyph of="warn" size={28} />
+              <span className="ws-problem"><Glyph of="warn" size={28} /></span>
               <h2>{t.loadFailed}</h2>
-              <p>{error.message}</p>
-              <button type="button" className="ws-btn is-primary" onClick={retry}>{t.tryAgain}</button>
+              <p>{causeOf(error)}</p>
+              <button type="button" className="ws-btn is-plate" onClick={retry}>{t.tryAgain}</button>
             </>
           ) : (
             <>
@@ -118,8 +119,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   const [peeking, setPeeking] = useState(false); // as long as the key is down
   const [covered, setCovered] = useState(false); // until it is switched back
   const bare = peeking || covered;
-  const [pointed, setPointed] = useState(null); // the tool under the pointer, explained in the status bar
   const snapshotRef = useRef(null);
+  const alone = useAlone();
   const hover = useMemo(createHoverStore, []);
   const lut = useMemo(() => buildWindowLut(volume, state.window), [state.window, volume]);
   const stateRef = useRef(state);
@@ -217,8 +218,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames });
-  }, [flat, state.copilot, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames, barAt: state.barAt });
+  }, [flat, state.barAt, state.copilot, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -340,13 +341,13 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   }, [localPlanId, plan.empty, state.localPlan]);
 
   const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
-  const hint = pointed || (comparison.nudging && { name: t.compare.nudge, hint: t.compare.hint.nudge })
+  const hint = (comparison.nudging && { name: t.compare.nudge, hint: t.compare.hint.nudge })
     || (comparison.spotting && { name: t.compare.spots, hint: t.compare.hint.spots(...nextSpot(comparison)) });
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
   return (
-    <div className={`ws${state.railNames ? ' has-names' : ''}`}>
-      <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} approval={approval} onBack={onBack} />
-      <ToolRail {...shared} bare={bare} onHint={setPointed} />
+    <div ref={alone} className={`ws${state.railNames ? ' has-names' : ''}`}>
+      <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
+      <ToolRail {...shared} bare={bare} />
       <div className="ws-center">
         {comparing ? (
           <CompareStage
@@ -368,7 +369,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
       <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
-      {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
+      {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
       {dialog === 'report' && <Report study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
     </div>
   );

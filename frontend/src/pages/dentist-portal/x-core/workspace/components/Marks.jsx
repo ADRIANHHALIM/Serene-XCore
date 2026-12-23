@@ -21,7 +21,7 @@ const line = (points) => `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed
 const toward = ([x, y], [u, v], by) => { const long = Math.hypot(u - x, v - y) || 1; return [x + (((u - x) / long) * by), y + (((v - y) / long) * by)]; };
 
 /** Everything people drew that this picture passes through. */
-export default function Marks({ id, state, surface, toScreen, perMm, pointer, stroke = null, readOnly }) {
+export default function Marks({ id, state, surface, toScreen, perMm, width, pointer, stroke = null, readOnly }) {
   const { objects, hiddenIds, selectedId, draft, tool, numbers = null } = state;
   const shown = objects.filter((object) => !hiddenIds.includes(object.id));
   const draftPoints = draft?.surfaceId === id ? [...draft.points.map(toScreen), ...(pointer ? [pointer] : [])] : null;
@@ -53,7 +53,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
       })}
       {state.calibrating && surface.planeId === 'image' && <Draft kind="distance" points={state.calibrating.map(toScreen)} />}
       {draftPoints && (draft.kind === 'implant' && draftPoints.length > 1 && pointer
-        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} {...size} />
+        ? <DraftImplant draft={draft} pointer={pointer} toScreen={toScreen} room={width} {...size} />
         : <Draft kind={draft.kind} points={draftPoints} placed={draft.points.length} />)}
       {stroke && <Outline kind={stroke.kind} points={stroke.line} wide={isSegmentBrush(stroke.kind) ? 2 * state.brushMm * perMm : (stroke.kind === 'brush' && Math.max(4, 1.5 * perMm * (units ?? 1))) || 0} />}
       {pointer && isSegmentBrush(kindDrawn(state)) && !readOnly && <circle className={`ws-ball${kindDrawn(state) === 'segmentErase' ? ' is-erase' : ''}`} cx={pointer[0]} cy={pointer[1]} r={state.brushMm * perMm} />}
@@ -132,14 +132,16 @@ let pen = null;
 /** Real width of the words, so the plate behind them fits. */
 function widthOf(text) {
   pen ??= document.createElement('canvas').getContext('2d');
-  pen.font = '13px B612, sans-serif';
+  pen.font = "13px 'IBM Plex Sans', sans-serif";
   return pen.measureText(text).width;
 }
+
+const labelWidth = (text) => Math.ceil(widthOf(text)) + 12;
 
 /** Words beside a mark, on a plate of their own so any grey behind them will do. `from`: `at` is the left end. */
 export function Label({ at: [x, y], text, from = false }) {
   if (!text) return null;
-  const width = Math.ceil(widthOf(text)) + 12;
+  const width = labelWidth(text);
   const middle = from ? x + (width / 2) : x;
   return (
     <g className="ws-label">
@@ -439,7 +441,7 @@ function ImplantMark({ object, arch, volume, aside, toScreen, perMm, units, surf
   );
 }
 
-function DraftImplant({ draft, pointer, toScreen, perMm: perUnit, mm, diameter }) {
+function DraftImplant({ draft, pointer, toScreen, room, perMm: perUnit, mm, diameter }) {
   const [collar] = draft.points;
   const perMm = perUnit / mm;
   const [x0, y0] = toScreen(collar);
@@ -450,11 +452,16 @@ function DraftImplant({ draft, pointer, toScreen, perMm: perUnit, mm, diameter }
   const angle = Math.atan2(pointer[1] - y0, pointer[0] - x0);
   const onScreen = ([along, across]) => [x0 + (((along * Math.cos(angle)) - (across * Math.sin(angle))) * perMm), y0 + (((along * Math.sin(angle)) + (across * Math.cos(angle))) * perMm), 0];
   const shape = implantShape(planned, onScreen, { perMm, shadow: true });
+  const text = t.implantSize(diameter, planned.length);
+  // A section can be narrower than the words beside the tip. Behind the collar they hide nothing that is being aimed at.
+  const wide = labelWidth(text);
+  const beside = pointer[0] + 14 + wide <= room;
+  const behind = [Math.min(room - (wide / 2) - 2, Math.max((wide / 2) + 2, x0)), y0 + (pointer[1] < y0 ? 22 : -22)];
   return (
     <>
       {shape && <Fixture shape={shape} />}
       <circle className="ws-node" cx={x0} cy={y0} r={3.5} />
-      <Label from at={[pointer[0] + 14, pointer[1]]} text={t.implantSize(diameter, planned.length)} />
+      <Label from={beside} at={beside ? [pointer[0] + 14, pointer[1]] : behind} text={text} />
     </>
   );
 }

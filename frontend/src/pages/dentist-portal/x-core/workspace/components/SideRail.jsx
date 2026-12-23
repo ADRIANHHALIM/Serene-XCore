@@ -20,20 +20,26 @@ const CONTENT = { case: CasePanel, view: ViewPanel, compare: ComparePanel, info:
  */
 export default function SideRail(props) {
   const { state, dispatch, run } = props;
-  const { panelWidth } = state;
+  const { panelWidth, railNames } = state;
   const usable = PANELS.filter(({ needs }) => !needs || props[needs]);
   const exists = (id) => usable.some((item) => item.id === id);
   // A panel kept open from another study may not exist in this one.
   const panel = exists(state.panel) ? state.panel : null;
   const last = exists(state.lastPanel) ? state.lastPanel : FIRST_PANEL;
   const Content = CONTENT[panel];
+  const wide = panelWidth > PANEL_WIDTH.start;
   const toggle = Content ? t.closePanel : t.openPanel(t.panels[last]);
   return (
     <>
       <div className="ws-dock">
         {Content && (
           <aside id="ws-panel" className="ws-panel" aria-label={t.panels[panel]} style={{ width: panelWidth }}>
-            <header><h2>{t.panels[panel]}</h2></header>
+            <header>
+              <h2>{t.panels[panel]}</h2>
+              {/* The same as dragging the edge, for a hand that cannot drag. */}
+              <button type="button" className="ws-btn is-icon is-quiet" aria-label={wide ? t.copilot.narrow : t.copilot.wide} title={wide ? t.copilot.narrow : t.copilot.wide} onClick={() => dispatch({ type: 'panelWidth', width: wide ? PANEL_WIDTH.start : PANEL_WIDTH.most })}><Glyph of={wide ? 'restore' : 'maximize'} size={14} /></button>
+              <button type="button" className="ws-btn is-icon is-quiet" aria-label={t.closePanel} title={t.closePanel} onClick={() => dispatch({ type: 'panel', panel })}><Glyph of="close" size={14} /></button>
+            </header>
             <div className="ws-panel-body"><Content {...props} /></div>
           </aside>
         )}
@@ -43,12 +49,12 @@ export default function SideRail(props) {
           <div role="group">{usable.map((item) => <RailItem key={item.id} item={item} state={state} given={props} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />)}</div>
           <div role="group">
             <div className="ws-tool">
-              <button type="button" className="ws-cell" data-panel="copilot" aria-expanded={state.copilot} aria-controls={state.copilot ? 'ws-copilot' : undefined} aria-label={t.copilot.title} onClick={() => dispatch({ type: 'copilot' })}><Glyph of="assistant" size={22} /></button>
-              <Tip>{t.copilot.title}</Tip>
+              <button type="button" className="ws-cell" data-panel="copilot" aria-expanded={state.copilot} aria-controls={state.copilot ? 'ws-copilot' : undefined} aria-label={t.copilot.title} onClick={() => dispatch({ type: 'copilot' })}><Glyph of="assistant" size={22} />{railNames && <span>{t.copilot.title}</span>}</button>
+              {!railNames && <Tip>{t.copilot.title}</Tip>}
             </div>
             <hr />
             <div className="ws-tool">
-              <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} /></button>
+              <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} />{railNames && <span>{t.commands.help[0]}</span>}</button>
               <Tip keys={getCommand('help').key}>{t.commands.help[0]}</Tip>
             </div>
           </div>
@@ -98,9 +104,10 @@ function RailItem({ item: { id, badge }, state, given, open, onPress }) {
     <div className="ws-tool">
       <button type="button" className="ws-cell" data-panel={id} aria-expanded={open} aria-controls={open ? 'ws-panel' : undefined} aria-label={name} onClick={onPress}>
         <Glyph of={id} size={22} />
+        {state.railNames && <span>{t.panels[id]}</span>}
         {count !== null && <i className={`ws-badge${count ? ' is-count' : ''}`}>{count || ''}</i>}
       </button>
-      <Tip>{name}</Tip>
+      {(!state.railNames || meaning) && <Tip>{name}</Tip>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
-import { http } from '../../../../utils/httpClient';
+import { aiHttp } from '../../../../utils/httpClient';
 import { useAuth } from '../../../../contexts/AuthContext';
 import { isStudentUser } from '../../../../utils/clinicRoles';
 import {
@@ -42,7 +42,7 @@ const AssignStudyPatientModal = ({
         Promise.all([
             listSupervisorDentists(),
             listStudentSupervisors(),
-            http.get('/x-core/analysis-cases').then((r) => r.data?.cases || []).catch(() => []),
+            aiHttp.get('/x-core/analysis-cases').then((r) => r.data?.cases || []).catch(() => []),
         ])
             .then(([dentists, assignments, cases]) => {
                 if (!active) return;
@@ -73,7 +73,7 @@ const AssignStudyPatientModal = ({
             let updatedStudy = study;
             const resolvedPatientId = selectedPatient?.id ?? study.patientId;
             if (selectedPatient?.id) {
-                const { data } = await http.patch(
+                const { data } = await aiHttp.patch(
                     `/x-core/studies/${study.id}/patient`,
                     { patientId: selectedPatient.id },
                 );

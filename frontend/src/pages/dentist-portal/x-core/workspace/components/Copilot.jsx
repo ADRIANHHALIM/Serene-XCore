@@ -37,12 +37,7 @@ export default function Copilot({ state: { copilotWidth, copilotWide }, dispatch
           {icon('close', copy.close, () => dispatch({ type: 'copilot' }))}
         </span>
       </header>
-      <h3>{copy.chat}</h3>
       <p className="ws-copilot-soon">{copy.soon}</p>
-      <div className="ws-composer" aria-hidden="true">
-        <span>{copy.ask}</span>
-        <div><Glyph of="plus" size={18} /><i><Glyph of="send" size={18} /></i></div>
-      </div>
     </aside>
   );
 }

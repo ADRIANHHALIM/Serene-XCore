@@ -1,6 +1,24 @@
 import { archObject, assessImplant } from './plan.mjs';
 
 /**
+ * The one thing on this screen that is asked for next. Only its key is filled, so what to
+ * press is never a choice between two; the report is it whenever nothing comes before.
+ */
+export function mainAction(state, { readOnly = false, canPlan = !readOnly, approval = null } = {}) {
+  const { objects, selectedId, layout, volume } = state;
+  const has = (kind) => objects.some((object) => object.kind === kind);
+  if (state.calibrating) return 'scale';
+  if (canPlan && objects.find(({ id, kind }) => id === selectedId && kind === 'nerve')?.unchecked?.length) return 'nerve';
+  if (state.panel === 'approval' && approval) {
+    const { role, submission } = approval;
+    if (role === 'supervisor' ? submission?.status === 'pending' : !submission || submission.status === 'revision_requested') return 'approval';
+  }
+  if (readOnly || volume.flat) return 'report';
+  if (layout === 'tmj' && !has('joint')) return 'joint';
+  return ['arch', 'implant'].includes(layout) && canPlan && !has('implant') ? 'implant' : 'report';
+}
+
+/**
  * What this case still needs, read from the work itself. Nothing is asked for before
  * it matters: an untouched scan has an empty list, and no order is imposed. Each entry
  * carries the action that settles it.

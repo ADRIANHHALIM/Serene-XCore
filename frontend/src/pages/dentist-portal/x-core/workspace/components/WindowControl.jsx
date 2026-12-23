@@ -45,7 +45,7 @@ export default function WindowControl({ volume, window: win, lut, dispatch }) {
       context.fillRect(x, HEIGHT - column(x), 1, column(x));
     }
     // Outline, so the part that is currently black can still be read.
-    context.strokeStyle = '#7d786e';
+    context.strokeStyle = '#6f747e';
     context.beginPath();
     for (let x = 0; x < width; x += 1) context.lineTo(x + 0.5, HEIGHT - column(x) - 0.5);
     context.stroke();

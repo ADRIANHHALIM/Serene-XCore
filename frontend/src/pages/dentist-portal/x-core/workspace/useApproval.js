@@ -3,8 +3,8 @@ import { useAuth } from '../../../../contexts/AuthContext';
 import { isDentistUser } from '../../../../utils/clinicRoles';
 import { decideStudentApproval, listDpjpApprovals } from '../utils/studentApprovalsApi';
 import { submissionOf } from './state/approval.mjs';
-
-const messageOf = (error) => error?.response?.data?.message || error?.response?.data?.error?.message || error?.message || '';
+import { causeOf } from './state/problem.mjs';
+import { t } from './strings.id.mjs';
 
 /**
  * The submission this study belongs to. A student's comes from the viewer around the
@@ -31,7 +31,7 @@ export default function useApproval({ study, submission = null, onSubmit = null 
       setFound(await decideStudentApproval(found.id, decision, note.trim()));
       return '';
     } catch (error) {
-      return messageOf(error);
+      return t.approval.failed(causeOf(error));
     }
   }, [found]);
 

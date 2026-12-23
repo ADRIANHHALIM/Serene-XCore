@@ -21,13 +21,17 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
   const [at, setAt] = useState({ left, top });
   useLayoutEffect(() => {
     const { offsetWidth, offsetHeight } = ref.current;
-    setAt({ left: Math.max(8, Math.min(left, window.innerWidth - offsetWidth - 8)), top: Math.max(8, Math.min(top, window.innerHeight - offsetHeight - 8)) });
-  }, [left, top]);
+    // Below its key, or above it when there is no room: never over the key itself.
+    const key = anchor?.getBoundingClientRect();
+    const up = key && top >= key.bottom && top + offsetHeight > window.innerHeight - 8 && key.top - offsetHeight - 5 >= 8;
+    setAt({ left: Math.max(8, Math.min(left, window.innerWidth - offsetWidth - 8)), top: up ? key.top - offsetHeight - 5 : Math.max(8, Math.min(top, window.innerHeight - offsetHeight - 8)) });
+  }, [anchor, left, top]);
   useEffect(() => {
     (ref.current.querySelector('[aria-checked="true"]') || ref.current.querySelector('button'))?.focus({ preventScroll: true });
     const close = ({ target }) => { if (!ref.current?.contains(target) && !anchor?.contains(target)) onClose(); };
     window.addEventListener('pointerdown', close, true);
-    return () => window.removeEventListener('pointerdown', close, true);
+    window.addEventListener('scroll', close, true); // its place counts from the key, which moves
+    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('scroll', close, true); };
   }, [anchor, onClose]);
 
   const leave = () => { onClose(); anchor?.focus({ preventScroll: true }); };
@@ -69,16 +73,24 @@ function Swatch({ range: [low, high] }) {
   return <i className="ws-swatch" style={{ background: `linear-gradient(90deg, #000 ${at(low)}, #fff ${at(high)})` }} />;
 }
 
-/** A control that opens a menu just below itself. */
-export function DropButton({ glyph, label, text, items, hint = label }) {
+/** The arrow every key has that opens a menu. */
+export const Opens = () => <Glyph of="more" size={9} className="ws-opens" />;
+
+/**
+ * A key that opens a menu just below itself. It shows what is chosen there, never what it
+ * is called: `text`, or else `label`. With `sign` it is a sign alone, and its name waits.
+ */
+export function DropButton({ glyph = null, label, text = null, items, hint = label, disabled = false, sign = false, className = 'is-drop' }) {
   const [anchor, setAnchor] = useState(null);
   const box = anchor?.getBoundingClientRect();
-  return (
+  const key = (
     <>
-      <button type="button" className="ws-btn is-drop" aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={`${label}: ${text}`} title={hint} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
-        <Glyph of={glyph} size={18} /><small>{label}</small><span>{text}</span><Glyph of="more" size={10} />
+      <button type="button" className={`ws-btn ${className}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={text === null ? label : `${label}: ${text}`} title={sign ? undefined : hint} disabled={disabled} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
+        {glyph && <Glyph of={glyph} size={18} />}{!sign && <span>{text ?? label}</span>}{glyph !== 'dots' && <Opens />}
       </button>
+      {sign && <Tip>{hint}</Tip>}
       {anchor && <Menu label={label} items={items} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} />}
     </>
   );
+  return sign ? <span className="ws-tool">{key}</span> : key;
 }

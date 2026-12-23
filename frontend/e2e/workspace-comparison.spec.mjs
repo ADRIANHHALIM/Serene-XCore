@@ -28,13 +28,13 @@ test('Workspace comparison: measure at both visits, see the difference, come bac
     await page.goto(`/?studyId=${studyId}&seriesUid=${encodeURIComponent(uid)}&viewMode=slice`);
     await expect(page.locator('[data-surface="axial"] canvas')).toBeVisible({ timeout: 60_000 });
   };
-  const compare = page.getByRole('button', { name: 'Banding', exact: true }).first();
+  const compare = page.getByRole('button', { name: 'Bandingkan', exact: true }).first();
 
   // Nobody else's scan is ever offered, and without a second one there is nothing to press.
   await open(other);
   await page.keyboard.press('5');
   await expect(page.locator('.ws-status')).toContainText('belum punya pemeriksaan lain');
-  await expect(page.locator('.ws-top').getByRole('button', { name: 'Banding' })).toHaveCount(0);
+  await expect(page.locator('.ws-top').getByRole('button', { name: 'Bandingkan' })).toHaveCount(0);
 
   await open(newer);
   await compare.click();
@@ -72,7 +72,7 @@ test('Workspace comparison: measure at both visits, see the difference, come bac
 
   // The report speaks of both, unless somebody leaves the other one out.
   await expect(page.locator('.ws-save')).toHaveText('Tersimpan', { timeout: 15_000 });
-  await page.getByRole('button', { name: 'Laporan', exact: true }).click();
+  await page.getByRole('button', { name: 'Buat laporan', exact: true }).click();
   const table = page.locator('.ws-report-compared');
   await expect(table).toContainText('15 Jan 2024');
   await expect(table.locator('tbody tr')).toHaveCount(1);
@@ -90,7 +90,7 @@ test('Workspace comparison: measure at both visits, see the difference, come bac
   expect(comparison.rows).toHaveLength(1);
   expect(comparison.rows[0].change).toMatch(/^−\d+,\d mm$/);
   await page.keyboard.press('Escape');
-  await page.locator('.ws-top').getByRole('button', { name: 'Banding' }).click();
+  await page.locator('.ws-top').getByRole('button', { name: 'Bandingkan' }).click();
   await expect(far.locator('canvas')).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole('radio', { name: 'Bertumpuk' }).click();

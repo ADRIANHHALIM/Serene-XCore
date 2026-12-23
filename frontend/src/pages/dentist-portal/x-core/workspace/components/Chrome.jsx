@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import Glyph from './Glyph';
 import Menu, { DropButton, Key, Tip } from './Menu';
 import { PLAN_TOOLS } from './ToolRail';
-import { COMMANDS, formatKey, getCommand, isAvailable } from '../toolRegistry.mjs';
+import { COMMANDS, getCommand, isAvailable } from '../toolRegistry.mjs';
 import { hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
-import { matterText, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
-import { openMatters } from '../state/guidance.mjs';
+import { matterShown, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
+import { mainAction, openMatters } from '../state/guidance.mjs';
 import { holdBack } from '../state/approval.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
@@ -18,10 +18,10 @@ const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
 export function Identity({ study, onBack }) {
   const patient = study.patient?.name || study.patientName || t.noPatient;
-  const detail = [study.originalName || study.description, study.seriesDescription].filter(Boolean).join(', ');
+  const detail = [study.originalName || study.description, study.seriesDescription].filter((part) => part && part !== patient).join(', ');
   return (
     <>
-      <button type="button" className="ws-cell" aria-label={t.back} title={t.back} onClick={onBack}><Glyph of="back" /></button>
+      <div className="ws-tool"><button type="button" className="ws-cell" aria-label={t.back} onClick={onBack}><Glyph of="back" /></button><Tip>{t.back}</Tip></div>
       <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
         <h1>{patient}</h1>{detail && <p>{detail}</p>}
       </div>
@@ -34,7 +34,8 @@ export function Identity({ study, onBack }) {
  * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
  * control is in the same spot for every patient.
  */
-export function TopBar({ study, state, dispatch, run, save, readOnly, approval, steps, compare = null, onBack }) {
+export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, approval, steps, compare = null, onBack }) {
+  const main = mainAction(state, { readOnly, canPlan, approval });
   const { volume, window: win, presets, filter } = state;
   const [darkest, brightest] = volume.valueRange;
   const share = (value) => (value - darkest) / (brightest - darkest);
@@ -52,7 +53,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
         <>
           <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
             {LAYOUT_COMMANDS.map((command) => (
-              <button key={command.id} type="button" role="radio" aria-checked={!compare?.active && state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} /><span>{nameOf(command.id)}</span></button>
+              <div key={command.id} className="ws-tool"><button type="button" role="radio" aria-checked={!compare?.active && state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-cell" onClick={() => run(command)}><Glyph of={command.id} size={22} /></button><Tip keys={command.key}>{nameOf(command.id)}</Tip></div>
             ))}
             {compare && <Beside compare={compare} run={run} />}
           </div>
@@ -94,14 +95,14 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
         {icon('palette')}
         {!readOnly && icon('capture')}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
-        <button type="button" className="ws-btn is-plate ws-report-open" title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
+        <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>
     </header>
   );
 }
 
 /** There only when this patient has something to compare with. */
-const Beside = ({ compare, run }) => <button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} className="ws-btn" title={`${t.commands.compare[1]} (${formatKey(getCommand('compare').key)})`} onClick={() => run('compare')}><Glyph of="compare" size={18} /><span>{nameOf('compare')}</span></button>;
+const Beside = ({ compare, run }) => <div className="ws-tool"><button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} className="ws-cell" onClick={() => run('compare')}><Glyph of="compare" size={22} /></button><Tip keys={getCommand('compare').key}>{nameOf('compare')}</Tip></div>;
 
 /** Sends a student's work, or says where it stands. The rest is in its panel. */
 function Submission({ approval: { submission, submit }, save, open }) {
@@ -134,13 +135,20 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
   const kind = kindDrawn(state);
   const needed = POINTS_NEEDED[kind] ? POINTS_NEEDED[kind] - drawn : 0;
   const hint = (state.seeding?.point && t.segment.working) || (state.seeking?.point && t.joint.seeking) || t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
+  // At rest there is no tool to explain. Where to begin is said until something was begun.
+  const resting = kind === 'select' && !message && !hint;
+  const doing = bare
+    ? !onShow && <strong>{t.status.held}</strong>
+    : resting
+      ? !state.objects.length && (readOnly ? t.status.idleReadOnly : t.status.idle)
+      : <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{message ? <span className="ws-message-line">{message}</span> : hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
       {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
       {!pointed && (reading?.refusal
         ? warn(reading.refusal)
-        : <span role="status"><strong>{nameOf(bare ? 'peek' : kind)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{!bare && (message ? <span className="ws-message-line">{message}</span> : hint && `: ${hint}`)}</span>)}
+        : <span role="status">{doing}</span>)}
       {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
       {waiting > 0 && warn(t.status.waiting(waiting))}
@@ -153,7 +161,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
       <span className="ws-status-end">
         {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}
         {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.view.slabMean.toLowerCase()}</span>}
-        <span className="ws-levels">W {formatNumber(win.width, 0)} L {formatNumber(win.center, 0)}</span>
+        {kind === 'window' && <span className="ws-levels">{t.status.levels(formatNumber(win.width, 0), formatNumber(win.center, 0))}</span>}
         <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.info.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
     </footer>
@@ -169,7 +177,7 @@ function TopMatter({ state, dispatch, run, readOnly }) {
   const [action] = first.actions;
   return (
     <span className={`ws-top-matter${failing ? ' is-warn' : ''}`}>
-      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterText(first, state)}>{matterText(first, state)}</span>
+      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterShown(first, state)}>{matterShown(first, state)}</span>
       {!readOnly && action && <button type="button" className="ws-link" onClick={() => settle(first, action, { dispatch, run, flat: state.volume.flat })}>{t.settle[action]}</button>}
       {others.length > 0 && <button type="button" className="ws-link" onClick={() => { if (state.panel !== 'case') dispatch({ type: 'panel', panel: 'case' }); }}>{t.status.more(others.length)}</button>}
     </span>
@@ -287,8 +295,12 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
   );
 }
 
-export function ShortcutHelp({ flat, onClose }) {
-  const usable = COMMANDS.filter((command) => isAvailable(command, { flat }));
+/** What people come for most, in the order of a case. Each starts right here. */
+const TASKS = ['window', 'distance', 'implant', 'capture', 'report'];
+
+export function ShortcutHelp({ state: { volume: { flat } }, readOnly, canPlan, run, onClose }) {
+  const usable = COMMANDS.filter((command) => isAvailable(command, { readOnly, flat }) && (canPlan || !PLAN_TOOLS.includes(command.id)));
+  const tasks = TASKS.map((id) => usable.find((command) => command.id === id)).filter(Boolean);
   const section = (title, commands) => (
     <>
       <h3>{title}</h3>
@@ -301,9 +313,16 @@ export function ShortcutHelp({ flat, onClose }) {
         <h2>{t.help.title}</h2>
         <form method="dialog"><button className="ws-btn is-icon" aria-label={t.help.close}><Glyph of="close" size={16} /></button></form>
       </div>
+      <ul className="ws-list ws-tasks">
+        {tasks.map((command) => (
+          <li key={command.id} className="ws-row"><button type="button" className="ws-row-main" onClick={() => { onClose(); run(command); }}><Glyph of={command.id} size={18} /><span>{t.help.tasks[command.id]}</span><small>{t.help.how[command.id]}</small></button></li>
+        ))}
+      </ul>
       <div className="ws-help">
         {section(t.help.tools, usable.filter(({ kind }) => kind === 'tool'))}
         {section(t.help.actions, usable.filter(({ kind }) => kind !== 'tool'))}
+        <h3>{t.help.keyboard}</h3>
+        {t.keyboard.map(([input, effect]) => <div key={input} className="is-wide"><span>{effect}</span><kbd className="ws-key">{input}</kbd></div>)}
         <h3>{t.help.mouse}</h3>
         {t.mouse.map(([input, effect]) => <div key={input} className="is-wide"><span>{effect}</span><kbd className="ws-key">{input}</kbd></div>)}
       </div>

@@ -112,7 +112,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], d
     >
       {({ perMm }) => (
         <>
-          <PaneHead name={date?.trim() ? `${name}, ${date}` : name} known={volume.orientationKnown}>{/* Beside a date there is no room left before the side letter; the ruler has the number. */}{!date?.trim() && t.sliceOf(number, plane.depth)}</PaneHead>
+          <PaneHead name={date?.trim() ? `${name}, ${date}` : name} known={volume.orientationKnown}>{/* Beside a date there is no room left before the side letter; the ruler has the number. */}{!date?.trim() && <small className="ws-count">{t.sliceOf(number, plane.depth)}</small>}</PaneHead>
           <PaneTools paneId={planeId} state={state} dispatch={dispatch} />
           {['left', 'right', 'top', 'bottom'].map((side) => (
             <span key={side} className={`ws-side is-${side}${/^[RL]/.test(plane.labels[side]) ? ' is-lateral' : ''}`}>{plane.labels[side]}</span>
@@ -276,12 +276,25 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
           <PaneTools paneId="pano" state={state} dispatch={dispatch} />
           {volume.orientationKnown && <><span className="ws-side is-left is-lateral">R</span><span className="ws-side is-right is-lateral">L</span></>}
           {['upper', 'lower'].map((jaw) => (
-            <ToothRow key={jaw} jaw={jaw} state={state} dispatch={dispatch} here={here} place={(s) => (size.width / 2) + ((s - (arch.length / 2) - state.frames.pano.x) * perMm)} perMm={perMm} />
+            <ToothRow key={jaw} jaw={jaw} state={state} dispatch={dispatch} here={here} place={(s) => (size.width / 2) + ((s - (arch.length / 2) - state.frames.pano.x) * perMm)} perMm={perMm} room={size.width} />
           ))}
         </>
       )}
     </ImagePane>
   );
+}
+
+const TOOTH_KEY = 24; // the least a finger or a tired hand can be sure of
+
+/** The same places, moved apart as little as needed to be `least` from each other. */
+export function spread(places, least) {
+  const groups = [];
+  places.forEach((place, i) => {
+    let group = { sum: place - (i * least), count: 1 };
+    while (groups.length && groups.at(-1).sum / groups.at(-1).count > group.sum / group.count) { const before = groups.pop(); group = { sum: before.sum + group.sum, count: before.count + group.count }; }
+    groups.push(group);
+  });
+  return groups.flatMap(({ sum, count }) => Array(count).fill(sum / count)).map((base, i) => base + (i * least));
 }
 
 const scaleFrom = (toScreen, volume, arch) => {
@@ -293,24 +306,38 @@ const scaleFrom = (toScreen, volume, arch) => {
  * Tooth numbers as the way around the jaw, like symbols in a watchlist: press one and
  * every picture goes there. Positions are expected ones; the midline can be dragged.
  */
-function ToothRow({ jaw, state, dispatch, here, place, perMm }) {
+function ToothRow({ jaw, state, dispatch, here, place, perMm, room }) {
   const sites = toothSitesOf(state, jaw);
   const planned = new Set(state.objects.filter((o) => o.kind === 'implant').map((o) => o.tooth));
   const dragRef = useRef(null);
   if (!sites.length) return null;
   const middle = archObject(state)?.midline ?? activeArch(state).frontS;
+  const own = sites.map(({ s }) => place(s));
+  // On paper nobody presses them, so there each number stands exactly at its tooth.
+  const wide = state.density ? 0 : Math.min(TOOTH_KEY, (room - 16) / sites.length);
+  const at = wide ? spread(own, wide) : own;
+  const nearest = sites.reduce((best, { s }, i) => (Math.abs(here - s) < Math.abs(here - sites[best].s) ? i : best), 0);
+  const chosen = state.jaw === jaw && Math.abs(here - sites[nearest].s) <= sites[nearest].width / 2 ? nearest : -1;
+  const from = at[0] - (wide / 2);
   return (
     <div className={`ws-teeth is-${jaw}`} role="group" aria-label={t.teeth[jaw]}>
-      {sites.map(({ tooth, s, width }) => (
+      {wide > 0 && (
+        <>
+          <span className="ws-teeth-tray" style={{ left: from - 2, width: at.at(-1) - from + (wide / 2) + 4 }} />
+          {/* A number that had to give way to its neighbours points at its own tooth. */}
+          <svg className="ws-teeth-ticks" aria-hidden="true">{at.map((x, i) => <path key={sites[i].tooth} d={jaw === 'upper' ? `M${x} 0L${own[i]} 6` : `M${x} 6L${own[i]} 0`} />)}</svg>
+        </>
+      )}
+      {sites.map(({ tooth, width }, i) => (
         <button
           key={tooth}
           type="button"
           className={planned.has(tooth) ? 'is-planned' : ''}
-          aria-pressed={state.jaw === jaw && Math.abs(here - s) <= width / 2}
+          aria-pressed={i === chosen}
           aria-label={t.goToTooth(tooth)}
           title={t.goToTooth(tooth)}
-          style={{ left: place(s), width: Math.max(18, (width * perMm) - 2) }}
-          onClick={() => { dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s, keepDepth: false }); }}
+          style={{ left: at[i], width: wide || Math.max(18, (width * perMm) - 2) }}
+          onClick={() => { dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s: sites[i].s, keepDepth: false }); }}
         >
           {tooth}
         </button>
@@ -403,7 +430,7 @@ const flatSurface = (volume, frame, image) => ({
 export const chosenImplant = ({ objects, selectedId, shownImplant = selectedId }) => objects.find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
 
 export function AlignedPane({ paneId, pane, ...common }) {
-  const { state, dispatch, run } = common;
+  const { state, dispatch, run, readOnly } = common;
   const { volume, slab } = state;
   const implant = chosenImplant(state);
   const arch = activeArch(state);
@@ -422,7 +449,7 @@ export function AlignedPane({ paneId, pane, ...common }) {
   }, [arch, paneId, points, shift, slab, volume]);
   const onStep = useCallback((step) => setShift((value) => Math.max(-12, Math.min(12, value + (step * 0.25)))), []);
 
-  if (!surface) return <EmptyPane id={paneId} title={t.planes[paneId]} text={t.noImplant} action={t.commands.implant[0]} onAction={() => { dispatch({ type: 'layout', layout: 'arch' }); run('implant'); }} />;
+  if (!surface) return <EmptyPane id={paneId} title={t.planes[paneId]} text={(readOnly && t.noImplantReadOnly) || (paneId === 'across' ? t.noImplant : '')} action={readOnly || paneId !== 'across' ? null : t.commands.implant[0]} main onAction={() => { dispatch({ type: 'layout', layout: 'arch' }); run('implant'); }} />;
   return (
     <ImagePane
       {...common}
@@ -520,8 +547,8 @@ export function JointsStart({ state, dispatch, run, readOnly }) {
         <p>{(looking && t.joint.looking) || (readOnly ? t.joint.none : t.joint.start)}</p>
         {!readOnly && (
           <span className="ws-empty-acts">
-            <button type="button" className="ws-btn is-primary" disabled={looking} onClick={() => dispatch({ type: 'jointSeek', id: newId() })}>{t.joint.find}</button>
-            <button type="button" className="ws-btn is-plate" disabled={looking} onClick={() => run('joint')}>{t.joint.mark}</button>
+            <button type="button" className="ws-btn is-plate" disabled={looking} onClick={() => dispatch({ type: 'jointSeek', id: newId() })}>{t.joint.find}</button>
+            <button type="button" className="ws-btn" disabled={looking} onClick={() => run('joint')}>{t.joint.mark}</button>
           </span>
         )}
       </div>
@@ -541,11 +568,11 @@ export function ScaleBar({ perMm, about = false }) {
   return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{about && '≈ '}{lengthMm} mm</span></div>;
 }
 
-export function EmptyPane({ id, title, text, action = null, onAction = null }) {
+export function EmptyPane({ id, title, text, action = null, main = false, onAction = null }) {
   return (
     <section className="ws-pane is-empty" data-surface={id}>
       <div className="ws-pane-head"><h2>{title}</h2></div>
-      <div className="ws-empty"><p>{text}</p>{action && <button type="button" className="ws-btn is-plate" onClick={onAction}>{action}</button>}</div>
+      <div className="ws-empty">{text && <p>{text}</p>}{action && <button type="button" className={`ws-btn${main ? ' is-plate' : ''}`} onClick={onAction}>{action}</button>}</div>
     </section>
   );
 }
@@ -570,8 +597,8 @@ export function PaneTools({ paneId, state, dispatch }) {
   const enlarged = state.maximized === paneId;
   const label = enlarged ? t.restore : t.maximize;
   return (
-    <div className={`ws-pane-tools${t.planes[paneId] && state.volume.planes[paneId] ? ' is-beside-ruler' : ''}`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <button type="button" className="ws-btn is-icon" aria-label={`${label}: ${t.planes[paneId]}`} title={label} onClick={() => dispatch({ type: 'maximize', pane: paneId })}>
+    <div className={`ws-pane-tools${t.planes[paneId] && state.volume.planes[paneId] ? ' is-beside-ruler' : ''}${enlarged ? ' is-kept' : ''}`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+      <button type="button" className="ws-btn is-icon is-quiet" aria-label={`${label}: ${t.planes[paneId]}`} title={label} onClick={() => dispatch({ type: 'maximize', pane: paneId })}>
         <Glyph of={enlarged ? 'restore' : 'maximize'} size={16} />
       </button>
     </div>

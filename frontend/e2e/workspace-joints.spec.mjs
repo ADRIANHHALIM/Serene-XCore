@@ -94,7 +94,7 @@ test('Workspace jaw joints: find both, correct an axis, mark one by hand, put th
   await expect(values.first()).toHaveText(/\d,\d mm$/, { timeout: 15_000 });
 
   await expect(saved).toHaveText('Tersimpan', { timeout: 15_000 });
-  await page.getByRole('button', { name: 'Laporan', exact: true }).click();
+  await page.getByRole('button', { name: 'Buat laporan', exact: true }).click();
   await expect(page.locator('.ws-report tbody')).toContainText('Sendi rahang kanan');
   await expect(page.locator('.ws-report tbody')).toContainText(/Celah depan \d,\d mm, atas 2,\d mm, belakang \d,\d mm/);
   await expect(page.locator('.ws-report figcaption').filter({ hasText: 'Sendi rahang kanan (kiri gambar)' })).toHaveCount(1);

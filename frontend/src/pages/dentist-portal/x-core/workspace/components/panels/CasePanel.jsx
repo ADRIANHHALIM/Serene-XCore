@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import Glyph from '../Glyph';
-import { matterText, nameOf, settle, valueOf } from '../../describe.mjs';
-import { openMatters } from '../../state/guidance.mjs';
+import { matterShown, nameOf, settle, valueOf } from '../../describe.mjs';
+import { mainAction, openMatters } from '../../state/guidance.mjs';
 import { SEGMENT_COLOURS } from '../../state/workspaceState.mjs';
 import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
@@ -15,24 +15,27 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
   const listed = useMemo(() => [...objects].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), [objects]);
   const matters = useMemo(() => openMatters(state), [state]);
   const general = readOnly ? [] : matters.filter(({ about }) => !about);
-  const starts = [['distance', true], ['implant', canPlan && (!volume.flat || volume.scale)]].filter(([, usable]) => usable && !readOnly);
+  // In the panoramic layout this is where a plan begins; the implant layout has the key in its own empty picture.
+  const planning = state.layout === 'arch' && mainAction(state, { readOnly, canPlan }) === 'implant';
+  const starts = [['distance', objects.length === 0], ['implant', canPlan && (!volume.flat || volume.scale)]].filter(([, usable]) => usable && !readOnly);
 
   return (
     <>
       {general.length > 0 && (
         <ul className="ws-general">
           {general.map((matter) => (
-            <li key={matter.id} title={matterText(matter, state)}>
+            <li key={matter.id} title={matterShown(matter, state)}>
               <Glyph of="open" size={16} /><span>{copy.general[matter.id]}</span>
-              {matter.actions.map((action) => <button key={action} type="button" className="ws-link" onClick={() => settle(matter, action, { dispatch, run, flat: volume.flat })}>{t.settle[action]}</button>)}
+              {matter.actions.map((action) => <button key={action} type="button" className="ws-btn is-small" onClick={() => settle(matter, action, { dispatch, run, flat: volume.flat })}>{t.settle[action]}</button>)}
             </li>
           ))}
         </ul>
       )}
-      {objects.length === 0 && (
-        <p className="ws-note">
-          {copy.empty}{starts.map(([id]) => <React.Fragment key={id}> <button type="button" className="ws-link" onClick={() => run(id)}>{copy.start[id]}</button></React.Fragment>)}
-        </p>
+      {(objects.length === 0 || planning) && (
+        <div className="ws-start">
+          {objects.length === 0 && <p className="ws-note">{readOnly ? copy.emptyReadOnly : copy.empty}</p>}
+          {starts.map(([id]) => <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}><Glyph of={id} size={18} />{copy.start[id]}</button>)}
+        </div>
       )}
       <ul className="ws-list">
         {listed.map((object) => {
@@ -45,7 +48,7 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
               value={valueOf(object, volume)}
               matter={own[0]}
               about={isAbout(volume)}
-              meaning={own.map((matter) => matterText(matter, state)).join(' ')}
+              meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
               hidden={hiddenIds.includes(object.id)}
               selected={object.id === selectedId}
               fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
@@ -66,7 +69,7 @@ function Row({ object, name, value, matter, about, meaning, hidden, selected, fi
   );
   return (
     <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`} data-matter={matter ? matter.tone || 'open' : undefined}>
-      <button type="button" className="ws-row-main" title={meaning || t.bar.goTo} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
+      <button type="button" className="ws-row-main" title={meaning || `${name}. ${t.bar.goTo}`} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
         <Glyph of={kind} size={16} style={kind === 'segment' ? { color: SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length] } : undefined} /><span>{name}</span>
         {/* A broken limit is the number that matters now; the size is in the bar. */}
         <output className={failing ? 'is-fail' : ''}>{failing && Number.isFinite(matter.value) ? formatMm(matter.value, about) : value}</output>

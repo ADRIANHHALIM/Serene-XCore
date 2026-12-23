@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
-import { http } from '../../../../utils/httpClient';
+import { aiHttp } from '../../../../utils/httpClient';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
 import {
   assignStudentSupervisor,
@@ -111,7 +111,7 @@ const SubmitToDpjpModal = ({
 
     const fetchCases = initialAnalysisCase
       ? Promise.resolve([initialAnalysisCase])
-      : http
+      : aiHttp
           .get('/x-core/analysis-cases')
           .then((res) => res.data?.cases || [])
           .catch(() => []);

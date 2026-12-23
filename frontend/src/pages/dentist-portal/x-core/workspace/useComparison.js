@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { http } from '../../../../utils/httpClient';
+import { causeOf } from './state/problem.mjs';
 import { fitSpots } from './volume/through.mjs';
 import { refinePicture } from './volume/refine.mjs';
 import useSourceVolume from './volume/useSourceVolume';
@@ -103,7 +104,7 @@ export default function useComparison({ study, image, images, volume, readOnly }
   const settleNow = useCallback(() => settle(fit), [fit, settle]);
 
   let waiting = null;
-  if (exam && !loaded) waiting = error ? error.message : (progress?.total && t.compare.loading(toMegabytes(progress.done), toMegabytes(progress.total))) || t.loading.title;
+  if (exam && !loaded) waiting = error ? causeOf(error) : (progress?.total && t.compare.loading(toMegabytes(progress.done), toMegabytes(progress.total))) || t.loading.title;
   else if (exam && !fit) waiting = t.compare.aligning;
 
   let date = exam?.date ?? '';

@@ -12,11 +12,12 @@ const hintOf = (kind) => t.commands[kind]?.[1] || t.bar.variantHints[toolFor(kin
 const keysOf = (kind) => { const { tool } = toolFor(kind); const { key } = getCommand(tool); return tool === kind ? key : `${key} ${key}`; };
 
 /**
- * Tools on the left. Every place shows one tool and selects it with one press; a small
- * mark at its edge unfolds the rest of the family, with names and keys. Pressing a tool
+ * Tools on the left, as signs. The one that is pointed at says its name in a small tip;
+ * who wants all names at once can pin them. Every place shows one tool and selects it
+ * with one press; a small mark at its edge unfolds the rest of the family. Pressing a tool
  * that is already in hand unfolds them as well, so they can be found without knowing.
  */
-export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare, onHint }) {
+export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare }) {
   const { railNames } = state;
   const [open, setOpen] = useState(null); // { family, anchor }
   const close = useCallback(() => setOpen(null), []);
@@ -25,7 +26,6 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
     return isAvailable(getCommand(tool), { readOnly, flat: state.volume.flat }) && (canPlan || !PLAN_TOOLS.includes(tool));
   };
   const take = (kind) => { const { tool, variant } = toolFor(kind); run(tool, variant); };
-  const explain = (kind) => ({ onPointerEnter: () => onHint({ name: nameOf(kind), hint: hintOf(kind) }), onPointerLeave: () => onHint(null) });
 
   const place = (family) => {
     const inHand = family.includes(kindDrawn(state)) && !bare;
@@ -36,7 +36,7 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
       setOpen(open?.family === family ? null : { family, anchor: tool.querySelector('.ws-cell'), box: tool.getBoundingClientRect() });
     };
     return (
-      <div key={family[0]} className="ws-tool" data-tool={shown} {...explain(shown)}>
+      <div key={family[0]} className="ws-tool" data-tool={shown}>
         <button
           type="button"
           className="ws-cell"
@@ -46,18 +46,20 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
           onContextMenu={(event) => { event.preventDefault(); if (many) unfold(event); }}
           onKeyDown={(event) => { if (many && event.key === 'ArrowRight') { event.preventDefault(); unfold(event); } }}
         >
-          <Glyph of={shown} size={22} />{railNames && <span>{t.short[shown]}</span>}
+          <Glyph of={shown} size={railNames ? 20 : 22} />{railNames && <span>{t.short[shown]}</span>}
         </button>
-        {many && <button type="button" className="ws-more" tabIndex={-1} aria-label={t.moreLike(nameOf(shown))} aria-haspopup="menu" aria-expanded={open?.family === family} onClick={unfold}><Glyph of="more" size={9} /></button>}
+        {many && <button type="button" className="ws-more" tabIndex={-1} aria-label={t.moreLike(nameOf(shown))} title={railNames ? t.moreLike(nameOf(shown)) : undefined} aria-haspopup="menu" aria-expanded={open?.family === family} onClick={unfold}><Glyph of="more" size={9} /></button>}
         {!railNames && <Tip keys={keysOf(shown)}>{nameOf(shown)}</Tip>}
       </div>
     );
   };
 
+  // Drawings are either shown or not, like the lines; what is on carries a tick.
+  const isOn = (id) => (id === 'peek' ? !bare : state[id]);
   const mode = (id) => (
-    <div key={id} className="ws-tool is-mode" {...explain(id)}>
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} aria-pressed={id === 'peek' ? bare : state[id]} onClick={() => run(id)}>
-        <Glyph of={id} size={22} />{railNames && <span>{t.short[id]}</span>}
+    <div key={id} className="ws-tool is-mode">
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} aria-pressed={isOn(id)} onClick={() => run(id)}>
+        <Glyph of={id === 'peek' && !bare ? 'eye' : id} size={railNames ? 20 : 22} />{railNames && <><span>{t.short[id]}</span><i className="ws-tick">{isOn(id) && <Glyph of="pass" size={12} />}</i></>}
       </button>
       {!railNames && <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>}
     </div>
@@ -67,10 +69,10 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
     .map(({ id, families }) => ({ id, families: families.map((family) => family.filter(usable)).filter((family) => family.length > 0) }))
     .filter(({ families }) => families.length > 0);
   return (
-    <nav className="ws-rail ws-tips" aria-label={t.rail}>
+    <nav className="ws-rail is-tools ws-tips" aria-label={t.rail}>
       {groups.map(({ id, families }) => <div key={id} role="group" aria-label={t.groups[id]}>{families.map(place)}</div>)}
       <div role="group" aria-label={t.groups.modes}>{RAIL_MODES.filter((id) => isAvailable(getCommand(id), { readOnly, flat: state.volume.flat })).map(mode)}</div>
-      <button type="button" className="ws-rail-names" aria-expanded={railNames} aria-label={railNames ? t.hideNames : t.showNames} title={railNames ? t.hideNames : t.showNames} onClick={() => dispatch({ type: 'railNames' })}><Glyph of="more" size={12} /></button>
+      <button type="button" className="ws-rail-names" aria-expanded={railNames} aria-label={railNames ? t.hideNames : t.showNames} title={railNames ? t.hideNames : t.showNames} onClick={() => dispatch({ type: 'railNames' })}><Glyph of="more" size={12} />{railNames && <span>{t.fold}</span>}</button>
       {open && (
         <Menu
           label={t.moreLike(nameOf(open.family[0]))}

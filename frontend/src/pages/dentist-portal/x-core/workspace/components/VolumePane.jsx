@@ -23,6 +23,8 @@ import { GENERIC_SHAPE } from '../volume/implantShape.mjs';
 import { facing, partSurfaces } from '../volume/superstructure.mjs';
 import { STORED_MAX, worldToIndex } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
+import { DropButton, Tip } from './Menu';
+import Glyph from './Glyph';
 import { PaneHead, PaneTools } from './Panes';
 
 const MAX_RENDER_VOXELS = 32e6;
@@ -281,18 +283,19 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
     return () => { snapshotRef.current = null; };
   }, [snapshotRef]);
 
+  const directions = Object.entries(VIEWS).map(([id, view]) => ({ id, name: (!volume.orientationKnown && view.unsure) || view.label, onPress: () => sceneRef.current?.look(view) }));
   return (
     <section className="ws-pane is-volume" aria-label={t.planes.volume}>
       <div ref={hostRef} className="ws-volume-host" />
       {failed && <div className="ws-message"><p>{t.volumeFailed}</p></div>}
       <PaneHead name={t.planes.volume} known={volume.orientationKnown} />
       <PaneTools paneId="volume" state={state} dispatch={dispatch} />
-      <div className="ws-views">
-        {!failed && Object.entries(VIEWS).map(([id, view]) => (
-          <button key={id} type="button" className="ws-btn" onClick={() => sceneRef.current?.look(view)}>{(!volume.orientationKnown && view.unsure) || view.label}</button>
-        ))}
-        {!failed && planned.length > 0 && <button type="button" className="ws-btn" aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>{t.seeThrough}</button>}
-      </div>
+      {!failed && (
+        <div className="ws-views ws-tips">
+          <DropButton sign glyph="layoutVolume" label={t.view.from} items={directions} className="is-sign is-quiet" />
+          {planned.length > 0 && <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-label={t.seeThrough} aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}><Glyph of="seeThrough" size={20} /></button><Tip>{t.seeThrough}</Tip></span>}
+        </div>
+      )}
     </section>
   );
 }

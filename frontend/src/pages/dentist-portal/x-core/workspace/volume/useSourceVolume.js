@@ -12,8 +12,7 @@ async function request(url, signal) {
   const token = getAccessToken();
   const response = await fetch(url, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (response.ok) return response;
-  const body = await response.json().catch(() => ({}));
-  throw new Error(body.error || `Server menjawab ${response.status}.`);
+  throw Object.assign(new Error(`Server menjawab ${response.status}.`), { status: response.status });
 }
 
 async function receive(response, total, onProgress) {

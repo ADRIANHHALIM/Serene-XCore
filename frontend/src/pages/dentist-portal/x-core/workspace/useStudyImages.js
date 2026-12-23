@@ -3,7 +3,7 @@ import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 
 const read = async (path, study, signal) => {
   const response = await fetch(buildImagingUrl(path, buildStudyAssetParams(study)), { signal });
-  if (!response.ok) throw new Error(`Server menjawab ${response.status}.`);
+  if (!response.ok) throw Object.assign(new Error(`Server menjawab ${response.status}.`), { status: response.status });
   return response.json();
 };
 

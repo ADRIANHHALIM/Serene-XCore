@@ -15,6 +15,7 @@ import { formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
 import { listAllCaptures } from '../utils/capturesApi';
+import { getAnalysisCase, listAnalysisCases } from '../../../../features/x-core-analysis/api';
 
 async function batchFetch(items, asyncFn, concurrency = 5) {
     const results = [];
@@ -274,6 +275,8 @@ const Gallery = ({
     const [patientAssignTarget, setPatientAssignTarget] = useState(null);
     const [dpjpSubmitTarget, setDpjpSubmitTarget] = useState(null);
     const [studentApprovalsByStudy, setStudentApprovalsByStudy] = useState({});
+    const [sharedAnalysisCases, setSharedAnalysisCases] = useState([]);
+    const [openingSharedCaseId, setOpeningSharedCaseId] = useState(null);
     const [shareTarget, setShareTarget] = useState(null);
     const [shareLoading, setShareLoading] = useState(false);
     const [shareError, setShareError] = useState(null);
@@ -764,10 +767,64 @@ const Gallery = ({
         refreshStudentSubmissions();
     }, [refreshStudentSubmissions, refreshTrigger]);
 
+    useEffect(() => {
+        if (isStudent || !user?.id) {
+            setSharedAnalysisCases([]);
+            return undefined;
+        }
+        let cancelled = false;
+        listAnalysisCases()
+            .then((rows) => {
+                if (cancelled) return;
+                const shared = (Array.isArray(rows) ? rows : []).filter(
+                    (entry) => Number(entry.created_by) !== Number(user.id)
+                );
+                setSharedAnalysisCases(shared);
+            })
+            .catch(() => {
+                if (!cancelled) setSharedAnalysisCases([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isStudent, user?.id, refreshTrigger]);
+
+    const handleOpenSharedCaseInWorkstation = async (caseEntry) => {
+        if (!caseEntry?.id || openingSharedCaseId) return;
+        setOpeningSharedCaseId(caseEntry.id);
+        try {
+            const detail = await getAnalysisCase(caseEntry.id);
+            const firstItem = detail?.items?.[0];
+            if (!firstItem) {
+                onOpenAnalysisCase?.(caseEntry.id);
+                return;
+            }
+            const matchedStudy = studiesWithSeries.find(
+                (s) => Number(s.id) === Number(firstItem.study_id)
+            );
+            if (!matchedStudy) {
+                onOpenAnalysisCase?.(caseEntry.id);
+                return;
+            }
+            onSelectStudy?.({
+                ...matchedStudy,
+                selectedSeriesUid: firstItem.series_uid,
+                selectedSeriesType: firstItem.viewer_type === '2d' ? '2D Image' : '3D Volume',
+                readOnly: true,
+                xcoreAccessScope: 'shared_with_me',
+            });
+        } catch (err) {
+            toast.error(err?.message || 'Gagal membuka kasus yang dibagikan.');
+        } finally {
+            setOpeningSharedCaseId(null);
+        }
+    };
+
     const sharedStudiesCount = useMemo(
         () => studiesWithSeries.filter((s) => s.xcoreAccessScope === 'shared_with_me').length,
         [studiesWithSeries]
     );
+    const sharedFilterCount = sharedStudiesCount + sharedAnalysisCases.length;
     const ownedStudiesCount = useMemo(
         () => studiesWithSeries.filter((s) => s.xcoreAccessScope !== 'shared_with_me').length,
         [studiesWithSeries]
@@ -1566,7 +1623,7 @@ const Gallery = ({
                                         }`}
                                     >
                                         <AppIcon name="Share2" size={12} />
-                                        <span>Shared With Me ({sharedStudiesCount})</span>
+                                        <span>Shared With Me ({sharedFilterCount})</span>
                                     </button>
                                 )}
                             </div>
@@ -1767,6 +1824,65 @@ const Gallery = ({
                                                         Delete Record
                                                     </button>
                                                 )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {scopeFilter === 'shared_with_me' && !isStudent && sharedAnalysisCases.length > 0 && (
+                                <div className="rounded-2xl border border-cyan-500/30 bg-surface-elevated p-4 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
+                                            <AppIcon name="Files" size={14} />
+                                            <span>Shared Complete Cases — Read-Only ({sharedAnalysisCases.length})</span>
+                                        </h3>
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        {sharedAnalysisCases.map((sharedCase) => (
+                                            <div key={sharedCase.id} className="rounded-xl border border-primary/15 bg-surface p-4 flex flex-col justify-between gap-3">
+                                                <div className="space-y-1.5">
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <h4 className="font-semibold text-sm text-primary line-clamp-1">{sharedCase.title}</h4>
+                                                        <span className="shrink-0 rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-cyan-400">
+                                                            Read-Only
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-xs text-secondary truncate">Pasien: {sharedCase.patient_name}</p>
+                                                    {sharedCase.creator_name && (
+                                                        <p className="text-[11px] text-secondary truncate">Dari: {sharedCase.creator_name}</p>
+                                                    )}
+                                                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                                                        <span className="rounded bg-primary/5 px-1.5 py-0.5 text-secondary">
+                                                            {sharedCase.item_count} citra
+                                                        </span>
+                                                        <span className={`rounded px-1.5 py-0.5 font-semibold ${sharedCase.shared_include_implant_plan === false ? 'bg-slate-700/40 text-muted' : 'bg-emerald-500/10 text-emerald-500'}`}>
+                                                            Implant &amp; Nerve: {sharedCase.shared_include_implant_plan === false ? 'Tidak' : 'Ya'}
+                                                        </span>
+                                                        <span className={`rounded px-1.5 py-0.5 font-semibold ${sharedCase.shared_include_reports === false ? 'bg-slate-700/40 text-muted' : 'bg-emerald-500/10 text-emerald-500'}`}>
+                                                            PDF: {sharedCase.shared_include_reports === false ? 'Tidak' : `${sharedCase.report_count} file`}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="flex flex-wrap gap-2">
+                                                    <button
+                                                        type="button"
+                                                        disabled={openingSharedCaseId === sharedCase.id}
+                                                        onClick={() => handleOpenSharedCaseInWorkstation(sharedCase)}
+                                                        className="flex-1 rounded-lg bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                                                    >
+                                                        {openingSharedCaseId === sharedCase.id ? 'Membuka…' : 'Buka Workstation (Read-Only)'}
+                                                    </button>
+                                                    {onOpenAnalysisCase && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onOpenAnalysisCase(sharedCase.id)}
+                                                            className="rounded-lg border border-primary/20 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/5"
+                                                        >
+                                                            Detail &amp; PDF
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </div>
                                         ))}
                                     </div>

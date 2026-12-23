@@ -24,6 +24,7 @@ import {
 import { fetchAuthenticatedCaptureBlobUrl } from '../../pages/dentist-portal/x-core/utils/capturesApi';
 import { useAuth } from '../../contexts/AuthContext';
 import { isStudentUser } from '../../utils/clinicRoles';
+import { formatGalleryStudy } from '../../pages/dentist-portal/x-core/components/scan3DGalleryState.mjs';
 import {
   assignStudentSupervisor,
   createCaseShare,
@@ -283,6 +284,26 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
       setShareBusy(false);
     }
   };
+
+  const handleUpdateCaseSharePermissions = async (share, patch) => {
+    if (!activeCase?.id || shareBusy) return;
+    setShareBusy(true);
+    setShareError('');
+    try {
+      await createCaseShare(activeCase.id, {
+        recipientDentistId: share.recipientDentistId,
+        includeImplantPlan: patch.includeImplantPlan ?? share.includeImplantPlan,
+        includeReports: patch.includeReports ?? share.includeReports,
+        note: share.note || undefined,
+      });
+      await loadActiveCaseShares(activeCase.id);
+      setMessage(`Izin resource untuk ${share.recipientName} berhasil diperbarui.`);
+    } catch (err) {
+      setShareError(err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Gagal memperbarui izin resource.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
   useEffect(() => {
     let cancelled = false;
     Promise.all([
@@ -431,7 +452,8 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
             headers: { Authorization: `Bearer ${getAccessToken()}` },
           });
           if (res.ok) {
-            const refreshedStudies = await res.json();
+            const rawStudies = await res.json();
+            const refreshedStudies = Array.isArray(rawStudies) ? rawStudies.map(formatGalleryStudy) : [];
             setStudies(refreshedStudies);
             targetStudy = refreshedStudies.find((study) => String(study.id) === String(item.study_id)) || null;
           }
@@ -676,10 +698,30 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   <AppIcon name="User" size={11} className="shrink-0" />
                   <span className="truncate">{entry.patient_name}</span>
                 </div>
+                {isSharedEntry && entry.creator_name && (
+                  <div className="flex items-center gap-1 text-[11px] text-sky-300/90 mt-0.5">
+                    <AppIcon name="Share2" size={10} className="shrink-0" />
+                    <span className="truncate">Dari: {entry.creator_name}</span>
+                  </div>
+                )}
                 <div className="flex items-center gap-3 text-xs text-muted mt-1">
                   <span className="flex items-center gap-1"><AppIcon name="Image" size={11} />{entry.item_count} citra</span>
                   <span className="flex items-center gap-1"><AppIcon name="FileText" size={11} />{entry.report_count} PDF</span>
                 </div>
+                {isSharedEntry && (entry.shared_include_implant_plan !== undefined || entry.shared_include_reports !== undefined) && (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {entry.shared_include_implant_plan !== null && entry.shared_include_implant_plan !== undefined && (
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${entry.shared_include_implant_plan ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                        Implant: {entry.shared_include_implant_plan ? 'Ya' : 'Tidak'}
+                      </span>
+                    )}
+                    {entry.shared_include_reports !== null && entry.shared_include_reports !== undefined && (
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${entry.shared_include_reports ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                        PDF: {entry.shared_include_reports ? 'Ya' : 'Tidak'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </button>
               );
             })}
@@ -1053,12 +1095,24 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                             {s.recipientEmail}{s.note ? ` · “${s.note}”` : ''}
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${s.includeImplantPlan ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                            <button
+                              type="button"
+                              disabled={shareBusy}
+                              onClick={() => handleUpdateCaseSharePermissions(s, { includeImplantPlan: !s.includeImplantPlan })}
+                              title="Klik untuk ubah izin Implant Plan & Nerve Tracing"
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition disabled:opacity-50 ${s.includeImplantPlan ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25' : 'border-slate-600 bg-slate-700/60 text-slate-300 hover:bg-slate-700'}`}
+                            >
                               Implant &amp; Nerve: {s.includeImplantPlan ? 'Ya' : 'Tidak'}
-                            </span>
-                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${s.includeReports ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={shareBusy}
+                              onClick={() => handleUpdateCaseSharePermissions(s, { includeReports: !s.includeReports })}
+                              title="Klik untuk ubah izin Laporan PDF"
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border transition disabled:opacity-50 ${s.includeReports ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25' : 'border-slate-600 bg-slate-700/60 text-slate-300 hover:bg-slate-700'}`}
+                            >
                               Laporan PDF: {s.includeReports ? 'Ya' : 'Tidak'}
-                            </span>
+                            </button>
                           </div>
                         </div>
                         <button

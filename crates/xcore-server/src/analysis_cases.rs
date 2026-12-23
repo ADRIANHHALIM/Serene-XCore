@@ -60,8 +60,13 @@ pub struct CaseListRow {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub patient_name: String,
+    pub creator_name: String,
+    pub creator_email: String,
     pub item_count: i64,
     pub report_count: i64,
+    pub shared_include_implant_plan: Option<bool>,
+    pub shared_include_reports: Option<bool>,
+    pub shared_note: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -731,10 +736,56 @@ pub async fn list_cases(
         SELECT c.id, c.patient_id, c.created_by, c.title, c.status, c.clinical_data,
                c.conclusion, c.created_at, c.updated_at,
                p.full_name AS patient_name,
+               u.full_name AS creator_name,
+               u.email AS creator_email,
                (SELECT COUNT(*) FROM xcore_analysis_case_items i WHERE i.case_id = c.id) AS item_count,
-               (SELECT COUNT(*) FROM xcore_analysis_reports r WHERE r.case_id = c.id) AS report_count
+               CASE
+                 WHEN c.created_by = $1
+                   OR ($2::BIGINT IS NOT NULL AND p.clinic_id = $2)
+                   OR EXISTS (
+                     SELECT 1
+                     FROM student_supervisor_approvals ssa
+                     WHERE ssa.supervisor_dentist_id = $1
+                       AND (
+                         ssa.analysis_case_id = c.id
+                         OR (
+                           ssa.analysis_case_id IS NULL
+                           AND ssa.study_id IS NOT NULL
+                           AND ssa.student_user_id = c.created_by
+                           AND EXISTS (
+                             SELECT 1
+                             FROM xcore_analysis_case_items ci
+                             WHERE ci.case_id = c.id
+                               AND ci.study_id = ssa.study_id
+                           )
+                         )
+                       )
+                   )
+                   OR EXISTS (
+                     SELECT 1
+                     FROM analysis_case_shares acs_r
+                     WHERE acs_r.case_id = c.id
+                       AND acs_r.recipient_dentist_id = $1
+                       AND acs_r.revoked_at IS NULL
+                       AND acs_r.include_reports = TRUE
+                   )
+                 THEN (SELECT COUNT(*) FROM xcore_analysis_reports r WHERE r.case_id = c.id)
+                 ELSE 0
+               END AS report_count,
+               my_share.include_implant_plan AS shared_include_implant_plan,
+               my_share.include_reports AS shared_include_reports,
+               my_share.note AS shared_note
         FROM xcore_analysis_cases c
         INNER JOIN xcore_patients p ON p.id = c.patient_id
+        INNER JOIN xcore_users u ON u.id = c.created_by
+        LEFT JOIN LATERAL (
+          SELECT acs_m.include_implant_plan, acs_m.include_reports, acs_m.note
+          FROM analysis_case_shares acs_m
+          WHERE acs_m.case_id = c.id
+            AND acs_m.recipient_dentist_id = $1
+            AND acs_m.revoked_at IS NULL
+          LIMIT 1
+        ) my_share ON TRUE
         WHERE ($3::UUID IS NULL OR c.id = $3)
           AND ($4::BIGINT IS NULL OR c.patient_id = $4)
           AND (c.created_by = $1

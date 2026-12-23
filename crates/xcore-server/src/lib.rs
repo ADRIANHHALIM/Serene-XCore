@@ -422,6 +422,7 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
             Method::OPTIONS,
         ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .expose_headers([HeaderName::from_static("x-image-info")])
         .allow_credentials(true)
 }
 

@@ -5,7 +5,7 @@ import { StillPane } from './CompareStage';
 import Stage from './Stage';
 import { itemOf } from '../officialItem.mjs';
 import useAlone from '../useAlone';
-import { makeReport, patientOf } from '../officialReport.mjs';
+import { loadAccessibleCaseReport, makeReport, openCaseReportPdf, patientOf } from '../officialReport.mjs';
 import { rasterize } from '../raster.mjs';
 import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
 import { drawnOn, findingOf, ON_PAPER, openPoints, planFigures, renumbered, techniqueOf } from '../state/figures.mjs';
@@ -27,6 +27,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
   const [words, setWords] = useState(() => typedFor(study) || NO_WORDS);
   const [left, setLeft] = useState([]);
   const [work, setWork] = useState(null); // { step, all } | { version, url } | { problem }
+  const [savedReport, setSavedReport] = useState({ caseId: null, reports: [], reportsDenied: false });
   const compared = useCompared({ state, comparison, far });
   const figures = useMemo(() => planFigures(state, compared), [compared, state]);
   const shown = useMemo(() => renumbered(figures.filter(({ id }) => !left.includes(id))), [figures, left]);
@@ -41,9 +42,18 @@ export default function Report({ study, state, comparison, far, instance, saved,
   useEffect(() => { if (words !== NO_WORDS) keepTyped(study, words); }, [study, words]);
   // What was written for an earlier version of the report of this study is still there.
   useEffect(() => {
-    if (readOnly) return undefined;
     let current = true;
-    wordsFor(study).then((before) => { if (current) setWords((now) => (now === NO_WORDS ? before : now)); }).catch((error) => console.warn('[Laporan] Isian sebelumnya tidak terbaca:', error));
+    if (readOnly) {
+      loadAccessibleCaseReport(study)
+        .then((bundle) => {
+          if (!current) return;
+          setWords(bundle.words);
+          setSavedReport({ caseId: bundle.caseId, reports: bundle.reports, reportsDenied: bundle.reportsDenied });
+        })
+        .catch((error) => console.warn('[Laporan] Kasus tidak terbaca:', error));
+    } else {
+      wordsFor(study).then((before) => { if (current) setWords((now) => (now === NO_WORDS ? before : now)); }).catch((error) => console.warn('[Laporan] Isian sebelumnya tidak terbaca:', error));
+    }
     return () => { current = false; };
   }, [readOnly, study]);
 
@@ -106,11 +116,13 @@ export default function Report({ study, state, comparison, far, instance, saved,
     <div ref={alone} className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
       <div className="ws-report-bar">
         <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
-        <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (!patient && !readOnly && copy.noPatient)}</p>
+        <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (readOnly && savedReport.reportsDenied && 'Laporan PDF tidak disertakan dalam izin share ini.') || (!patient && !readOnly && copy.noPatient)}</p>
         <button type="button" className="ws-btn" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
         {work?.url
           ? <a className="ws-btn is-plate" href={work.url} target="_blank" rel="noreferrer">{copy.open}</a>
-          : !readOnly && <button type="button" className="ws-btn is-plate" disabled={busy || !patient || Boolean(waiting)} onClick={make}>{busy ? copy.busy : copy.make}</button>}
+          : readOnly && savedReport.caseId && savedReport.reports.length > 0
+            ? <button type="button" className="ws-btn is-plate" onClick={() => openCaseReportPdf(savedReport.caseId, savedReport.reports[0].id).catch(() => setWork({ problem: copy.failed }))}>Buka PDF (v{savedReport.reports[0].version})</button>
+            : !readOnly && <button type="button" className="ws-btn is-plate" disabled={busy || !patient || Boolean(waiting)} onClick={make}>{busy ? copy.busy : copy.make}</button>}
       </div>
       <article>
         <h1>{copy.heading} ({copy.draft})</h1>

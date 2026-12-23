@@ -1,4 +1,4 @@
-import { PY_API_BASE } from '../../../../config/api';
+import { IMAGING_BASE_URL } from '../../../../config/api';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
 
 function isAbsoluteUrl(value) {
@@ -7,7 +7,7 @@ function isAbsoluteUrl(value) {
 
 export function buildImagingUrl(path, params = {}) {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const rawUrl = `${PY_API_BASE}${normalizedPath}`;
+  const rawUrl = `${IMAGING_BASE_URL}${normalizedPath}`;
   const url = new URL(rawUrl, window.location.origin);
 
   Object.entries(params).forEach(([key, value]) => {

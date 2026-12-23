@@ -487,6 +487,15 @@ export const buildSliceMeasurementRecords = (measurementStore = {}, scope = {}) 
   ))
 );
 
+/** Later lists win; order of first appearance is kept so labels do not jump around. */
+export const mergeMeasurementRecords = (...lists) => {
+  const byId = new Map();
+  lists.flat().forEach((record) => {
+    if (record?.id) byId.set(record.id, record);
+  });
+  return [...byId.values()];
+};
+
 export const sliceMeasurementSpecFromRecord = (record) => {
   if (!isPersistedMeasurementRecord(record)) return null;
   const axisName = record?.slice_axis || record?.sliceAxis || record?.metadata?.axis;

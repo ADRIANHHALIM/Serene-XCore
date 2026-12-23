@@ -9,8 +9,8 @@ use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use dicom_transfer_syntax_registry::entries::IMPLICIT_VR_LITTLE_ENDIAN;
 use image::{GrayImage, ImageFormat, Luma};
 use xcore_imaging::dicom::{open_dicom_robust, scan_study_directory};
-use xcore_imaging::mmap_slice::render_2d_instance_png;
-use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::mmap_slice::{load_2d_source, render_2d_instance_png};
+use xcore_imaging::types::{SeriesClassification, SpacingSource};
 
 struct TempDirGuard(PathBuf);
 
@@ -509,4 +509,201 @@ fn real_rsgm_p0193_dataset_scans_and_renders_when_present() {
         var > 100.0,
         "real RSGM DICOM slice render must not be blank"
     );
+}
+
+fn stored_u16(bytes: &[u8]) -> Vec<u16> {
+    bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect()
+}
+
+#[test]
+fn source_pixels_keep_the_depth_of_the_file() {
+    let dir = TempDirGuard::new("source_depth");
+    let pixels: Vec<i16> = (0..64).map(|i| i * 40).collect();
+    let make = |photometric: &str, name: &str| {
+        let obj = build_synthetic_dicom_dataset(
+            "DX",
+            "1.2.3.9",
+            name,
+            1,
+            8,
+            8,
+            true,
+            photometric,
+            Some(1000.0),
+            Some(400.0),
+            &pixels,
+        );
+        let path = dir.path().join(format!("{name}.dcm"));
+        write_part10_dicom(&path, obj, name);
+        load_2d_source(&path, None).unwrap()
+    };
+
+    let normal = make("MONOCHROME2", "1.2.3.9.1");
+    assert_eq!(
+        (normal.width, normal.height, normal.bytes_per_pixel),
+        (8, 8, 2)
+    );
+    assert_eq!(normal.value_range, [0.0, 2520.0]);
+    assert_eq!(normal.window, [800.0, 1200.0]);
+    let stored = stored_u16(&normal.bytes);
+    assert_eq!((stored[0], stored[63]), (0, 65535));
+    assert!(
+        stored.windows(2).all(|w| w[1] > w[0]),
+        "all 64 levels stay apart"
+    );
+
+    // Dark-for-dense files arrive turned over, window included.
+    let inverted = make("MONOCHROME1", "1.2.3.9.2");
+    let turned = stored_u16(&inverted.bytes);
+    assert_eq!((turned[0], turned[63]), (65535, 0));
+    assert_eq!(inverted.window, [1320.0, 1720.0]);
+}
+
+#[test]
+fn source_of_an_ordinary_picture_is_its_own_grey() {
+    let dir = TempDirGuard::new("source_png");
+    let path = dir.path().join("foto.png");
+    GrayImage::from_fn(5, 3, |x, y| Luma([(x * 10 + y) as u8]))
+        .save_with_format(&path, ImageFormat::Png)
+        .unwrap();
+    let source = load_2d_source(&path, None).unwrap();
+    assert_eq!(
+        (source.width, source.height, source.bytes_per_pixel),
+        (5, 3, 1)
+    );
+    assert_eq!(source.bytes[..5], [0, 10, 20, 30, 40]);
+    assert_eq!(source.value_range, [0.0, 255.0]);
+}
+
+/// One radiograph with exactly these tags, as the scanner reports it.
+fn scanned_with(
+    modality: &str,
+    tags_and_values: &[(dicom_core::Tag, VR, &str)],
+) -> xcore_imaging::types::SeriesInfo {
+    let dir = TempDirGuard::new("spacing_source");
+    let mut obj = build_synthetic_dicom_dataset(
+        modality,
+        "1.2.3.8",
+        "1.2.3.8.1",
+        1,
+        4,
+        4,
+        false,
+        "MONOCHROME2",
+        None,
+        None,
+        &[7; 16],
+    );
+    obj.remove_element(tags::IMAGER_PIXEL_SPACING);
+    obj.remove_element(tags::PIXEL_SPACING);
+    for (tag, vr, value) in tags_and_values {
+        obj.put(DataElement::new(*tag, *vr, PrimitiveValue::from(*value)));
+    }
+    write_part10_dicom(&dir.path().join("a.dcm"), obj, "1.2.3.8.1");
+    scan_study_directory(dir.path()).unwrap().series.remove(0)
+}
+
+#[test]
+fn a_pixel_size_is_only_reported_with_its_source() {
+    const OBJECT: dicom_core::Tag = tags::PIXEL_SPACING;
+    const DETECTOR: dicom_core::Tag = tags::IMAGER_PIXEL_SPACING;
+    const TYPE: dicom_core::Tag = tags::PIXEL_SPACING_CALIBRATION_TYPE;
+    const FACTOR: dicom_core::Tag = tags::ESTIMATED_RADIOGRAPHIC_MAGNIFICATION_FACTOR;
+    type Case<'a> = (
+        &'a str,
+        Vec<(dicom_core::Tag, VR, &'a str)>,
+        Option<(f64, SpacingSource)>,
+    );
+    let ds = |tag, value| (tag, VR::DS, value);
+    let cases: Vec<Case> = vec![
+        ("tanpa skala", vec![], None),
+        (
+            "hanya detektor",
+            vec![ds(DETECTOR, "0.15\\0.15")],
+            Some((0.15, SpacingSource::Detector)),
+        ),
+        (
+            "belum dikoreksi",
+            vec![ds(OBJECT, "0.15\\0.15"), ds(DETECTOR, "0.150\\0.150")],
+            Some((0.15, SpacingSource::Detector)),
+        ),
+        (
+            "sudah dikoreksi",
+            vec![ds(OBJECT, "0.11\\0.11"), ds(DETECTOR, "0.15\\0.15")],
+            Some((0.11, SpacingSource::Corrected)),
+        ),
+        (
+            "dikalibrasi fidusial",
+            vec![
+                ds(OBJECT, "0.15\\0.15"),
+                ds(DETECTOR, "0.15\\0.15"),
+                (TYPE, VR::CS, "FIDUCIAL"),
+            ],
+            Some((0.15, SpacingSource::Object)),
+        ),
+        (
+            "geometri yang diketahui",
+            vec![ds(OBJECT, "0.11\\0.11"), (TYPE, VR::CS, "GEOMETRY")],
+            Some((0.11, SpacingSource::Corrected)),
+        ),
+        (
+            "PixelSpacing tanpa keterangan",
+            vec![ds(OBJECT, "0.11\\0.11")],
+            Some((0.11, SpacingSource::Unstated)),
+        ),
+        (
+            "faktor pembesaran dibagi satu kali",
+            vec![ds(DETECTOR, "0.13\\0.13"), ds(FACTOR, "1.3")],
+            Some((0.1, SpacingSource::Corrected)),
+        ),
+        (
+            "yang sudah dikoreksi tidak dibagi lagi",
+            vec![
+                ds(OBJECT, "0.1\\0.1"),
+                ds(DETECTOR, "0.13\\0.13"),
+                ds(FACTOR, "1.3"),
+            ],
+            Some((0.1, SpacingSource::Corrected)),
+        ),
+        (
+            "faktor yang mustahil diabaikan",
+            vec![ds(DETECTOR, "0.13\\0.13"), ds(FACTOR, "0")],
+            Some((0.13, SpacingSource::Detector)),
+        ),
+    ];
+    for (name, given, expected) in cases {
+        let series = scanned_with("DX", &given);
+        let found = series.instances[0].pixel_scale;
+        assert_eq!(found.map(|s| s.source), expected.map(|e| e.1), "{name}");
+        assert_eq!(series.spacing_source, expected.map(|e| e.1), "{name}");
+        if let (Some(found), Some((mm, _))) = (found, expected) {
+            assert!((found.mm[0] - mm).abs() < 1e-9, "{name}: {:?}", found.mm);
+        }
+    }
+    // A CT slice is no projection: its spacing is measured in the patient.
+    let slice = scanned_with("CT", &[ds(OBJECT, "0.25\\0.25")]);
+    assert_eq!(slice.spacing_source, Some(SpacingSource::Object));
+}
+
+#[test]
+fn a_machine_is_only_named_when_the_file_names_maker_and_model() {
+    let lo = |tag, value| (tag, VR::LO, value);
+    let named = scanned_with(
+        "IO",
+        &[
+            lo(tags::MANUFACTURER, "Contoh"),
+            lo(tags::MANUFACTURER_MODEL_NAME, "Sensor 2"),
+            lo(tags::DEVICE_SERIAL_NUMBER, "A-1"),
+        ],
+    );
+    let device = named.instances[0].device.clone().unwrap();
+    assert_eq!(
+        (device.model.as_str(), device.serial.as_deref()),
+        ("Sensor 2", Some("A-1"))
+    );
+    let maker_only = scanned_with("IO", &[lo(tags::MANUFACTURER, "Contoh")]);
+    assert_eq!(maker_only.instances[0].device, None);
 }

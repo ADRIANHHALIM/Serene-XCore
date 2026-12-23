@@ -247,6 +247,43 @@ async fn annotations_instance_isolation_snapshots_review_and_readonly_enforcemen
     let snapshot_id = snap_body["snapshot"]["id"].as_str().unwrap().to_string();
     assert_eq!(snap_body["snapshot"]["feature_state"]["zoom"], 1.5);
 
+    // The same id from another study is refused aloud, and the first record stays as it was.
+    let other_study: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (dentist_id, clinic_id, study_date, modality, folder_name) VALUES ($1, $2, '2026-12-12', 'PX', $3) RETURNING id",
+    )
+    .bind(dentist_id)
+    .bind(clinic_id)
+    .bind(format!("ann-other-{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (taken, taken_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/x-core/studies/{other_study}/annotations"),
+        Some(&dentist_token),
+        Some(json!({
+            "series_uid": "1.2.3.px",
+            "viewer_type": "2d",
+            "annotations": [{
+                "id": ann_1_id,
+                "type": "arrow",
+                "coordinates": { "start": { "x": 0.7, "y": 0.7 }, "end": { "x": 0.8, "y": 0.8 } },
+                "label": "Other patient",
+                "metadata": { "finding_type": "caries", "severity": "S2", "source_width": 1024, "source_height": 768 }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(taken, StatusCode::CONFLICT, "{taken_body}");
+    let kept: (i64, Option<String>) =
+        sqlx::query_as("SELECT study_id, label FROM study_annotations WHERE id = $1")
+            .bind(&ann_1_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, (study_id, Some("Caries 36".to_string())));
+
     // Clinic owner (read-only role) can READ annotations & snapshots, but CANNOT mutate (403)
     let (ro_get, _) = send_json(
         &app,

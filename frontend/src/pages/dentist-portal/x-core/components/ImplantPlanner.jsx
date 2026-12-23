@@ -83,6 +83,10 @@ const ImplantPlanner = ({
     onChangeNerveDiameter,
     dockedRight = false,
     onClose = null,
+    canUndo = false,
+    canRedo = false,
+    onUndo = null,
+    onRedo = null,
 }) => {
     const [positionStepMm, setPositionStepMm] = useState(0.5);
 

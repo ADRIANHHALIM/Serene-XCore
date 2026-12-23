@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use axum::extract::{FromRequestParts, Path as AxumPath, Query, State};
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Path as AxumPath, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -10,21 +11,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tower_http::services::ServeFile;
 use xcore_domain::access_policy::StudyAction;
 use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
+use xcore_imaging::error::ImagingError;
 use xcore_imaging::mmap_slice::{
-    render_2d_instance_png, render_2d_instance_png_with_options, BoneDensityHistogram, MmapVolume,
-    NormalizedRoi, WindowLevel,
+    load_2d_source, render_2d_instance_png, render_2d_instance_png_with_options,
+    BoneDensityHistogram, MmapVolume, NormalizedRoi, WindowLevel,
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
-use xcore_imaging::types::SeriesClassification;
+use xcore_imaging::types::{
+    InstanceInfo, ScannedStudy, SeriesClassification, SeriesInfo, SpacingSource,
+};
 use xcore_imaging::vti::{
-    find_cached_vti_for_quality, safe_series_uid, touch_volume_cache_files, QualityPreset,
+    find_cached_vti_for_quality, has_volume_cache, touch_volume_cache_files, volume_cache_dir,
+    volume_meta_path, QualityPreset, VolumeCacheMeta,
 };
 
 use crate::access_policy::{require_study_access, validate_public_share_token};
 use crate::auth::{authenticate_token_str, AuthenticatedUser};
+use crate::device_scales::{calibration_key, find_device_scale, may_remember, ScaleSubject};
 use crate::error::ApiError;
 use crate::AppState;
 
@@ -122,7 +129,7 @@ struct StudyFolderRow {
     folder_name: String,
 }
 
-async fn resolve_authorized_study_dir(
+pub(crate) async fn resolve_authorized_study_dir(
     pool: &PgPool,
     storage_root: &Path,
     study_key: &str,
@@ -188,10 +195,11 @@ fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(meta_path) else {
         return false;
     };
-    let Ok(meta) = serde_json::from_slice::<xcore_imaging::vti::VolumeCacheMeta>(&bytes) else {
+    let Ok(meta) = serde_json::from_slice::<VolumeCacheMeta>(&bytes) else {
         return false;
     };
-    study_dir.join(&meta.raw_file).is_file()
+    // Without a range the values were cut off when they were stored.
+    !meta.is_outdated() && volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
 }
 
 async fn resolve_or_build_volume_meta(
@@ -201,11 +209,11 @@ async fn resolve_or_build_volume_meta(
     requested_series_uid: Option<&str>,
 ) -> Result<PathBuf, ApiError> {
     if let Some(uid) = requested_series_uid {
-        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        let meta_path = volume_meta_path(study_dir, uid);
         if has_valid_raw_cache(study_dir, &meta_path) {
             return Ok(meta_path);
         }
-    } else if let Ok(entries) = std::fs::read_dir(study_dir) {
+    } else if let Ok(entries) = std::fs::read_dir(volume_cache_dir(study_dir)) {
         let mut metas: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
@@ -343,14 +351,14 @@ fn find_existing_volume_meta(
     requested_series_uid: Option<&str>,
 ) -> Option<PathBuf> {
     if let Some(uid) = requested_series_uid {
-        let meta_path = study_dir.join(format!("volume_{}.meta.json", safe_series_uid(uid)));
+        let meta_path = volume_meta_path(study_dir, uid);
         if meta_path.exists() {
             return Some(meta_path);
         }
         return None;
     }
 
-    let entries = std::fs::read_dir(study_dir).ok()?;
+    let entries = std::fs::read_dir(volume_cache_dir(study_dir)).ok()?;
     let mut metas: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -661,9 +669,7 @@ pub async fn get_study_gallery(
         .series
         .iter()
         .map(|s| {
-            let safe_uid = safe_series_uid(&s.series_uid);
-            let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists()
-                || study_dir.join("volume.vti").exists();
+            let has_vti = has_volume_cache(&study_dir, &s.series_uid);
             let series_type = s.classification.series_type_label();
             let thumbnail_url = match s.classification {
                 SeriesClassification::TwoD => Some(format!("/image/{study_key}/{}", s.series_uid)),
@@ -769,7 +775,12 @@ pub async fn get_study_metadata(
         None => None,
     };
 
-    let pixel_spacing = selected.map(|s| [s.spacing[0], s.spacing[1]]);
+    // Without a source the size is a placeholder and must not reach anything that measures.
+    // Readers of this field write plain millimetres, so approximations stay out as well.
+    let spacing_source = selected.and_then(|s| s.spacing_source);
+    let pixel_spacing = selected
+        .filter(|_| spacing_source == Some(SpacingSource::Object))
+        .map(|s| [s.spacing[0], s.spacing[1]]);
     let slice_thickness = selected.map(|s| s.spacing[2]);
     let dimensions = selected.and_then(|s| {
         let first = s.instances.first()?;
@@ -792,6 +803,7 @@ pub async fn get_study_metadata(
         "study_date": scanned.metadata.study_date,
         "modality": selected.map(|s| s.modality.as_str()).unwrap_or("OT"),
         "pixel_spacing": pixel_spacing,
+        "spacing_source": spacing_source,
         "slice_thickness": slice_thickness,
         "dimensions": dimensions,
         "series": series_list,
@@ -799,6 +811,142 @@ pub async fn get_study_metadata(
         "manual_calibration": manual_calibration,
         "manual_calibrations": manual_calibrations,
     })))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeSourceResponse {
+    pub series_uid: String,
+    pub dimensions: [usize; 3],
+    pub spacing: [f64; 3],
+    pub origin: [f64; 3],
+    /// LPS unit vectors of the x, y and z index axes; `null` when the source has none.
+    pub direction: Option<[[f64; 3]; 3]>,
+    pub uniform_slice_spacing: bool,
+    /// Places kept empty because their slice is not among the files.
+    pub missing_slices: usize,
+    pub spacing_known: bool,
+    pub byte_length: u64,
+    /// Native grey value of stored 0 and 65535.
+    pub value_range: [f64; 2],
+    pub scalar_stats: Option<xcore_imaging::scalar_stats::VolumeScalarStats>,
+}
+
+struct SourceVolume {
+    meta: VolumeCacheMeta,
+    meta_path: PathBuf,
+    raw_path: PathBuf,
+    series_uid: String,
+}
+
+async fn resolve_source_volume(
+    state: &AppState,
+    study_key: &str,
+    auth_user: Option<&AuthenticatedUser>,
+    query: &ImagingQuery,
+) -> Result<SourceVolume, ApiError> {
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        study_key,
+        auth_user,
+        query.share_token.as_deref(),
+    )
+    .await?;
+    let series_uid = query
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::bad_request("series_uid_required", "series_uid is required"))?
+        .to_string();
+    let meta_path =
+        resolve_or_build_volume_meta(state, study_id, &study_dir, Some(&series_uid)).await?;
+    let bytes = tokio::fs::read(&meta_path)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume cache not found"))?;
+    let meta: VolumeCacheMeta = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::internal(format!("Volume cache metadata is invalid: {e}")))?;
+    let raw_path = meta_path.with_file_name(&meta.raw_file);
+    let touch_uid = series_uid.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        touch_volume_cache_files(&study_dir, Some(&touch_uid));
+    })
+    .await;
+    Ok(SourceVolume {
+        meta,
+        meta_path,
+        raw_path,
+        series_uid,
+    })
+}
+
+/// Geometry of the unprocessed volume that slices, reformats and measurements use.
+pub async fn get_volume_source(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Json<VolumeSourceResponse>, ApiError> {
+    let source = resolve_source_volume(&state, &study_key, auth_user.as_ref(), &query).await?;
+    let meta_path = source.meta_path;
+    let scalar_stats = tokio::task::spawn_blocking(move || {
+        xcore_imaging::mmap_slice::load_or_compute_scalar_stats(&meta_path)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Scalar stats task failed: {e}")))?
+    .unwrap_or(None);
+    let meta = source.meta;
+    let value_range = meta
+        .raw_range
+        .unwrap_or([f64::from(meta.hu_min), f64::from(meta.hu_max)]);
+    let scalar_stats = scalar_stats.map(|s| s.spread_over(value_range));
+    let [nx, ny, nz] = meta.dimensions;
+    Ok(Json(VolumeSourceResponse {
+        series_uid: source.series_uid,
+        dimensions: meta.dimensions,
+        spacing: meta.spacing,
+        origin: meta.origin,
+        direction: meta.direction,
+        uniform_slice_spacing: meta.uniform_slice_spacing,
+        missing_slices: meta.missing_slices.unwrap_or(0),
+        spacing_known: meta.spacing_known,
+        byte_length: (nx * ny * nz * 2) as u64,
+        value_range,
+        scalar_stats,
+    }))
+}
+
+/// Streams the voxels as little-endian `u16`, x fastest. Supports byte ranges.
+pub async fn get_volume_source_data(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath(study_key): AxumPath<String>,
+    Query(query): Query<ImagingQuery>,
+    req: Request,
+) -> Result<Response, ApiError> {
+    let source = resolve_source_volume(&state, &study_key, auth_user.as_ref(), &query).await?;
+    if source.meta.raw_dtype.as_deref() != Some(xcore_imaging::vti::RAW_DTYPE_U16) {
+        return Err(ApiError::internal(
+            "Volume cache has an unsupported voxel type",
+        ));
+    }
+    let served = ServeFile::new(&source.raw_path)
+        .try_call(req)
+        .await
+        .map_err(|_| ApiError::not_found("volume_not_found", "Volume data not found"))?;
+    let mut response = served.map(Body::new);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok(response)
 }
 
 fn compute_file_etag(len: u64, modified: Option<std::time::SystemTime>) -> String {
@@ -883,23 +1031,21 @@ pub async fn get_volume_vti(
 
     let cached_vti = match requested_uid {
         Some(uid) => find_cached_vti_for_quality(&study_dir, uid, quality).map(|c| c.vti_path),
-        None => {
-            let default_vti = study_dir.join("volume.vti");
-            if default_vti.is_file() && quality == QualityPreset::Standard {
-                Some(default_vti)
-            } else {
-                find_existing_volume_meta(&study_dir, None).and_then(|meta_path| {
-                    let meta: xcore_imaging::vti::VolumeCacheMeta =
-                        serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
-                    let quality_ok = match meta.vti_quality.as_deref() {
-                        Some(q) => q == quality.as_str(),
-                        None => quality == QualityPreset::Standard,
-                    };
-                    let vti = study_dir.join(&meta.vti_file);
-                    (quality_ok && vti.is_file()).then_some(vti)
-                })
-            }
-        }
+        None => find_existing_volume_meta(&study_dir, None).and_then(|meta_path| {
+            let meta: VolumeCacheMeta =
+                serde_json::from_slice(&std::fs::read(&meta_path).ok()?).ok()?;
+            let quality_ok = match meta.vti_quality.as_deref() {
+                Some(q) => q == quality.as_str(),
+                None => quality == QualityPreset::Standard,
+            };
+            let vti = meta_path.with_file_name(
+                meta_path
+                    .file_name()?
+                    .to_str()?
+                    .replace(".meta.json", ".vti"),
+            );
+            (quality_ok && vti.is_file()).then_some(vti)
+        }),
     };
 
     let vti_path = if let Some(path) = cached_vti {
@@ -1017,6 +1163,32 @@ pub async fn get_volume_vti(
     Ok((StatusCode::OK, headers, bytes).into_response())
 }
 
+/// Finds one picture of a series: by SOP instance, by position, or the first.
+fn pick_instance<'a>(
+    scanned: &'a ScannedStudy,
+    series_uid: &str,
+    sop: Option<&str>,
+    index: Option<usize>,
+) -> Result<(&'a SeriesInfo, &'a InstanceInfo), ImagingError> {
+    let series = scanned
+        .series
+        .iter()
+        .find(|s| s.series_uid == series_uid)
+        .or_else(|| scanned.series.first())
+        .ok_or_else(|| ImagingError::InvalidInput("Series not found".to_string()))?;
+    let by_sop = sop.and_then(|sop| {
+        series
+            .instances
+            .iter()
+            .find(|i| i.sop_instance_uid.as_deref() == Some(sop))
+    });
+    by_sop
+        .or_else(|| index.and_then(|index| series.instances.get(index)))
+        .or_else(|| series.instances.first())
+        .map(|instance| (series, instance))
+        .ok_or_else(|| ImagingError::InvalidInput("Instance not found".to_string()))
+}
+
 pub async fn get_2d_image(
     State(state): State<AppState>,
     OptionalAuthUser(auth_user): OptionalAuthUser,
@@ -1033,48 +1205,21 @@ pub async fn get_2d_image(
     )
     .await?;
 
-    let sop_filter = query.sop_instance_uid.clone();
-    let idx_filter = query.index.or(query.instance);
-    let frame_override = query.frame;
-    let wc_override = query.wc;
-    let ww_override = query.ww;
     let (png_bytes, spacing) = tokio::task::spawn_blocking(move || {
         let scanned = scan_study_directory(&study_dir)?;
-        let series = scanned
-            .series
-            .iter()
-            .find(|s| s.series_uid == series_uid)
-            .or_else(|| scanned.series.first())
-            .ok_or_else(|| {
-                xcore_imaging::error::ImagingError::InvalidInput("Series not found".to_string())
-            })?;
-
-        let instance = if let Some(ref sop) = sop_filter {
-            series
-                .instances
-                .iter()
-                .find(|i| i.sop_instance_uid.as_deref() == Some(sop.as_str()))
-                .or_else(|| series.instances.first())
-        } else if let Some(idx) = idx_filter {
-            series
-                .instances
-                .get(idx)
-                .or_else(|| series.instances.first())
-        } else {
-            series.instances.first()
-        }
-        .ok_or_else(|| {
-            xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
-        })?;
-
-        let frame_idx = frame_override.or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
-        let png = render_2d_instance_png_with_options(
-            &instance.file_path,
-            frame_idx,
-            wc_override,
-            ww_override,
-        )?;
-        Ok::<_, xcore_imaging::error::ImagingError>((png, series.spacing[0]))
+        let index = query.index.or(query.instance);
+        let sop = query.sop_instance_uid.as_deref();
+        let (_, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
+        let frame = query
+            .frame
+            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let png =
+            render_2d_instance_png_with_options(&instance.file_path, frame, query.wc, query.ww)?;
+        // This header is read as plain millimetres; an approximation must not pass for one.
+        let measured = instance
+            .pixel_scale
+            .filter(|scale| scale.source == SpacingSource::Object);
+        Ok::<_, ImagingError>((png, measured.map(|scale| scale.mm[0])))
     })
     .await
     .map_err(|e| ApiError::internal(format!("2D render task failed: {e}")))?
@@ -1086,11 +1231,105 @@ pub async fn get_2d_image(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
-    if spacing.is_finite() && spacing > 0.0 {
+    if let Some(spacing) = spacing.filter(|v| v.is_finite() && *v > 0.0) {
         if let Ok(v) = HeaderValue::from_str(&spacing.to_string()) {
             headers.insert("X-Pixel-Spacing", v);
         }
     }
 
     Ok((StatusCode::OK, headers, png_bytes).into_response())
+}
+
+/// A radiograph's own grey values, not a rendering of them. What the numbers mean travels
+/// in `X-Image-Info`, so picture and scale can never come from two different requests.
+pub async fn get_image_source(
+    State(state): State<AppState>,
+    OptionalAuthUser(auth_user): OptionalAuthUser,
+    AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
+    Query(query): Query<ImagingQuery>,
+) -> Result<Response, ApiError> {
+    let pool = state.require_db()?;
+    let (study_id, study_dir) = resolve_authorized_study_dir(
+        pool,
+        &state.config.storage_root,
+        &study_key,
+        auth_user.as_ref(),
+        query.share_token.as_deref(),
+    )
+    .await?;
+    let kept: Value = sqlx::query_scalar(
+        "SELECT COALESCE(metadata, '{}'::jsonb) FROM imaging_studies WHERE id = $1",
+    )
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?
+    .unwrap_or_else(|| json!({}));
+
+    let (source, mut info, subject) = tokio::task::spawn_blocking(move || {
+        let scanned = scan_study_directory(&study_dir)?;
+        let index = query.index.or(query.instance);
+        let sop = query.sop_instance_uid.as_deref();
+        let (series, instance) = pick_instance(&scanned, &series_uid, sop, index)?;
+        if series.series_uid != series_uid {
+            return Err(ImagingError::InvalidInput("Series not found".to_string()));
+        }
+        let frame = query
+            .frame
+            .or_else(|| instance.frame_index.map(|f| f.max(0) as usize));
+        let source = load_2d_source(&instance.file_path, frame)?;
+        // One stored for the whole series by the older viewer still counts.
+        let calibration_key = calibration_key(series, instance);
+        let subject = ScaleSubject::of(series, instance, source.width, source.height);
+        let info = json!({
+            "manualCalibration": kept["manual_calibrations"]
+                .get(&calibration_key)
+                .or_else(|| kept["manual_calibrations"].get(&series.series_uid)),
+            "borrowedScale": kept["borrowed_scales"].get(&calibration_key),
+            "calibrationKey": calibration_key,
+            "seriesUid": series.series_uid,
+            "modality": series.dental_modality,
+            "width": source.width,
+            "height": source.height,
+            "bytesPerPixel": source.bytes_per_pixel,
+            "valueRange": source.value_range,
+            "window": source.window,
+            "spacing": instance.pixel_scale.map(|scale| scale.mm),
+            "spacingSource": instance.pixel_scale.map(|scale| scale.source),
+            "device": subject.label,
+        });
+        Ok::<_, ImagingError>((source, info, subject))
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("2D source task failed: {e}")))?
+    .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
+    info["mayRemember"] = json!(may_remember(pool, auth_user.as_ref(), study_id).await);
+    info["deviceScale"] = json!(find_device_scale(pool, study_id, &subject).await?);
+    // Header values are ASCII; labels typed by people are escaped as \uXXXX.
+    let info: String = info
+        .to_string()
+        .chars()
+        .flat_map(|c| {
+            if c.is_ascii() {
+                vec![c]
+            } else {
+                let mut units = [0u16; 2];
+                c.encode_utf16(&mut units)
+                    .iter()
+                    .flat_map(|u| format!("\\u{u:04x}").chars().collect::<Vec<_>>())
+                    .collect()
+            }
+        })
+        .collect();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    // Calibration can change at any time, so this answer is never reused.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "X-Image-Info",
+        HeaderValue::from_str(&info).map_err(|e| ApiError::internal(e.to_string()))?,
+    );
+    Ok((StatusCode::OK, headers, source.bytes).into_response())
 }

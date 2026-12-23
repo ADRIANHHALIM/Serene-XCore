@@ -16,7 +16,7 @@ use xcore_domain::access_policy::{AccessScope, StudyAction};
 use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::storage_io::compress_file_in_place_lossless;
 use xcore_imaging::types::SeriesClassification;
-use xcore_imaging::vti::{safe_series_uid, QualityPreset};
+use xcore_imaging::vti::{has_volume_cache, QualityPreset, VOLUME_CACHE_DIR_NAME};
 
 use crate::access_policy::{require_patient_access, require_study_access};
 use crate::auth::AuthenticatedUser;
@@ -251,7 +251,11 @@ fn sanitize_relative_filename(raw: &str, fallback_index: usize) -> PathBuf {
     let mut clean = PathBuf::new();
     for segment in normalized.split('/') {
         let trimmed = segment.trim();
-        if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        if trimmed.is_empty()
+            || trimmed == "."
+            || trimmed == ".."
+            || trimmed.eq_ignore_ascii_case(VOLUME_CACHE_DIR_NAME)
+        {
             continue;
         }
         let safe_seg: String = trimmed
@@ -904,8 +908,7 @@ pub async fn get_study_detail(
             .series
             .into_iter()
             .map(|s| {
-                let safe_uid = safe_series_uid(&s.series_uid);
-                let has_vti = study_dir.join(format!("volume_{safe_uid}.vti")).exists();
+                let has_vti = has_volume_cache(&study_dir, &s.series_uid);
                 let status = if s.classification == SeriesClassification::ThreeD {
                     if has_vti {
                         "ready"
@@ -1109,6 +1112,22 @@ pub struct UpdateCalibrationRequest {
     pub reference_label: Option<String>,
     #[serde(default, alias = "referenceLengthMm")]
     pub reference_length_mm: Option<f64>,
+    /// Taken over from another picture of the same size, not measured on this one.
+    #[serde(default, alias = "sameSize")]
+    pub same_size: bool,
+}
+
+/// Sizes no dental picture can have are a mistake, wherever they are entered.
+pub(crate) fn require_sensible_scale(mm_per_px: f64) -> Result<(), ApiError> {
+    if (CALIBRATION_MIN_MM_PER_PX..=CALIBRATION_MAX_MM_PER_PX).contains(&mm_per_px) {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(
+        "invalid_calibration",
+        format!(
+            "mm_per_pixel must be between {CALIBRATION_MIN_MM_PER_PX} and {CALIBRATION_MAX_MM_PER_PX}"
+        ),
+    ))
 }
 
 /// Persists or clears a manual 2D series calibration (`mm_per_pixel`) in
@@ -1132,16 +1151,7 @@ pub async fn update_series_calibration(
     }
 
     if let Some(mm_per_px) = payload.mm_per_pixel {
-        if !mm_per_px.is_finite()
-            || !(CALIBRATION_MIN_MM_PER_PX..=CALIBRATION_MAX_MM_PER_PX).contains(&mm_per_px)
-        {
-            return Err(ApiError::bad_request(
-                "invalid_calibration",
-                format!(
-                    "mm_per_pixel must be between {CALIBRATION_MIN_MM_PER_PX} and {CALIBRATION_MAX_MM_PER_PX}"
-                ),
-            ));
-        }
+        require_sensible_scale(mm_per_px)?;
     }
 
     let existing_meta: Value = sqlx::query_scalar(
@@ -1157,10 +1167,15 @@ pub async fn update_series_calibration(
         _ => serde_json::Map::new(),
     };
 
-    let mut calibrations = match meta_obj.remove("manual_calibrations") {
+    let mut take = |name: &str| match meta_obj.remove(name) {
         Some(Value::Object(map)) => map,
         _ => serde_json::Map::new(),
     };
+    let mut calibrations = take("manual_calibrations");
+    // Kept apart: whoever reads `manual_calibrations` writes plain millimetres.
+    let mut borrowed = take("borrowed_scales");
+    calibrations.remove(&series_uid);
+    borrowed.remove(&series_uid);
 
     let saved_entry = if let Some(mm_per_px) = payload.mm_per_pixel {
         let entry = json!({
@@ -1170,10 +1185,14 @@ pub async fn update_series_calibration(
             "calibrated_by": user.id,
             "calibrated_at": Utc::now().to_rfc3339(),
         });
-        calibrations.insert(series_uid.clone(), entry.clone());
+        let target = if payload.same_size {
+            &mut borrowed
+        } else {
+            &mut calibrations
+        };
+        target.insert(series_uid.clone(), entry.clone());
         Some(entry)
     } else {
-        calibrations.remove(&series_uid);
         None
     };
 
@@ -1182,6 +1201,9 @@ pub async fn update_series_calibration(
         "manual_calibrations".to_string(),
         calibrations_value.clone(),
     );
+    if !borrowed.is_empty() {
+        meta_obj.insert("borrowed_scales".to_string(), Value::Object(borrowed));
+    }
     let updated_meta = Value::Object(meta_obj);
 
     sqlx::query("UPDATE imaging_studies SET metadata = $1, updated_at = NOW() WHERE id = $2")

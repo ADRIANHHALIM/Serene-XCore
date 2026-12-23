@@ -537,10 +537,10 @@ const StudentApprovalsPage = () => {
                             const meta = ann.metadata || {};
                             const tooth = meta.tooth_number || meta.toothNumber || meta.tooth || '';
                             const findingType = meta.finding_type || meta.findingType || '';
-                            const severity = meta.severity || '';
+                            const severity = meta.severity_unset ? '' : meta.severity || '';
                             const surface = meta.surface || '';
                             const clinicalNotes = meta.clinical_notes || meta.clinicalNotes || meta.notes || meta.description || '';
-                            const titleText = ann.label || meta.label || (findingType ? String(findingType).replace(/_/g, ' ') : ann.annotationType);
+                            const titleText = meta.summary || ann.label || meta.label || (findingType ? String(findingType).replace(/_/g, ' ') : ann.annotationType);
                             return (
                               <div key={ann.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs space-y-1.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -632,7 +632,7 @@ const StudentApprovalsPage = () => {
                                           </div>
                                           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-secondary">
                                             <span className="text-primary font-semibold">
-                                              Ø{Number(imp.diameterMm || 0).toFixed(1)} × L{Number(imp.lengthMm || 0).toFixed(1)} mm
+                                              Ø{Number(imp.diameterMm ?? imp.diameter ?? 0).toFixed(1)} × L{Number(imp.lengthMm ?? imp.length ?? 0).toFixed(1)} mm
                                             </span>
                                             {attachments.length > 0 && (
                                               <span className="text-[10px] font-sans text-sky-600 dark:text-sky-300">

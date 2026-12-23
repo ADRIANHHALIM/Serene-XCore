@@ -148,6 +148,139 @@ fn is_non_empty_string_or_number(value: Option<&Value>) -> bool {
     }
 }
 
+/// Marks records written by the analysis workspace. They always carry their geometry in
+/// patient millimetres, or in pixels for a radiograph, and may lie in a plane that is
+/// none of the three scan axes.
+const WORKSPACE_SCHEMA: &str = "workspace/1";
+
+fn is_workspace_record(annotation: &AnnotationPayloadInput) -> bool {
+    annotation.viewer_type != "3d"
+        && annotation
+            .metadata
+            .get("record_schema")
+            .and_then(Value::as_str)
+            == Some(WORKSPACE_SCHEMA)
+}
+
+/// Fewest points each kind of workspace record needs to mean anything.
+fn workspace_points_needed(kind: &str) -> Option<usize> {
+    match kind {
+        "distance_slice" | "path_slice" | "note_arrow" | "brush_slice" | "jaw_joint" => Some(2),
+        "angle_slice" | "arch_curve" | "region_slice" => Some(3),
+        "axes_slice" | "ellipse_slice" => Some(4),
+        "probe_slice" | "note_text" | "key_view" | "segment_volume" => Some(1),
+        _ => None,
+    }
+}
+
+fn validate_workspace_geometry(annotation: &AnnotationPayloadInput, errors: &mut Vec<String>) {
+    let kind = annotation
+        .metadata
+        .get("measurement_kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(needed) = workspace_points_needed(kind) else {
+        errors.push("metadata.measurement_kind is not a known workspace record".to_string());
+        return;
+    };
+    let complete = has_world_point_path(&annotation.coordinates, needed)
+        || (needed == 2 && is_world_line_3d(&annotation.coordinates));
+    if !complete {
+        errors.push(format!(
+            "{kind} needs at least {needed} world point(s) in millimetres"
+        ));
+    }
+    if kind == "jaw_joint" && !is_jaw_joint(annotation) {
+        errors
+            .push("jaw_joint needs two poles and two points for every space it names".to_string());
+    }
+    if kind == "segment_volume" && !is_segment_mask(annotation.coordinates.get("mask")) {
+        errors.push(
+            "segment_volume needs a mask whose runs fill its box and add up to its count"
+                .to_string(),
+        );
+    }
+}
+
+/// The two poles of a condyle, then where each space begins and ends. Without the names of
+/// the spaces nobody could tell later which distance is which.
+fn is_jaw_joint(annotation: &AnnotationPayloadInput) -> bool {
+    let points = annotation
+        .coordinates
+        .get("world_points")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let spaces: Option<Vec<&str>> = annotation
+        .metadata
+        .pointer("/joint/spaces")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().map(Value::as_str).collect());
+    spaces.is_some_and(|spaces| {
+        let known = spaces.iter().enumerate().all(|(i, space)| {
+            ["front", "top", "back"].contains(space) && !spaces[..i].contains(space)
+        });
+        known && points == 2 + 2 * spaces.len()
+    })
+}
+
+/// A whole sinus takes about a hundred kilobytes; this leaves room for a jaw.
+const MAX_MASK_TEXT: usize = 4 * 1024 * 1024;
+const MAX_MASK_VOXELS: u64 = 1 << 30;
+
+/// The voxels of a segment: run lengths of nothing and something in turn, seven bits to a
+/// byte, in a box of the scan. They have to add up, or the volume in the report is not the
+/// volume that is drawn.
+fn is_segment_mask(value: Option<&Value>) -> bool {
+    use base64::Engine;
+
+    let triple = |key: &str| -> Option<Vec<u64>> {
+        let list = value?.get(key)?.as_array()?;
+        let numbers: Vec<u64> = list.iter().filter_map(Value::as_u64).collect();
+        (list.len() == 3 && numbers.len() == 3).then_some(numbers)
+    };
+    let (Some(_), Some(size)) = (triple("origin"), triple("size")) else {
+        return false;
+    };
+    let Some(voxels) = size
+        .iter()
+        .try_fold(1u64, |product, n| product.checked_mul(*n))
+        .filter(|n| (1..=MAX_MASK_VOXELS).contains(n))
+    else {
+        return false;
+    };
+    let text = |key: &str| value.and_then(|v| v.get(key));
+    let (Some(runs), Some(count)) = (
+        text("runs").and_then(Value::as_str),
+        text("count").and_then(Value::as_u64),
+    ) else {
+        return false;
+    };
+    if runs.len() > MAX_MASK_TEXT || count == 0 {
+        return false;
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(runs) else {
+        return false;
+    };
+    let (mut total, mut filled, mut length, mut shift, mut something) =
+        (0u64, 0u64, 0u64, 0, false);
+    for byte in bytes {
+        if shift > 28 {
+            return false;
+        }
+        length |= u64::from(byte & 127) << shift;
+        shift += 7;
+        if byte < 128 {
+            total += length;
+            if something {
+                filled += length;
+            }
+            something = !something;
+            (length, shift) = (0, 0);
+        }
+    }
+    shift == 0 && total == voxels && filled == count
+}
+
 pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> ValidationResult {
     let mut errors = Vec::new();
 
@@ -161,7 +294,11 @@ pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> Valid
         errors.push("viewer_type must be 2d, slice, or 3d".to_string());
     }
 
-    if annotation.viewer_type == "slice" {
+    let is_workspace = is_workspace_record(annotation);
+    // Panoramic sections and implant planes have no scan axis; both fields are then absent.
+    let is_free_plane =
+        is_workspace && annotation.slice_axis.is_none() && annotation.slice_index.is_none();
+    if annotation.viewer_type == "slice" && !is_free_plane {
         if !annotation
             .slice_axis
             .as_deref()
@@ -208,6 +345,7 @@ pub fn validate_annotation_payload(annotation: &AnnotationPayloadInput) -> Valid
 
     let is_3d = annotation.viewer_type == "3d";
     match annotation.annotation_type.as_str() {
+        _ if is_workspace => validate_workspace_geometry(annotation, &mut errors),
         "text" => {
             let has_norm = is_normalized_point(&annotation.coordinates);
             let has_world = is_3d && is_world_text_3d(&annotation.coordinates);

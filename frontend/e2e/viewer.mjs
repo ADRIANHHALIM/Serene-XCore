@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test';
 
 export async function openVolume(page, patient, uid) {
+  // These steps drive the older 3D viewer; without ws=0 a scan opens in the new workspace.
+  await page.goto('/?ws=0');
   await page.getByRole('heading', { name: patient, exact: true }).click();
   const loaded = page.waitForResponse(r => r.url().includes('/volume/') && r.url().includes(uid));
   await page.getByRole('button', { name: /Buka Viewer/ }).click();

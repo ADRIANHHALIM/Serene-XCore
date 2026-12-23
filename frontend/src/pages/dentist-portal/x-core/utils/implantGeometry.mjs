@@ -591,7 +591,7 @@ const evaluateThreadCrestFactor = (phase) => {
   return t;
 };
 
-const evaluateSurfaceRadiusAt = (z, theta, spec) => {
+export const evaluateSurfaceRadiusAt = (z, theta, spec) => {
   const bevel = Math.min(0.18, spec.collarHeight * 0.22);
 
   if (z <= spec.threadStartZ) {

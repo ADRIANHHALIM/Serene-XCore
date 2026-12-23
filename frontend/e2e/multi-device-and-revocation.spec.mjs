@@ -53,7 +53,7 @@ test('Simulated Multi-Device: Concurrent 409 Conflict, UI Revocation, Direct Sha
   await devAPage.getByRole('button', { name: /Share Complete Case/i }).click();
   await devAPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
   await devAPage.getByRole('button', { name: /^Bagikan$/i }).click();
-  await expect(devAPage.getByText(rec.email)).toBeVisible();
+  await expect(devAPage.getByText(rec.email, { exact: true })).toBeVisible();
 
   // Grant independent direct study share too, then revoke case share via UI
   const directRes = await request.post(`${API_BASE}/x-core/studies/${studyId}/share`, {

@@ -13,7 +13,8 @@ use xcore_imaging::vti::{
     bilateral_denoise_3d_vti, convert_series_to_vti, enforce_volume_cache_budget,
     find_cached_vti_for_quality, hu_to_normalized, prune_stale_series_vti_caches, read_vti_zlib,
     remove_floating_debris_3d, resample_x_fastest_box, safe_series_uid, trim_fov_cylinder_rim,
-    write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta, RAW_DTYPE_U16,
+    volume_cache_dir, write_volume_cache, write_vti_zlib, QualityPreset, VolumeCacheMeta,
+    RAW_DTYPE_U16,
 };
 
 struct TempDir(PathBuf);
@@ -230,9 +231,70 @@ fn morita_vol_converts_to_vti_and_mmap_cache() {
     )
     .unwrap();
     assert_eq!(converted.dimensions, [4, 4, 4]);
+    // z runs fastest in the file and x in the cache; the brightest voxel is kept as it is.
+    let (values, range) = read_native(&converted.meta_path);
+    assert_eq!(range, [-100.0, 530.0]);
+    assert_eq!(
+        [values[0], values[1], values[16], values[63]].map(f64::round),
+        [-100.0, 60.0, -90.0, 530.0]
+    );
     let (decoded, dims, _, _) = read_vti_zlib(&converted.vti_path).unwrap();
     assert_eq!(dims, [4, 4, 4]);
     assert_eq!(decoded.len(), 64);
+}
+
+/// Every stored number of a `.raw`, turned back into scanner values.
+fn read_native(meta_path: &Path) -> (Vec<f64>, [f64; 2]) {
+    let meta: VolumeCacheMeta = serde_json::from_slice(&fs::read(meta_path).unwrap()).unwrap();
+    let [low, high] = meta.raw_range.expect("range is recorded");
+    let bytes = fs::read(meta_path.with_file_name(&meta.raw_file)).unwrap();
+    let values = bytes
+        .chunks_exact(2)
+        .map(|b| low + f64::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0 * (high - low))
+        .collect();
+    (values, [low, high])
+}
+
+#[test]
+fn grey_values_beyond_the_hounsfield_range_survive_for_reading_and_measuring() {
+    let tmp = TempDir::new("wide-range");
+    let uid = "1.2.3.wide";
+    // Air, bone, enamel and a metal crown of a CBCT whose scale does not stop at 3000.
+    let raws = [0u16, 2000, 9000, 14711];
+    for (i, raw) in raws.into_iter().enumerate() {
+        write_ct_slice(
+            &tmp.path().join(format!("s{i}.dcm")),
+            uid,
+            i as i32 + 1,
+            raw,
+        );
+    }
+    let scanned = scan_study_directory(tmp.path()).unwrap();
+    let series = &scanned.series[0];
+    let converted =
+        convert_series_to_vti(tmp.path(), series, QualityPreset::Standard, |_, _| {}).unwrap();
+    let (values, range) = read_native(&converted.meta_path);
+    assert_eq!(range, [-1000.0, 13711.0]);
+    for (slice, raw) in raws.into_iter().enumerate() {
+        let native = values[slice * 16];
+        assert_eq!(native.round(), f64::from(raw) - 1000.0, "slice {slice}");
+    }
+    // Windows and thresholds of the server keep their own scale.
+    let samples = MmapVolume::open(&converted.meta_path)
+        .unwrap()
+        .sample_normalized();
+    assert!((samples[16] - hu_to_normalized(1000.0)).abs() < 1e-3);
+    assert!(samples[32] > 1.0, "enamel is no longer cut off at 3000");
+
+    // A copy from before the range was recorded has lost these values, so it is made again.
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&fs::read(&converted.meta_path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("raw_range");
+    fs::write(&converted.meta_path, old.to_string()).unwrap();
+    fs::write(&converted.raw_path, vec![0u8; 4 * 4 * 4 * 2]).unwrap();
+    assert!(find_cached_vti_for_quality(tmp.path(), uid, QualityPreset::Standard).is_none());
+    convert_series_to_vti(tmp.path(), series, QualityPreset::Standard, |_, _| {}).unwrap();
+    assert_eq!(read_native(&converted.meta_path).0[48].round(), 13711.0);
 }
 
 #[test]
@@ -245,10 +307,20 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     write_ct_slice(&tmp.path().join("s3.dcm"), uid, 3, 2000);
 
     // Plant stale legacy multi-tier and orphan tmp files
-    let stale_vti = tmp.path().join(format!("volume_{safe}_fast.vti"));
-    let orphan_tmp = tmp.path().join(format!("volume_{safe}.vti.tmp"));
+    fs::create_dir_all(volume_cache_dir(tmp.path())).unwrap();
+    let stale_vti = volume_cache_dir(tmp.path()).join(format!("volume_{safe}_fast.vti"));
+    let orphan_tmp = volume_cache_dir(tmp.path()).join(format!("volume_{safe}.vti.tmp"));
     fs::write(&stale_vti, b"stale").unwrap();
     fs::write(&orphan_tmp, b"partial").unwrap();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    fs::File::options()
+        .write(true)
+        .open(&orphan_tmp)
+        .unwrap()
+        .set_modified(hours_ago)
+        .unwrap();
+    let busy_tmp = volume_cache_dir(tmp.path()).join(format!("volume_{safe}.vti.other.tmp"));
+    fs::write(&busy_tmp, b"being written by another conversion").unwrap();
 
     let scanned = scan_study_directory(tmp.path()).unwrap();
     let first = convert_series_to_vti(
@@ -264,6 +336,10 @@ fn canonical_u16_raw_reuses_across_quality_tiers_and_prunes_stale_files() {
     assert_eq!(raw_len, (4 * 4 * 3 * 2) as u64);
     assert!(!stale_vti.exists(), "stale tier vti must be pruned");
     assert!(!orphan_tmp.exists(), "orphan tmp must be pruned");
+    assert!(
+        busy_tmp.exists(),
+        "a conversion still running must keep its file"
+    );
 
     let meta: VolumeCacheMeta =
         serde_json::from_slice(&fs::read(&first.meta_path).unwrap()).unwrap();
@@ -315,20 +391,28 @@ fn volume_cache_budget_evicts_oldest_derived_caches_without_touching_dicom() {
 
     let voxels = vec![0.5f32; 1024];
     write_volume_cache(&old_study, "s1", &voxels, [16, 8, 8], [0.5; 3], [0.0; 3]).unwrap();
-    fs::write(old_study.join("volume_s1.vti"), vec![3u8; 4096]).unwrap();
+    fs::write(
+        volume_cache_dir(&old_study).join("volume_s1.vti"),
+        vec![3u8; 4096],
+    )
+    .unwrap();
 
     write_volume_cache(&active_study, "s2", &voxels, [16, 8, 8], [0.5; 3], [0.0; 3]).unwrap();
-    fs::write(active_study.join("volume_s2.vti"), vec![4u8; 4096]).unwrap();
+    fs::write(
+        volume_cache_dir(&active_study).join("volume_s2.vti"),
+        vec![4u8; 4096],
+    )
+    .unwrap();
 
     // Budget smaller than combined derived caches forces eviction of old_study only
     let freed = enforce_volume_cache_budget(root.path(), 7000, Some(&active_study));
     assert!(freed > 0);
     assert!(
-        !old_study.join("volume_s1.vti").exists(),
+        !volume_cache_dir(&old_study).join("volume_s1.vti").exists(),
         "old derived vti evicted"
     );
     assert!(
-        !old_study.join("volume_s1.raw").exists(),
+        !volume_cache_dir(&old_study).join("volume_s1.raw").exists(),
         "old derived raw evicted"
     );
     assert!(
@@ -336,7 +420,9 @@ fn volume_cache_budget_evicts_oldest_derived_caches_without_touching_dicom() {
         "original DICOM in evicted study must be preserved"
     );
     assert!(
-        active_study.join("volume_s2.vti").exists(),
+        volume_cache_dir(&active_study)
+            .join("volume_s2.vti")
+            .exists(),
         "active study cache protected"
     );
     assert!(active_dicom.exists(), "active study DICOM preserved");

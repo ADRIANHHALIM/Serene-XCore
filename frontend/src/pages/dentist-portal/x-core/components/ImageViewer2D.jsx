@@ -29,7 +29,7 @@ import {
     saveImage2DPlanToStorage,
     loadImage2DPlanFromStorage,
     buildImage2DExportSummary,
-    UNCALIBRATED_STATUS_LABEL,
+    drawImage2DPlan,
 } from '../utils/radiographImplant2d.mjs';
 import AnnotationHistoryPanel from './AnnotationHistoryPanel';
 import AnnotationSessionModal from './AnnotationSessionModal';
@@ -77,6 +77,7 @@ import {
 import {
     DEFAULT_IMAGE_ORIENTATION,
     buildCounterOrientationSvgTransform,
+    applyOrientationToCanvas,
     buildOrientationCssTransform,
     computeLoupeSourceRect,
     displayToImageNormalized,
@@ -681,6 +682,11 @@ const ImageViewer2D = ({
             }
             return res.history;
         });
+    }, [implants2d, is2DPlanReadOnly, nerveLines2d]);
+
+    const handleImplant2DDragStart = useCallback(() => {
+        if (is2DPlanReadOnly) return;
+        setHistory2d((h) => pushImage2DSnapshot(h, { implants2d, nerveLines2d }));
     }, [implants2d, is2DPlanReadOnly, nerveLines2d]);
 
     const handleUpdateImplant2D = useCallback((id, updated) => {
@@ -1762,7 +1768,11 @@ const ImageViewer2D = ({
             if (event.ctrlKey || event.metaKey || event.altKey) return;
 
             if (key === 'escape') {
-                if (measureMode || annotateMode || calibrationMode || pendingPoint || calibrationDraft || calibrationDialog) {
+                if (implant2dPlaceMode || nerve2dTraceMode) {
+                    event.preventDefault();
+                    setImplant2dPlaceMode(false);
+                    setNerve2dTraceMode(false);
+                } else if (measureMode || annotateMode || calibrationMode || pendingPoint || calibrationDraft || calibrationDialog) {
                     event.preventDefault();
                     cancelActiveTool();
                 }
@@ -1834,6 +1844,8 @@ const ImageViewer2D = ({
             window.removeEventListener('blur', handleWindowBlur);
         };
     }, [
+        implant2dPlaceMode,
+        nerve2dTraceMode,
         annotateMode,
         calibrationDialog,
         calibrationDraft,
@@ -1872,32 +1884,41 @@ const ImageViewer2D = ({
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
 
-        const drawWidth = imageSize.width * zoom;
-        const drawHeight = imageSize.height * zoom;
-        const drawX = (width / 2) + pan.x - (drawWidth / 2);
-        const drawY = (height / 2) + pan.y - (drawHeight / 2);
+        const useEnhanced = enhancementActive && enhancedCanvasReady && !aiOverlayVisible && enhancedCanvasRef.current;
+        const pixelSource = useEnhanced ? enhancedCanvasRef.current : img;
 
+        // Same transform chain as the on-screen layer: pan, zoom, then rotate/flip about the centre.
         ctx.save();
-        ctx.filter = imageFilter;
-        ctx.drawImage(img, drawX, drawY, drawWidth, drawHeight);
-        ctx.restore();
-
-        ctx.save();
-        ctx.translate(drawX, drawY);
+        ctx.translate((width / 2) + pan.x, (height / 2) + pan.y);
         ctx.scale(zoom, zoom);
+        applyOrientationToCanvas(ctx, orientation);
+        ctx.translate(-imageSize.width / 2, -imageSize.height / 2);
+        ctx.save();
+        ctx.filter = aiOverlayVisible ? 'none' : imageFilter;
+        ctx.drawImage(pixelSource, 0, 0, imageSize.width, imageSize.height);
+        ctx.restore();
         drawMeasurementOverlay(ctx, measurements, effectivePixelSpacing);
         drawAnnotations(ctx, annotations, imageSize.width, imageSize.height);
-        drawScaleBar(ctx, scaleBar);
+        drawImage2DPlan(ctx, { implants2d, nerveLines2d, calibration: calibration2d, imageWidth: imageSize.width });
+        if (isIdentityOrientation(orientation)) drawScaleBar(ctx, scaleBar);
         ctx.restore();
 
         return canvas.toDataURL('image/png');
     }, [
+        aiOverlayVisible,
         annotations,
+        calibration2d,
+        effectivePixelSpacing,
+        enhancedCanvasReady,
+        enhancementActive,
         imageFilter,
         imageLoaded,
         imageSize.height,
         imageSize.width,
+        implants2d,
         measurements,
+        nerveLines2d,
+        orientation,
         pan.x,
         pan.y,
         scaleBar,
@@ -1922,21 +1943,6 @@ const ImageViewer2D = ({
         setCaseCaptureState('saving');
         setCaseCaptureError('');
         try {
-            const effectiveImageFilter = (() => {
-                const parts = [];
-                if (inverted) parts.push('invert(100%)');
-                if (windowCenter !== 0.5) {
-                    const brightnessVal = Math.max(0.2, Math.min(3.0, 1 + (0.5 - windowCenter) * 2));
-                    parts.push(`brightness(${brightnessVal.toFixed(2)})`);
-                }
-                if (windowWidth !== 1.0 && windowWidth > 0) {
-                    const contrastVal = Math.max(0.2, Math.min(3.0, 1 / windowWidth));
-                    parts.push(`contrast(${contrastVal.toFixed(2)})`);
-                }
-                if (imageFilter && imageFilter !== 'none') parts.push(imageFilter);
-                return parts.length > 0 ? parts.join(' ') : 'none';
-            })();
-
             await captureAnalysisCaseItem({
                 imgRef,
                 annotations,
@@ -1948,7 +1954,8 @@ const ImageViewer2D = ({
                 analysisCaseContext,
                 study,
                 seriesUid,
-                effectiveImageFilter,
+                // imageFilter already encodes window/level and invert exactly as displayed.
+                effectiveImageFilter: imageFilter,
                 effectivePixelSpacing,
                 windowCenter,
                 windowWidth,
@@ -2710,20 +2717,21 @@ const ImageViewer2D = ({
             confidence_score: reviewStatus === 'approved' ? 1 : reviewStatus === 'rejected' ? 0 : 0.7,
         };
 
-        pushAnnotationsState((current) => current.map((annotation) => (
-            annotation.id === annotationId ? { ...annotation, ...localPatch } : annotation
-        )));
-
         try {
+            await annotationPersistence.flushPendingSave();
             await reviewStudyAnnotations(study.id, {
                 annotationIds: [annotationId],
                 reviewStatus,
                 reviewerComment,
             });
+            setReviewError('');
+            pushAnnotationsState((current) => current.map((annotation) => (
+                annotation.id === annotationId ? { ...annotation, ...localPatch } : annotation
+            )));
         } catch (error) {
-            console.warn('[ImageViewer2D] Failed to update annotation review:', error);
+            setReviewError(`Status tinjauan belum tersimpan. ${error?.message || 'Periksa koneksi lalu coba lagi.'}`);
         }
-    }, [pushAnnotationsState, study?.id]);
+    }, [annotationPersistence, pushAnnotationsState, study?.id]);
 
     const handleSubmitAnnotationsForReview = useCallback(async () => {
         if (!study?.id || !annotations.length) return;
@@ -2734,22 +2742,23 @@ const ImageViewer2D = ({
         }
         setReviewError('');
         const ids = annotations.map((annotation) => annotation.id).filter(Boolean);
-        pushAnnotationsState((current) => current.map((annotation) => ({
-            ...annotation,
-            review_status: 'submitted',
-            confidence_score: annotation.confidence_score ?? 0.7,
-        })));
         try {
+            await annotationPersistence.flushPendingSave();
             await reviewStudyAnnotations(study.id, {
                 annotationIds: ids,
                 seriesUid,
                 viewerType: '2d',
                 reviewStatus: 'submitted',
             });
+            pushAnnotationsState((current) => current.map((annotation) => ({
+                ...annotation,
+                review_status: 'submitted',
+                confidence_score: annotation.confidence_score ?? 0.7,
+            })));
         } catch (error) {
-            console.warn('[ImageViewer2D] Failed to submit annotations:', error);
+            setReviewError(`Anotasi belum terkirim untuk ditinjau. ${error?.message || 'Periksa koneksi lalu coba lagi.'}`);
         }
-    }, [annotations, pushAnnotationsState, seriesUid, study?.id]);
+    }, [annotationPersistence, annotations, pushAnnotationsState, seriesUid, study?.id]);
 
     useEffect(() => {
         if (historyOpen) {
@@ -3612,8 +3621,10 @@ const ImageViewer2D = ({
                                 nerveLines2d={nerveLines2d}
                                 selectedImplantId={selectedImplant2dId}
                                 showSafetyEnvelope={implant2dSafetyVisible}
+                                orientation={orientation}
                                 readOnly={is2DPlanReadOnly}
                                 onSelectImplant={setSelectedImplant2dId}
+                                onDragStart={handleImplant2DDragStart}
                                 onUpdateImplant={handleUpdateImplant2D}
                             />
                             {!is2DPlanReadOnly && (implant2dPlaceMode || nerve2dTraceMode) && (
@@ -3623,8 +3634,12 @@ const ImageViewer2D = ({
                                         e.stopPropagation();
                                         const rect = e.currentTarget.getBoundingClientRect();
                                         if (!rect.width || !rect.height) return;
-                                        const px = ((e.clientX - rect.left) / rect.width) * imageSize.width;
-                                        const py = ((e.clientY - rect.top) / rect.height) * imageSize.height;
+                                        const point = displayToImageNormalized({
+                                            x: (e.clientX - rect.left) / rect.width,
+                                            y: (e.clientY - rect.top) / rect.height,
+                                        }, orientation);
+                                        const px = point.x * imageSize.width;
+                                        const py = point.y * imageSize.height;
                                         if (implant2dPlaceMode) {
                                             const nextImp = createImage2DImplantRecord({
                                                 imageId: image2dId,
@@ -4294,7 +4309,7 @@ const ImageViewer2D = ({
                                             const meta = ann.metadata || {};
                                             const tooth = meta.tooth_number || meta.toothNumber || meta.tooth || '';
                                             const findingType = meta.finding_type || meta.findingType || '';
-                                            const severity = meta.severity || '';
+                                            const severity = meta.severity_unset ? '' : meta.severity || '';
                                             const surface = meta.surface || '';
                                             const notes = meta.clinical_notes || meta.clinicalNotes || meta.notes || meta.description || '';
                                             const labelText = ann.label || meta.label || findingType || ann.type || `Tag #${idx + 1}`;

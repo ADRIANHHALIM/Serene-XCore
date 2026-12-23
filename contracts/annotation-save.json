@@ -1,0 +1,34 @@
+{
+  "series_uid": "series-kontrak",
+  "viewer_type": "2d",
+  "annotations": [
+    {
+      "id": "annotation-kontrak-1",
+      "type": "circle",
+      "coordinates": { "start": { "x": 0.7965, "y": 0.6507 }, "end": { "x": 0.828, "y": 0.7101 } },
+      "label": "Gigi 38 impaksi",
+      "color": "#EF9F27",
+      "metadata": {
+        "coordinate_system": "normalized_image",
+        "tooth_number": "38",
+        "notes": "impaksi",
+        "source_width": 2000,
+        "source_height": 942,
+        "finding_type": "other",
+        "severity": "S1"
+      },
+      "series_uid": "series-kontrak",
+      "viewer_type": "2d",
+      "slice_axis": null,
+      "slice_index": null,
+      "sop_instance_uid": null,
+      "instance_number": null,
+      "frame_index": null,
+      "image_index": null,
+      "source_instance_key": null,
+      "review_status": "draft",
+      "confidence_score": 0.7
+    }
+  ],
+  "deleted_annotation_ids": []
+}

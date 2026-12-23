@@ -1,0 +1,14 @@
+/**
+ * Identifiers that sort in the order things were made (UUID version 7). Objects saved
+ * together get the same time in the database and come back sorted by id; with random ids
+ * "Jarak 1" and "Jarak 2" could change places every time a case was opened.
+ */
+export function newId(now = Date.now(), random = (bytes) => globalThis.crypto.getRandomValues(bytes)) {
+  const bytes = random(new Uint8Array(16));
+  let rest = now;
+  for (let i = 5; i >= 0; i -= 1) { bytes[i] = rest % 256; rest = Math.floor(rest / 256); }
+  bytes[6] = 0x70 | (bytes[6] & 0x0f);
+  bytes[8] = 0x80 | (bytes[8] & 0x3f);
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}

@@ -283,3 +283,113 @@ fn annotation_validation_covers_2d_slice_3d_and_review_rules() {
     };
     assert!(validate_annotation_payload(&brush_3d).valid);
 }
+
+fn workspace_records() -> Vec<AnnotationPayloadInput> {
+    serde_json::from_str(include_str!("../../../../contracts/workspace-records.json")).unwrap()
+}
+
+#[test]
+fn the_shared_code_table_names_every_permanent_tooth_once() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../contracts/dental-codes.json")).unwrap();
+    let teeth = table["teeth"].as_object().unwrap();
+    for quadrant in 1..=4 {
+        for position in 1..=8 {
+            let tooth = format!("{quadrant}{position}");
+            assert!(
+                is_valid_fdi_tooth(&tooth) && teeth.contains_key(&tooth),
+                "{tooth}"
+            );
+        }
+    }
+    let codes: HashSet<_> = teeth.values().map(|code| code.as_str().unwrap()).collect();
+    assert_eq!(codes.len(), teeth.len(), "one code, one tooth");
+}
+
+#[test]
+fn every_workspace_record_the_ui_writes_is_accepted() {
+    for record in workspace_records() {
+        let check = validate_annotation_payload(&record);
+        assert!(check.valid, "{}: {:?}", record.id, check.errors);
+    }
+}
+
+#[test]
+fn workspace_records_need_real_geometry() {
+    for record in workspace_records() {
+        let mut empty = record.clone();
+        empty.coordinates = json!({ "world_points": [] });
+        assert!(!validate_annotation_payload(&empty).valid, "{}", record.id);
+        let mut unknown = record.clone();
+        unknown.metadata["measurement_kind"] = json!("lainnya");
+        assert!(
+            !validate_annotation_payload(&unknown).valid,
+            "{}",
+            record.id
+        );
+        let mut flat = record;
+        flat.coordinates =
+            json!({ "world_points": [[1, 2]], "world_start": [1, 2], "world_end": [3, 4] });
+        assert!(!validate_annotation_payload(&flat).valid, "{}", flat.id);
+    }
+}
+
+#[test]
+fn a_missing_scan_axis_is_only_allowed_for_workspace_records() {
+    let mut record = workspace_records()
+        .into_iter()
+        .find(|r| r.slice_axis.is_none())
+        .unwrap();
+    assert!(validate_annotation_payload(&record).valid);
+    record
+        .metadata
+        .as_object_mut()
+        .unwrap()
+        .remove("record_schema");
+    assert!(!validate_annotation_payload(&record).valid);
+}
+
+#[test]
+fn a_jaw_joint_names_every_space_it_has_points_for() {
+    let joint = workspace_records()
+        .into_iter()
+        .find(|r| r.metadata["measurement_kind"] == "jaw_joint")
+        .expect("the contract has a joint");
+    let check = |spaces: serde_json::Value| {
+        let mut record = joint.clone();
+        record.metadata["joint"]["spaces"] = spaces;
+        validate_annotation_payload(&record).valid
+    };
+    assert!(check(json!(["front", "back"])));
+    assert!(!check(json!(["front"])));
+    assert!(!check(json!(["front", "front"])));
+    assert!(!check(json!(["front", "side"])));
+    assert!(!check(serde_json::Value::Null));
+    let mut alone = joint.clone();
+    alone.metadata["joint"]["spaces"] = json!([]);
+    let poles = alone.coordinates["world_points"].as_array_mut().unwrap();
+    poles.truncate(2);
+    assert!(validate_annotation_payload(&alone).valid, "only its axis");
+}
+
+#[test]
+fn a_segment_is_only_kept_when_its_voxels_add_up() {
+    let segment = workspace_records()
+        .into_iter()
+        .find(|r| r.metadata["measurement_kind"] == "segment_volume")
+        .expect("the contract has a segment");
+    let check = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut record = segment.clone();
+        change(&mut record.coordinates["mask"]);
+        validate_annotation_payload(&record).valid
+    };
+    assert!(check(&|_| {}));
+    assert!(!check(&|mask| mask["count"] = json!(1)));
+    assert!(!check(&|mask| mask["size"] = json!([1, 1, 1])));
+    assert!(!check(
+        &|mask| mask["size"] = json!([4294967295u64, 4294967295u64, 4])
+    ));
+    assert!(!check(&|mask| mask["runs"] = json!("not base64!")));
+    assert!(!check(&|mask| mask["runs"] = json!("////////////")));
+    assert!(!check(&|mask| *mask = serde_json::Value::Null));
+}

@@ -6,6 +6,7 @@ import ImageViewer2D from './ImageViewer2D';
 import SliceViewer from './SliceViewer';
 import SeriesSidebar from './SeriesSidebar';
 import LinkedViewer from './LinkedViewer';
+import AnalysisWorkspace from '../workspace/AnalysisWorkspace';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
@@ -14,6 +15,9 @@ import { useToast } from '../../../../contexts/ToastContext';
 import { isStudentUser } from '../../../../utils/clinicRoles';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
+
+// The older viewer stays reachable with ?ws=0 while cases and comparison still depend on it.
+const NEW_WORKSPACE = new URLSearchParams(window.location.search).get('ws') !== '0';
 
 const isStudySeries3D = (studyObj) => {
     const seriesType = studyObj?.selectedSeriesType;
@@ -278,6 +282,7 @@ const Viewer3D = ({
         setViewMode(nextIs3D ? '3d' : '2d');
     }, [activeStudy]);
 
+    const isComparisonPane = comparisonPaneId !== null;
     const renderActiveViewer = () => {
         const seriesType = activeStudy?.selectedSeriesType;
         const is3D = isStudySeries3D(activeStudy);
@@ -319,6 +324,11 @@ const Viewer3D = ({
                     onCaptureForCase={onCaptureForCase}
                 />
             );
+        }
+
+        const isPicture = !is3D && !['Structured Report', 'Non-image'].includes(seriesType);
+        if (NEW_WORKSPACE && (is3D || isPicture) && !activeCapture && !isComparisonPane && !analysisCaseContext && viewMode !== '3d-scan') {
+            return <AnalysisWorkspace key={activeStudy?.id} study={activeStudy} flat={isPicture} submission={dpjpSubmission} onSubmit={openDpjpSubmitModal} onBack={onBack} />;
         }
 
         // Strict guard: non-3D series (2D radiographs, SR) NEVER mount VolumeViewer3D, LinkedViewer, or SliceViewer
@@ -437,13 +447,12 @@ const Viewer3D = ({
         );
     };
 
-    const isComparison = comparisonPaneId !== null;
 
     return (
         <div
             ref={parentWrapperRef}
             className={`h-full w-full bg-slate-950 transition-all duration-300 ${
-                isComparison
+                isComparisonPane
                     ? 'rounded-none border-none shadow-none'
                     : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
             }`}

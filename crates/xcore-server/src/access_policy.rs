@@ -97,6 +97,7 @@ pub async fn require_study_access(
                    INNER JOIN xcore_analysis_case_items ci ON ci.case_id = acs.case_id
                    WHERE ci.study_id = s.id
                      AND acs.recipient_dentist_id = $2
+                     AND acs.owner_dentist_id = s.dentist_id
                      AND acs.revoked_at IS NULL
                  )
                ) AS has_active_share,
@@ -104,6 +105,7 @@ pub async fn require_study_access(
                  SELECT 1
                  FROM student_supervisor_approvals ssa
                  WHERE ssa.supervisor_dentist_id = $2
+                   AND ssa.student_user_id = s.dentist_id
                    AND (
                      ssa.study_id = s.id
                      OR (
@@ -159,6 +161,38 @@ pub async fn require_study_access(
         clinic_id: row.clinic_id,
         scope,
     })
+}
+
+/// Sharing or submitting a case exposes every study inside it, so the grantor must own
+/// each one. Read access to a colleague's study is not permission to pass it on.
+pub async fn require_case_studies_owned(
+    pool: &PgPool,
+    case_id: uuid::Uuid,
+    grantor_user_id: i64,
+) -> Result<(), ApiError> {
+    let foreign_studies: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(DISTINCT s.id)
+        FROM xcore_analysis_case_items ci
+        INNER JOIN imaging_studies s ON s.id = ci.study_id
+        WHERE ci.case_id = $1
+          AND s.dentist_id IS DISTINCT FROM $2
+        "#,
+    )
+    .bind(case_id)
+    .bind(grantor_user_id)
+    .fetch_one(pool)
+    .await?;
+
+    if foreign_studies > 0 {
+        return Err(ApiError::forbidden(
+            "case_contains_foreign_study",
+            format!(
+                "Kasus ini memuat {foreign_studies} studi milik dokter lain. Hanya pemilik studi yang dapat membagikannya."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn require_patient_access(

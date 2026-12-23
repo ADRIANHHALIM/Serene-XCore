@@ -363,6 +363,7 @@ pub async fn has_case_report_read_access(
     user: &AuthenticatedUser,
     header: &CaseHeaderRow,
 ) -> Result<bool, ApiError> {
+    enforce_embed_case_scope(user, header, false)?;
     if check_case_access(user, header, false).is_ok() {
         return Ok(true);
     }
@@ -411,12 +412,24 @@ pub async fn require_case_report_read_access(
     check_case_access(user, header, false)
 }
 
+fn enforce_embed_case_scope(
+    user: &AuthenticatedUser,
+    header: &CaseHeaderRow,
+    write: bool,
+) -> Result<(), ApiError> {
+    user.enforce_embed_case(header.id, write)?;
+    user.enforce_embed_patient(header.patient_id, write)
+}
+
 pub async fn check_case_access_with_shares(
     pool: &PgPool,
     user: &AuthenticatedUser,
     header: &CaseHeaderRow,
     write: bool,
 ) -> Result<(), ApiError> {
+    // Must run before the share lookup: a share widens who may read a case, never
+    // which cases an embed token was issued for.
+    enforce_embed_case_scope(user, header, write)?;
     if check_case_access(user, header, write).is_ok() {
         return Ok(());
     }
@@ -455,7 +468,7 @@ pub fn check_case_access(
     header: &CaseHeaderRow,
     write: bool,
 ) -> Result<(), ApiError> {
-    user.enforce_embed_case(header.id, write)?;
+    enforce_embed_case_scope(user, header, write)?;
     let mut clinic_ids = Vec::new();
     if let Some(cid) = header.patient_clinic_id {
         clinic_ids.push(cid);
@@ -694,7 +707,9 @@ pub async fn list_cases(
                (SELECT COUNT(*) FROM xcore_analysis_reports r WHERE r.case_id = c.id) AS report_count
         FROM xcore_analysis_cases c
         INNER JOIN xcore_patients p ON p.id = c.patient_id
-        WHERE c.created_by = $1
+        WHERE ($3::UUID IS NULL OR c.id = $3)
+          AND ($4::BIGINT IS NULL OR c.patient_id = $4)
+          AND (c.created_by = $1
            OR ($2::BIGINT IS NOT NULL AND p.clinic_id = $2)
            OR EXISTS (
              SELECT 1
@@ -708,12 +723,14 @@ pub async fn list_cases(
              FROM student_supervisor_approvals ssa
              WHERE ssa.analysis_case_id = c.id
                AND ssa.supervisor_dentist_id = $1
-           )
+           ))
         ORDER BY c.updated_at DESC
         "#,
     )
     .bind(user.id)
     .bind(clinic_read_only_cid)
+    .bind(user.embed_scope.as_ref().and_then(|s| s.case_id))
+    .bind(user.embed_scope.as_ref().and_then(|s| s.patient_id))
     .fetch_all(pool)
     .await?;
 

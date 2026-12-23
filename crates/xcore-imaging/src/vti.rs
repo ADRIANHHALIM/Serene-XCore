@@ -6,20 +6,21 @@ use std::time::SystemTime;
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use dicom_dictionary_std::tags;
-use dicom_pixeldata::PixelDecoder;
+use dicom_pixeldata::{ConvertOptions, ModalityLutOption, PixelDecoder};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::dicom::open_dicom_robust;
+use crate::dicom::{open_dicom_robust, rescale_of};
 use crate::error::ImagingError;
 use crate::morita::load_jm_volume_calibrated;
 use crate::scalar_stats::{
     compute_scalar_stats, compute_scalar_stats_chunks, ScalarStatsContext, VolumeScalarStats,
 };
-use crate::types::SeriesInfo;
+use crate::types::{InstanceInfo, SeriesInfo};
 
 pub const HU_MIN: f32 = -1000.0;
 pub const HU_MAX: f32 = 3000.0;
@@ -27,6 +28,59 @@ pub const VTI_ZLIB_BLOCK_SIZE: usize = 32_768;
 pub const VTI_ZLIB_LEVEL: u32 = 5;
 pub const RAW_DTYPE_U16: &str = "u16";
 pub const RAW_DTYPE_F32: &str = "f32";
+
+/// Derived volumes live in their own folder inside the study. Uploads can never create a
+/// path with this name, so a file found here was written by this server.
+pub const VOLUME_CACHE_DIR_NAME: &str = ".xcore-cache";
+
+pub fn volume_cache_dir(study_dir: &Path) -> PathBuf {
+    study_dir.join(VOLUME_CACHE_DIR_NAME)
+}
+
+pub fn volume_meta_path(study_dir: &Path, series_uid: &str) -> PathBuf {
+    volume_cache_dir(study_dir).join(format!("volume_{}.meta.json", safe_series_uid(series_uid)))
+}
+
+pub fn has_volume_cache(study_dir: &Path, series_uid: &str) -> bool {
+    volume_cache_dir(study_dir)
+        .join(format!("volume_{}.vti", safe_series_uid(series_uid)))
+        .is_file()
+}
+
+/// Joins a file name recorded in a sidecar, refusing anything that is not a bare name.
+pub(crate) fn sidecar_sibling(meta_path: &Path, file_name: &str) -> Result<PathBuf, ImagingError> {
+    let mut components = Path::new(file_name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None) => Ok(meta_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(name)),
+        _ => Err(ImagingError::InvalidInput(
+            "Volume sidecar refers to a file outside its cache folder".to_string(),
+        )),
+    }
+}
+
+/// Two conversions of one series can overlap: one started by the upload, one by the first
+/// person to open it. Each writes to a file of its own; the last rename wins, whole.
+fn unique_temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("volume");
+    path.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4()))
+}
+
+/// Unfinished files older than this were left by a process that died.
+const ORPHAN_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+fn is_abandoned(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age > ORPHAN_TEMP_AGE)
+}
 
 /// Removes a temporary file automatically if dropped before being renamed into place.
 struct TempFileGuard {
@@ -115,10 +169,37 @@ pub struct VolumeCacheMeta {
     pub vti_file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_dtype: Option<String>,
+    /// Scanner values that stored 0 and 65535 of the `.raw` stand for. Volumes without it
+    /// were cut off at `hu_min..hu_max` and are converted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_range: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vti_quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scalar_stats: Option<VolumeScalarStats>,
+    /// See `SeriesInfo::direction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[[f64; 3]; 3]>,
+    #[serde(default = "default_true")]
+    pub uniform_slice_spacing: bool,
+    /// False when the scan states no voxel size and `spacing` is a placeholder.
+    #[serde(default = "default_true")]
+    pub spacing_known: bool,
+    /// Slices that are not among the files. Their place in the volume is kept and left
+    /// empty. Absent in caches from before places were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_slices: Option<usize>,
+}
+
+impl VolumeCacheMeta {
+    /// Caches written by an earlier version that lost greys or pushed slices together.
+    pub fn is_outdated(&self) -> bool {
+        self.raw_range.is_none() || (!self.uniform_slice_spacing && self.missing_slices.is_none())
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,8 +213,10 @@ pub struct ConvertedVolume {
     pub origin: [f64; 3],
 }
 
+/// File-name form of a series UID. The digest keeps names distinct when UIDs share their
+/// first 40 characters, which is common for series of one study.
 pub fn safe_series_uid(series_uid: &str) -> String {
-    series_uid
+    let readable: String = series_uid
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -142,8 +225,10 @@ pub fn safe_series_uid(series_uid: &str) -> String {
                 '_'
             }
         })
-        .take(50)
-        .collect()
+        .take(40)
+        .collect();
+    let digest = Sha256::digest(series_uid.as_bytes());
+    format!("{readable}-{}", hex::encode(&digest[..6]))
 }
 
 #[inline]
@@ -176,8 +261,11 @@ pub fn decode_dicom_frame(
                 "DICOM frame has zero dimensions".to_string(),
             ));
         }
+        // The numbers as they are stored. Left to itself the library applies slope and
+        // intercept, and whoever asked for this frame applies them as well.
+        let stored = ConvertOptions::new().with_modality_lut(ModalityLutOption::None);
         let values = decoded
-            .to_vec::<f32>()
+            .to_vec_with_options::<f32>(&stored)
             .map_err(|e| ImagingError::Dicom(format!("Failed to convert pixels to f32: {e}")))?;
         return Ok(DecodedDicomFrame {
             cols,
@@ -225,8 +313,11 @@ pub fn decode_dicom_frame(
     let pixel_el = obj
         .element(tags::PIXEL_DATA)
         .map_err(|_| ImagingError::Dicom("Missing PixelData tag".to_string()))?;
-    let raw_bytes = pixel_el.to_bytes().map_err(|e| {
-        ImagingError::Dicom(format!("PixelData cannot be decoded as raw bytes: {e}"))
+    let raw_bytes = pixel_el.to_bytes().map_err(|_| {
+        ImagingError::Dicom(format!(
+            "This picture is stored with a compression that is not supported ({}). Export it again without compression, or as JPEG Lossless or JPEG 2000",
+            obj.meta().transfer_syntax().trim_end_matches('\0')
+        ))
     })?;
 
     let samples_per_frame = (rows as usize) * (cols as usize) * (samples_per_pixel as usize);
@@ -281,56 +372,85 @@ pub fn decode_dicom_frame(
     })
 }
 
-pub fn read_dicom_slice_hu(path: &Path) -> Result<(Vec<f32>, usize, usize), ImagingError> {
-    let obj = open_dicom_robust(path)?;
-
-    let rescale_slope = obj
-        .element(tags::RESCALE_SLOPE)
-        .ok()
-        .and_then(|e| e.to_float64().ok())
-        .filter(|v| v.is_finite() && *v != 0.0)
-        .unwrap_or(1.0) as f32;
-    let rescale_intercept = obj
-        .element(tags::RESCALE_INTERCEPT)
-        .ok()
-        .and_then(|e| e.to_float64().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0) as f32;
-
-    let decoded = decode_dicom_frame(&obj, 0)?;
-
+fn slice_values(
+    obj: &dicom_object::DefaultDicomObject,
+    frame: usize,
+) -> Result<(Vec<f32>, usize, usize), ImagingError> {
+    let (slope, intercept) = rescale_of(obj, frame);
+    let decoded = decode_dicom_frame(obj, frame as u32)?;
     let cols = decoded.cols as usize;
     let rows = decoded.rows as usize;
-    let samples_per_pixel = decoded.samples_per_pixel as usize;
-    let expected_pixels = rows * cols;
-
-    let mut hu_pixels = Vec::with_capacity(expected_pixels);
-    if samples_per_pixel == 1 {
-        for &val in decoded.values.iter().take(expected_pixels) {
-            hu_pixels.push(val * rescale_slope + rescale_intercept);
-        }
-    } else {
-        for chunk in decoded
-            .values
-            .chunks_exact(samples_per_pixel)
-            .take(expected_pixels)
-        {
-            let luma = if samples_per_pixel >= 3 {
-                0.299 * chunk[0] + 0.587 * chunk[1] + 0.114 * chunk[2]
-            } else {
-                chunk[0]
-            };
-            hu_pixels.push(luma * rescale_slope + rescale_intercept);
-        }
-    }
-
-    if hu_pixels.len() < expected_pixels {
+    let samples = usize::from(decoded.samples_per_pixel).max(1);
+    let grey = |sample: &[f32]| match sample {
+        [r, g, b, ..] => 0.299 * r + 0.587 * g + 0.114 * b,
+        _ => sample[0],
+    };
+    let values: Vec<f32> = decoded
+        .values
+        .chunks_exact(samples)
+        .take(rows * cols)
+        .map(|sample| grey(sample) * slope + intercept)
+        .collect();
+    if values.len() < rows * cols {
         return Err(ImagingError::Dicom(
             "Decoded PixelData shorter than Rows * Columns".to_string(),
         ));
     }
+    Ok((values, cols, rows))
+}
 
-    Ok((hu_pixels, cols, rows))
+/// The slices of a scan in the order of `instances`. A file with many frames is opened once.
+fn read_slices(instances: &[InstanceInfo]) -> Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> {
+    let mut by_file: Vec<(&Path, Vec<(usize, usize)>)> = Vec::new();
+    let mut known: HashMap<&Path, usize> = HashMap::new();
+    for (slot, instance) in instances.iter().enumerate() {
+        let frame = instance.frame_index.unwrap_or(0).max(0) as usize;
+        let at = *known.entry(&instance.file_path).or_insert_with(|| {
+            by_file.push((&instance.file_path, Vec::new()));
+            by_file.len() - 1
+        });
+        by_file[at].1.push((slot, frame));
+    }
+    let read: Result<Vec<Vec<_>>, ImagingError> = by_file
+        .par_iter()
+        .map(|(path, frames)| {
+            let obj = open_dicom_robust(path)?;
+            frames
+                .par_iter()
+                .map(|(slot, frame)| Ok((*slot, slice_values(&obj, *frame)?)))
+                .collect()
+        })
+        .collect();
+    let mut slices: Vec<_> = read?.into_iter().flatten().collect();
+    slices.sort_by_key(|(slot, _)| *slot);
+    Ok(slices.into_iter().map(|(_, slice)| slice).collect())
+}
+
+/// The place of every slice when some are missing from the files. Pushing the others
+/// together would shorten the jaw and move everything behind the gap. `None` when nothing is
+/// missing, or when the gaps are not whole slices and no even volume can hold them.
+fn places_of_slices(series: &SeriesInfo) -> Option<Vec<usize>> {
+    let step = series.spacing[2];
+    if series.uniform_slice_spacing || step <= 0.0 {
+        return None;
+    }
+    let positions: Vec<[f64; 3]> = series
+        .instances
+        .iter()
+        .map(|instance| instance.image_position_patient)
+        .collect::<Option<_>>()?;
+    let first = positions.first()?;
+    let places: Vec<f64> = positions
+        .iter()
+        .map(|p| {
+            let apart: f64 = (0..3).map(|k| (p[k] - first[k]).powi(2)).sum();
+            apart.sqrt() / step
+        })
+        .collect();
+    let whole = places.iter().all(|at| (at - at.round()).abs() <= 0.2);
+    let rising = places.windows(2).all(|w| w[1].round() > w[0].round());
+    let sane = *places.last()? < (places.len() * 4) as f64;
+    (whole && rising && sane).then(|| places.iter().map(|at| at.round() as usize).collect())
 }
 
 /// Writes a VTK XML ImageData (`.vti`) file using `vtkZLibDataCompressor` and
@@ -409,7 +529,7 @@ pub fn write_vti_zlib(
         fs::create_dir_all(parent)?;
     }
 
-    let tmp_path = path.with_extension("vti.tmp");
+    let tmp_path = unique_temp_path(path);
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
         let mut out = File::create(&tmp_path)?;
@@ -561,33 +681,133 @@ pub fn write_volume_cache_with_stats(
     origin: [f64; 3],
     scalar_stats: Option<VolumeScalarStats>,
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    let range = scalar_stats
+        .as_ref()
+        .map_or([f64::from(HU_MIN), f64::from(HU_MAX)], |s| {
+            [s.norm_low, s.norm_high]
+        });
     write_volume_cache_with_quality(
         study_dir,
         safe_uid,
-        voxels_x_fastest,
-        dims,
-        spacing,
-        origin,
+        &RawVoxels::normalized(voxels_x_fastest, range),
+        &VolumeGeometry {
+            dims,
+            spacing,
+            origin,
+            direction: None,
+            uniform_slice_spacing: true,
+            spacing_known: true,
+            missing_slices: 0,
+        },
         scalar_stats,
         None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Voxels for the `.raw`, x fastest, with the scanner values they are spread between.
+pub struct RawVoxels<'a> {
+    chunks: Vec<&'a [f32]>,
+    /// What 0.0 and 1.0 of the output stand for, in the units of `chunks`.
+    span: [f64; 2],
+    range: [f64; 2],
+}
+
+impl<'a> RawVoxels<'a> {
+    /// Values already spread over `[0, 1]` between the two ends of `range`.
+    pub fn normalized(voxels: &'a [f32], range: [f64; 2]) -> Self {
+        Self {
+            chunks: vec![voxels],
+            span: [0.0, 1.0],
+            range,
+        }
+    }
+
+    /// Scanner values, kept from the smallest to the largest. CBCT machines go far beyond
+    /// the Hounsfield range: enamel, metal and root fillings lie above 3000 on many of them.
+    /// Sixteen bits hold every whole number of such a scan.
+    pub fn native(chunks: Vec<&'a [f32]>) -> Self {
+        let (low, high) = chunks
+            .par_iter()
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .filter(|v| v.is_finite())
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &v| {
+                        (low.min(v), high.max(v))
+                    })
+            })
+            .reduce(
+                || (f32::INFINITY, f32::NEG_INFINITY),
+                |a, b| (a.0.min(b.0), a.1.max(b.1)),
+            );
+        let range = match (f64::from(low), f64::from(high)) {
+            (low, high) if low.is_finite() && high > low => [low, high],
+            (low, _) if low.is_finite() => [low, low + 1.0],
+            _ => [0.0, 1.0],
+        };
+        Self {
+            chunks,
+            span: range,
+            range,
+        }
+    }
+
+    pub fn range(&self) -> [f64; 2] {
+        self.range
+    }
+
+    fn write_to(&self, out: &mut impl Write) -> std::io::Result<()> {
+        let [low, high] = self.span;
+        let scale = 65535.0 / (high - low);
+        for chunk in &self.chunks {
+            let bytes: Vec<u8> = chunk
+                .par_iter()
+                .flat_map_iter(|&v| {
+                    let v = if v.is_finite() { f64::from(v) } else { low };
+                    (((v - low) * scale).clamp(0.0, 65535.0).round() as u16).to_le_bytes()
+                })
+                .collect();
+            out.write_all(&bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a volume sits in space. `direction` follows `SeriesInfo::direction`.
+#[derive(Debug, Clone, Copy)]
+pub struct VolumeGeometry {
+    pub dims: [usize; 3],
+    pub spacing: [f64; 3],
+    pub origin: [f64; 3],
+    pub direction: Option<[[f64; 3]; 3]>,
+    pub uniform_slice_spacing: bool,
+    pub spacing_known: bool,
+    pub missing_slices: usize,
+}
+
 pub fn write_volume_cache_with_quality(
     study_dir: &Path,
     safe_uid: &str,
-    voxels_x_fastest: &[f32],
-    dims: [usize; 3],
-    spacing: [f64; 3],
-    origin: [f64; 3],
+    voxels: &RawVoxels<'_>,
+    geometry: &VolumeGeometry,
     scalar_stats: Option<VolumeScalarStats>,
     vti_quality: Option<QualityPreset>,
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    let VolumeGeometry {
+        dims,
+        spacing,
+        origin,
+        direction,
+        uniform_slice_spacing,
+        spacing_known,
+        missing_slices,
+    } = *geometry;
+    let cache_dir = volume_cache_dir(study_dir);
+    fs::create_dir_all(&cache_dir)?;
     let raw_name = format!("volume_{safe_uid}.raw");
     let vti_name = format!("volume_{safe_uid}.vti");
-    let raw_path = study_dir.join(&raw_name);
-    let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
+    let raw_path = cache_dir.join(&raw_name);
+    let meta_path = cache_dir.join(format!("volume_{safe_uid}.meta.json"));
 
     let expected_u16_bytes = (dims[0] * dims[1] * dims[2] * 2) as u64;
     let can_reuse_canonical_raw = raw_path.exists()
@@ -596,20 +816,17 @@ pub fn write_volume_cache_with_quality(
             .ok()
             .and_then(|b| serde_json::from_slice::<VolumeCacheMeta>(&b).ok())
             .is_some_and(|existing| {
-                existing.dimensions == dims && existing.raw_dtype.as_deref() == Some(RAW_DTYPE_U16)
+                existing.dimensions == dims
+                    && existing.raw_dtype.as_deref() == Some(RAW_DTYPE_U16)
+                    && existing.raw_range == Some(voxels.range())
             });
 
     if !can_reuse_canonical_raw {
-        let tmp_raw = study_dir.join(format!("volume_{safe_uid}.raw.tmp"));
+        let tmp_raw = unique_temp_path(&raw_path);
         let mut raw_guard = TempFileGuard::new(tmp_raw.clone());
         {
             let mut out = File::create(&tmp_raw)?;
-            let mut buf = Vec::with_capacity(voxels_x_fastest.len() * 2);
-            for &val in voxels_x_fastest {
-                let q = (val.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                buf.extend_from_slice(&q.to_le_bytes());
-            }
-            out.write_all(&buf)?;
+            voxels.write_to(&mut out)?;
             out.flush()?;
         }
         fs::rename(&tmp_raw, &raw_path)?;
@@ -625,8 +842,13 @@ pub fn write_volume_cache_with_quality(
         raw_file: raw_name,
         vti_file: vti_name,
         raw_dtype: Some(RAW_DTYPE_U16.to_string()),
+        raw_range: Some(voxels.range()),
         vti_quality: vti_quality.map(|q| q.as_str().to_string()),
         scalar_stats,
+        direction,
+        uniform_slice_spacing,
+        spacing_known,
+        missing_slices: Some(missing_slices),
     };
     write_volume_meta(&meta_path, &meta)?;
 
@@ -635,7 +857,7 @@ pub fn write_volume_cache_with_quality(
 
 /// Atomically rewrites a `.meta.json` sidecar.
 pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(), ImagingError> {
-    let tmp = meta_path.with_extension("json.tmp");
+    let tmp = unique_temp_path(meta_path);
     let mut guard = TempFileGuard::new(tmp.clone());
     let bytes = serde_json::to_vec_pretty(meta)
         .map_err(|e| ImagingError::InvalidInput(format!("Cannot serialize volume meta: {e}")))?;
@@ -645,10 +867,10 @@ pub fn write_volume_meta(meta_path: &Path, meta: &VolumeCacheMeta) -> Result<(),
     Ok(())
 }
 
-/// Removes stale multi-tier `.vti` or orphan `.tmp` files for one series so only
+/// Removes stale multi-tier `.vti` or abandoned `.tmp` files for one series so only
 /// the active `.vti` and canonical `.raw` remain on disk.
 pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
-    let Ok(entries) = fs::read_dir(study_dir) else {
+    let Ok(entries) = fs::read_dir(volume_cache_dir(study_dir)) else {
         return 0;
     };
     let active_vti = format!("volume_{safe_uid}.vti");
@@ -666,7 +888,8 @@ pub fn prune_stale_series_vti_caches(study_dir: &Path, safe_uid: &str) -> u64 {
         let is_stale_tier = name.starts_with(&tier_prefix)
             && (name.ends_with(".vti") || name.ends_with(".raw") || name.ends_with(".meta.json"));
         let is_orphan_tmp = (name.starts_with(&base_prefix) || name.starts_with(&tier_prefix))
-            && name.ends_with(".tmp");
+            && name.ends_with(".tmp")
+            && is_abandoned(&path);
 
         if (is_stale_tier || is_orphan_tmp)
             && name != active_vti
@@ -690,16 +913,16 @@ pub fn find_cached_vti_for_quality(
     quality: QualityPreset,
 ) -> Option<ConvertedVolume> {
     let safe_uid = safe_series_uid(series_uid);
-    let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let meta_path = study_dir.join(format!("volume_{safe_uid}.meta.json"));
+    let vti_path = volume_cache_dir(study_dir).join(format!("volume_{safe_uid}.vti"));
+    let meta_path = volume_meta_path(study_dir, series_uid);
     if !vti_path.is_file() || !meta_path.is_file() {
         return None;
     }
 
     let meta_bytes = fs::read(&meta_path).ok()?;
     let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    let raw_path = study_dir.join(&meta.raw_file);
-    if !raw_path.is_file() {
+    let raw_path = sidecar_sibling(&meta_path, &meta.raw_file).ok()?;
+    if !raw_path.is_file() || meta.is_outdated() {
         return None;
     }
 
@@ -755,7 +978,7 @@ pub fn enforce_volume_cache_budget(
         if !study_dir.is_dir() {
             continue;
         }
-        let Ok(files) = fs::read_dir(&study_dir) else {
+        let Ok(files) = fs::read_dir(volume_cache_dir(&study_dir)) else {
             continue;
         };
         for file_entry in files.filter_map(Result::ok) {
@@ -858,7 +1081,7 @@ pub fn enforce_volume_cache_budget(
 /// Deliberately leaves `.vti` mtimes untouched so HTTP `ETag` / `304 Not Modified`
 /// caching stays stable while the series `CacheGroup` still inherits the fresh mtime.
 pub fn touch_volume_cache_files(study_dir: &Path, series_uid: Option<&str>) {
-    let Ok(entries) = fs::read_dir(study_dir) else {
+    let Ok(entries) = fs::read_dir(volume_cache_dir(study_dir)) else {
         return;
     };
     let series_prefix = series_uid.map(|uid| format!("volume_{}", safe_series_uid(uid)));
@@ -1481,15 +1704,17 @@ where
 {
     on_progress("loading", 10);
 
+    // The rendering volume keeps the `[0, 1]` scale its presets were tuned on; the `.raw`
+    // that people measure and read values on is written from the scanner's own numbers.
+    let mut native_slices: Vec<Vec<f32>>;
+    let mut missing_slices = 0;
+    let mut evenly_spaced = series.uniform_slice_spacing;
     let (voxels_x_fastest, dims, spacing, origin, scalar_stats) =
         if let Some(ref morita_header) = series.morita_volume {
-            let loaded = load_jm_volume_calibrated(morita_header, quality.requested_spacing())?;
-            let (vol_xyz, dims, spacing, origin) = (
-                loaded.normalized,
-                loaded.dims,
-                loaded.spacing,
-                loaded.origin,
-            );
+            // Always decode at the scanner's own resolution: the `.raw` cache is what clinicians
+            // measure on. Only the 3D rendering volume below is resampled to `quality`.
+            let loaded = load_jm_volume_calibrated(morita_header, None)?;
+            let (dims, spacing, origin) = (loaded.dims, loaded.spacing, loaded.origin);
             let stats = compute_scalar_stats(
                 &loaded.native_samples,
                 ScalarStatsContext {
@@ -1502,16 +1727,25 @@ where
             );
             // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
             let [nx, ny, nz] = dims;
-            let mut x_fastest = vec![0.0f32; nx * ny * nz];
-            for x in 0..nx {
-                for y in 0..ny {
-                    for z in 0..nz {
-                        let src_idx = (x * ny + y) * nz + z;
-                        let dst_idx = x + nx * (y + ny * z);
-                        x_fastest[dst_idx] = vol_xyz[src_idx];
+            let mut native = vec![0.0f32; nx * ny * nz];
+            native
+                .par_chunks_mut(nx * ny)
+                .enumerate()
+                .for_each(|(z, slice)| {
+                    for (at, voxel) in slice.iter_mut().enumerate() {
+                        *voxel = loaded.native[(at % nx * ny + at / nx) * nz + z];
                     }
-                }
-            }
+                });
+            let (low, span) = (
+                loaded.native_low as f32,
+                (loaded.native_high - loaded.native_low) as f32,
+            );
+            drop(loaded);
+            let x_fastest: Vec<f32> = native
+                .par_iter()
+                .map(|v| ((v - low) / span).clamp(0.0, 1.0))
+                .collect();
+            native_slices = vec![native];
             (x_fastest, dims, spacing, origin, stats)
         } else {
             if series.instances.is_empty() {
@@ -1520,18 +1754,18 @@ where
                 ));
             }
 
-            let slices: Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> = series
-                .instances
-                .par_iter()
-                .map(|inst| read_dicom_slice_hu(&inst.file_path))
-                .collect();
-            let slices = slices?;
+            let slices = read_slices(&series.instances)?;
 
             let (_, nx, ny) = slices[0];
-            let nz = slices.len();
+            let places = places_of_slices(series);
+            let place = |at: usize| places.as_ref().map_or(at, |places| places[at]);
+            let nz = place(slices.len() - 1) + 1;
+            missing_slices = nz - slices.len();
+            evenly_spaced |= places.is_some();
             let mut x_fastest = vec![0.0f32; nx * ny * nz];
 
-            for (z, (slice_hu, cols, rows)) in slices.iter().enumerate() {
+            for (at, (slice_hu, cols, rows)) in slices.iter().enumerate() {
+                let z = place(at);
                 if *cols != nx || *rows != ny {
                     return Err(ImagingError::InvalidInput(
                         "Inconsistent DICOM slice dimensions within 3D series".to_string(),
@@ -1555,6 +1789,23 @@ where
                     norm_high: HU_MAX as f64,
                 },
             );
+            native_slices = slices.into_iter().map(|(hu, _, _)| hu).collect();
+            if let Some(places) = places {
+                // Empty means as dark as the darkest spot: seen at once, and never tissue.
+                let lowest = native_slices
+                    .par_iter()
+                    .flatten()
+                    .copied()
+                    .reduce(|| f32::INFINITY, f32::min);
+                let mut placed = vec![Vec::new(); nz];
+                for (slice, z) in native_slices.into_iter().zip(places) {
+                    placed[z] = slice;
+                }
+                for slice in placed.iter_mut().filter(|slice| slice.is_empty()) {
+                    *slice = vec![lowest; nx * ny];
+                }
+                native_slices = placed;
+            }
 
             (
                 x_fastest,
@@ -1567,25 +1818,31 @@ where
 
     on_progress("compressing_vti", 65);
     let safe_uid = safe_series_uid(&series.series_uid);
-    let vti_path = study_dir.join(format!("volume_{safe_uid}.vti"));
-    let (vti_resampled, vti_dims, vti_spacing) = if series.morita_volume.is_some() {
-        (voxels_x_fastest.clone(), dims, spacing)
-    } else {
-        resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality)
-    };
+    let cache_dir = volume_cache_dir(study_dir);
+    fs::create_dir_all(&cache_dir)?;
+    let vti_path = cache_dir.join(format!("volume_{safe_uid}.vti"));
+    let (vti_resampled, vti_dims, vti_spacing) =
+        resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality);
     let (vti_voxels, _cleanup_report) =
         postprocess_vti_volume(&vti_resampled, vti_dims, scalar_stats.as_ref());
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 
     on_progress("writing_mmap_cache", 90);
+    let raw = RawVoxels::native(native_slices.iter().map(Vec::as_slice).collect());
     let (raw_path, meta_path) = write_volume_cache_with_quality(
         study_dir,
         &safe_uid,
-        &voxels_x_fastest,
-        dims,
-        spacing,
-        origin,
+        &raw,
+        &VolumeGeometry {
+            dims,
+            spacing,
+            origin,
+            direction: series.direction,
+            uniform_slice_spacing: evenly_spaced,
+            missing_slices,
+            spacing_known: series.spacing_source.is_some(),
+        },
         scalar_stats,
         Some(quality),
     )?;

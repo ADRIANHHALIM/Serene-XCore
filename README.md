@@ -82,7 +82,7 @@ docker compose up -d
 DATABASE_URL="postgres://xcore:xcore_dev_password@localhost:5433/xcore" cargo run -p xcore-server
 ```
 
-SQL migrations in `migrations/` (`001`–`004`) execute automatically on server startup.
+SQL migrations in `migrations/` execute automatically on server startup.
 
 ### 3. Start the Frontend Dev Server (`:5174`)
 
@@ -117,6 +117,7 @@ Current baseline: **52/52 tests passing** across `xcore-domain`, `xcore-imaging`
 | `POSTGRES_PORT` | `5433` | Host port exposed by `docker-compose.yml` |
 | `DATABASE_URL` | `postgres://xcore:xcore_dev_password@localhost:5433/xcore` | PostgreSQL 16 connection URI |
 | `STORAGE_ROOT` | `./uploads` | Persistent root for uploaded studies, VTI caches, canonical renders, and PDFs |
+| `VOLUME_CACHE_MAX_MB` | `8192` | Budget for derived volume caches (`.xcore-cache` inside each study); least recently viewed studies are rebuilt on demand. `0` disables the limit |
 | `JWT_SECRET` | *(change in prod)* | Signing secret for access and short-lived embed JWTs (32+ chars in production) |
 | `ALLOWED_ORIGINS` | `http://localhost:5174,http://127.0.0.1:5174` | Comma-separated CORS allowed origins |
 | `EMBED_FRAME_ANCESTORS` | `'self'` | Space-separated origins emitted in `Content-Security-Policy: frame-ancestors` |

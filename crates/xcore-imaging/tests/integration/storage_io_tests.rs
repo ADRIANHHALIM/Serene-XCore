@@ -13,7 +13,9 @@ use xcore_imaging::storage_io::{
     compress_file_in_place_lossless, is_zstd_bytes, read_bytes_transparent,
     read_prefix_transparent, write_lossless_clinical_file, ZSTD_MAGIC,
 };
-use xcore_imaging::vti::{enforce_volume_cache_budget, touch_volume_cache_files};
+use xcore_imaging::vti::{
+    enforce_volume_cache_budget, safe_series_uid, touch_volume_cache_files, volume_cache_dir,
+};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -210,12 +212,12 @@ fn skips_small_already_compressed_incompressible_and_is_idempotent() {
 #[test]
 fn touch_volume_cache_updates_meta_and_raw_without_changing_vti_etag_mtime() {
     let dir = std::env::temp_dir().join(format!("xcore-touch-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(volume_cache_dir(&dir)).unwrap();
 
-    let vti = dir.join("volume_s1.vti");
-    let raw = dir.join("volume_s1.raw");
-    let meta = dir.join("volume_s1.meta.json");
-    let other_raw = dir.join("volume_s10.raw");
+    let vti = volume_cache_dir(&dir).join(format!("volume_{}.vti", safe_series_uid("s1")));
+    let raw = volume_cache_dir(&dir).join(format!("volume_{}.raw", safe_series_uid("s1")));
+    let meta = volume_cache_dir(&dir).join(format!("volume_{}.meta.json", safe_series_uid("s1")));
+    let other_raw = volume_cache_dir(&dir).join(format!("volume_{}.raw", safe_series_uid("s10")));
 
     fs::write(&vti, b"vti-data").unwrap();
     fs::write(&raw, b"raw-data").unwrap();
@@ -260,8 +262,8 @@ fn enforce_volume_cache_budget_evicts_oldest_group_and_keeps_zstd_sources_intact
     let root = std::env::temp_dir().join(format!("xcore-lru-root-{}", Uuid::new_v4()));
     let study_old = root.join("study_old");
     let study_new = root.join("study_new");
-    fs::create_dir_all(&study_old).unwrap();
-    fs::create_dir_all(&study_new).unwrap();
+    fs::create_dir_all(volume_cache_dir(&study_old)).unwrap();
+    fs::create_dir_all(volume_cache_dir(&study_new)).unwrap();
 
     // Source clinical files (Zstd compressed) must never be evicted
     let src_old = study_old.join("slice001.dcm");
@@ -269,14 +271,14 @@ fn enforce_volume_cache_budget_evicts_oldest_group_and_keeps_zstd_sources_intact
     write_lossless_clinical_file(&src_old, &raw_dcm).unwrap();
 
     let old_files = [
-        study_old.join("volume_s1.raw"),
-        study_old.join("volume_s1.vti"),
-        study_old.join("volume_s1.meta.json"),
+        volume_cache_dir(&study_old).join("volume_s1.raw"),
+        volume_cache_dir(&study_old).join("volume_s1.vti"),
+        volume_cache_dir(&study_old).join("volume_s1.meta.json"),
     ];
     let new_files = [
-        study_new.join("volume_s2.raw"),
-        study_new.join("volume_s2.vti"),
-        study_new.join("volume_s2.meta.json"),
+        volume_cache_dir(&study_new).join("volume_s2.raw"),
+        volume_cache_dir(&study_new).join("volume_s2.vti"),
+        volume_cache_dir(&study_new).join("volume_s2.meta.json"),
     ];
 
     let older = SystemTime::now() - Duration::from_secs(7200);

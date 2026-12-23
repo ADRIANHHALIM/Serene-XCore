@@ -59,6 +59,7 @@ import {
 } from '../utils/annotationSessions.mjs';
 import {
     buildSliceMeasurementRecords,
+    mergeMeasurementRecords,
     sliceMeasurementSpecFromRecord,
 } from '../utils/clinicalPersistenceRecords.mjs';
 import { getAnnotationReviewIssues } from '../utils/annotationQuality';
@@ -333,7 +334,8 @@ const SliceViewer = ({
     const comparisonSyncGuardRef = useRef(false);
     const comparisonSyncGuardFrameRef = useRef(null);
     const hydrateClinicalRecordsRef = useRef(() => {});
-    const pendingMeasurementRecordsRef = useRef([]);
+    const pendingMeasurementRecordsRef = useRef([]); // records whose pane is not mounted
+    const measurementRecordScopeRef = useRef({});
     const annotationsRef = useRef([]);
     const annotationsScopedHistoryRef = useRef(createScopedHistory(ANNOTATION_HISTORY_LIMIT));
     // Guard against concurrent capture calls (race condition fix)
@@ -884,7 +886,7 @@ const SliceViewer = ({
         setAnnotations(merged);
         syncSliceHistoryCounts();
     }, [isAnnotationOnSlice, syncSliceHistoryCounts]);
-    const measurementClinicalRecords = useMemo(() => buildSliceMeasurementRecords(measurementStoreRef.current, {
+    const measurementRecordScope = {
         seriesUid,
         sourceWidth: viewerSize.width,
         sourceHeight: viewerSize.height,
@@ -892,7 +894,12 @@ const SliceViewer = ({
         sliceIndices,
         spacing,
         dimensions,
-    }), [dimensions, measurementLabels, measurementRevision, seriesUid, sliceIndex, sliceIndices, spacing, viewerSize.height, viewerSize.width]);
+    };
+    measurementRecordScopeRef.current = measurementRecordScope;
+    const measurementClinicalRecords = useMemo(() => mergeMeasurementRecords(
+        pendingMeasurementRecordsRef.current,
+        buildSliceMeasurementRecords(measurementStoreRef.current, measurementRecordScope),
+    ), [dimensions, measurementLabels, measurementRevision, seriesUid, sliceIndex, sliceIndices, spacing, viewerSize.height, viewerSize.width]);
     const handleHydrateClinicalRecords = useCallback((records) => {
         hydrateClinicalRecordsRef.current?.(records);
     }, []);
@@ -942,9 +949,7 @@ const SliceViewer = ({
         () => getVisibleAnnotationsFromList(snapshotOverlay?.annotations || [], axis, sliceIndex, 0.5),
         [axis, getVisibleAnnotationsFromList, sliceIndex, snapshotOverlay]
     );
-    const measurementCount = useMemo(() => (
-        AXIS_ORDER.reduce((total, axisName) => total + (measurementLabels[axisName] || []).length, 0)
-    ), [measurementLabels]);
+    const measurementCount = measurementClinicalRecords.length;
 
     useEffect(() => {
         if (annotateMode && !loading && !error && imageData) {
@@ -1558,11 +1563,28 @@ const SliceViewer = ({
         setMeasurementLabels((current) => ({ ...current, [axisName]: [] }));
     }, [getPaneContext]);
 
+    // Widgets live in one pane; measurements belong to the study. When a pane goes away its
+    // measurements are parked as records and put back once a pane for that axis exists.
+    const parkMeasurementsForAxis = useCallback((axisName, paneContext = null) => {
+        const live = buildSliceMeasurementRecords(
+            { [axisName]: measurementStoreRef.current[axisName] || [] },
+            measurementRecordScopeRef.current,
+        );
+        if (live.length) {
+            pendingMeasurementRecordsRef.current = mergeMeasurementRecords(pendingMeasurementRecordsRef.current, live);
+        }
+        removeMeasurementsForAxis(axisName, paneContext);
+    }, [removeMeasurementsForAxis]);
+
     const clearAllMeasurements = useCallback(() => {
+        pendingMeasurementRecordsRef.current = [];
         AXIS_ORDER.forEach((axisName) => removeMeasurementsForAxis(axisName));
+        setMeasurementRevision((value) => value + 1);
     }, [removeMeasurementsForAxis]);
 
     const resetMeasurementState = useCallback(() => {
+        // Runs when the series changes: parked records belong to the previous series.
+        pendingMeasurementRecordsRef.current = [];
         measurementStoreRef.current = { axial: [], coronal: [], sagittal: [] };
         setMeasurementLabels(emptyMeasurementLabels());
     }, []);
@@ -1677,20 +1699,17 @@ const SliceViewer = ({
         return true;
     }, [configureWidgetColor, getPaneContext, syncMeasurementLabelForAxis]);
 
+    const mountMeasurementRecord = useCallback((record) => {
+        const spec = sliceMeasurementSpecFromRecord(record);
+        return Boolean(spec) && addPersistedMeasurementWidget(spec);
+    }, [addPersistedMeasurementWidget]);
+
     const restoreSliceMeasurementRecords = useCallback((records) => {
-        const specs = (records || []).map(sliceMeasurementSpecFromRecord).filter(Boolean);
         pendingMeasurementRecordsRef.current = [];
         AXIS_ORDER.forEach((axisName) => removeMeasurementsForAxis(axisName));
-
-        if (!specs.length) {
-            setMeasurementRevision((value) => value + 1);
-            return;
-        }
-
-        const deferred = specs.filter((spec) => !addPersistedMeasurementWidget(spec));
-        pendingMeasurementRecordsRef.current = deferred;
+        pendingMeasurementRecordsRef.current = (records || []).filter((record) => !mountMeasurementRecord(record));
         setMeasurementRevision((value) => value + 1);
-    }, [addPersistedMeasurementWidget, removeMeasurementsForAxis]);
+    }, [mountMeasurementRecord, removeMeasurementsForAxis]);
 
     hydrateClinicalRecordsRef.current = restoreSliceMeasurementRecords;
 
@@ -1699,14 +1718,14 @@ const SliceViewer = ({
         const frameId = window.requestAnimationFrame(() => {
             const pending = pendingMeasurementRecordsRef.current;
             pendingMeasurementRecordsRef.current = [];
-            const deferred = pending.filter((spec) => !addPersistedMeasurementWidget(spec));
+            const deferred = pending.filter((record) => !mountMeasurementRecord(record));
             pendingMeasurementRecordsRef.current = deferred;
             if (pending.length !== deferred.length) {
                 setMeasurementRevision((value) => value + 1);
             }
         });
         return () => window.cancelAnimationFrame(frameId);
-    }, [addPersistedMeasurementWidget, axis, imageData, quadView]);
+    }, [mountMeasurementRecord, axis, imageData, paneRecoveryNonce, quadView]);
 
     useEffect(() => {
         if (!measurementMode || !imageData) return undefined;
@@ -2042,20 +2061,21 @@ const SliceViewer = ({
             confidence_score: reviewStatus === 'approved' ? 1 : reviewStatus === 'rejected' ? 0 : 0.7,
         };
 
-        pushAnnotationsState((current) => current.map((annotation) => (
-            annotation.id === annotationId ? { ...annotation, ...localPatch } : annotation
-        )));
-
         try {
+            await annotationPersistence.flushPendingSave();
             await reviewStudyAnnotations(study.id, {
                 annotationIds: [annotationId],
                 reviewStatus,
                 reviewerComment,
             });
+            setReviewError('');
+            pushAnnotationsState((current) => current.map((annotation) => (
+                annotation.id === annotationId ? { ...annotation, ...localPatch } : annotation
+            )));
         } catch (error) {
-            console.warn('[SliceViewer] Failed to update annotation review:', error);
+            setReviewError(`Status tinjauan belum tersimpan. ${error?.message || 'Periksa koneksi lalu coba lagi.'}`);
         }
-    }, [pushAnnotationsState, study?.id]);
+    }, [annotationPersistence, pushAnnotationsState, study?.id]);
 
     const handleSubmitAnnotationsForReview = useCallback(async () => {
         if (!study?.id || !annotations.length) return;
@@ -2066,22 +2086,23 @@ const SliceViewer = ({
         }
         setReviewError('');
         const ids = annotations.map((annotation) => annotation.id).filter(Boolean);
-        pushAnnotationsState((current) => current.map((annotation) => ({
-            ...annotation,
-            review_status: 'submitted',
-            confidence_score: annotation.confidence_score ?? 0.7,
-        })));
         try {
+            await annotationPersistence.flushPendingSave();
             await reviewStudyAnnotations(study.id, {
                 annotationIds: ids,
                 seriesUid,
                 viewerType: 'slice',
                 reviewStatus: 'submitted',
             });
+            pushAnnotationsState((current) => current.map((annotation) => ({
+                ...annotation,
+                review_status: 'submitted',
+                confidence_score: annotation.confidence_score ?? 0.7,
+            })));
         } catch (error) {
-            console.warn('[SliceViewer] Failed to submit annotations:', error);
+            setReviewError(`Anotasi belum terkirim untuk ditinjau. ${error?.message || 'Periksa koneksi lalu coba lagi.'}`);
         }
-    }, [annotations, pushAnnotationsState, seriesUid, study?.id]);
+    }, [annotationPersistence, annotations, pushAnnotationsState, seriesUid, study?.id]);
 
     useEffect(() => {
         if (historyOpen) {
@@ -2164,9 +2185,9 @@ const SliceViewer = ({
     const switchAxis = useCallback((nextAxis) => {
         if (quadView || nextAxis === axis) return;
         setProjectionReady(false);
-        removeMeasurementsForAxis(axis);
+        parkMeasurementsForAxis(axis);
         setAxis(nextAxis);
-    }, [axis, quadView, removeMeasurementsForAxis]);
+    }, [axis, parkMeasurementsForAxis, quadView]);
 
     const goToSlice = useCallback((indexValue) => {
         setSliceForAxis(axis, indexValue);
@@ -2531,13 +2552,13 @@ const SliceViewer = ({
     ]);
 
     const handleToggleQuadView = useCallback(() => {
-        clearAllMeasurements();
+        AXIS_ORDER.forEach((axisName) => parkMeasurementsForAxis(axisName));
         setProjectionReady(false);
         if (quadView) {
             setAxis('axial');
         }
         setQuadView((current) => !current);
-    }, [clearAllMeasurements, quadView]);
+    }, [parkMeasurementsForAxis, quadView]);
 
     const captureCurrentViewDataUrl = useCallback(async (forcedAnnotations) => {
         const viewerArea = viewerAreaRef.current;
@@ -3097,7 +3118,7 @@ const SliceViewer = ({
         if (quadView) {
             const singleContext = vtkRef.current;
             vtkRef.current = null;
-            removeMeasurementsForAxis(singleContext?.axisName || axis, singleContext);
+            parkMeasurementsForAxis(singleContext?.axisName || axis, singleContext);
             destroyPaneContext(singleContext);
             return undefined;
         }
@@ -3120,10 +3141,10 @@ const SliceViewer = ({
             if (vtkRef.current === ctx) {
                 vtkRef.current = null;
             }
-            removeMeasurementsForAxis(ctx.axisName || axis, ctx);
+            parkMeasurementsForAxis(ctx.axisName || axis, ctx);
             destroyPaneContext(ctx);
         };
-    }, [axis, createSlicePaneContext, destroyPaneContext, imageData, paneRecoveryNonce, quadView, removeMeasurementsForAxis]);
+    }, [axis, createSlicePaneContext, destroyPaneContext, imageData, paneRecoveryNonce, parkMeasurementsForAxis, quadView]);
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => {
@@ -3131,7 +3152,7 @@ const SliceViewer = ({
             const existing = { ...quadRefs.current };
             quadRefs.current = { axial: null, coronal: null, sagittal: null, volume: null };
             AXIS_ORDER.forEach((axisName) => {
-                removeMeasurementsForAxis(axisName, existing[axisName]);
+                parkMeasurementsForAxis(axisName, existing[axisName]);
                 destroyPaneContext(existing[axisName]);
             });
             destroyPaneContext(existing.volume);
@@ -3185,12 +3206,12 @@ const SliceViewer = ({
             const existing = { ...quadRefs.current };
             quadRefs.current = { axial: null, coronal: null, sagittal: null, volume: null };
             AXIS_ORDER.forEach((axisName) => {
-                removeMeasurementsForAxis(axisName, existing[axisName]);
+                parkMeasurementsForAxis(axisName, existing[axisName]);
                 destroyPaneContext(existing[axisName]);
             });
             destroyPaneContext(existing.volume);
         };
-    }, [createSlicePaneContext, createVolumePreviewContext, destroyPaneContext, imageData, paneRecoveryNonce, quadView, removeMeasurementsForAxis]);
+    }, [createSlicePaneContext, createVolumePreviewContext, destroyPaneContext, imageData, paneRecoveryNonce, parkMeasurementsForAxis, quadView]);
 
     // Sync actual placed implants + all prosthetic/surgical attachments into Quad View's 3D PREVIEW pane
     useEffect(() => {
@@ -3670,7 +3691,6 @@ const SliceViewer = ({
 
     useEffect(() => {
         return () => {
-            clearAllMeasurements();
             if (wlHudTimerRef.current) {
                 clearTimeout(wlHudTimerRef.current);
                 wlHudTimerRef.current = null;
@@ -3681,7 +3701,7 @@ const SliceViewer = ({
             }
             comparisonSyncGuardRef.current = false;
         };
-    }, [clearAllMeasurements]);
+    }, []);
 
     const axisDef = AXIS[axis];
     const currentLutLabel = WL_LUTS[wlPreset] ? (WL_LUT_LABELS[wlPreset] || wlPreset) : 'Custom W/L';
@@ -4627,7 +4647,6 @@ const SliceViewer = ({
                     currentSeriesUid={study?.selectedSeriesUid}
                     defaultTab={seriesPanelTab}
                     onSelectSeries={(series) => {
-                        clearAllMeasurements();
                         setShowSeriesPanel(false);
                         if (onSwitchSeries) onSwitchSeries(series);
                     }}

@@ -77,10 +77,11 @@ impl ServerConfig {
     }
 }
 
-pub const DEFAULT_VOLUME_CACHE_MAX_MB: u64 = 256;
+/// One 0.08 mm scan needs several hundred MB, so a small budget would rebuild on every visit.
+pub const DEFAULT_VOLUME_CACHE_MAX_MB: u64 = 8192;
 
 /// Parses an optional `VOLUME_CACHE_MAX_MB` value into a byte ceiling.
-/// - Unset / blank -> defaults to `DEFAULT_VOLUME_CACHE_MAX_MB` (256 MB)
+/// - Unset / blank -> defaults to `DEFAULT_VOLUME_CACHE_MAX_MB` (8 GB)
 /// - `"0"` -> disables the LRU cache cap (`None`)
 /// - Positive integer -> `N * 1024 * 1024` bytes
 pub fn volume_cache_max_bytes_for(raw_env: Option<&str>) -> Option<u64> {
@@ -95,7 +96,7 @@ pub fn volume_cache_max_bytes_for(raw_env: Option<&str>) -> Option<u64> {
 }
 
 /// Derived volume cache ceiling (`VOLUME_CACHE_MAX_MB`) in bytes.
-/// Defaults to 256 MB (set `VOLUME_CACHE_MAX_MB=0` for unbounded cache).
+/// Defaults to 8 GB (set `VOLUME_CACHE_MAX_MB=0` for unbounded cache).
 /// Oldest derived `.vti`/`.raw`/`.meta.json` caches outside the active study
 /// are evicted automatically without touching original study DICOM/image files.
 pub fn volume_cache_max_bytes() -> Option<u64> {

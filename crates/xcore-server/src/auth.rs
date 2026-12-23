@@ -199,6 +199,18 @@ impl AuthenticatedUser {
         Ok(())
     }
 
+    /// Approvals, supervision and other account-wide workflows have no embed scope,
+    /// so an embed token must never reach them.
+    pub fn forbid_embed(&self) -> Result<(), ApiError> {
+        if self.embed_scope.is_some() {
+            return Err(ApiError::forbidden(
+                "embed_not_permitted",
+                "This action is not available with an embed token",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn enforce_embed_study(&self, study_id: i64, action: StudyAction) -> Result<(), ApiError> {
         let Some(scope) = &self.embed_scope else {
             return Ok(());

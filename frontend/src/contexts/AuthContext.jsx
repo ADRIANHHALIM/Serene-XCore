@@ -11,6 +11,8 @@ import {
   classifyAuthFailure,
   parseEmbedUrlParams,
 } from '../utils/auth/embedSession.mjs';
+import { clearClinicalClientCache } from '../utils/auth/clearClinicalCache.mjs';
+import { clearTyped } from '../pages/dentist-portal/x-core/workspace/state/reportWords.mjs';
 import { API_BASE_URL } from '../config/api';
 
 const AuthContext = createContext(null);
@@ -90,6 +92,7 @@ export const AuthProvider = ({ children }) => {
       });
       if (!response.ok) {
         clearTokens();
+        clearClinicalClientCache({ onClearMemory: clearTyped });
         setUser(null);
         setMemberships([]);
         setActiveClinicId(null);
@@ -139,6 +142,7 @@ export const AuthProvider = ({ children }) => {
         throw new Error(data.error || 'Email atau password tidak valid.');
       }
       const accessToken = data.accessToken || data.token;
+      clearClinicalClientCache({ onClearMemory: clearTyped });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -157,6 +161,7 @@ export const AuthProvider = ({ children }) => {
         throw new Error(data.error || 'Registrasi gagal.');
       }
       const accessToken = data.accessToken || data.token;
+      clearClinicalClientCache({ onClearMemory: clearTyped });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -165,6 +170,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = useCallback(() => {
     clearTokens();
+    clearClinicalClientCache({ onClearMemory: clearTyped });
     setUser(null);
     setMemberships([]);
     setActiveClinicId(null);

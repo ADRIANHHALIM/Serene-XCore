@@ -40,7 +40,8 @@ struct StudyAccessRow {
     dentist_id: Option<i64>,
     clinic_id: Option<i64>,
     owner_clinic_id: Option<i64>,
-    has_active_share: bool,
+    has_active_direct_share: bool,
+    has_active_case_share: bool,
     has_dpjp_assignment: bool,
 }
 
@@ -83,6 +84,14 @@ pub async fn require_study_access(
                  WHERE m.user_id = s.dentist_id AND m.is_active = TRUE
                  LIMIT 1
                ) AS owner_clinic_id,
+               EXISTS (
+                 SELECT 1
+                 FROM study_dentist_shares ds
+                 WHERE ds.study_id = s.id
+                   AND ds.recipient_dentist_id = $2
+                   AND ds.revoked_at IS NULL
+                   AND ds.source = 'direct'
+               ) AS has_active_direct_share,
                (
                  EXISTS (
                    SELECT 1
@@ -90,6 +99,7 @@ pub async fn require_study_access(
                    WHERE ds.study_id = s.id
                      AND ds.recipient_dentist_id = $2
                      AND ds.revoked_at IS NULL
+                     AND ds.source = 'case_bundle'
                  )
                  OR EXISTS (
                    SELECT 1
@@ -100,7 +110,7 @@ pub async fn require_study_access(
                      AND acs.owner_dentist_id = s.dentist_id
                      AND acs.revoked_at IS NULL
                  )
-               ) AS has_active_share,
+               ) AS has_active_case_share,
                EXISTS (
                  SELECT 1
                  FROM student_supervisor_approvals ssa
@@ -146,10 +156,29 @@ pub async fn require_study_access(
         }
     }
 
+    // Case-only share grants strictly read-only study access; only an owner or an
+    // independent direct study share may invoke StudyAction::Annotate.
+    if action == StudyAction::Annotate
+        && row.dentist_id != Some(user.id)
+        && !row.has_active_direct_share
+        && row.has_active_case_share
+    {
+        return Err(ApiError::forbidden(
+            "case_share_read_only",
+            "Shared analysis cases grant read-only study access",
+        ));
+    }
+
+    let has_active_dentist_share = if action == StudyAction::Annotate {
+        row.has_active_direct_share
+    } else {
+        row.has_active_direct_share || row.has_active_case_share
+    };
+
     let facts = StudyAccessFacts {
         owner_dentist_id: row.dentist_id,
         study_clinic_ids,
-        has_active_dentist_share: row.has_active_share,
+        has_active_dentist_share,
         has_dpjp_assignment: row.has_dpjp_assignment,
     };
 

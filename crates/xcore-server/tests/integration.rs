@@ -32,6 +32,8 @@ mod migrations;
 mod mixed_dicom_gallery;
 #[path = "integration/patients_and_quota.rs"]
 mod patients_and_quota;
+#[path = "integration/phase9_authorization.rs"]
+mod phase9_authorization;
 #[path = "integration/shares.rs"]
 mod shares;
 #[path = "integration/spa_serving.rs"]

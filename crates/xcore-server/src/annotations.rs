@@ -277,7 +277,8 @@ pub async fn save_study_annotations(
     Json(body): Json<SaveAnnotationsBody>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    let access = require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    let is_study_owner = access.owner_dentist_id == Some(user.id);
 
     let scope_series_uid = body
         .series_uid
@@ -410,6 +411,54 @@ pub async fn save_study_annotations(
     }
 
     let mut tx = pool.begin().await?;
+
+    if !is_study_owner {
+        if !body.deleted_annotation_ids.is_empty() {
+            let protected_delete: i64 = sqlx::query_scalar(
+                r#"
+                SELECT COUNT(*)::BIGINT
+                FROM study_annotations
+                WHERE study_id = $1
+                  AND id = ANY($2)
+                  AND created_by <> $3
+                "#,
+            )
+            .bind(study_id)
+            .bind(&body.deleted_annotation_ids)
+            .bind(user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if protected_delete > 0 {
+                return Err(ApiError::forbidden(
+                    "cannot_modify_owner_annotations",
+                    "Shared study peers cannot delete annotations created by another user",
+                ));
+            }
+        }
+        let incoming_ids: Vec<String> = validated_items.iter().map(|i| i.0.clone()).collect();
+        if !incoming_ids.is_empty() {
+            let protected_overwrite: i64 = sqlx::query_scalar(
+                r#"
+                SELECT COUNT(*)::BIGINT
+                FROM study_annotations
+                WHERE study_id = $1
+                  AND id = ANY($2)
+                  AND created_by <> $3
+                "#,
+            )
+            .bind(study_id)
+            .bind(&incoming_ids)
+            .bind(user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if protected_overwrite > 0 {
+                return Err(ApiError::forbidden(
+                    "cannot_modify_owner_annotations",
+                    "Shared study peers cannot overwrite annotations created by another user",
+                ));
+            }
+        }
+    }
 
     if !body.deleted_annotation_ids.is_empty() {
         sqlx::query(
@@ -563,7 +612,13 @@ pub async fn review_study_annotations(
     Json(body): Json<ReviewAnnotationsBody>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    let access = require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    if access.owner_dentist_id != Some(user.id) {
+        return Err(ApiError::forbidden(
+            "study_owner_required",
+            "Only the study owner can review annotation status",
+        ));
+    }
 
     let review_status = body.review_status.trim().to_lowercase();
     if !matches!(
@@ -822,7 +877,13 @@ pub async fn delete_annotation_snapshot(
     AxumPath((study_id, snapshot_id)): AxumPath<(i64, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    let access = require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
+    if access.owner_dentist_id != Some(user.id) {
+        return Err(ApiError::forbidden(
+            "study_owner_required",
+            "Only the study owner can delete annotation snapshots",
+        ));
+    }
 
     let deleted: Option<String> = sqlx::query_scalar(
         "DELETE FROM annotation_snapshots WHERE id = $1 AND study_id = $2 RETURNING id",

@@ -9,6 +9,7 @@ const typed = new Map();
 
 export const typedFor = (study) => typed.get(study.id) || null;
 export const keepTyped = (study, words) => { typed.set(study.id, words); };
+export const clearTyped = () => { typed.clear(); };
 
 /** What was typed, or else what was written for an earlier version of the report of this study. */
 export async function wordsFor(study) {

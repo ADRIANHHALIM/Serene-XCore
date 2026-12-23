@@ -1,7 +1,9 @@
 import { computeImplantEndpoints } from '../../utils/implantMprMath.mjs';
 import { sampleNerveCanalCenterline } from '../../utils/nerveCanalGeometry.mjs';
+import { COORDINATE_SPACE_IMAGE_2D } from '../../utils/radiographImplant2d.mjs';
 import { buildArch, flatDirection, flatHeight, toFlat } from '../volume/arch.mjs';
 import { mmPerUnit, showsBothSides } from '../volume/radiograph.mjs';
+import { crownForTooth, fromPictureParts, toPictureParts } from '../volume/superstructure.mjs';
 
 /**
  * Planning objects: the arch, nerve canals and implants. Everything derived from them
@@ -105,7 +107,17 @@ const asFixture = ({ id, points: [collar, apex], diameter, length }) => ({
   direction: minus(apex, collar).map((value) => value / length),
   diameter,
   length,
-  geometryType: 'cylindrical',
+});
+
+/** The same for a picture, whose viewer has its own words for place, turn and size. */
+const asPictureFixture = ({ id, points: [collar, apex], diameter, length }) => ({
+  id,
+  space: PICTURE,
+  coordinateSpace: COORDINATE_SPACE_IMAGE_2D,
+  positionPx: [0, 1].map((axis) => (collar[axis] + apex[axis]) / 2),
+  rotationDeg: (Math.atan2(collar[0] - apex[0], apex[1] - collar[1]) * 180) / Math.PI,
+  diameterMm: diameter,
+  lengthMm: length,
 });
 
 const asCanal = (nerve) => ({ id: nerve.id, label: nerve.id, side: nerve.side, diameterMm: nerve.diameter, points: nerve.points });
@@ -320,12 +332,38 @@ const isPoint = (point) => Array.isArray(point) && point.length >= 3 && point.sl
 
 const PICTURE = 'image_px'; // points are pixels; sizes stay in millimetres
 
+const isPicture = (item) => item.coordinateSpace === COORDINATE_SPACE_IMAGE_2D || item.space === PICTURE;
+const isPlace = (point) => Array.isArray(point) && point.length >= 2 && point.slice(0, 2).every((value) => Number.isFinite(Number(value)));
+const dot = (a, b) => a.reduce((sum, value, axis) => sum + (value * b[axis]), 0);
+const unit = (a) => a.map((value) => value / size(a));
+
+/** Written by `toStoredPlan` from the object itself; anything else on an implant is kept. */
+const OURS = new Set(['id', 'space', 'coordinateSpace', 'position', 'positionPx', 'direction', 'pitchDeg', 'rollDeg', 'rotationDeg', 'diameter', 'diameterMm', 'length', 'lengthMm', 'collar', 'apex', 'toothNumber', 'tooth', 'label', 'locked', 'boneChecked', 'source']);
+/** Sizes that follow from the diameter: worked out again once it changes. */
+const FITTED = ['healingDiameterMm', 'sleeveInnerDiameterMm', 'sleeveOuterDiameterMm'];
+
+/** Everything about the crown and what else stands on it, and anything not known here. */
+function partsIn(item, diameter) {
+  const found = Object.fromEntries(Object.entries(item).filter(([key]) => !OURS.has(key)));
+  const fields = isPicture(item) ? fromPictureParts(found) : found;
+  if (fields.geometryType === 'cylindrical') delete fields.geometryType;
+  return Object.keys(fields).length ? { parts: { diameter, fields } } : {};
+}
+function partsFor({ parts, diameter, tooth }, flat) {
+  if (!parts) return {};
+  const fields = Object.fromEntries(Object.entries(parts.fields).filter(([key]) => parts.diameter === diameter || !FITTED.includes(key)));
+  if (fields.crownEnabled && !fields.crownType) fields.crownType = crownForTooth(tooth);
+  return flat ? toPictureParts(fields) : fields;
+}
+
 /** Stored form keeps the fields older viewers read and adds the exact two end points. */
 export const toStoredPlan = (objects, { flat = false } = {}) => ({
-  implants: objects.filter((o) => o.kind === 'implant').map(({ points, ...implant }) => ({
-    ...(flat ? { id: implant.id, space: PICTURE, diameter: implant.diameter, length: implant.length } : asFixture({ ...implant, points })),
-    collar: points[0],
-    apex: points[1],
+  implants: objects.filter((o) => o.kind === 'implant').map((implant) => ({
+    geometryType: 'cylindrical',
+    ...partsFor(implant, flat),
+    ...(flat ? asPictureFixture(implant) : asFixture(implant)),
+    collar: implant.points[0],
+    apex: implant.points[1],
     toothNumber: implant.tooth,
     label: implant.label,
     locked: implant.locked,
@@ -334,7 +372,7 @@ export const toStoredPlan = (objects, { flat = false } = {}) => ({
   })),
   nerve_canals: objects.filter((o) => o.kind === 'nerve').map((nerve) => ({
     ...asCanal(nerve),
-    ...(flat ? { space: PICTURE } : {}),
+    ...(flat ? { space: PICTURE, coordinateSpace: COORDINATE_SPACE_IMAGE_2D, pointsPx: nerve.points.map((point) => point.slice(0, 2)) } : {}),
     label: nerve.label,
     visible: true,
     unchecked: nerve.unchecked,
@@ -342,30 +380,86 @@ export const toStoredPlan = (objects, { flat = false } = {}) => ({
   })),
 });
 
-export function fromStoredPlan({ implants = [], nerveCanals = [] } = {}) {
+/**
+ * Collar and tip. The two exact points are written here; the older viewers leave them
+ * alone and change the centre, the turn or the length, so those win when they differ.
+ * `mm` is the size of a pixel. Without it a picture's implant has no length to draw.
+ */
+function endsOf(item, mm) {
+  const exact = isPoint(item.collar) && isPoint(item.apex) ? [item.collar, item.apex].map((point) => point.slice(0, 3).map(Number)) : null;
+  const own = exact && minus(exact[1], exact[0]);
+  const picture = isPicture(item);
+  if (picture ? !isPlace(item.positionPx) : !isPoint(item.position)) return exact;
+  let centre;
+  let axis;
+  let reach;
+  if (picture) {
+    const turn = ((Number(item.rotationDeg) || 0) * Math.PI) / 180;
+    centre = [Number(item.positionPx[0]), Number(item.positionPx[1]), 0];
+    axis = [-Math.sin(turn), Math.cos(turn), 0];
+    reach = mm ? Number(item.lengthMm ?? item.length) / mm : own && size(own);
+  } else {
+    centre = item.position.slice(0, 3).map(Number);
+    const ends = computeImplantEndpoints(item);
+    axis = ends.axis;
+    reach = Number(item.length) || ends.length;
+    // The older 3D viewer turns every implant tip down, also one in the upper jaw.
+    if (own && dot(axis, own) < 0) axis = axis.map((value) => -value);
+  }
+  if (!(reach > 0)) return null;
+  if (own) {
+    const middle = exact[0].map((value, i) => (value + exact[1][i]) / 2);
+    const moved = size(minus(centre, middle)) > 0.05 || dot(axis, unit(own)) < Math.cos(Math.PI / 360) || (!picture && Math.abs(reach - size(own)) > 0.05);
+    if (!moved) return exact;
+  }
+  return [along(centre, axis, -reach / 2), along(centre, axis, reach / 2)];
+}
+
+const implantId = (item, i) => String(item.id ?? `implant-${i}`);
+const nerveId = (item, i) => String(item.id ?? `nerve-${i}`);
+const tracePoints = (item) => (Array.isArray(item.pointsPx)
+  ? item.pointsPx.filter(isPlace).map(([x, y]) => [Number(x), Number(y), 0])
+  : (item.points || []).filter(isPoint).map((point) => point.slice(0, 3).map(Number)));
+
+export function fromStoredPlan({ implants = [], nerveCanals = [] } = {}, volume = null) {
+  const mm = volume?.flat ? volume.scale?.mm[0] : null;
   const base = (item) => ({ planeId: null, label: item.source === 'workspace' ? item.label || '' : '', locked: Boolean(item.locked) });
   return [
     ...implants.map((item, i) => {
-      const exact = isPoint(item.collar) && isPoint(item.apex);
-      if (!exact && !isPoint(item.position)) return null;
-      const ends = exact ? item : computeImplantEndpoints(item);
-      const points = [ends.collar, ends.apex].map((point) => point.slice(0, 3).map(Number));
+      const points = endsOf(item, mm);
+      if (!points) return null;
+      const picture = isPicture(item);
+      const diameter = Number(picture ? item.diameterMm ?? item.diameter : item.diameter) || DEFAULT_DIAMETER;
       return {
-        ...base(item), id: String(item.id ?? `implant-${i}`), kind: 'implant', points,
-        diameter: Number(item.diameter) || DEFAULT_DIAMETER, length: item.space === PICTURE ? Number(item.length) : size(minus(points[1], points[0])),
+        ...base(item), id: implantId(item, i), kind: 'implant', points,
+        diameter, length: picture ? Number(item.lengthMm ?? item.length) : size(minus(points[1], points[0])),
         tooth: String(item.toothNumber ?? item.tooth ?? ''), boneChecked: Boolean(item.boneChecked),
+        ...partsIn(item, diameter),
       };
     }),
     ...nerveCanals.map((item, i) => {
-      const points = (item.points || []).filter(isPoint).map((point) => point.slice(0, 3).map(Number));
+      const points = tracePoints(item);
       if (!points.length) return null;
-      const side = SIDES.includes(item.side) ? item.side : 'unknown';
+      const place = () => (volume?.flat ? sideOf(volume, points[0]) : 'unknown');
+      // Traces from the older 3D viewer were never checked section by section. A picture has no sections.
+      const unread = isPicture(item) ? [] : points.map((_, n) => n);
       return {
-        ...base(item), id: String(item.id ?? `nerve-${i}`), kind: 'nerve', points, side,
+        ...base(item), id: nerveId(item, i), kind: 'nerve', points, side: SIDES.includes(item.side) ? item.side : place(),
         diameter: Number(item.diameterMm) || NERVE_DIAMETER,
-        // Traces from the older viewer were never checked section by section.
-        unchecked: Array.isArray(item.unchecked) ? item.unchecked.filter((n) => n < points.length) : points.map((_, n) => n),
+        unchecked: Array.isArray(item.unchecked) ? item.unchecked.filter((n) => n < points.length) : unread,
       };
     }),
   ].filter(Boolean);
+}
+
+/**
+ * Stored entries that cannot be drawn here (yet), to be sent back exactly as they came:
+ * saving must never remove what a person did not see. An empty trace holds nothing.
+ */
+export function unreadIn({ implants = [], nerveCanals = [] } = {}, objects = []) {
+  const read = new Set(objects.map(({ id }) => id));
+  return {
+    implants: implants.filter((item, i) => !read.has(implantId(item, i))),
+    nerve_canals: nerveCanals.filter((item, i) => !read.has(nerveId(item, i)) && (item.points?.length || item.pointsPx?.length)),
+  };
 }

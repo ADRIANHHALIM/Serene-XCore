@@ -137,7 +137,7 @@ const SideBar = () => {
                       isCollapsed ? 'w-11 h-11' : 'w-12 h-12'
                     }`}
                   >
-                    <Icon name="Cpu" size={isCollapsed ? 22 : 24} />
+                    <img src="/serene-logo.png" alt="Serene X-Core" className={isCollapsed ? 'h-6 w-6 object-contain' : 'h-7 w-7 object-contain'} />
                   </div>
                   {isCollapsed && (
                     <button

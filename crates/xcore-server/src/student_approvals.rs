@@ -87,6 +87,8 @@ pub struct StudentApprovalRow {
 #[serde(rename_all = "camelCase")]
 pub struct ReadOnlySeriesItem {
     pub id: i64,
+    pub study_id: i64,
+    pub study_folder: String,
     pub series_uid: String,
     pub modality: Option<String>,
     pub series_description: Option<String>,
@@ -131,6 +133,23 @@ pub struct ReadOnlyImplantPlanSummary {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyAnnotationItem {
+    pub id: String,
+    pub study_id: i64,
+    pub series_uid: String,
+    pub viewer_type: String,
+    pub annotation_type: String,
+    pub label: Option<String>,
+    pub color: Option<String>,
+    pub metadata: Value,
+    pub slice_axis: Option<String>,
+    pub slice_index: Option<i32>,
+    pub review_status: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
 fn require_student_role(user: &AuthenticatedUser) -> Result<(), ApiError> {
     if !user.has_role("student") {
         return Err(ApiError::forbidden(
@@ -157,6 +176,11 @@ pub async fn list_supervisor_dentists(
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
     user.forbid_embed()?;
+    let include_test_accounts = user
+        .email
+        .trim()
+        .to_ascii_lowercase()
+        .ends_with("@xcore.test");
     let dentists = sqlx::query_as::<_, SupervisorDentistOption>(
         r#"
         SELECT id, full_name, email, title, specialization
@@ -164,10 +188,12 @@ pub async fn list_supervisor_dentists(
         WHERE is_active = TRUE
           AND 'dentist' = ANY(roles)
           AND id <> $1
+          AND ($2::BOOLEAN OR LOWER(email) NOT LIKE '%@xcore.test')
         ORDER BY full_name ASC
         "#,
     )
     .bind(user.id)
+    .bind(include_test_accounts)
     .fetch_all(pool)
     .await?;
 
@@ -747,20 +773,23 @@ pub async fn get_student_approval_detail(
     } else {
         sqlx::query_as::<_, ReadOnlySeriesItem>(
             r#"
-            SELECT id,
-                   folder_path AS series_uid,
-                   modality,
-                   description AS series_description,
-                   num_slices AS instance_count,
+            SELECT ser.id,
+                   ser.study_id,
+                   st.folder_name AS study_folder,
+                   ser.folder_path AS series_uid,
+                   ser.modality,
+                   ser.description AS series_description,
+                   ser.num_slices AS instance_count,
                    jsonb_build_object(
-                     'pixelSpacing', pixel_spacing,
-                     'sliceThickness', slice_thickness,
-                     'seriesNumber', series_number,
-                     'bodyPart', body_part
+                     'pixelSpacing', ser.pixel_spacing,
+                     'sliceThickness', ser.slice_thickness,
+                     'seriesNumber', ser.series_number,
+                     'bodyPart', ser.body_part
                    ) AS metadata
-            FROM imaging_series
-            WHERE study_id = ANY($1)
-            ORDER BY id ASC
+            FROM imaging_series ser
+            INNER JOIN imaging_studies st ON st.id = ser.study_id
+            WHERE ser.study_id = ANY($1)
+            ORDER BY ser.id ASC
             "#,
         )
         .bind(&study_ids)
@@ -839,13 +868,41 @@ pub async fn get_student_approval_detail(
         .await?
     };
 
+    let annotations: Vec<ReadOnlyAnnotationItem> = if study_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, ReadOnlyAnnotationItem>(
+            r#"
+            SELECT id,
+                   study_id,
+                   series_uid,
+                   viewer_type,
+                   type AS annotation_type,
+                   label,
+                   color,
+                   metadata,
+                   slice_axis,
+                   slice_index,
+                   review_status,
+                   created_at
+            FROM study_annotations
+            WHERE study_id = ANY($1)
+            ORDER BY created_at ASC, id ASC
+            "#,
+        )
+        .bind(&study_ids)
+        .fetch_all(pool)
+        .await?
+    };
+
     Ok(Json(json!({
         "read_only": true,
         "approval": approval,
         "studies": studies,
         "series": series,
         "analysisCases": analysis_cases,
-        "implantPlans": implant_plans
+        "implantPlans": implant_plans,
+        "annotations": annotations
     })))
 }
 

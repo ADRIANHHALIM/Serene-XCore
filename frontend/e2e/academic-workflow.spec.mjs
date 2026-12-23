@@ -107,6 +107,8 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   // T76-T79: DPJP switches to Pending, approves, and decision is locked
   await dpjpPage.reload();
   await dpjpPage.getByRole('button', { name: /Inspect Read-Only/i }).first().click();
+  // The list has an Approve of its own; the one meant here comes with the detail.
+  await expect(dpjpPage.getByText(/Read-Only · Student Submission/i)).toBeVisible();
   await dpjpPage.getByRole('button', { name: /^Approve$/i }).last().click();
   await expect(dpjpPage.getByText(/Decision Locked \(approved\)/i)).toBeVisible();
 

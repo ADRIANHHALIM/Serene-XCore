@@ -261,6 +261,9 @@ pub fn load_jm_volume_normalized(
 
 pub struct CalibratedMoritaVolume {
     pub normalized: Vec<f32>,
+    /// The same voxels in the scanner's own values, nothing cut off. Outside the field of
+    /// view they hold the lowest value found inside it.
+    pub native: Vec<f32>,
     pub dims: [usize; 3],
     pub spacing: [f64; 3],
     pub origin: [f64; 3],
@@ -351,6 +354,8 @@ pub fn load_jm_volume_calibrated(
     let out_y = ny.div_ceil(stride);
     let out_z = nz.div_ceil(stride);
     let mut normalized = Vec::with_capacity(out_x * out_y * out_z);
+    let mut native = Vec::with_capacity(out_x * out_y * out_z);
+    let mut lowest = f32::INFINITY;
     let denom = high - low;
 
     for x in (0..nx).step_by(stride) {
@@ -359,13 +364,21 @@ pub fn load_jm_volume_calibrated(
                 let v = read_i16(x, y, z);
                 if v == JM_VOLUME_BACKGROUND {
                     normalized.push(0.0);
+                    native.push(f32::NAN);
                 } else {
+                    lowest = lowest.min(f32::from(v));
+                    native.push(f32::from(v));
                     let norm = ((v as f32 - low) / denom).clamp(0.0, 1.0);
                     normalized.push(norm);
                 }
             }
         }
     }
+
+    native
+        .iter_mut()
+        .filter(|v| v.is_nan())
+        .for_each(|v| *v = lowest);
 
     let eff_spacing = [
         header.spacing[0] * stride as f64,
@@ -375,6 +388,7 @@ pub fn load_jm_volume_calibrated(
 
     Ok(CalibratedMoritaVolume {
         normalized,
+        native,
         dims: [out_x, out_y, out_z],
         spacing: eff_spacing,
         origin: header.origin,

@@ -9,10 +9,12 @@ import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
+import useApproval from './useApproval';
 import useSegmenter from './useSegmenter';
 import useStoredPlan from './useStoredPlan';
 import useStudyImages from './useStudyImages';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
+import { nameOf, valueOf } from './describe.mjs';
 import { formatNumber, t } from './strings.id.mjs';
 import Glyph from './components/Glyph';
 import { newId } from './ids.mjs';
@@ -36,7 +38,8 @@ const store = (key, value) => {
 const toMegabytes = (bytes) => formatNumber(bytes / 1048576, 0);
 
 /** One study, whatever is in it: scans and radiographs open in the same place. */
-export default function AnalysisWorkspace({ study, flat = false, onBack }) {
+export default function AnalysisWorkspace({ study, flat = false, submission = null, onSubmit = null, onBack }) {
+  const approval = useApproval({ study, submission, onSubmit });
   const images = useStudyImages(study);
   const [chosenKey, setChosenKey] = useState(null);
   // A scan can load before the list is known. A radiograph waits: which picture of its
@@ -55,7 +58,7 @@ export default function AnalysisWorkspace({ study, flat = false, onBack }) {
   }, [image?.key, known]);
 
   if (volume && image && volume.seriesUid === image.seriesUid) {
-    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} volume={volume} strip={strip} go={go} onBack={onBack} />;
+    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} volume={volume} strip={strip} go={go} approval={approval} onBack={onBack} />;
   }
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
@@ -87,7 +90,10 @@ export default function AnalysisWorkspace({ study, flat = false, onBack }) {
   );
 }
 
-function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
+/** The words other pages use for an arrangement, as in a link to one series. */
+const ASKED_LAYOUT = { '3d': 'volume', slice: 'mpr', linked: 'mpr' };
+
+function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) {
   const { flat = false } = volume;
   const studyReadOnly = Boolean(study.readOnly);
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
@@ -98,6 +104,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
     presets,
     prefs: readStored(PREFS_KEY) || {},
     resume,
+    layout: image.seriesUid === study.selectedSeriesUid ? ASKED_LAYOUT[study.preferredViewerType] : null,
     proposal: flat ? null : proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
   }));
   const [dialog, setDialog] = useState(null);
@@ -115,7 +122,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   stateRef.current = state;
 
   const notes = useStoredObjects({ study, volume: state.volume, instance: image.instance, objects: state.objects, dispatch });
-  const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, flat, objects: state.objects, dragging: state.dragging, dispatch });
+  const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, volume: state.volume, objects: state.objects, dragging: state.dragging, dispatch });
   useSegmenter({ volume, state, dispatch, setMessage });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
@@ -215,7 +222,7 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || document.querySelector('dialog[open], .ws-report, .ws-menu')) return;
+      if (event.defaultPrevented || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .ws-report, .ws-menu')) return;
       const editing = isEditableEventTarget(event.target);
       if (event.key === 'Escape') {
         if (editing) event.target.blur();
@@ -268,14 +275,14 @@ function LoadedWorkspace({ study, image, volume, strip, go, onBack }) {
   const shared = { state, dispatch, run, readOnly, canPlan };
   return (
     <div className={`ws${state.railNames ? ' has-names' : ''}`}>
-      <TopBar study={study} state={state} dispatch={dispatch} run={run} save={save} readOnly={readOnly} onBack={onBack} />
+      <TopBar study={study} state={state} dispatch={dispatch} run={run} save={save} readOnly={readOnly} approval={approval} onBack={onBack} />
       <ToolRail {...shared} bare={bare} onHint={setPointed} />
       <div className="ws-center">
         <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
         {strip}
-        <StatusBar {...shared} saveScale={saveScale} hover={hover} hint={pointed} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
+        <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={pointed} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
-      <SideRail {...shared} lut={lut} saveScale={saveScale} />
+      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
@@ -309,7 +316,11 @@ function useStoredObjects({ study, volume, instance, objects, dispatch }) {
   }, [dispatch, flat, volume.data]);
 
   const clinicalRecords = useMemo(
-    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => (flat ? toPictureRecord(object, volume) : toRecord(object, volume, study.id))).filter(Boolean)],
+    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => {
+      const record = flat ? toPictureRecord(object, volume) : toRecord(object, volume, study.id);
+      // For lists outside the workspace. A record that goes back as it came stays as it came.
+      return record && record !== object.record ? { ...record, metadata: { ...record.metadata, summary: [nameOf(object, objects), valueOf(object, volume)].filter(Boolean).join(', ') } } : record;
+    }).filter(Boolean)],
     [carried, flat, objects, study.id, volume],
   );
   const scope = useMemo(() => (flat ? {

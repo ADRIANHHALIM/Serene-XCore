@@ -31,6 +31,9 @@ const XCore = ({
     const effectiveAllowUpload = Boolean(allowUpload && !effectiveReadOnly);
 
     const requestedStudyId = searchParams.get('studyId') || embedPermissions.scopedStudyId;
+    const requestedSeriesUid = searchParams.get('seriesUid') || null;
+    const requestedViewMode = searchParams.get('viewMode') || null;
+    const [consumedInitialSeries, setConsumedInitialSeries] = useState(false);
     const [showUploader, setShowUploader] = useState(false);
     const [activeStudy, setActiveStudy] = useState(null);
     const [comparisonStudies, setComparisonStudies] = useState(null);
@@ -40,13 +43,20 @@ const XCore = ({
     const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
     const [analysisContext, setAnalysisContext] = useState(null);
+    const [returnToCaseId, setReturnToCaseId] = useState(null);
     const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
+    const isStudyReadOnly = (study) => Boolean(
+        effectiveReadOnly || study?.readOnly || study?.xcoreAccessScope === 'shared_with_me'
+    );
+
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
+        setReturnToCaseId(null);
+        setConsumedInitialSeries(true);
         setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
-        setActiveStudy(study ? { ...study, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
+        setActiveStudy(study ? { ...study, readOnly: isStudyReadOnly(study) } : null);
     };
 
     const [storageStats, setStorageStats] = useState({ usage: 0, limit: 10 * 1024 * 1024 * 1024, percent: 0 });
@@ -169,7 +179,7 @@ const XCore = ({
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
                                 <ComparisonViewer
-                                    studies={comparisonStudies.map((s) => ({ ...s, readOnly: Boolean(effectiveReadOnly || s?.readOnly) }))}
+                                    studies={comparisonStudies.map((s) => ({ ...s, readOnly: isStudyReadOnly(s) }))}
                                     onExit={() => setComparisonStudies(null)}
                                 />
                             </ErrorBoundary>
@@ -190,6 +200,8 @@ const XCore = ({
                                 cachedStudies={studiesCache}
                                 onStudiesLoaded={setStudiesCache}
                                 initialStudyId={requestedStudyId || galleryReturnTarget?.studyId || null}
+                                initialSeriesUid={consumedInitialSeries ? null : requestedSeriesUid}
+                                initialViewMode={consumedInitialSeries ? null : requestedViewMode}
                                 initialStudyCapturesId={galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null}
                                 onExitStudyDetails={() => setGalleryReturnTarget(null)}
                                 reviewStudyId={reviewStudyId}
@@ -206,7 +218,7 @@ const XCore = ({
                                     setComparisonStudies(null);
                                     setGalleryReturnTarget(sourceContext || { studyId: capture.study_id, openCaptures: true });
                                     setActiveDerivedCapture(capture);
-                                    setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: Boolean(effectiveReadOnly || study.readOnly) } : null);
+                                    setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: isStudyReadOnly(study) } : null);
                                 }}
                                 onOpenSourceView={(capture, study) => {
                                     setComparisonStudies(null);
@@ -216,7 +228,7 @@ const XCore = ({
                                         ...study,
                                         selectedSeriesUid: capture.series_uid,
                                         preferredViewerType: capture.capture_mode === 'mpr_native' ? 'slice' : '3d',
-                                        readOnly: Boolean(effectiveReadOnly || study.readOnly),
+                                        readOnly: isStudyReadOnly(study),
                                     } : null);
                                 }}
                                 onOpenAnalysisCase={(caseId) => {
@@ -232,20 +244,23 @@ const XCore = ({
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
                                 <Viewer3D
-                                    study={{ ...activeStudy, readOnly: Boolean(effectiveReadOnly || activeStudy.readOnly) }}
+                                    study={{ ...activeStudy, readOnly: isStudyReadOnly(activeStudy) }}
                                     initialDerivedCapture={activeDerivedCapture}
                                     openedFromGallery={Boolean(galleryReturnTarget)}
                                     onBack={() => {
                                         setActiveStudy(null);
                                         setActiveDerivedCapture(null);
-                                        if (analysisContext && !effectiveReadOnly) setShowAnalysisCases(true);
+                                        if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
+                                            if (returnToCaseId) setInitialCaseId(returnToCaseId);
+                                            setShowAnalysisCases(true);
+                                        }
                                     }}
                                     onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
                                         setInitialCaseId(caseId);
                                         setShowAnalysisCases(true);
                                     } : null}
-                                    analysisCaseContext={effectiveReadOnly ? null : analysisContext}
-                                    onCaptureForCase={!effectiveReadOnly && analysisContext ? async (renders) => {
+                                    analysisCaseContext={effectiveReadOnly || isStudyReadOnly(activeStudy) ? null : analysisContext}
+                                    onCaptureForCase={!effectiveReadOnly && !isStudyReadOnly(activeStudy) && analysisContext ? async (renders) => {
                                         const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
                                         setAnalysisContext((current) => ({ ...current, render }));
                                         return render;
@@ -277,9 +292,11 @@ const XCore = ({
                     onClose={() => {
                         setShowAnalysisCases(false);
                         setInitialCaseId(null);
+                        setReturnToCaseId(null);
                     }}
-                    onOpenItem={async (analysisCase, item, study) => {
+                    onOpenItem={async (analysisCase, item, study, options = {}) => {
                         if (!study) return;
+                        const itemReadOnly = Boolean(effectiveReadOnly || options?.readOnly || study?.xcoreAccessScope === 'shared_with_me');
                         let captureDetail = null;
                         const srcKey = String(item?.source_instance_key || '');
                         if (srcKey.startsWith('capture:') && srcKey.length > 'capture:'.length) {
@@ -287,7 +304,8 @@ const XCore = ({
                             captureDetail = await getCaptureDetail(capId).catch(() => null);
                         }
                         setActiveDerivedCapture(captureDetail);
-                        setAnalysisContext({
+                        setReturnToCaseId(analysisCase.id);
+                        setAnalysisContext(itemReadOnly ? null : {
                             caseId: analysisCase.id,
                             itemId: item.id,
                             label: item.title || item.radiograph_type,
@@ -304,6 +322,7 @@ const XCore = ({
                         setInitialCaseId(null);
                         setActiveStudy({
                             ...study,
+                            readOnly: itemReadOnly,
                             selectedSeriesUid: item.series_uid,
                             selectedSeriesType: item.viewer_type === '2d' ? '2D Image' : '3D Volume',
                         });

@@ -8,6 +8,7 @@ import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { implantShape } from '../volume/implantShape.mjs';
+import { cutSurface, facing, partSurfaces, shadowOf } from '../volume/superstructure.mjs';
 import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs';
 import { formatMeasurement, t } from '../strings.id.mjs';
 
@@ -31,13 +32,14 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
     key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, number: numbers?.[object.id],
     grab: !readOnly && !object.locked && (tool === 'select' || (tool === 'nerve' && object.kind === 'nerve')), pick: tool === 'select' || (tool === 'nerve' && object.kind === 'nerve'),
   });
+  const arch = useMemo(() => (state.volume.flat ? null : activeArch(state)), [state.objects, state.proposal, state.volume]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = { mm, perMm, diameter: state.nextImplant.diameter };
   const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id]).map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
   return (
     <>
       {shown.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} number={numbers?.[o.id]} />)}
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
-      {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
+      {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
       {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment'].includes(o.kind)).map((o) => {
         const points = o.points.map(toScreen);
         // A mark belongs to a picture only when all of it lies in that plane.
@@ -327,13 +329,25 @@ function Fixture({ shape }) {
   );
 }
 
-function ImplantMark({ object, aside, toScreen, perMm, units, surface, selected, number, pick, grab, margin, deeper, failing }) {
+/** Crown, abutment and the like: cut by a slice, as a shadow in a picture through the jaw. */
+function Superstructure({ surfaces, toScreen, shadow }) {
+  return surfaces.map((surface) => {
+    if (shadow) return <polygon key={surface.id} className="ws-implant-top" points={flat(shadowOf(surface, toScreen))} />;
+    const cuts = cutSurface(surface, toScreen);
+    return cuts.length > 0 && <path key={surface.id} className="ws-implant-top" d={cuts.map(line).join('')} />;
+  });
+}
+
+function ImplantMark({ object, arch, volume, aside, toScreen, perMm, units, surface, selected, number, pick, grab, margin, deeper, failing }) {
   const { points } = object;
+  const surfaces = useMemo(() => (units && object.parts ? partSurfaces(object, facing(volume, arch, object), units) : []), [arch, object, units, volume]);
   if (!units) return null; // drawn to size or not at all
   const diameter = object.diameter * units;
   // Distances are worked out on the full cylinder, so that is also what is picked up here.
   const body = cylinderOutline(points, diameter / 2, toScreen, surface.shadow);
-  if (!body.length) return null;
+  const top = surfaces.length > 0 && <Superstructure surfaces={surfaces} toScreen={toScreen} shadow={surface.shadow} />;
+  // A slice above the implant can still pass through its crown.
+  if (!body.length) return top ? <g className={`ws-implant${selected ? ' is-selected' : ''}`} style={{ pointerEvents: 'none' }}>{top}</g> : null;
   const ends = points.map(toScreen);
   const holdsAxis = ends.every(([, , off]) => Math.abs(off) < Math.max(2.5, diameter / 2));
   const shape = implantShape(object, toScreen, { perMm: perMm * units, shadow: surface.shadow, unit: 1 / units });
@@ -343,6 +357,7 @@ function ImplantMark({ object, aside, toScreen, perMm, units, surface, selected,
   return (
     <g className={`ws-implant${selected ? ' is-selected' : ''}${failing ? ' is-fail' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>
       <polygon className="ws-implant-zone" points={flat(zone)} />
+      {top}
       {shape ? <Fixture shape={shape} /> : (
         <>
           <polygon className="ws-mark-halo" points={flat(body)} />

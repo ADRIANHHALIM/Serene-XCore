@@ -23,9 +23,14 @@ import {
 } from './staleRecaptureQueue.mjs';
 import { fetchAuthenticatedCaptureBlobUrl } from '../../pages/dentist-portal/x-core/utils/capturesApi';
 import { useAuth } from '../../contexts/AuthContext';
+import { isStudentUser } from '../../utils/clinicRoles';
 import {
+  assignStudentSupervisor,
   createCaseShare,
   listCaseShares,
+  listStudentSupervisors,
+  listSupervisorDentists,
+  resubmitStudentApproval,
   revokeCaseShare,
 } from '../../pages/dentist-portal/x-core/utils/studentApprovalsApi';
 import {
@@ -94,17 +99,26 @@ function DerivedCaptureThumb({ sourceInstanceKey, alt }) {
 
 export default function AnalysisCaseWorkspace({ studies: initialStudies = [], studiesEndpoint, initialCaseId = null, onClose, onOpenItem }) {
   const { user } = useAuth();
+  const isStudent = isStudentUser(user);
   const [studies, setStudies] = useState(initialStudies);
   const [cases, setCases] = useState([]);
+  const [caseScopeFilter, setCaseScopeFilter] = useState('all'); // 'all' | 'mine' | 'shared'
   const [activeCase, setActiveCase] = useState(null);
   const [sharePanelOpen, setSharePanelOpen] = useState(false);
   const [caseShares, setCaseShares] = useState([]);
+  const [registeredDentists, setRegisteredDentists] = useState([]);
   const [shareEmail, setShareEmail] = useState('');
   const [shareNote, setShareNote] = useState('');
   const [shareIncludeImplant, setShareIncludeImplant] = useState(true);
   const [shareIncludeReports, setShareIncludeReports] = useState(true);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState('');
+  const [dpjpPanelOpen, setDpjpPanelOpen] = useState(false);
+  const [dpjpSupervisorId, setDpjpSupervisorId] = useState('');
+  const [dpjpNote, setDpjpNote] = useState('');
+  const [dpjpBusy, setDpjpBusy] = useState(false);
+  const [dpjpError, setDpjpError] = useState('');
+  const [activeCaseApproval, setActiveCaseApproval] = useState(null);
   const isCaseOwner = !activeCase || user?.id == null || Number(activeCase.created_by) === Number(user.id);
   const [selectedSource, setSelectedSource] = useState('');
   const [selectedInstanceKey, setSelectedInstanceKey] = useState('');
@@ -132,20 +146,89 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     if (!caseId) return;
     setShareError('');
     try {
-      const shares = await listCaseShares(caseId);
+      const [shares, dentists] = await Promise.all([
+        listCaseShares(caseId),
+        listSupervisorDentists().catch(() => []),
+      ]);
       setCaseShares(shares || []);
+      setRegisteredDentists(dentists || []);
     } catch (err) {
       setShareError(err?.response?.data?.message || err?.message || 'Gagal memuat daftar penerima share.');
     }
   }, []);
 
+  const loadActiveCaseApproval = useCallback(async (caseId) => {
+    if (!isStudent || !caseId) {
+      setActiveCaseApproval(null);
+      return;
+    }
+    try {
+      const [assignments, dentists] = await Promise.all([
+        listStudentSupervisors(),
+        listSupervisorDentists().catch(() => []),
+      ]);
+      setRegisteredDentists(dentists || []);
+      const match = (assignments || []).find((a) => String(a.analysisCaseId) === String(caseId)) || null;
+      setActiveCaseApproval(match);
+      if (match?.supervisorDentistId) {
+        setDpjpSupervisorId(String(match.supervisorDentistId));
+      }
+    } catch {
+      setActiveCaseApproval(null);
+    }
+  }, [isStudent]);
+
   useEffect(() => {
     setSharePanelOpen(false);
+    setDpjpPanelOpen(false);
     setCaseShares([]);
     setShareEmail('');
     setShareNote('');
     setShareError('');
-  }, [activeCase?.id]);
+    setDpjpNote('');
+    setDpjpError('');
+    if (isStudent && activeCase?.id) {
+      loadActiveCaseApproval(activeCase.id);
+    } else {
+      setActiveCaseApproval(null);
+    }
+  }, [activeCase?.id, isStudent, loadActiveCaseApproval]);
+
+  const handleSubmitCaseToDpjp = async () => {
+    if (!activeCase?.id || dpjpBusy) return;
+    setDpjpBusy(true);
+    setDpjpError('');
+    try {
+      if (activeCaseApproval?.status === 'revision_requested') {
+        await resubmitStudentApproval(activeCaseApproval.id, {
+          analysisCaseId: activeCase.id,
+          note: dpjpNote.trim() || undefined,
+        });
+        setMessage('Revisi kasus berhasil dikirim ulang ke DPJP (Pending Review).');
+      } else {
+        if (!dpjpSupervisorId) {
+          setDpjpError('Pilih Supervisor / DPJP terlebih dahulu.');
+          setDpjpBusy(false);
+          return;
+        }
+        const firstStudyId = activeCase.items?.[0]?.study_id ? Number(activeCase.items[0].study_id) : undefined;
+        await assignStudentSupervisor({
+          supervisorDentistId: Number(dpjpSupervisorId),
+          patientId: Number(activeCase.patient_id),
+          studyId: firstStudyId,
+          analysisCaseId: activeCase.id,
+          note: dpjpNote.trim() || undefined,
+        });
+        setMessage('Kasus berhasil dikirim ke DPJP (Pending Review).');
+      }
+      setDpjpNote('');
+      await loadActiveCaseApproval(activeCase.id);
+    } catch (err) {
+      setDpjpError(err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Gagal mengirim kasus ke DPJP.');
+    } finally {
+      setDpjpBusy(false);
+    }
+  };
 
   const handleShareCompleteCase = async () => {
     if (!activeCase?.id || !shareEmail.trim() || shareBusy) return;
@@ -324,6 +407,30 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   };
 
   const openItem = async (item) => {
+    if (!isCaseOwner) {
+      let targetStudy = studies.find((study) => String(study.id) === String(item.study_id)) || null;
+      if (!targetStudy) {
+        try {
+          const res = await fetch(studiesEndpoint || '/api/v1/x-core/studies', {
+            headers: { Authorization: `Bearer ${getAccessToken()}` },
+          });
+          if (res.ok) {
+            const refreshedStudies = await res.json();
+            setStudies(refreshedStudies);
+            targetStudy = refreshedStudies.find((study) => String(study.id) === String(item.study_id)) || null;
+          }
+        } catch {
+          // Handled below if study is unavailable
+        }
+      }
+      if (!targetStudy) {
+        setMessage('Studi citra tidak ditemukan atau belum dapat diakses dalam mode Read-Only.');
+        return;
+      }
+      onOpenItem(activeCase, item, targetStudy, { readOnly: true });
+      return;
+    }
+
     setSaving(true); setMessage('Menyimpan analisis sebelum membuka viewer…');
     try {
       const saved = await updateAnalysisCase(activeCase.id, {
@@ -334,7 +441,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
       });
       setActiveCase(saved);
       const savedItem = saved.items.find((candidate) => candidate.id === item.id);
-      onOpenItem(saved, savedItem, studies.find((study) => String(study.id) === String(savedItem.study_id)));
+      onOpenItem(saved, savedItem, studies.find((study) => String(study.id) === String(savedItem.study_id)), { readOnly: false });
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -461,6 +568,20 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   };
 
   const compatibleSources = sources.filter((entry) => !activeCase || String(entry.study.patientId || entry.study.patient_id || '') === String(activeCase.patient_id));
+  const sharedCaseCount = useMemo(
+    () => cases.filter((entry) => user?.id != null && Number(entry.created_by) !== Number(user.id)).length,
+    [cases, user?.id]
+  );
+  const ownedCaseCount = useMemo(
+    () => cases.filter((entry) => user?.id == null || Number(entry.created_by) === Number(user.id)).length,
+    [cases, user?.id]
+  );
+  const visibleCases = useMemo(() => cases.filter((entry) => {
+    const isSharedEntry = user?.id != null && Number(entry.created_by) !== Number(user.id);
+    if (caseScopeFilter === 'shared') return isSharedEntry;
+    if (caseScopeFilter === 'mine') return !isSharedEntry;
+    return true;
+  }), [cases, caseScopeFilter, user?.id]);
 
   return (
     <div className="dark fixed inset-0 z-[200] flex bg-background text-primary backdrop-blur theme-transition overflow-hidden">
@@ -481,12 +602,41 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               <AppIcon name="Plus" size={16} />
               Kasus baru
             </button>
+            {!isStudent && (
+              <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl border border-primary bg-surface p-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCaseScopeFilter('all')}
+                  className={`rounded-lg py-1 font-semibold transition ${caseScopeFilter === 'all' ? 'bg-accent text-accent-text' : 'text-muted hover:text-primary'}`}
+                >
+                  Semua ({cases.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaseScopeFilter('mine')}
+                  className={`rounded-lg py-1 font-semibold transition ${caseScopeFilter === 'mine' ? 'bg-accent text-accent-text' : 'text-muted hover:text-primary'}`}
+                >
+                  Saya ({ownedCaseCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaseScopeFilter('shared')}
+                  className={`rounded-lg py-1 font-semibold transition ${caseScopeFilter === 'shared' ? 'bg-sky-600 text-white' : 'text-muted hover:text-primary'}`}
+                >
+                  Shared ({sharedCaseCount})
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex-1 overflow-y-auto p-3 space-y-1">
-            {cases.length === 0 && !loading && (
-              <div className="text-center py-10 text-muted text-xs">Belum ada kasus analisis.</div>
+            {visibleCases.length === 0 && !loading && (
+              <div className="text-center py-10 text-muted text-xs">
+                {caseScopeFilter === 'shared' ? 'Belum ada kasus yang dibagikan kepada Anda.' : 'Belum ada kasus analisis.'}
+              </div>
             )}
-            {cases.map((entry) => (
+            {visibleCases.map((entry) => {
+              const isSharedEntry = user?.id != null && Number(entry.created_by) !== Number(user.id);
+              return (
               <button
                 key={entry.id}
                 onClick={() => loadCase(entry.id)}
@@ -497,7 +647,14 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               >
                 <div className="flex items-start justify-between gap-2 mb-1">
                   <div className="truncate text-sm font-medium leading-tight text-primary">{entry.title}</div>
-                  <CaseStatusBadge status={entry.status} mini />
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isSharedEntry && (
+                      <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300">
+                        Shared
+                      </span>
+                    )}
+                    <CaseStatusBadge status={entry.status} mini />
+                  </div>
                 </div>
                 <div className="flex items-center gap-1 text-xs text-muted mt-1">
                   <AppIcon name="User" size={11} className="shrink-0" />
@@ -508,7 +665,8 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   <span className="flex items-center gap-1"><AppIcon name="FileText" size={11} />{entry.report_count} PDF</span>
                 </div>
               </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       </aside>
@@ -595,7 +753,26 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
-                  {isCaseOwner && (
+                  {isCaseOwner && isStudent && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !dpjpPanelOpen;
+                        setDpjpPanelOpen(next);
+                        if (next && activeCase?.id) loadActiveCaseApproval(activeCase.id);
+                      }}
+                      disabled={saving || recapturing}
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                    >
+                      <AppIcon name="Send" size={15} />
+                      {activeCaseApproval?.status === 'revision_requested'
+                        ? 'Resubmit to DPJP'
+                        : activeCaseApproval?.status
+                          ? `DPJP: ${activeCaseApproval.status}`
+                          : 'Submit to DPJP'}
+                    </button>
+                  )}
+                  {isCaseOwner && !isStudent && (
                     <button
                       type="button"
                       onClick={() => {
@@ -630,7 +807,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                       Simpan
                     </button>
                   )}
-                  {staleItems.length > 0 && (
+                  {isCaseOwner && staleItems.length > 0 && (
                     <button
                       type="button"
                       onClick={() => runRecaptureForItems(staleItems)}
@@ -642,25 +819,122 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                       <span>Refresh All Stale Captures ({staleItems.length})</span>
                     </button>
                   )}
-                  <button
-                    onClick={generate}
-                    disabled={saving || recapturing || !activeCase.items.length}
-                    className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-text hover:bg-accent-hover transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
-                  >
-                    <AppIcon name="FileText" size={15} />
-                    Buat Laporan PDF
-                  </button>
+                  {isCaseOwner && (
+                    <button
+                      onClick={generate}
+                      disabled={saving || recapturing || !activeCase.items.length}
+                      className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-text hover:bg-accent-hover transition-all duration-200 disabled:opacity-50 flex items-center gap-2"
+                    >
+                      <AppIcon name="FileText" size={15} />
+                      Buat Laporan PDF
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
 
-            {sharePanelOpen && isCaseOwner && (
+            {!isCaseOwner && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-3 text-xs text-sky-200">
+                <div className="flex items-center gap-2">
+                  <AppIcon name="Lock" size={15} className="shrink-0 text-sky-300" />
+                  <span>
+                    Mode <strong>Read-Only (Shared With Me)</strong> — Dibagikan oleh <strong>{activeCase.creator?.name || 'Dokter Radiologi'}</strong>. Anda dapat meninjau citra 2D/3D, Implant Plan, Nerve Tracing, serta membaca laporan PDF tanpa mengubah kasus asli.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {dpjpPanelOpen && isCaseOwner && isStudent && (
+              <div className="rounded-2xl border border-sky-500/35 bg-surface-elevated p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold text-primary">Submit Analysis Case ke Supervisor / DPJP</h4>
+                    <p className="text-xs text-secondary">
+                      Kirim kasus analisis beserta citra, anotasi, dan planning Anda ke DPJP untuk review (status: Pending Review).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDpjpPanelOpen(false)}
+                    className="rounded-lg p-1.5 text-muted hover:bg-primary/10"
+                  >
+                    <AppIcon name="X" size={16} />
+                  </button>
+                </div>
+
+                {activeCaseApproval && (
+                  <div className="rounded-xl border border-primary bg-surface px-3.5 py-2.5 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-primary">
+                        DPJP: {activeCaseApproval.supervisorName} ({activeCaseApproval.supervisorEmail})
+                      </span>
+                      <span className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-sky-300">
+                        {activeCaseApproval.status} · v{activeCaseApproval.submissionVersion || 1}
+                      </span>
+                    </div>
+                    {activeCaseApproval.note && (
+                      <div className="text-secondary">Catatan terakhir: “{activeCaseApproval.note}”</div>
+                    )}
+                  </div>
+                )}
+
+                {(!activeCaseApproval || activeCaseApproval.status === 'revision_requested') ? (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                    {!activeCaseApproval && (
+                      <select
+                        value={dpjpSupervisorId}
+                        onChange={(e) => setDpjpSupervisorId(e.target.value)}
+                        className={`${inputClass} md:col-span-5`}
+                      >
+                        <option value="">Pilih Supervisor / DPJP…</option>
+                        {registeredDentists.map((doc) => (
+                          <option key={doc.id} value={String(doc.id)}>
+                            {doc.fullName}{doc.specialization ? ` — ${doc.specialization}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <input
+                      type="text"
+                      value={dpjpNote}
+                      onChange={(e) => setDpjpNote(e.target.value)}
+                      placeholder={activeCaseApproval?.status === 'revision_requested'
+                        ? 'Catatan perbaikan revisi untuk DPJP…'
+                        : 'Catatan pengajuan untuk DPJP (opsional)'}
+                      className={`${inputClass} ${activeCaseApproval ? 'md:col-span-9' : 'md:col-span-5'}`}
+                    />
+                    <button
+                      type="button"
+                      disabled={dpjpBusy || (!activeCaseApproval && !dpjpSupervisorId)}
+                      onClick={handleSubmitCaseToDpjp}
+                      className="md:col-span-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                    >
+                      {dpjpBusy ? 'Mengirim…' : activeCaseApproval?.status === 'revision_requested' ? 'Resubmit' : 'Submit Case'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs text-secondary">
+                    {activeCaseApproval.status === 'pending'
+                      ? 'Kasus sedang menunggu review DPJP (Pending Review). Pantau progres di menu My Submissions.'
+                      : 'Final Decision Locked — keputusan DPJP sudah final dan tersimpan di riwayat.'}
+                  </div>
+                )}
+
+                {dpjpError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {dpjpError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {sharePanelOpen && isCaseOwner && !isStudent && (
               <div className="rounded-2xl border border-sky-500/35 bg-surface-elevated p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h4 className="text-sm font-semibold text-primary">Share Complete Clinical Case</h4>
                     <p className="text-xs text-secondary">
-                      Bagikan paket lengkap (studi DICOM/CBCT, implant planning, nerve tracing, temuan klinis &amp; laporan PDF) secara read-only ke dokter gigi lain melalui email.
+                      Pilih dokter penerima, atur izin resource (Implant Plan, Nerve Tracing &amp; Laporan PDF), lalu bagikan secara Read-Only.
                     </p>
                   </div>
                   <button
@@ -671,6 +945,28 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     <AppIcon name="X" size={16} />
                   </button>
                 </div>
+
+                {registeredDentists.length > 0 && (
+                  <div>
+                    <label className="block text-[11px] font-semibold uppercase tracking-wide text-secondary mb-1">
+                      Pilih Dokter Penerima
+                    </label>
+                    <select
+                      value={registeredDentists.some((d) => d.email === shareEmail) ? shareEmail : ''}
+                      onChange={(e) => {
+                        if (e.target.value) setShareEmail(e.target.value);
+                      }}
+                      className={inputClass}
+                    >
+                      <option value="">-- Pilih dokter gigi terdaftar (atau ketik email di bawah) --</option>
+                      {registeredDentists.map((doc) => (
+                        <option key={doc.id} value={doc.email}>
+                          {doc.fullName}{doc.specialization ? ` — ${doc.specialization}` : ''} ({doc.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
                   <input
@@ -698,6 +994,10 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs text-secondary">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-surface px-2 py-1 text-[11px] text-primary">
+                    <AppIcon name="Check" size={12} className="text-emerald-400" />
+                    Citra 2D/3D &amp; Anotasi (Read-Only)
+                  </span>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -731,10 +1031,18 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                   ) : (
                     caseShares.map((s) => (
                       <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary bg-surface px-3 py-2 text-xs">
-                        <div>
+                        <div className="space-y-1">
                           <div className="font-semibold text-primary">{s.recipientName}</div>
                           <div className="text-[11px] text-secondary">
                             {s.recipientEmail}{s.note ? ` · “${s.note}”` : ''}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${s.includeImplantPlan ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                              Implant &amp; Nerve: {s.includeImplantPlan ? 'Ya' : 'Tidak'}
+                            </span>
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${s.includeReports ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700/60 text-slate-400'}`}>
+                              Laporan PDF: {s.includeReports ? 'Ya' : 'Tidak'}
+                            </span>
                           </div>
                         </div>
                         <button
@@ -843,11 +1151,11 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
             )}
 
             <section className="grid gap-4 rounded-2xl border border-primary bg-surface-elevated p-5 md:grid-cols-2 theme-transition">
-              <label className="text-xs text-muted">Judul kasus<input className={`${inputClass} mt-1`} value={activeCase.title} onChange={(e) => setActiveCase({ ...activeCase, title: e.target.value })} /></label>
-              <label className="text-xs text-muted">Keluhan utama<input className={`${inputClass} mt-1`} value={activeCase.clinical_data?.chief_complaint || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, chief_complaint: e.target.value } })} /></label>
-              <label className="text-xs text-muted md:col-span-2">Indikasi klinis<textarea rows={2} className={`${inputClass} mt-1`} value={activeCase.clinical_data?.clinical_indication || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, clinical_indication: e.target.value } })} /></label>
-              <label className="text-xs text-muted md:col-span-2">Data klinis / riwayat<textarea rows={3} className={`${inputClass} mt-1`} value={activeCase.clinical_data?.clinical_notes || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, clinical_notes: e.target.value } })} /></label>
-              <label className="text-xs text-muted md:col-span-2">Kesimpulan<textarea rows={3} className={`${inputClass} mt-1`} value={activeCase.conclusion || ''} onChange={(e) => setActiveCase({ ...activeCase, conclusion: e.target.value })} /></label>
+              <label className="text-xs text-muted">Judul kasus<input disabled={!isCaseOwner} className={`${inputClass} mt-1 disabled:opacity-75`} value={activeCase.title} onChange={(e) => setActiveCase({ ...activeCase, title: e.target.value })} /></label>
+              <label className="text-xs text-muted">Keluhan utama<input disabled={!isCaseOwner} className={`${inputClass} mt-1 disabled:opacity-75`} value={activeCase.clinical_data?.chief_complaint || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, chief_complaint: e.target.value } })} /></label>
+              <label className="text-xs text-muted md:col-span-2">Indikasi klinis<textarea disabled={!isCaseOwner} rows={2} className={`${inputClass} mt-1 disabled:opacity-75`} value={activeCase.clinical_data?.clinical_indication || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, clinical_indication: e.target.value } })} /></label>
+              <label className="text-xs text-muted md:col-span-2">Data klinis / riwayat<textarea disabled={!isCaseOwner} rows={3} className={`${inputClass} mt-1 disabled:opacity-75`} value={activeCase.clinical_data?.clinical_notes || ''} onChange={(e) => setActiveCase({ ...activeCase, clinical_data: { ...activeCase.clinical_data, clinical_notes: e.target.value } })} /></label>
+              <label className="text-xs text-muted md:col-span-2">Kesimpulan<textarea disabled={!isCaseOwner} rows={3} className={`${inputClass} mt-1 disabled:opacity-75`} value={activeCase.conclusion || ''} onChange={(e) => setActiveCase({ ...activeCase, conclusion: e.target.value })} /></label>
             </section>
 
             <section className="space-y-4">
@@ -878,7 +1186,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <RenderStatusBadge status={item.render_status} />
-                      {isItemNeedsRecapture(item) && classifyRecaptureEligibility(item).eligible && (
+                      {isCaseOwner && isItemNeedsRecapture(item) && classifyRecaptureEligibility(item).eligible && (
                         <button
                           type="button"
                           onClick={() => runRecaptureForItems([item])}
@@ -889,22 +1197,28 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                           <AppIcon name="RefreshCw" size={14} className={recapturing && recaptureProgress?.item?.id === item.id ? 'animate-spin' : ''} />
                         </button>
                       )}
-                      <button onClick={() => moveItem(index, -1)} disabled={!index || recapturing} title="Naikan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowUp" size={14} /></button>
-                      <button onClick={() => moveItem(index, 1)} disabled={index === activeCase.items.length - 1 || recapturing} title="Turunkan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowDown" size={14} /></button>
+                      {isCaseOwner && (
+                        <>
+                          <button onClick={() => moveItem(index, -1)} disabled={!index || recapturing} title="Naikan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowUp" size={14} /></button>
+                          <button onClick={() => moveItem(index, 1)} disabled={index === activeCase.items.length - 1 || recapturing} title="Turunkan urutan" className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 transition-colors"><AppIcon name="ArrowDown" size={14} /></button>
+                        </>
+                      )}
                       <button
                         onClick={() => openItem(item)}
                         disabled={saving || recapturing}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 flex items-center gap-1.5 ${item.render_status?.ready
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 flex items-center gap-1.5 ${item.render_status?.ready || !isCaseOwner
                           ? 'bg-slate-700 hover:bg-slate-600 text-slate-200'
                           : 'bg-cyan-600 hover:bg-cyan-500 text-white'
                           }`}
                       >
-                        <AppIcon name={item.render_status?.ready ? 'Eye' : 'Camera'} size={13} />
-                        {String(item.source_instance_key || '').startsWith('capture:')
-                          ? 'Inspect & Annotate in 2D'
-                          : (item.render_status?.ready ? 'Buka viewer' : 'Buka di Viewer')}
+                        <AppIcon name={item.render_status?.ready || !isCaseOwner ? 'Eye' : 'Camera'} size={13} />
+                        {!isCaseOwner
+                          ? 'Review di Viewer (Read-Only)'
+                          : String(item.source_instance_key || '').startsWith('capture:')
+                            ? 'Inspect & Annotate in 2D'
+                            : (item.render_status?.ready ? 'Buka viewer' : 'Buka di Viewer')}
                       </button>
-                      {activeCase.items.length > 1 && (
+                      {isCaseOwner && activeCase.items.length > 1 && (
                         <button
                           title="Hapus citra ini"
                           onClick={() => setActiveCase({ ...activeCase, items: normalizeOrders(activeCase.items.filter((candidate) => candidate.id !== item.id)) })}
@@ -916,17 +1230,17 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     </div>
                   </div>
                   <div className="grid gap-3 md:grid-cols-3">
-                    <label className="text-xs text-slate-400">Jenis<select className={`${inputClass} mt-1`} value={item.radiograph_type} onChange={(e) => patchItem(item.id, { radiograph_type: e.target.value })}>{RADIOGRAPH_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-                    <label className="text-xs text-slate-400">Nomor gigi<input className={`${inputClass} mt-1`} placeholder="11, 12" value={(item.tooth_numbers || []).join(', ')} onChange={(e) => patchItem(item.id, { tooth_numbers: e.target.value.split(/[ ,]+/).filter(Boolean) })} /></label>
-                    <label className="text-xs text-slate-400">Judul opsional<input className={`${inputClass} mt-1`} value={item.title || ''} onChange={(e) => patchItem(item.id, { title: e.target.value })} /></label>
+                    <label className="text-xs text-slate-400">Jenis<select disabled={!isCaseOwner} className={`${inputClass} mt-1 disabled:opacity-75`} value={item.radiograph_type} onChange={(e) => patchItem(item.id, { radiograph_type: e.target.value })}>{RADIOGRAPH_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                    <label className="text-xs text-slate-400">Nomor gigi<input disabled={!isCaseOwner} className={`${inputClass} mt-1 disabled:opacity-75`} placeholder="11, 12" value={(item.tooth_numbers || []).join(', ')} onChange={(e) => patchItem(item.id, { tooth_numbers: e.target.value.split(/[ ,]+/).filter(Boolean) })} /></label>
+                    <label className="text-xs text-slate-400">Judul opsional<input disabled={!isCaseOwner} className={`${inputClass} mt-1 disabled:opacity-75`} value={item.title || ''} onChange={(e) => patchItem(item.id, { title: e.target.value })} /></label>
                     {item.findings && <div className="md:col-span-3 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-200"><div className="font-semibold">Catatan temuan format lama</div><p className="mt-1 whitespace-pre-wrap">{item.findings}</p><p className="mt-2 text-amber-300/70">Catatan ini dipertahankan untuk kompatibilitas. Tambahkan temuan bernomor dan pilih anotasi lokasinya sebelum memperbarui gambar laporan.</p></div>}
-                    <div className="md:col-span-3"><FindingEditor item={item} onChange={(structuredFindings) => patchItem(item.id, { structured_findings: structuredFindings })} /></div>
+                    <div className="md:col-span-3"><FindingEditor item={item} readOnly={!isCaseOwner} onChange={(structuredFindings) => patchItem(item.id, { structured_findings: structuredFindings })} /></div>
                   </div>
                 </article>
               ))}
             </section>
 
-            {activeCase.status !== 'FINALIZED' && (
+            {isCaseOwner && activeCase.status !== 'FINALIZED' && (
               <section className="rounded-2xl border border-dashed border-primary bg-surface p-5 theme-transition">
                 <h4 className="mb-3 font-semibold text-primary">Tambahkan citra pasien ini</h4>
                 <SourceFields
@@ -953,7 +1267,18 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               {activeCase.reports.length ? (
                 <div className="space-y-2">
                   {activeCase.reports.map((report) => (
-                    <button key={report.id} onClick={() => openAnalysisReport(activeCase.id, report.id).catch((error) => setMessage(error.message))} className="flex w-full items-center justify-between rounded-xl border border-primary bg-surface px-4 py-3 text-sm hover:border-accent transition-all duration-200">
+                    <button
+                      key={report.id}
+                      onClick={() => openAnalysisReport(activeCase.id, report.id).catch((error) => {
+                        const msg = String(error?.message || '');
+                        if (msg.includes('403') || msg.toLowerCase().includes('report')) {
+                          setMessage('Laporan PDF tidak disertakan dalam izin share kasus ini.');
+                        } else {
+                          setMessage(msg || 'Gagal membuka laporan PDF.');
+                        }
+                      })}
+                      className="flex w-full items-center justify-between rounded-xl border border-primary bg-surface px-4 py-3 text-sm hover:border-accent transition-all duration-200"
+                    >
                       <span className="text-primary">Versi {report.version} • {report.status}</span>
                       <span className="text-xs text-muted">{new Date(report.created_at).toLocaleString('id-ID')} • {report.checksum.slice(0, 10)}</span>
                     </button>
@@ -1007,7 +1332,7 @@ function CaseStatusBadge({ status, mini = false }) {
   );
 }
 
-function FindingEditor({ item, onChange }) {
+function FindingEditor({ item, onChange, readOnly = false }) {
   const findings = item.structured_findings || [];
   const [annotations, setAnnotations] = useState([]);
   const [loadingAnnotations, setLoadingAnnotations] = useState(false);
@@ -1052,6 +1377,7 @@ function FindingEditor({ item, onChange }) {
         if (cancelled) return;
         setAnnotations(rows);
 
+        if (readOnly) return;
         const isMeasurement = (type) => ['measurement', 'distance', 'line', 'polyline', 'angle', 'area', 'calibration', 'ruler', 'length'].includes(String(type || '').toLowerCase());
         const clinicalAnnotations = rows.filter((r) => !isMeasurement(r.type) && r.metadata?.clinical_record_type !== 'measurement');
 
@@ -1137,15 +1463,15 @@ function FindingEditor({ item, onChange }) {
   return <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
     <div className="flex items-center justify-between gap-3">
       <div><div className="text-sm font-semibold text-slate-200">Marker dan temuan</div><p className="text-[11px] text-slate-500">Setiap nomor terhubung ke satu anotasi lokasi pada radiografi ini.</p></div>
-      <button type="button" onClick={addFinding} disabled={loadingAnnotations} className="rounded-lg border border-cyan-500/40 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-50">+ Tambah temuan</button>
+      {!readOnly && <button type="button" onClick={addFinding} disabled={loadingAnnotations} className="rounded-lg border border-cyan-500/40 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-50">+ Tambah temuan</button>}
     </div>
     {loadingAnnotations && <p className="mt-3 text-xs text-slate-500">Memuat anotasi…</p>}
     {error && <p className="mt-3 text-xs text-rose-300">{error}</p>}
-    {!loadingAnnotations && !annotations.length && !error && <p className="mt-3 rounded-lg bg-slate-900 p-3 text-xs text-slate-400">Belum ada anotasi tersimpan. Buka viewer, tandai lokasi, lalu kembali ke workspace.</p>}
+    {!loadingAnnotations && !annotations.length && !error && !findings.length && <p className="mt-3 rounded-lg bg-slate-900 p-3 text-xs text-slate-400">Belum ada anotasi tersimpan.</p>}
     <div className="mt-3 space-y-3">
       {findings.map((finding, index) => <div key={finding.id} className="grid gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3 md:grid-cols-[52px_1.2fr_1fr_auto]">
         <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-cyan-700 text-sm font-black text-white" title="Nomor marker stabil">{finding.marker_number}</div>
-        <label className="text-[11px] text-slate-400">Anotasi lokasi<select className={`${inputClass} mt-1`} value={finding.annotation_id || ''} onChange={(event) => {
+        <label className="text-[11px] text-slate-400">Anotasi lokasi<select disabled={readOnly} className={`${inputClass} mt-1 disabled:opacity-75`} value={finding.annotation_id || ''} onChange={(event) => {
           const annotation = annotations.find((entry) => entry.id === event.target.value);
           const details = extractAnnotationDetails(annotation);
           patchFinding(finding.id, {
@@ -1156,10 +1482,10 @@ function FindingEditor({ item, onChange }) {
             region: details.region || finding.region || ''
           });
         }}><option value="">Pilih anotasi…</option>{annotations.map((annotation) => <option key={annotation.id} value={annotation.id}>{annotation.label || annotation.metadata?.finding_type || annotation.type || annotation.annotation_type} — {annotation.id.slice(0, 8)}</option>)}</select></label>
-        <label className="text-[11px] text-slate-400">Gigi / regio<input className={`${inputClass} mt-1`} placeholder="Gigi 11 / regio anterior" value={finding.region || ''} onChange={(event) => patchFinding(finding.id, { region: event.target.value })} /></label>
-        <button type="button" title="Hapus temuan" onClick={() => onChange(findings.filter((entry) => entry.id !== finding.id).map((entry, order) => ({ ...entry, display_order: order })))} className="self-end rounded-lg p-2 text-rose-300 hover:bg-rose-500/10"><AppIcon name="Trash2" size={16} /></button>
-        <label className="text-[11px] text-slate-400 md:col-start-2">Judul singkat<input className={`${inputClass} mt-1`} value={finding.title || ''} onChange={(event) => patchFinding(finding.id, { title: event.target.value })} /></label>
-        <label className="text-[11px] text-slate-400 md:col-span-2">Uraian temuan<textarea rows={2} className={`${inputClass} mt-1`} value={finding.description || ''} onChange={(event) => patchFinding(finding.id, { description: event.target.value, display_order: index })} /></label>
+        <label className="text-[11px] text-slate-400">Gigi / regio<input disabled={readOnly} className={`${inputClass} mt-1 disabled:opacity-75`} placeholder="Gigi 11 / regio anterior" value={finding.region || ''} onChange={(event) => patchFinding(finding.id, { region: event.target.value })} /></label>
+        {!readOnly && <button type="button" title="Hapus temuan" onClick={() => onChange(findings.filter((entry) => entry.id !== finding.id).map((entry, order) => ({ ...entry, display_order: order })))} className="self-end rounded-lg p-2 text-rose-300 hover:bg-rose-500/10"><AppIcon name="Trash2" size={16} /></button>}
+        <label className="text-[11px] text-slate-400 md:col-start-2">Judul singkat<input disabled={readOnly} className={`${inputClass} mt-1 disabled:opacity-75`} value={finding.title || ''} onChange={(event) => patchFinding(finding.id, { title: event.target.value })} /></label>
+        <label className="text-[11px] text-slate-400 md:col-span-2">Uraian temuan<textarea disabled={readOnly} rows={2} className={`${inputClass} mt-1 disabled:opacity-75`} value={finding.description || ''} onChange={(event) => patchFinding(finding.id, { description: event.target.value, display_order: index })} /></label>
       </div>)}
     </div>
   </div>;

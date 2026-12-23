@@ -96,8 +96,10 @@ pub struct SaveAnnotationItem {
     pub image_index: Option<i32>,
     #[serde(default, alias = "sourceInstanceKey")]
     pub source_instance_key: Option<String>,
-    #[serde(rename = "type", alias = "annotation_type")]
-    pub annotation_type: String,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default, rename = "annotation_type", alias = "annotationType")]
+    pub annotation_type: Option<String>,
     pub coordinates: Value,
     #[serde(default)]
     pub label: Option<String>,
@@ -105,22 +107,38 @@ pub struct SaveAnnotationItem {
     pub color: Option<String>,
     #[serde(default = "default_empty_obj")]
     pub metadata: Value,
-    #[serde(default = "default_draft", alias = "reviewStatus")]
-    pub review_status: String,
-    #[serde(default = "default_confidence", alias = "confidenceScore")]
-    pub confidence_score: f64,
+    #[serde(default, alias = "reviewStatus")]
+    pub review_status: Option<String>,
+    #[serde(default, alias = "confidenceScore")]
+    pub confidence_score: Option<f64>,
+}
+
+impl SaveAnnotationItem {
+    fn resolved_type(&self) -> String {
+        self.kind
+            .as_deref()
+            .or(self.annotation_type.as_deref())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn resolved_review_status(&self) -> String {
+        self.review_status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("draft")
+            .to_string()
+    }
+
+    fn resolved_confidence(&self) -> f64 {
+        self.confidence_score.unwrap_or(0.7).clamp(0.0, 1.0)
+    }
 }
 
 fn default_empty_obj() -> Value {
     json!({})
-}
-
-fn default_draft() -> String {
-    "draft".to_string()
-}
-
-fn default_confidence() -> f64 {
-    0.7
 }
 
 #[derive(Debug, Deserialize)]
@@ -327,16 +345,20 @@ pub async fn save_study_annotations(
             ));
         }
 
+        let resolved_type = item.resolved_type();
+        let resolved_review_status = item.resolved_review_status();
+        let resolved_confidence = item.resolved_confidence();
+
         let payload_input = AnnotationPayloadInput {
             id: id.clone(),
             series_uid: item_series_uid.clone(),
             viewer_type: item_viewer_type.clone(),
             slice_axis: item.slice_axis.clone(),
             slice_index: item.slice_index,
-            annotation_type: item.annotation_type.clone(),
+            annotation_type: resolved_type.clone(),
             coordinates: item.coordinates.clone(),
             metadata: item.metadata.clone(),
-            review_status: item.review_status.clone(),
+            review_status: resolved_review_status.clone(),
         };
 
         let check = validate_annotation_payload(&payload_input);
@@ -368,13 +390,13 @@ pub async fn save_study_annotations(
             item.frame_index,
             item.image_index,
             source_instance_key,
-            item.annotation_type,
+            resolved_type,
             item.coordinates,
             item.label,
             item.color,
             item.metadata,
-            item.review_status,
-            item.confidence_score.clamp(0.0, 1.0),
+            resolved_review_status,
+            resolved_confidence,
         ));
     }
 
@@ -690,6 +712,9 @@ pub async fn create_annotation_snapshot(
 
     let mut serialized_annotations = Vec::with_capacity(body.annotations.len());
     for item in body.annotations {
+        let resolved_type = item.resolved_type();
+        let resolved_review_status = item.resolved_review_status();
+        let resolved_confidence = item.resolved_confidence();
         let id = item.id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let viewer_type = item
             .viewer_type
@@ -701,10 +726,10 @@ pub async fn create_annotation_snapshot(
             viewer_type: viewer_type.clone(),
             slice_axis: item.slice_axis.clone(),
             slice_index: item.slice_index,
-            annotation_type: item.annotation_type.clone(),
+            annotation_type: resolved_type.clone(),
             coordinates: item.coordinates.clone(),
             metadata: item.metadata.clone(),
-            review_status: item.review_status.clone(),
+            review_status: resolved_review_status.clone(),
         });
         if !check.valid {
             return Err(ApiError {
@@ -721,13 +746,13 @@ pub async fn create_annotation_snapshot(
             "slice_axis": item.slice_axis,
             "slice_index": item.slice_index,
             "source_instance_key": item.source_instance_key,
-            "type": item.annotation_type,
+            "type": resolved_type,
             "coordinates": item.coordinates,
             "label": item.label,
             "color": item.color,
             "metadata": item.metadata,
-            "review_status": item.review_status,
-            "confidence_score": item.confidence_score,
+            "review_status": resolved_review_status,
+            "confidence_score": resolved_confidence,
         }));
     }
 

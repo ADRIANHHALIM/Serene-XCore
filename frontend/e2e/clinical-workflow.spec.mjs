@@ -80,7 +80,7 @@ test('Clinical Workflow: Implant & Nerve Persistence, Share Complete Case UI, an
   await shareBtn.click();
   await freshPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
   await freshPage.getByRole('button', { name: /^Bagikan$/i }).click();
-  await expect(freshPage.getByText(rec.email)).toBeVisible();
+  await expect(freshPage.getByText(rec.email, { exact: true })).toBeVisible();
   await fresh.close();
 
   // T106-T116: Recipient logs in on independent context, sees Shared With Me (Read-Only), and verifies exact geometry
@@ -160,7 +160,8 @@ test('Clinical PDF: capture a synthetic slice and enforce report permission on t
   await radPage.getByRole('button', { name: /Versi 1 .*DRAFT/ }).click();
   const report = await pdf;
   expect(report.status()).toBe(200);
-  const bytes = await report.body();
+  // The page has already read this answer, and the browser does not keep a copy for the test.
+  const bytes = await (await request.get(report.url(), { headers: { Authorization: 'Bearer ' + rad.token } })).body();
   expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
   expect(bytes.subarray(-64).toString()).toContain('%%EOF');
   for (const [includeImplantPlan, includeReports] of [[true,true], [true,false], [false,true], [false,false]]) {

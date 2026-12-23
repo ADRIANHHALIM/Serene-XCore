@@ -6,7 +6,10 @@ import useConversionSocket from '../hooks/useConversionSocket';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { useToast } from '../../../../contexts/ToastContext';
 import { useAuth } from '../../../../contexts/AuthContext';
+import { isStudentUser } from '../../../../utils/clinicRoles';
 import AssignStudyPatientModal from './AssignStudyPatientModal';
+import SubmitToDpjpModal from './SubmitToDpjpModal';
+import { listStudentSupervisors } from '../utils/studentApprovalsApi';
 import { formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
@@ -244,6 +247,8 @@ const Gallery = ({
     onExitStudyDetails = null,
     reviewStudyId = null,
     initialStudyId = null,
+    initialSeriesUid = null,
+    initialViewMode = null,
     initialStudyCapturesId = null,
     studiesEndpoint = '/api/v1/x-core/studies',
     readOnly = false,
@@ -253,8 +258,10 @@ const Gallery = ({
 }) => {
     const toast = useToast();
     const { user } = useAuth();
+    const isStudent = isStudentUser(user);
     const isIndependentDentist = !user?.clinicStaff?.clinicProfileId;
     const [viewMode, setViewMode] = useState('grid');
+    const [scopeFilter, setScopeFilter] = useState('all'); // 'all' | 'mine' | 'shared_with_me'
     const [searchQuery, setSearchQuery] = useState('');
     const [studies, setStudies] = useState([]);
     const [studiesWithSeries, setStudiesWithSeries] = useState([]); // Studies with expanded series cards
@@ -264,6 +271,8 @@ const Gallery = ({
     const [deleteTarget, setDeleteTarget] = useState(null);
     const [deletingStudyId, setDeletingStudyId] = useState(null);
     const [patientAssignTarget, setPatientAssignTarget] = useState(null);
+    const [dpjpSubmitTarget, setDpjpSubmitTarget] = useState(null);
+    const [studentApprovalsByStudy, setStudentApprovalsByStudy] = useState({});
     const [shareTarget, setShareTarget] = useState(null);
     const [shareLoading, setShareLoading] = useState(false);
     const [shareError, setShareError] = useState(null);
@@ -318,6 +327,7 @@ const Gallery = ({
     const scrollRef = useRef(null);
     const onStudiesLoadedRef = useRef(onStudiesLoaded);
     const openedInitialStudyIdRef = useRef(null);
+    const openedInitialSeriesKeyRef = useRef(null);
     const fetchGenerationRef = useRef(0);
     const deletedStudyIdsRef = useRef(new Set());
     const { latestEvent, connectionStatus } = useConversionSocket();
@@ -327,14 +337,36 @@ const Gallery = ({
     }, [onStudiesLoaded]);
 
     useEffect(() => {
-        if (!initialStudyId || openedInitialStudyIdRef.current === String(initialStudyId)) return;
+        if (!initialStudyId) return;
         const matchingStudy = studiesWithSeries.find(
             (study) => String(study.id) === String(initialStudyId) || String(getStudyKey(study)) === String(initialStudyId),
         );
         if (!matchingStudy) return;
-        setSelectedStudyDetails(matchingStudy);
-        openedInitialStudyIdRef.current = String(initialStudyId);
-    }, [initialStudyId, studiesWithSeries]);
+
+        if (openedInitialStudyIdRef.current !== String(initialStudyId)) {
+            setSelectedStudyDetails(matchingStudy);
+            openedInitialStudyIdRef.current = String(initialStudyId);
+        }
+
+        if (initialSeriesUid && Array.isArray(matchingStudy.series) && matchingStudy.series.length > 0) {
+            const seriesKey = `${initialStudyId}:${initialSeriesUid}:${initialViewMode || ''}`;
+            if (openedInitialSeriesKeyRef.current !== seriesKey) {
+                const matchedSeries = matchingStudy.series.find(
+                    (s) => String(s.series_uid) === String(initialSeriesUid)
+                );
+                if (matchedSeries && typeof onSelectStudy === 'function') {
+                    openedInitialSeriesKeyRef.current = seriesKey;
+                    onSelectStudy({
+                        ...matchingStudy,
+                        selectedSeriesUid: matchedSeries.series_uid,
+                        selectedSeriesType: matchedSeries.type,
+                        classification: matchedSeries.classification || matchingStudy.classification,
+                        ...(initialViewMode ? { preferredViewerType: initialViewMode } : {}),
+                    });
+                }
+            }
+        }
+    }, [initialStudyId, initialSeriesUid, initialViewMode, onSelectStudy, studiesWithSeries]);
 
     useEffect(() => {
         return () => {
@@ -712,12 +744,42 @@ const Gallery = ({
         return () => clearInterval(interval);
     }, [connectionStatus, fallbackPollingKey]);
 
-    const filteredStudies = studiesWithSeries.filter(s =>
-        (scan3DMeshEnabled || s.modality !== '3D_SCAN') && (
+    const refreshStudentSubmissions = useMemo(() => () => {
+        if (!isStudent) return;
+        listStudentSupervisors()
+            .then((assignments) => {
+                const map = {};
+                (assignments || []).forEach((entry) => {
+                    if (entry?.studyId && !map[String(entry.studyId)]) {
+                        map[String(entry.studyId)] = entry;
+                    }
+                });
+                setStudentApprovalsByStudy(map);
+            })
+            .catch(() => {});
+    }, [isStudent]);
+
+    useEffect(() => {
+        refreshStudentSubmissions();
+    }, [refreshStudentSubmissions, refreshTrigger]);
+
+    const sharedStudiesCount = useMemo(
+        () => studiesWithSeries.filter((s) => s.xcoreAccessScope === 'shared_with_me').length,
+        [studiesWithSeries]
+    );
+    const ownedStudiesCount = useMemo(
+        () => studiesWithSeries.filter((s) => s.xcoreAccessScope !== 'shared_with_me').length,
+        [studiesWithSeries]
+    );
+
+    const filteredStudies = studiesWithSeries.filter(s => {
+        if (scopeFilter === 'shared_with_me' && s.xcoreAccessScope !== 'shared_with_me') return false;
+        if (scopeFilter === 'mine' && s.xcoreAccessScope === 'shared_with_me') return false;
+        return (scan3DMeshEnabled || s.modality !== '3D_SCAN') && (
             s.patientName.toLowerCase().includes(searchQuery.toLowerCase()) ||
             s.patientIdDisplay.toLowerCase().includes(searchQuery.toLowerCase())
-        )
-    );
+        );
+    });
 
     const serviceErrorStudies = filteredStudies.filter(study => study.seriesLoadState === SERIES_LOAD_STATE.SERVICE_ERROR);
     const orphanStudies = filteredStudies.filter(study => study.seriesLoadState === SERIES_LOAD_STATE.ORPHAN);
@@ -1159,6 +1221,28 @@ const Gallery = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                            {isStudent && canManageStudy(selectedStudy) && (() => {
+                                const sub = studentApprovalsByStudy[String(selectedStudy.id)];
+                                const statusText = sub?.status === 'approved'
+                                    ? 'DPJP Approved'
+                                    : sub?.status === 'rejected'
+                                        ? 'DPJP Rejected'
+                                        : sub?.status === 'revision_requested'
+                                            ? 'Revision Requested'
+                                            : sub?.status === 'pending'
+                                                ? 'Pending DPJP Review'
+                                                : null;
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => setDpjpSubmitTarget(selectedStudy)}
+                                        className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3.5 text-xs font-semibold text-sky-700 dark:text-sky-200 whitespace-nowrap transition hover:bg-sky-500/25"
+                                    >
+                                        <AppIcon name="Send" size={14} />
+                                        <span>{statusText ? `${statusText} · Submit` : 'Submit to DPJP'}</span>
+                                    </button>
+                                );
+                            })()}
                             {canManageStudy(selectedStudy) && (
                                 <button
                                     onClick={() => setPatientAssignTarget(selectedStudy)}
@@ -1168,7 +1252,7 @@ const Gallery = ({
                                     <span>{hasAssignedPatient(selectedStudy) ? 'Change Patient' : 'Assign Patient'}</span>
                                 </button>
                             )}
-                            {allowShare && canManageStudy(selectedStudy) && (
+                            {allowShare && !isStudent && canManageStudy(selectedStudy) && (
                                 <button
                                     onClick={() => openShareModal(selectedStudy)}
                                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 text-xs font-semibold text-emerald-700 whitespace-nowrap transition hover:bg-emerald-500/20"
@@ -1207,7 +1291,7 @@ const Gallery = ({
                             </div>
                             <CaptureGalleryView
                                 studyId={selectedStudy.id}
-                                readOnly={readOnly}
+                                readOnly={readOnly || selectedStudy?.xcoreAccessScope === 'shared_with_me'}
                                 refreshTrigger={refreshTrigger}
                                 onOpenCapture={(cap) => onOpenCapture?.(cap, selectedStudy, { tab: 'studies', studyId: selectedStudy.id, openCaptures: true })}
                                 onOpenSourceView={(cap) => onOpenSourceView?.(cap, selectedStudy)}
@@ -1436,15 +1520,55 @@ const Gallery = ({
                 <>
                     {/* Header Actions */}
                     <div className="flex flex-col sm:flex-row justify-between gap-4">
-                        <div className="relative flex-1 max-w-md">
-                            <AppIcon name="Search" size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-                            <input
-                                type="text"
-                                placeholder="Search details..."
-                                value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
-                                className="w-full pl-10 pr-4 py-2 rounded-xl border border-primary/20 bg-surface focus:ring-2 focus:ring-accent outline-none"
-                            />
+                        <div className="flex flex-wrap items-center gap-3 flex-1">
+                            <div className="relative flex-1 min-w-[200px] max-w-md">
+                                <AppIcon name="Search" size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                                <input
+                                    type="text"
+                                    placeholder="Search details..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="w-full pl-10 pr-4 py-2 rounded-xl border border-primary/20 bg-surface focus:ring-2 focus:ring-accent outline-none"
+                                />
+                            </div>
+                            <div className="inline-flex items-center rounded-xl border border-primary/15 bg-surface p-1 text-xs">
+                                <button
+                                    type="button"
+                                    onClick={() => setScopeFilter('all')}
+                                    className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                                        scopeFilter === 'all'
+                                            ? 'bg-accent text-white'
+                                            : 'text-secondary hover:text-primary'
+                                    }`}
+                                >
+                                    Semua ({studiesWithSeries.length})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setScopeFilter('mine')}
+                                    className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                                        scopeFilter === 'mine'
+                                            ? 'bg-accent text-white'
+                                            : 'text-secondary hover:text-primary'
+                                    }`}
+                                >
+                                    Milik Saya ({ownedStudiesCount})
+                                </button>
+                                {!isStudent && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setScopeFilter('shared_with_me')}
+                                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                                            scopeFilter === 'shared_with_me'
+                                                ? 'bg-cyan-600 text-white'
+                                                : 'text-secondary hover:text-primary'
+                                        }`}
+                                    >
+                                        <AppIcon name="Share2" size={12} />
+                                        <span>Shared With Me ({sharedStudiesCount})</span>
+                                    </button>
+                                )}
+                            </div>
                         </div>
                         <div className="flex gap-2">
                             {connectionStatus === 'connected' && (
@@ -1874,6 +1998,20 @@ const Gallery = ({
                                                                 }>
                                                                     {isConverting ? 'Processing' : study.statusDisplay}
                                                                 </span>
+                                                                {isStudent && canManageStudy(study) && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            setDpjpSubmitTarget(study);
+                                                                        }}
+                                                                        className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-1 font-semibold text-sky-700 dark:text-sky-300 transition hover:bg-sky-500/20"
+                                                                        title="Submit Study to DPJP"
+                                                                    >
+                                                                        <AppIcon name="Send" size={12} />
+                                                                        <span>{studentApprovalsByStudy[String(study.id)]?.status === 'pending' ? 'Pending' : 'Submit DPJP'}</span>
+                                                                    </button>
+                                                                )}
                                                                 {canManageStudy(study) && (
                                                                     <button
                                                                         onClick={(e) => {
@@ -1890,7 +2028,7 @@ const Gallery = ({
                                                                         {!hasAssignedPatient(study) && <span>Assign</span>}
                                                                     </button>
                                                                 )}
-                                                                {allowShare && canManageStudy(study) && (
+                                                                {allowShare && !isStudent && canManageStudy(study) && (
                                                                     <button
                                                                         onClick={(e) => {
                                                                             e.stopPropagation();
@@ -2052,6 +2190,16 @@ const Gallery = ({
                                                                 >
                                                                     <AppIcon name="FolderOpen" size={18} />
                                                                 </button>
+                                                                {isStudent && canManageStudy(study) && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setDpjpSubmitTarget(study)}
+                                                                        className="ml-2 p-1.5 hover:bg-sky-50 hover:text-sky-600 rounded text-sky-600 transition"
+                                                                        title="Submit to DPJP"
+                                                                    >
+                                                                        <AppIcon name="Send" size={18} />
+                                                                    </button>
+                                                                )}
                                                                 {canManageStudy(study) && (
                                                                     <button
                                                                         onClick={() => setPatientAssignTarget(study)}
@@ -2062,7 +2210,7 @@ const Gallery = ({
                                                                         <AppIcon name="UserRoundPen" size={18} />
                                                                     </button>
                                                                 )}
-                                                                {allowShare && canManageStudy(study) && (
+                                                                {allowShare && !isStudent && canManageStudy(study) && (
                                                                     <button
                                                                         onClick={() => openShareModal(study)}
                                                                         className="ml-2 p-1.5 hover:bg-emerald-50 hover:text-emerald-600 rounded text-muted transition"
@@ -2263,8 +2411,23 @@ const Gallery = ({
             <AssignStudyPatientModal
                 study={patientAssignTarget}
                 onClose={() => setPatientAssignTarget(null)}
-                onAssigned={handlePatientAssigned}
+                onAssigned={(assigned) => {
+                    handlePatientAssigned(assigned);
+                    refreshStudentSubmissions();
+                }}
             />
+
+            {isStudent && (
+                <SubmitToDpjpModal
+                    isOpen={Boolean(dpjpSubmitTarget)}
+                    initialStudy={dpjpSubmitTarget}
+                    onClose={() => setDpjpSubmitTarget(null)}
+                    onSubmitted={() => {
+                        refreshStudentSubmissions();
+                        toast.success('Kasus berhasil dikirim ke DPJP (Pending Review).');
+                    }}
+                />
+            )}
         </div>
     );
 };

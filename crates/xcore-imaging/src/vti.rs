@@ -169,6 +169,10 @@ pub struct VolumeCacheMeta {
     pub vti_file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_dtype: Option<String>,
+    /// Scanner values that stored 0 and 65535 of the `.raw` stand for. Volumes without it
+    /// were cut off at `hu_min..hu_max` and are converted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_range: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vti_quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -631,10 +635,15 @@ pub fn write_volume_cache_with_stats(
     origin: [f64; 3],
     scalar_stats: Option<VolumeScalarStats>,
 ) -> Result<(PathBuf, PathBuf), ImagingError> {
+    let range = scalar_stats
+        .as_ref()
+        .map_or([f64::from(HU_MIN), f64::from(HU_MAX)], |s| {
+            [s.norm_low, s.norm_high]
+        });
     write_volume_cache_with_quality(
         study_dir,
         safe_uid,
-        voxels_x_fastest,
+        &RawVoxels::normalized(voxels_x_fastest, range),
         &VolumeGeometry {
             dims,
             spacing,
@@ -646,6 +655,75 @@ pub fn write_volume_cache_with_stats(
         scalar_stats,
         None,
     )
+}
+
+/// Voxels for the `.raw`, x fastest, with the scanner values they are spread between.
+pub struct RawVoxels<'a> {
+    chunks: Vec<&'a [f32]>,
+    /// What 0.0 and 1.0 of the output stand for, in the units of `chunks`.
+    span: [f64; 2],
+    range: [f64; 2],
+}
+
+impl<'a> RawVoxels<'a> {
+    /// Values already spread over `[0, 1]` between the two ends of `range`.
+    pub fn normalized(voxels: &'a [f32], range: [f64; 2]) -> Self {
+        Self {
+            chunks: vec![voxels],
+            span: [0.0, 1.0],
+            range,
+        }
+    }
+
+    /// Scanner values, kept from the smallest to the largest. CBCT machines go far beyond
+    /// the Hounsfield range: enamel, metal and root fillings lie above 3000 on many of them.
+    /// Sixteen bits hold every whole number of such a scan.
+    pub fn native(chunks: Vec<&'a [f32]>) -> Self {
+        let (low, high) = chunks
+            .par_iter()
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .filter(|v| v.is_finite())
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &v| {
+                        (low.min(v), high.max(v))
+                    })
+            })
+            .reduce(
+                || (f32::INFINITY, f32::NEG_INFINITY),
+                |a, b| (a.0.min(b.0), a.1.max(b.1)),
+            );
+        let range = match (f64::from(low), f64::from(high)) {
+            (low, high) if low.is_finite() && high > low => [low, high],
+            (low, _) if low.is_finite() => [low, low + 1.0],
+            _ => [0.0, 1.0],
+        };
+        Self {
+            chunks,
+            span: range,
+            range,
+        }
+    }
+
+    pub fn range(&self) -> [f64; 2] {
+        self.range
+    }
+
+    fn write_to(&self, out: &mut impl Write) -> std::io::Result<()> {
+        let [low, high] = self.span;
+        let scale = 65535.0 / (high - low);
+        for chunk in &self.chunks {
+            let bytes: Vec<u8> = chunk
+                .par_iter()
+                .flat_map_iter(|&v| {
+                    let v = if v.is_finite() { f64::from(v) } else { low };
+                    (((v - low) * scale).clamp(0.0, 65535.0).round() as u16).to_le_bytes()
+                })
+                .collect();
+            out.write_all(&bytes)?;
+        }
+        Ok(())
+    }
 }
 
 /// Where a volume sits in space. `direction` follows `SeriesInfo::direction`.
@@ -662,7 +740,7 @@ pub struct VolumeGeometry {
 pub fn write_volume_cache_with_quality(
     study_dir: &Path,
     safe_uid: &str,
-    voxels_x_fastest: &[f32],
+    voxels: &RawVoxels<'_>,
     geometry: &VolumeGeometry,
     scalar_stats: Option<VolumeScalarStats>,
     vti_quality: Option<QualityPreset>,
@@ -689,7 +767,9 @@ pub fn write_volume_cache_with_quality(
             .ok()
             .and_then(|b| serde_json::from_slice::<VolumeCacheMeta>(&b).ok())
             .is_some_and(|existing| {
-                existing.dimensions == dims && existing.raw_dtype.as_deref() == Some(RAW_DTYPE_U16)
+                existing.dimensions == dims
+                    && existing.raw_dtype.as_deref() == Some(RAW_DTYPE_U16)
+                    && existing.raw_range == Some(voxels.range())
             });
 
     if !can_reuse_canonical_raw {
@@ -697,12 +777,7 @@ pub fn write_volume_cache_with_quality(
         let mut raw_guard = TempFileGuard::new(tmp_raw.clone());
         {
             let mut out = File::create(&tmp_raw)?;
-            let mut buf = Vec::with_capacity(voxels_x_fastest.len() * 2);
-            for &val in voxels_x_fastest {
-                let q = (val.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                buf.extend_from_slice(&q.to_le_bytes());
-            }
-            out.write_all(&buf)?;
+            voxels.write_to(&mut out)?;
             out.flush()?;
         }
         fs::rename(&tmp_raw, &raw_path)?;
@@ -718,6 +793,7 @@ pub fn write_volume_cache_with_quality(
         raw_file: raw_name,
         vti_file: vti_name,
         raw_dtype: Some(RAW_DTYPE_U16.to_string()),
+        raw_range: Some(voxels.range()),
         vti_quality: vti_quality.map(|q| q.as_str().to_string()),
         scalar_stats,
         direction,
@@ -796,7 +872,7 @@ pub fn find_cached_vti_for_quality(
     let meta_bytes = fs::read(&meta_path).ok()?;
     let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
     let raw_path = sidecar_sibling(&meta_path, &meta.raw_file).ok()?;
-    if !raw_path.is_file() {
+    if !raw_path.is_file() || meta.raw_range.is_none() {
         return None;
     }
 
@@ -1578,6 +1654,9 @@ where
 {
     on_progress("loading", 10);
 
+    // The rendering volume keeps the `[0, 1]` scale its presets were tuned on; the `.raw`
+    // that people measure and read values on is written from the scanner's own numbers.
+    let native_slices: Vec<Vec<f32>>;
     let (voxels_x_fastest, dims, spacing, origin, scalar_stats) =
         if let Some(ref morita_header) = series.morita_volume {
             // Always decode at the scanner's own resolution: the `.raw` cache is what clinicians
@@ -1602,15 +1681,18 @@ where
             // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
             let [nx, ny, nz] = dims;
             let mut x_fastest = vec![0.0f32; nx * ny * nz];
+            let mut native = vec![0.0f32; nx * ny * nz];
             for x in 0..nx {
                 for y in 0..ny {
                     for z in 0..nz {
                         let src_idx = (x * ny + y) * nz + z;
                         let dst_idx = x + nx * (y + ny * z);
                         x_fastest[dst_idx] = vol_xyz[src_idx];
+                        native[dst_idx] = loaded.native[src_idx];
                     }
                 }
             }
+            native_slices = vec![native];
             (x_fastest, dims, spacing, origin, stats)
         } else {
             if series.instances.is_empty() {
@@ -1654,6 +1736,7 @@ where
                     norm_high: HU_MAX as f64,
                 },
             );
+            native_slices = slices.into_iter().map(|(hu, _, _)| hu).collect();
 
             (
                 x_fastest,
@@ -1677,10 +1760,11 @@ where
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 
     on_progress("writing_mmap_cache", 90);
+    let raw = RawVoxels::native(native_slices.iter().map(Vec::as_slice).collect());
     let (raw_path, meta_path) = write_volume_cache_with_quality(
         study_dir,
         &safe_uid,
-        &voxels_x_fastest,
+        &raw,
         &VolumeGeometry {
             dims,
             spacing,

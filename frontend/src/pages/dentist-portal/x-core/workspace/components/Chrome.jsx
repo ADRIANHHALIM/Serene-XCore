@@ -8,6 +8,7 @@ import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
 import { matterText, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
 import { openMatters } from '../state/guidance.mjs';
+import { holdBack } from '../state/approval.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
@@ -33,7 +34,7 @@ export function Identity({ study, onBack }) {
  * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
  * control is in the same spot for every patient.
  */
-export function TopBar({ study, state, dispatch, run, save, readOnly, onBack }) {
+export function TopBar({ study, state, dispatch, run, save, readOnly, approval, onBack }) {
   const { volume, window: win, presets, filter } = state;
   const [darkest, brightest] = volume.valueRange;
   const share = (value) => (value - darkest) / (brightest - darkest);
@@ -90,10 +91,20 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, onBack }) 
         <Line />
         {icon('palette')}
         {!readOnly && icon('capture')}
+        {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className="ws-btn is-plate ws-report-open" title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>
     </header>
   );
+}
+
+/** Sends a student's work, or says where it stands. The rest is in its panel. */
+function Submission({ approval: { submission, submit }, save, open }) {
+  const status = submission?.status;
+  const sends = !status || status === 'revision_requested';
+  const held = sends && holdBack(save.status);
+  const name = status ? (status === 'revision_requested' ? t.approval.resend : t.approval.status[status]) : t.approval.send;
+  return <button type="button" className="ws-btn ws-submit" data-status={status} disabled={Boolean(held)} title={held ? t.approval.held[held] : undefined} onClick={sends ? submit : open}><Glyph of="approval" size={18} /><span>{name}</span></button>;
 }
 
 export function createHoverStore() {
@@ -110,7 +121,7 @@ export function createHoverStore() {
  * What has to be known with every panel closed: what the tool expects, the most serious
  * open matter in words, and anything about this picture that changes how to read it.
  */
-export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, hint: pointed, message, bare, onShow }) {
+export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveScale, hover, hint: pointed, message, bare, onShow }) {
   const { volume, tool, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
@@ -127,6 +138,7 @@ export function StatusBar({ state, dispatch, run, readOnly, saveScale, hover, hi
         : <span role="status"><strong>{nameOf(bare ? 'peek' : kind)}</strong>{!bare && keepTool && ` (${t.status.keep})`}{!bare && (hint ? `: ${hint}` : message && <span className="ws-message-line">{message}</span>)}</span>)}
       {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
       <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
+      {waiting > 0 && warn(t.status.waiting(waiting))}
       {orientation.mirrored && warn(t.status.mirrored)}
       {!volume.spacingKnown && warn(t.status.placeholderScale)}
       {!volume.flat && !volume.orientationKnown && warn(t.status.orientationUnknown)}

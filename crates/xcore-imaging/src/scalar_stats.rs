@@ -34,6 +34,21 @@ pub struct VolumeScalarStats {
     pub suggested_enamel_threshold_norm: f64,
 }
 
+impl VolumeScalarStats {
+    /// The same statistics for voxels that are spread over another range.
+    pub fn spread_over(&self, [low, high]: [f64; 2]) -> Self {
+        let span = (high - low).abs().max(f64::EPSILON);
+        let to_norm = |v: f64| ((v - low) / span).clamp(0.0, 1.0);
+        Self {
+            norm_low: low,
+            norm_high: high,
+            suggested_bone_threshold_norm: to_norm(self.suggested_bone_threshold),
+            suggested_enamel_threshold_norm: to_norm(self.suggested_enamel_threshold),
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ScalarStatsContext {
     pub spacing: [f64; 3],

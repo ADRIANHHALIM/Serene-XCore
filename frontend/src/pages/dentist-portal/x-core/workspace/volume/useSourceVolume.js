@@ -80,7 +80,8 @@ export default function useSourceVolume(study, image) {
       const info = await (await request(`${base}?${query}`, controller.signal)).json();
       let lastShown = 0;
       const data = await receive(
-        await request(`${base}/data?${query}`, controller.signal),
+        // The range is in the address: stored numbers mean nothing with the range of another copy.
+        await request(`${base}/data?${query}&range=${info.valueRange.join('_')}`, controller.signal),
         info.byteLength,
         (done) => {
           if (done - lastShown < info.byteLength / 50 && done < info.byteLength) return;

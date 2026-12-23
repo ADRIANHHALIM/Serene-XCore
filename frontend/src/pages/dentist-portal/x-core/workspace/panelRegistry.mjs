@@ -1,3 +1,4 @@
+import { needsAttention } from './state/approval.mjs';
 import { openMatters } from './state/guidance.mjs';
 
 /**
@@ -6,6 +7,7 @@ import { openMatters } from './state/guidance.mjs';
  *
  * `badge`   what the sign shows while the panel is closed: a number for broken limits,
  *           a dot (0) for things not assessed, or nothing (null)
+ * `needs`   what has to be there before the panel exists at all
  *
  * These open toward the pictures. The assistant is not one of them: it opens on the outer
  * side of the rail and may stand next to an open panel.
@@ -14,6 +16,7 @@ export const PANELS = Object.freeze([
   { id: 'case', badge: caseBadge },
   { id: 'view' },
   { id: 'info' },
+  { id: 'approval', needs: 'approval', badge: (state, { approval }) => (needsAttention(approval.role, approval.submission) ? 0 : null) },
 ]);
 
 /** Dragged narrower than half of `least`, the panel closes. */

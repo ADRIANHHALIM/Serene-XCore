@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { buildArch, extractPanoramic, extractSection, flatHeight, fromFlat, proposeArch, toFlat } from '../volume/arch.mjs';
 import { extractFrame, implantFrames, intoFrame, outOfFrame, sectionFrame } from '../volume/frames.mjs';
 import { createSourceVolume } from '../volume/sourceVolume.mjs';
-import { assessImplant, fromStoredPlan, implantFrom, insertAlongArch, jawOf, LIMITS, resizeImplant, toothAt, toothSites, toStoredPlan } from './plan.mjs';
+import { assessImplant, fromStoredPlan, implantFrom, insertAlongArch, jawOf, LIMITS, resizeImplant, toothAt, toothSites, toStoredPlan, unreadIn } from './plan.mjs';
+import { computeImplant2DOverlayGeometry, createImage2DImplantRecord, createImage2DNerveLine } from '../../utils/radiographImplant2d.mjs';
+import { normalizeImplant } from '../../utils/implantMprMath.mjs';
 import { openMatters } from './guidance.mjs';
 
 const near = (a, b, tolerance = 1e-6, note = '') => assert.ok(Math.abs(a - b) <= tolerance, `${note} ${a} ≠ ${b}`);
@@ -180,4 +182,58 @@ test('daftar perhatian kosong di pemindaian baru dan mengikuti pekerjaan', () =>
   assert.deepEqual(ids([arch, lowerImplant()]), ['nerveMissing', 'byEye']);
   assert.deepEqual(ids([arch, lowerImplant({ boneChecked: true }), nerveAt(3)]), []);
   assert.equal(ids([arch, lowerImplant({ boneChecked: true }), nerveAt(1)])[0], 'implantFail_nerve');
+});
+
+const again = (plan) => { const { implants, nerve_canals: nerveCanals } = JSON.parse(JSON.stringify(plan)); return { implants, nerveCanals }; };
+const photo = (scale) => ({ flat: true, dimensions: [2000, 1000, 1], scale: scale && { mm: [scale, scale] } });
+
+test('implan foto dari viewer lama terbaca di sini, dan sebaliknya', () => {
+  const calibration = { isCalibrated: true, mmPerPx: 0.1, pxPerMm: 10 };
+  const theirs = createImage2DImplantRecord({ id: 'lama', positionPx: [400, 300], rotationDeg: 20, diameterMm: 4.1, lengthMm: 10, attachments: { crown: true } });
+  const line = createImage2DNerveLine({ id: 'ian', pointsPx: [[10, 10], [50, 20], [90, 30]] });
+  const [implant, nerve] = fromStoredPlan({ implants: [theirs], nerveCanals: [line] }, photo(0.1));
+  const drawn = computeImplant2DOverlayGeometry(theirs, calibration);
+  nearAll(implant.points[0], [...drawn.collarPx, 0], 1e-6);
+  nearAll(implant.points[1], [...drawn.apexPx, 0], 1e-6);
+  assert.deepEqual([implant.diameter, implant.length, nerve.points.length, nerve.unchecked], [4.1, 10, 3, []]);
+
+  const [back] = toStoredPlan([implant], { flat: true }).implants;
+  const redrawn = computeImplant2DOverlayGeometry(back, calibration);
+  nearAll(redrawn.collarPx, drawn.collarPx, 1e-6);
+  nearAll(redrawn.apexPx, drawn.apexPx, 1e-6);
+  assert.equal(back.attachments.crown, true, 'mahkota dari viewer lama tidak hilang');
+
+  // Moved and made longer over there: the centre and the size count, not our old points.
+  const [moved] = fromStoredPlan({ implants: [{ ...back, positionPx: [420, 300], lengthMm: 12 }] }, photo(0.1)).map(({ points, length }) => ({ middle: (points[0][0] + points[1][0]) / 2, length }));
+  near(moved.middle, 420);
+  assert.equal(moved.length, 12);
+});
+
+test('yang belum bisa digambar tidak pernah terhapus saat menyimpan', () => {
+  const theirs = createImage2DImplantRecord({ id: 'lama', positionPx: [400, 300] });
+  const plan = { implants: [theirs], nerveCanals: [{ id: 'kosong', points: [] }] };
+  const found = fromStoredPlan(plan, photo(null));
+  assert.deepEqual(found, [], 'tanpa skala panjangnya tidak diketahui');
+  assert.deepEqual(unreadIn(plan, found), { implants: [theirs], nerve_canals: [] });
+  assert.deepEqual(unreadIn(plan, fromStoredPlan(plan, photo(0.1))).implants, []);
+});
+
+test('viewer 3D lama membalik implan rahang atas; arah yang digambar di sini tetap', () => {
+  const upper = { id: 'a', kind: 'implant', planeId: null, points: [[0, 0, 0], [3.42, 0, 9.397]], diameter: 4.1, length: Math.hypot(3.42, 9.397), tooth: '16', label: '', locked: false, boneChecked: false };
+  const [stored] = again(toStoredPlan([upper])).implants;
+  const theirs = normalizeImplant(normalizeImplant(stored));
+  const read = (item) => fromStoredPlan({ implants: [item] })[0].points;
+  assert.deepEqual(read(theirs), upper.points);
+  // Pushed 2 mm to the side over there: it moves here too, and still points up.
+  const [collar, apex] = read({ ...theirs, position: theirs.position.map((value, axis) => value + (axis === 0 ? 2 : 0)) });
+  nearAll(collar, [2, 0, 0], 0.02);
+  nearAll(apex, [5.42, 0, 9.397], 0.02);
+});
+
+test('bagian di atas implan ikut tersimpan; ukuran yang mengikuti diameter dihitung ulang', () => {
+  const item = { id: 1, position: [0, 0, 0], direction: [0, 0, -1], diameter: 4.1, length: 10, crownEnabled: true, crownType: 'molar', sleeveInnerDiameterMm: 4.6 };
+  const [implant] = fromStoredPlan({ implants: [item] });
+  assert.equal(toStoredPlan([implant]).implants[0].sleeveInnerDiameterMm, 4.6);
+  const [wider] = toStoredPlan([resizeImplant(implant, { diameter: 5 })]).implants;
+  assert.deepEqual([wider.crownEnabled, wider.crownType, 'sleeveInnerDiameterMm' in wider], [true, 'molar', false]);
 });

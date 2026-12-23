@@ -7,6 +7,7 @@ import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
 import { HEALTHY_CREST_MM, isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
 import { cornersOf } from '../volume/mask.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
+import { abutmentAngle, PART_IDS, partsOn, switchPart } from '../volume/superstructure.mjs';
 import { crosshairWorld, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
 import { calibrate, isAbout, isPanoramic, isUprightLine, mmPerUnit } from '../volume/radiograph.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
@@ -194,7 +195,27 @@ function ImplantSize({ implant, state, dispatch, run, fixed, update }) {
       <ToothField object={implant} state={state} fixed={fixed} update={update} />
       <Stepper label={copy.diameter} sign="Ø" sizes={DIAMETERS} value={implant.diameter} digits={Number.isInteger(Math.round(implant.diameter * 1000) / 100) ? 1 : 2} disabled={fixed} onChange={(diameter) => update({ diameter })} />
       <Stepper label={copy.length} sign="↕" sizes={LENGTHS} value={implant.length} digits={Number.isInteger(implant.length) ? 0 : 1} disabled={fixed} onChange={(length) => update({ length })} />
+      <ImplantTop implant={implant} fixed={fixed} update={update} />
       <ImplantChecks implant={implant} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />
+    </>
+  );
+}
+
+const ANGLES = [0, 15, 30];
+/** Crown, abutment and what else can stand on the implant. The crown follows the tooth number. */
+function ImplantTop({ implant, fixed, update }) {
+  const [anchor, setAnchor] = useState(null);
+  const box = anchor?.getBoundingClientRect();
+  const on = partsOn(implant);
+  const angle = on.includes('abutment') ? abutmentAngle(implant) : null;
+  const items = PART_IDS.flatMap((id) => (id === 'abutment'
+    ? ANGLES.map((degrees) => ({ id: `abutment-${degrees}`, name: copy.abutment(degrees), checked: angle === degrees, onPress: () => update(switchPart(implant, 'abutment', { on: angle !== degrees, angle: degrees })) }))
+    : [{ id, name: copy.parts[id], checked: on.includes(id), onPress: () => update(switchPart(implant, id)) }]));
+  const label = [copy.top, on.map((id) => (id === 'abutment' ? copy.abutment(angle) : copy.parts[id])).join(', ')].filter(Boolean).join(': ');
+  return (
+    <>
+      <button type="button" className="ws-btn is-icon" aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-pressed={on.length > 0} aria-label={label} title={`${label}. ${copy.topHint}`} disabled={fixed} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}><Glyph of="crown" size={16} /></button>
+      {anchor && <Menu label={copy.top} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} items={items} />}
     </>
   );
 }

@@ -812,7 +812,8 @@ async fn volume_source_serves_native_voxels_with_geometry_and_ignores_uploaded_s
         Value::Null,
         "source has no ImageOrientationPatient"
     );
-    assert_eq!(info["valueRange"], json!([-1000.0, 3000.0]));
+    // From the darkest to the brightest voxel of this scan, not a fixed Hounsfield range.
+    assert_eq!(info["valueRange"], json!([-1000.0, 800.0]));
     assert_eq!(info["byteLength"], json!(4 * 4 * 3 * 2));
 
     let (st, headers, data) = send(
@@ -832,7 +833,7 @@ async fn volume_source_serves_native_voxels_with_geometry_and_ignores_uploaded_s
     assert_eq!(data.len(), 96);
     let native = |i: usize| {
         let stored = u16::from_le_bytes([data[i * 2], data[i * 2 + 1]]);
-        -1000.0 + f64::from(stored) / 65535.0 * 4000.0
+        -1000.0 + f64::from(stored) / 65535.0 * 1800.0
     };
     for (voxel, expected) in [(0, -1000.0), (16, 0.0), (32, 800.0)] {
         assert!(

@@ -148,6 +148,10 @@ pub struct BoneDensityHistogram {
 pub struct MmapVolume {
     mmap: Mmap,
     is_u16: bool,
+    /// Turns a stored share into one of `hu_min..hu_max` (or of the statistics' own range),
+    /// the scale that windows and thresholds of the server are given in.
+    scale: f32,
+    offset: f32,
     pub meta: VolumeCacheMeta,
 }
 
@@ -174,7 +178,26 @@ impl MmapVolume {
             )));
         }
 
-        Ok(Self { mmap, is_u16, meta })
+        let [low, high] = meta
+            .scalar_stats
+            .as_ref()
+            .map_or([f64::from(meta.hu_min), f64::from(meta.hu_max)], |s| {
+                [s.norm_low, s.norm_high]
+            });
+        let (scale, offset) = match meta.raw_range {
+            Some([from, to]) if (high - low).abs() > f64::EPSILON => (
+                ((to - from) / (high - low)) as f32,
+                ((from - low) / (high - low)) as f32,
+            ),
+            _ => (1.0, 0.0),
+        };
+        Ok(Self {
+            mmap,
+            is_u16,
+            scale,
+            offset,
+            meta,
+        })
     }
 
     #[inline]
@@ -182,7 +205,7 @@ impl MmapVolume {
         if self.is_u16 {
             let off = idx * 2;
             let raw = u16::from_le_bytes([self.mmap[off], self.mmap[off + 1]]);
-            raw as f32 / 65535.0
+            (raw as f32 / 65535.0) * self.scale + self.offset
         } else {
             let off = idx * 4;
             f32::from_le_bytes([

@@ -198,7 +198,8 @@ fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
     let Ok(meta) = serde_json::from_slice::<VolumeCacheMeta>(&bytes) else {
         return false;
     };
-    volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
+    // Without a range the values were cut off when they were stored.
+    meta.raw_range.is_some() && volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
 }
 
 async fn resolve_or_build_volume_meta(
@@ -895,11 +896,10 @@ pub async fn get_volume_source(
     .map_err(|e| ApiError::internal(format!("Scalar stats task failed: {e}")))?
     .unwrap_or(None);
     let meta = source.meta;
-    let value_range = scalar_stats
-        .as_ref()
-        .map_or([f64::from(meta.hu_min), f64::from(meta.hu_max)], |s| {
-            [s.norm_low, s.norm_high]
-        });
+    let value_range = meta
+        .raw_range
+        .unwrap_or([f64::from(meta.hu_min), f64::from(meta.hu_max)]);
+    let scalar_stats = scalar_stats.map(|s| s.spread_over(value_range));
     let [nx, ny, nz] = meta.dimensions;
     Ok(Json(VolumeSourceResponse {
         series_uid: source.series_uid,

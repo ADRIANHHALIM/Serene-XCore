@@ -7,6 +7,8 @@ import vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 import vtkVolumeMapper from '@kitware/vtk.js/Rendering/Core/VolumeMapper';
 import vtkActor from '@kitware/vtk.js/Rendering/Core/Actor';
 import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
+import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData';
+import vtkPolyDataNormals from '@kitware/vtk.js/Filters/Core/PolyDataNormals';
 import vtkLight from '@kitware/vtk.js/Rendering/Core/Light';
 import vtkColorTransferFunction from '@kitware/vtk.js/Rendering/Core/ColorTransferFunction';
 import vtkPiecewiseFunction from '@kitware/vtk.js/Common/DataModel/PiecewiseFunction';
@@ -14,10 +16,11 @@ import { resolvePresetTransferFunction } from '../../config/volumePresets';
 import { computeSolidOpacityUnitDistance } from '../../utils/volumeScalarStats.mjs';
 import { buildImplantVtkPolyData } from '../../utils/implantGeometry.mjs';
 import { buildNerveCanalVtkPolyData } from '../../utils/nerveCanalGeometry.mjs';
-import { assessImplant } from '../state/plan.mjs';
+import { activeArch, assessImplant } from '../state/plan.mjs';
 import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { segmentSurface } from '../volume/segmentSurface.js';
 import { GENERIC_SHAPE } from '../volume/implantShape.mjs';
+import { facing, partSurfaces } from '../volume/superstructure.mjs';
 import { STORED_MAX, worldToIndex } from '../volume/sourceVolume.mjs';
 import { t } from '../strings.id.mjs';
 import { PaneHead, PaneTools } from './Panes';
@@ -120,6 +123,28 @@ function followCameraWithLights(renderer) {
 const WAX = [0.97, 0.83, 0.22];
 const WARN = [1, 0.57, 0.4];
 const METAL = [0.86, 0.88, 0.9];
+
+const PART_LOOK = { crown: { colour: [0.96, 0.94, 0.88], opacity: 0.5 }, sleeve: { colour: [0.64, 0.7, 0.78], opacity: 0.8 } };
+/** What stands on the implants. A crown is see-through, so the implant under it stays visible. */
+function partActors(implants, volume, arch, toScene) {
+  return implants.filter(({ parts }) => parts).flatMap((implant) => partSurfaces(implant, facing(volume, arch, implant)).map(({ id, points, triangles }) => {
+    const shape = vtkPolyData.newInstance();
+    shape.getPoints().setData(Float32Array.from(points.flatMap(toScene)), 3);
+    shape.getPolys().setData(Uint32Array.from(triangles.flatMap((corners) => [3, ...corners])));
+    const smooth = vtkPolyDataNormals.newInstance();
+    smooth.setInputData(shape);
+    const mapper = vtkMapper.newInstance();
+    mapper.setInputData(smooth.getOutputData());
+    mapper.setScalarVisibility(false);
+    const actor = vtkActor.newInstance();
+    actor.setMapper(mapper);
+    const { colour, opacity } = PART_LOOK[id] || { colour: METAL, opacity: 1 };
+    actor.getProperty().setColor(...colour);
+    actor.getProperty().setOpacity(opacity);
+    actor.getProperty().setAmbient(0.35);
+    return actor;
+  }));
+}
 
 /** Implants and canals as solids. Rebuilt when the plan changes; there are only a few. */
 function planActors(objects, volume, toScene, failing) {
@@ -232,7 +257,8 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
     const renderer = scene.window3d.getRenderer();
     scene.plan.forEach((actor) => { renderer.removeActor(actor); actor.delete(); });
     const failing = new Set(planned.filter((o) => o.kind === 'implant' && assessImplant(stateRef.current, o).verdict === 'fail').map(({ id }) => id));
-    scene.plan = planActors(planned, volume, scene.toScene, failing);
+    const implants = planned.filter((o) => o.kind === 'implant');
+    scene.plan = [...planActors(planned, volume, scene.toScene, failing), ...partActors(implants, volume, activeArch(stateRef.current), scene.toScene)];
     scene.plan.forEach((actor) => renderer.addActor(actor));
     scene.property.setScalarOpacity(0, seeThrough ? scene.densities.haze : scene.densities.opacity);
     scene.window3d.getRenderWindow().render();

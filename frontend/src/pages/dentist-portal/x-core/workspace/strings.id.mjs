@@ -108,7 +108,7 @@ export const t = Object.freeze({
   presets: { contrast: 'Kontras tinggi', auto: 'Otomatis', bone: 'Tulang', teeth: 'Gigi', soft: 'Jaringan lunak', full: 'Rentang penuh' },
   custom: 'Diatur sendiri',
 
-  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info' },
+  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info', approval: 'Tinjauan' },
   sideRail: 'Panel',
   closePanel: 'Tutup panel',
   openPanel: (name) => `Buka panel ${name}`,
@@ -119,6 +119,24 @@ export const t = Object.freeze({
     empty: 'Belum ada isi.',
     start: { distance: 'Ukur jarak', implant: 'Tempatkan implan' },
     general: { scale: 'Foto tanpa skala', local: 'Rencana lama di browser', arch: 'Kurva usulan' },
+  },
+
+  // A student's work and the supervisor (DPJP) who decides about it.
+  approval: {
+    send: 'Kirim ke DPJP',
+    resend: 'Kirim perbaikan',
+    status: { pending: 'Menunggu DPJP', revision_requested: 'Perlu perbaikan', approved: 'Disetujui DPJP', rejected: 'Ditolak DPJP' },
+    version: (n) => `Pengajuan ke-${n || 1}`,
+    from: (name) => `Dari ${name}`,
+    to: (name) => `DPJP: ${name}`,
+    history: 'Riwayat',
+    held: { saving: 'Masih menyimpan. Kirim setelah tersimpan.', failed: 'Ada perubahan yang belum tersimpan. Simpan dulu, lalu kirim.' },
+    note: 'Catatan untuk mahasiswa',
+    needsNote: 'Tulis dulu apa yang perlu diperbaiki.',
+    decide: { approve: 'Setujui', request_revision: 'Minta perbaikan', reject: 'Tolak' },
+    sure: { approve: 'Ya, setujui', reject: 'Ya, tolak' },
+    final: 'Keputusan ini tidak bisa diubah lagi.',
+    waiting: { student: 'ada yang perlu diperbaiki', supervisor: 'menunggu keputusanmu' },
   },
 
   copilot: { title: 'AI Copilot', chat: 'Chat baru', soon: 'Coming soon', ask: 'Tanya apa saja', wide: 'Perlebar', narrow: 'Kembalikan lebar', close: 'Tutup' },
@@ -146,6 +164,10 @@ export const t = Object.freeze({
     tolerance: 'Lebih sempit atau lebih luas',
     brushSize: 'Garis tengah kuas',
     edgeChecked: 'Batasnya sudah kulihat di irisan',
+    top: 'Mahkota dan abutment',
+    topHint: 'Bentuk umum untuk melihat arah dan ruangnya, bukan produk pabrik tertentu.',
+    parts: { crown: 'Mahkota', healingCap: 'Healing cap', scanBody: 'Scan body', sleeve: 'Selongsong pandu bor' },
+    abutment: (degrees) => (degrees ? `Abutment ${degrees}°` : 'Abutment lurus'),
     diameter: 'Diameter',
     length: 'Panjang',
     smaller: 'Lebih kecil',
@@ -335,6 +357,7 @@ export const t = Object.freeze({
     placeholderScale: 'Ukuran voxel tidak tercatat: angka mm tidak bisa dipercaya',
     unevenSlices: 'Jarak antaririsan tidak rata: ukuran tegak lurus irisan bisa meleset',
     hidden: (count) => `${count} objek disembunyikan`,
+    waiting: (count) => `${count} implan belum tampil karena foto ini belum berskala`,
     outside: 'di luar citra',
     grey: 'Nilai',
     resumed: 'Dilanjutkan dari terakhir kali',
@@ -371,6 +394,7 @@ export const formatNumber = (value, digits = 1) => {
 };
 
 /** Lengths that were not measured on this very picture carry the sign for "about". */
+export const formatWhen = (at) => { const when = new Date(at); return Number.isNaN(when.getTime()) ? '' : when.toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
 export const formatMm = (value, about = false) => `${about ? '≈ ' : ''}${formatNumber(value, 1)} mm`;
 
 /** Precision never finer than the scan supports: 0.1 mm lengths, 0.1 degree, whole grey values. */

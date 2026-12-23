@@ -39,7 +39,7 @@ const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST });
 const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
 
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
-export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, proposal = null }) {
+export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null }) {
   const state = {
     volume,
     presets,
@@ -83,7 +83,8 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     future: [],
     ...panelFromPrefs(prefs),
   };
-  return resume ? applyLook(state, resume) : state;
+  const begun = resume ? applyLook(state, resume) : state;
+  return layout && !volume.flat ? { ...begun, layout, maximized: null } : begun;
 }
 
 /** The part of the state that describes how things are looked at, not what was made. */

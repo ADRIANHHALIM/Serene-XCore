@@ -65,26 +65,33 @@ const AssignStudyPatientModal = ({
     const hasCurrentPatient = study.patientId !== null && study.patientId !== undefined;
 
     const handleAssign = async () => {
-        if (!selectedPatient?.id || saving) return;
+        const canSubmitDpjpOnly = isStudent && hasCurrentPatient && Boolean(selectedSupervisorId);
+        if ((!selectedPatient?.id && !canSubmitDpjpOnly) || saving) return;
         setSaving(true);
         setError('');
         try {
-            const { data } = await http.patch(
-                `/x-core/studies/${study.id}/patient`,
-                { patientId: selectedPatient.id },
-            );
+            let updatedStudy = study;
+            const resolvedPatientId = selectedPatient?.id ?? study.patientId;
+            if (selectedPatient?.id) {
+                const { data } = await http.patch(
+                    `/x-core/studies/${study.id}/patient`,
+                    { patientId: selectedPatient.id },
+                );
+                updatedStudy = data.study;
+            }
             if (isStudent && selectedSupervisorId) {
                 await assignStudentSupervisor({
                     supervisorDentistId: Number(selectedSupervisorId),
-                    patientId: selectedPatient.id,
+                    patientId: resolvedPatientId,
                     studyId: study.id,
                     ...(selectedAnalysisCaseId ? { analysisCaseId: selectedAnalysisCaseId } : {}),
                 });
             }
-            onAssigned?.(data.study);
+            onAssigned?.(updatedStudy);
         } catch (requestError) {
             setError(
                 requestError.response?.data?.error?.message
+                || requestError.response?.data?.message
                 || requestError.response?.data?.error
                 || 'Patient assignment failed.',
             );
@@ -201,11 +208,15 @@ const AssignStudyPatientModal = ({
                         <button
                             type="button"
                             onClick={handleAssign}
-                            disabled={!selectedPatient?.id || saving}
+                            disabled={saving || (!selectedPatient?.id && !(isStudent && hasCurrentPatient && selectedSupervisorId))}
                             className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                         >
                             {saving && <AppIcon name="Loader2" size={15} className="animate-spin" />}
-                            {saving ? 'Saving…' : hasCurrentPatient ? 'Change Patient' : 'Assign Patient'}
+                            {saving
+                                ? 'Saving…'
+                                : (!selectedPatient?.id && isStudent && hasCurrentPatient && selectedSupervisorId)
+                                    ? 'Submit to DPJP'
+                                    : hasCurrentPatient ? 'Change Patient' : 'Assign Patient'}
                         </button>
                     </div>
                 </div>

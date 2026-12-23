@@ -70,6 +70,7 @@ import CaptureCaseModal from './CaptureCaseModal';
 import { computeOrthoSubFrustumCamera } from '../utils/captureFrustumMath.mjs';
 import { createStudyCapture, listStudyCaptures } from '../utils/capturesApi';
 import SeriesSidebar from './SeriesSidebar';
+import { WorkstationSubmitButton } from './SubmitToDpjpModal';
 import { isEditableEventTarget, VOLUME_VIEWER_SHORTCUTS } from '../utils/viewerControls.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import ImplantPlanner from './ImplantPlanner';
@@ -1258,6 +1259,8 @@ const VolumeViewer3D = ({
     isFullscreen: passedIsFullscreen,
     toggleFullscreen: passedToggleFullscreen,
     comparisonPaneId = null,
+    onSubmitToDpjp = null,
+    dpjpSubmission = null,
 }) => {
     const { user } = useAuth();
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
@@ -6316,11 +6319,15 @@ const VolumeViewer3D = ({
         slab_thickness: slabThickness,
         measurements3d: measurements3D,
         polyline_measurements: polylineMeasurements,
+        implants3d: implantPlacements,
+        nerve_canals: nerveCanals,
         camera: captureCurrentCameraState(),
     }), [
         captureCurrentCameraState,
+        implantPlacements,
         inverted,
         measurements3D,
+        nerveCanals,
         polylineMeasurements,
         preset,
         quality,
@@ -6401,7 +6408,8 @@ const VolumeViewer3D = ({
         try {
             setSessionSaving(true);
             setSessionError('');
-            const hasWork = annotations.length > 0 || measurementCount > 0;
+            const hasNerveWork = nerveCanals.some((canal) => Array.isArray(canal?.points) && canal.points.length > 0);
+            const hasWork = annotations.length > 0 || measurementCount > 0 || implantPlacements.length > 0 || hasNerveWork;
             if (saveBeforeClear && hasWork) {
                 await persistAnnotationSession({ note, source: 'new-session' });
             }
@@ -6409,6 +6417,11 @@ const VolumeViewer3D = ({
             annotationHistoryRef.current = [];
             setAnnotationHistoryRevision((value) => value + 1);
             clearMeasurements3D();
+            setImplantPlacements([]);
+            setSelectedImplantId(null);
+            setImplantPlaceMode(false);
+            setNerveCanals((prev) => prev.map((canal) => ({ ...canal, points: [] })));
+            setNerveTraceCanalId(null);
             setSelectedWorldAnnotationId(null);
             setSnapshotOverlay(null);
             setAnnotateMode(false);
@@ -6432,7 +6445,7 @@ const VolumeViewer3D = ({
         } finally {
             setSessionSaving(false);
         }
-    }, [annotations.length, clearMeasurements3D, measurementCount, persistAnnotationSession, refreshSnapshots]);
+    }, [annotations.length, clearMeasurements3D, implantPlacements.length, measurementCount, nerveCanals, persistAnnotationSession, refreshSnapshots]);
 
     const handleRestoreAnnotationSession = useCallback((snapshot) => {
         const nextAnnotations = (snapshot?.annotations || []).map((annotation) => normalizeAnnotationForPersistence(annotation, {
@@ -6465,6 +6478,17 @@ const VolumeViewer3D = ({
         } else {
             polylineMeasurementsRef.current = [];
             setPolylineMeasurements([]);
+        }
+        if (Array.isArray(featureState.implants3d)) {
+            setImplantPlacements(featureState.implants3d);
+            setSelectedImplantId(null);
+        } else {
+            setImplantPlacements([]);
+            setSelectedImplantId(null);
+        }
+        if (Array.isArray(featureState.nerve_canals)) {
+            setNerveCanals(featureState.nerve_canals);
+            setNerveTraceCanalId(null);
         }
         if (nextPreset && (BG_COLORS[nextPreset] || VOLUME_MODE_LUTS[nextPreset])) {
             changePreset(nextPreset);
@@ -10528,6 +10552,13 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                             </button>
                         )}
 
+                        {!linkedMode && (
+                            <WorkstationSubmitButton
+                                submission={dpjpSubmission}
+                                onClick={onSubmitToDpjp}
+                            />
+                        )}
+
                         <ShortcutHelpButton shortcuts={VOLUME_SHORTCUTS} />
 
                         <div className="relative" ref={moreToolsMenuRef}>
@@ -12030,6 +12061,8 @@ Tambahkan catatan bahwa ini bukan diagnosis final dan perlu review radiolog/dokt
                         mode={sessionModalMode || 'save'}
                         annotationCount={annotations.length}
                         measurementCount={measurementCount}
+                        implantCount={implantPlacements.length}
+                        nerveCount={nerveCanals.filter((c) => Array.isArray(c?.points) && c.points.length > 0).length}
                         loading={sessionSaving}
                         error={sessionError}
                         onClose={() => {

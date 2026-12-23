@@ -45,6 +45,9 @@ async function fetchPicture(studyKey, { seriesUid, instance }, shareToken, signa
   return { ...picture, calibrationKey: info.calibrationKey };
 }
 
+/** Which picture of which study a result is about. */
+export const sourceKey = (study, image) => `${study?.folderName || study?.id || ''}|${image?.key || ''}`;
+
 /**
  * Loads one entry of `useStudyImages`: a scan, or a radiograph shaped like one. `key` says
  * which one the result is about; without a study or an image there is nothing to load.
@@ -59,7 +62,7 @@ export default function useSourceVolume(study, image) {
 
   useEffect(() => {
     if (!studyKey || !seriesUid) return undefined;
-    const key = `${studyKey}|${imageKey}`;
+    const key = sourceKey(study, image);
     if (cache.has(key)) {
       // The one used last goes last, so opening a second scan never throws out this one.
       const known = cache.get(key);
@@ -103,7 +106,7 @@ export default function useSourceVolume(study, image) {
       if (!controller.signal.aborted) setResult({ key, volume: null, progress: null, error });
     });
     return () => controller.abort();
-    // `imageKey` stands for `image`.
+    // `studyKey` and `imageKey` stand for `study` and `image`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt, imageKey, seriesUid, shareToken, studyKey]);
 

@@ -3,7 +3,7 @@ import { http } from '../../../../utils/httpClient';
 import { causeOf } from './state/problem.mjs';
 import { fitSpots } from './volume/through.mjs';
 import { refinePicture } from './volume/refine.mjs';
-import useSourceVolume from './volume/useSourceVolume';
+import useSourceVolume, { sourceKey } from './volume/useSourceVolume';
 import useAlignment from './useAlignment';
 import { loadStudyImages } from './useStudyImages';
 import { formatDay, formatNumber, t } from './strings.id.mjs';
@@ -71,8 +71,9 @@ export default function useComparison({ study, image, images, volume, readOnly }
   const startRef = useRef(null);
   const exam = exams.find(({ id }) => id === chosenId) || null;
 
-  const { key, volume: found, progress, error, retry } = useSourceVolume(exam?.study, exam?.image);
-  const loaded = exam && key === `${exam.study.folderName || exam.study.id}|${exam.image.key}` ? found : null;
+  // Just after another one was chosen, what is there is still about the one before.
+  const { key, retry, ...found } = useSourceVolume(exam?.study, exam?.image);
+  const { volume: loaded = null, progress = null, error = null } = exam && key === sourceKey(exam.study, exam.image) ? found : {};
   const alignment = useAlignment({ here: volume, there: loaded, id: `${study.id}|${image.key}+${exam?.id}` });
   const { fit, lay, settle } = alignment;
 

@@ -747,7 +747,12 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
   .ws-top .ws-btn.is-drop span { display: none; }
 }
 @container (max-width: 900px) { .ws-top .ws-cell { width: 34px; } }
-@container (max-width: 848px) { .ws-top > .ws-sep { display: none; } }
+@container (max-width: 848px) {
+  .ws-top > .ws-sep { display: none; }
+  /* The sign and the way out stay; the words are still read out. */
+  .ws-save:is(.is-failed, .is-conflict) > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .ws-top:has(.is-failed, .is-conflict) .ws-identity.ws-identity { flex-basis: 84px; }
+}
 @media (max-width: 1040px) { .ws-status :is(.ws-levels, .ws-reading) { display: none; } }
 @media (max-width: 640px) { .ws-status > :first-child { flex: 0 1 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
 /* On a phone, where a shared study may be opened, the bar takes a second line. */

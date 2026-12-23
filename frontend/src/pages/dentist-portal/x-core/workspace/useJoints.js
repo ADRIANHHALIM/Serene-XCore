@@ -13,10 +13,12 @@ function openFinder(volume) {
   const worker = new Worker(new URL('./volume/joint.worker.mjs', import.meta.url), { type: 'module' });
   const waiting = new Map();
   let last = 0;
+  let closed = false;
   const failAll = (error) => { waiting.forEach(({ reject }) => reject(error)); waiting.clear(); };
   worker.onmessage = ({ data: { id, result, error } }) => { const { resolve, reject } = waiting.get(id) || {}; waiting.delete(id); if (error) reject?.(new Error(error)); else resolve?.(result); };
   worker.onerror = (event) => failAll(new Error(event.message || 'Worker berhenti'));
   const ask = (type, payload, ...data) => new Promise((resolve, reject) => {
+    if (closed) { reject(new Error('Ditutup')); return; }
     last += 1;
     waiting.set(last, { resolve, reject });
     worker.postMessage({ id: last, type, payload }, data.map(({ buffer }) => buffer));
@@ -47,7 +49,7 @@ function openFinder(volume) {
       }
       return joints;
     },
-    close: () => { failAll(new Error('Ditutup')); worker.terminate(); },
+    close: () => { closed = true; failAll(new Error('Ditutup')); worker.terminate(); },
   };
 }
 

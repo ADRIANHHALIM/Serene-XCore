@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
-import useSourceVolume from './volume/useSourceVolume';
+import useSourceVolume, { sourceKey } from './volume/useSourceVolume';
 import { buildWindowLut, buildWindowPresets, windowAcross } from './volume/windowing.mjs';
 import { through } from './volume/align.mjs';
 import { causeOf } from './state/problem.mjs';
@@ -54,7 +54,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   const image = known?.find(({ key }) => key === chosenKey)
     || known?.find(({ seriesUid }) => seriesUid === study.selectedSeriesUid)
     || (!flat || images ? single : null);
-  const { volume, progress, error, retry } = useSourceVolume(study, image);
+  const { key, volume, progress, error, retry } = useSourceVolume(study, image);
   const strip = known?.length > 1 ? <StudyStrip images={known} current={image} onChoose={setChosenKey} /> : null;
   const go = useCallback((step) => {
     const at = known?.findIndex(({ key }) => key === image?.key) ?? -1;
@@ -62,7 +62,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
     if (next) setChosenKey(next.key);
   }, [image?.key, known]);
 
-  if (volume && image && volume.seriesUid === image.seriesUid) {
+  if (volume && image && key === sourceKey(study, image)) {
     return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} approval={approval} onBack={onBack} />;
   }
 

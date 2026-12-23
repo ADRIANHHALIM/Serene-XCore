@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use dicom_dictionary_std::tags;
-use dicom_pixeldata::PixelDecoder;
+use dicom_pixeldata::{ConvertOptions, ModalityLutOption, PixelDecoder};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -14,13 +14,13 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dicom::open_dicom_robust;
+use crate::dicom::{open_dicom_robust, rescale_of};
 use crate::error::ImagingError;
 use crate::morita::load_jm_volume_calibrated;
 use crate::scalar_stats::{
     compute_scalar_stats, compute_scalar_stats_chunks, ScalarStatsContext, VolumeScalarStats,
 };
-use crate::types::SeriesInfo;
+use crate::types::{InstanceInfo, SeriesInfo};
 
 pub const HU_MIN: f32 = -1000.0;
 pub const HU_MAX: f32 = 3000.0;
@@ -185,6 +185,17 @@ pub struct VolumeCacheMeta {
     /// False when the scan states no voxel size and `spacing` is a placeholder.
     #[serde(default = "default_true")]
     pub spacing_known: bool,
+    /// Slices that are not among the files. Their place in the volume is kept and left
+    /// empty. Absent in caches from before places were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_slices: Option<usize>,
+}
+
+impl VolumeCacheMeta {
+    /// Caches written by an earlier version that lost greys or pushed slices together.
+    pub fn is_outdated(&self) -> bool {
+        self.raw_range.is_none() || (!self.uniform_slice_spacing && self.missing_slices.is_none())
+    }
 }
 
 fn default_true() -> bool {
@@ -250,8 +261,11 @@ pub fn decode_dicom_frame(
                 "DICOM frame has zero dimensions".to_string(),
             ));
         }
+        // The numbers as they are stored. Left to itself the library applies slope and
+        // intercept, and whoever asked for this frame applies them as well.
+        let stored = ConvertOptions::new().with_modality_lut(ModalityLutOption::None);
         let values = decoded
-            .to_vec::<f32>()
+            .to_vec_with_options::<f32>(&stored)
             .map_err(|e| ImagingError::Dicom(format!("Failed to convert pixels to f32: {e}")))?;
         return Ok(DecodedDicomFrame {
             cols,
@@ -299,8 +313,11 @@ pub fn decode_dicom_frame(
     let pixel_el = obj
         .element(tags::PIXEL_DATA)
         .map_err(|_| ImagingError::Dicom("Missing PixelData tag".to_string()))?;
-    let raw_bytes = pixel_el.to_bytes().map_err(|e| {
-        ImagingError::Dicom(format!("PixelData cannot be decoded as raw bytes: {e}"))
+    let raw_bytes = pixel_el.to_bytes().map_err(|_| {
+        ImagingError::Dicom(format!(
+            "This picture is stored with a compression that is not supported ({}). Export it again without compression, or as JPEG Lossless or JPEG 2000",
+            obj.meta().transfer_syntax().trim_end_matches('\0')
+        ))
     })?;
 
     let samples_per_frame = (rows as usize) * (cols as usize) * (samples_per_pixel as usize);
@@ -355,56 +372,85 @@ pub fn decode_dicom_frame(
     })
 }
 
-pub fn read_dicom_slice_hu(path: &Path) -> Result<(Vec<f32>, usize, usize), ImagingError> {
-    let obj = open_dicom_robust(path)?;
-
-    let rescale_slope = obj
-        .element(tags::RESCALE_SLOPE)
-        .ok()
-        .and_then(|e| e.to_float64().ok())
-        .filter(|v| v.is_finite() && *v != 0.0)
-        .unwrap_or(1.0) as f32;
-    let rescale_intercept = obj
-        .element(tags::RESCALE_INTERCEPT)
-        .ok()
-        .and_then(|e| e.to_float64().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0) as f32;
-
-    let decoded = decode_dicom_frame(&obj, 0)?;
-
+fn slice_values(
+    obj: &dicom_object::DefaultDicomObject,
+    frame: usize,
+) -> Result<(Vec<f32>, usize, usize), ImagingError> {
+    let (slope, intercept) = rescale_of(obj, frame);
+    let decoded = decode_dicom_frame(obj, frame as u32)?;
     let cols = decoded.cols as usize;
     let rows = decoded.rows as usize;
-    let samples_per_pixel = decoded.samples_per_pixel as usize;
-    let expected_pixels = rows * cols;
-
-    let mut hu_pixels = Vec::with_capacity(expected_pixels);
-    if samples_per_pixel == 1 {
-        for &val in decoded.values.iter().take(expected_pixels) {
-            hu_pixels.push(val * rescale_slope + rescale_intercept);
-        }
-    } else {
-        for chunk in decoded
-            .values
-            .chunks_exact(samples_per_pixel)
-            .take(expected_pixels)
-        {
-            let luma = if samples_per_pixel >= 3 {
-                0.299 * chunk[0] + 0.587 * chunk[1] + 0.114 * chunk[2]
-            } else {
-                chunk[0]
-            };
-            hu_pixels.push(luma * rescale_slope + rescale_intercept);
-        }
-    }
-
-    if hu_pixels.len() < expected_pixels {
+    let samples = usize::from(decoded.samples_per_pixel).max(1);
+    let grey = |sample: &[f32]| match sample {
+        [r, g, b, ..] => 0.299 * r + 0.587 * g + 0.114 * b,
+        _ => sample[0],
+    };
+    let values: Vec<f32> = decoded
+        .values
+        .chunks_exact(samples)
+        .take(rows * cols)
+        .map(|sample| grey(sample) * slope + intercept)
+        .collect();
+    if values.len() < rows * cols {
         return Err(ImagingError::Dicom(
             "Decoded PixelData shorter than Rows * Columns".to_string(),
         ));
     }
+    Ok((values, cols, rows))
+}
 
-    Ok((hu_pixels, cols, rows))
+/// The slices of a scan in the order of `instances`. A file with many frames is opened once.
+fn read_slices(instances: &[InstanceInfo]) -> Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> {
+    let mut by_file: Vec<(&Path, Vec<(usize, usize)>)> = Vec::new();
+    let mut known: HashMap<&Path, usize> = HashMap::new();
+    for (slot, instance) in instances.iter().enumerate() {
+        let frame = instance.frame_index.unwrap_or(0).max(0) as usize;
+        let at = *known.entry(&instance.file_path).or_insert_with(|| {
+            by_file.push((&instance.file_path, Vec::new()));
+            by_file.len() - 1
+        });
+        by_file[at].1.push((slot, frame));
+    }
+    let read: Result<Vec<Vec<_>>, ImagingError> = by_file
+        .par_iter()
+        .map(|(path, frames)| {
+            let obj = open_dicom_robust(path)?;
+            frames
+                .par_iter()
+                .map(|(slot, frame)| Ok((*slot, slice_values(&obj, *frame)?)))
+                .collect()
+        })
+        .collect();
+    let mut slices: Vec<_> = read?.into_iter().flatten().collect();
+    slices.sort_by_key(|(slot, _)| *slot);
+    Ok(slices.into_iter().map(|(_, slice)| slice).collect())
+}
+
+/// The place of every slice when some are missing from the files. Pushing the others
+/// together would shorten the jaw and move everything behind the gap. `None` when nothing is
+/// missing, or when the gaps are not whole slices and no even volume can hold them.
+fn places_of_slices(series: &SeriesInfo) -> Option<Vec<usize>> {
+    let step = series.spacing[2];
+    if series.uniform_slice_spacing || step <= 0.0 {
+        return None;
+    }
+    let positions: Vec<[f64; 3]> = series
+        .instances
+        .iter()
+        .map(|instance| instance.image_position_patient)
+        .collect::<Option<_>>()?;
+    let first = positions.first()?;
+    let places: Vec<f64> = positions
+        .iter()
+        .map(|p| {
+            let apart: f64 = (0..3).map(|k| (p[k] - first[k]).powi(2)).sum();
+            apart.sqrt() / step
+        })
+        .collect();
+    let whole = places.iter().all(|at| (at - at.round()).abs() <= 0.2);
+    let rising = places.windows(2).all(|w| w[1].round() > w[0].round());
+    let sane = *places.last()? < (places.len() * 4) as f64;
+    (whole && rising && sane).then(|| places.iter().map(|at| at.round() as usize).collect())
 }
 
 /// Writes a VTK XML ImageData (`.vti`) file using `vtkZLibDataCompressor` and
@@ -651,6 +697,7 @@ pub fn write_volume_cache_with_stats(
             direction: None,
             uniform_slice_spacing: true,
             spacing_known: true,
+            missing_slices: 0,
         },
         scalar_stats,
         None,
@@ -735,6 +782,7 @@ pub struct VolumeGeometry {
     pub direction: Option<[[f64; 3]; 3]>,
     pub uniform_slice_spacing: bool,
     pub spacing_known: bool,
+    pub missing_slices: usize,
 }
 
 pub fn write_volume_cache_with_quality(
@@ -752,6 +800,7 @@ pub fn write_volume_cache_with_quality(
         direction,
         uniform_slice_spacing,
         spacing_known,
+        missing_slices,
     } = *geometry;
     let cache_dir = volume_cache_dir(study_dir);
     fs::create_dir_all(&cache_dir)?;
@@ -799,6 +848,7 @@ pub fn write_volume_cache_with_quality(
         direction,
         uniform_slice_spacing,
         spacing_known,
+        missing_slices: Some(missing_slices),
     };
     write_volume_meta(&meta_path, &meta)?;
 
@@ -872,7 +922,7 @@ pub fn find_cached_vti_for_quality(
     let meta_bytes = fs::read(&meta_path).ok()?;
     let meta: VolumeCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
     let raw_path = sidecar_sibling(&meta_path, &meta.raw_file).ok()?;
-    if !raw_path.is_file() || meta.raw_range.is_none() {
+    if !raw_path.is_file() || meta.is_outdated() {
         return None;
     }
 
@@ -1656,18 +1706,15 @@ where
 
     // The rendering volume keeps the `[0, 1]` scale its presets were tuned on; the `.raw`
     // that people measure and read values on is written from the scanner's own numbers.
-    let native_slices: Vec<Vec<f32>>;
+    let mut native_slices: Vec<Vec<f32>>;
+    let mut missing_slices = 0;
+    let mut evenly_spaced = series.uniform_slice_spacing;
     let (voxels_x_fastest, dims, spacing, origin, scalar_stats) =
         if let Some(ref morita_header) = series.morita_volume {
             // Always decode at the scanner's own resolution: the `.raw` cache is what clinicians
             // measure on. Only the 3D rendering volume below is resampled to `quality`.
             let loaded = load_jm_volume_calibrated(morita_header, None)?;
-            let (vol_xyz, dims, spacing, origin) = (
-                loaded.normalized,
-                loaded.dims,
-                loaded.spacing,
-                loaded.origin,
-            );
+            let (dims, spacing, origin) = (loaded.dims, loaded.spacing, loaded.origin);
             let stats = compute_scalar_stats(
                 &loaded.native_samples,
                 ScalarStatsContext {
@@ -1680,18 +1727,24 @@ where
             );
             // Convert Morita CArray3D (x,y,z) where z varies fastest into VTK X-fastest order.
             let [nx, ny, nz] = dims;
-            let mut x_fastest = vec![0.0f32; nx * ny * nz];
             let mut native = vec![0.0f32; nx * ny * nz];
-            for x in 0..nx {
-                for y in 0..ny {
-                    for z in 0..nz {
-                        let src_idx = (x * ny + y) * nz + z;
-                        let dst_idx = x + nx * (y + ny * z);
-                        x_fastest[dst_idx] = vol_xyz[src_idx];
-                        native[dst_idx] = loaded.native[src_idx];
+            native
+                .par_chunks_mut(nx * ny)
+                .enumerate()
+                .for_each(|(z, slice)| {
+                    for (at, voxel) in slice.iter_mut().enumerate() {
+                        *voxel = loaded.native[(at % nx * ny + at / nx) * nz + z];
                     }
-                }
-            }
+                });
+            let (low, span) = (
+                loaded.native_low as f32,
+                (loaded.native_high - loaded.native_low) as f32,
+            );
+            drop(loaded);
+            let x_fastest: Vec<f32> = native
+                .par_iter()
+                .map(|v| ((v - low) / span).clamp(0.0, 1.0))
+                .collect();
             native_slices = vec![native];
             (x_fastest, dims, spacing, origin, stats)
         } else {
@@ -1701,18 +1754,18 @@ where
                 ));
             }
 
-            let slices: Result<Vec<(Vec<f32>, usize, usize)>, ImagingError> = series
-                .instances
-                .par_iter()
-                .map(|inst| read_dicom_slice_hu(&inst.file_path))
-                .collect();
-            let slices = slices?;
+            let slices = read_slices(&series.instances)?;
 
             let (_, nx, ny) = slices[0];
-            let nz = slices.len();
+            let places = places_of_slices(series);
+            let place = |at: usize| places.as_ref().map_or(at, |places| places[at]);
+            let nz = place(slices.len() - 1) + 1;
+            missing_slices = nz - slices.len();
+            evenly_spaced |= places.is_some();
             let mut x_fastest = vec![0.0f32; nx * ny * nz];
 
-            for (z, (slice_hu, cols, rows)) in slices.iter().enumerate() {
+            for (at, (slice_hu, cols, rows)) in slices.iter().enumerate() {
+                let z = place(at);
                 if *cols != nx || *rows != ny {
                     return Err(ImagingError::InvalidInput(
                         "Inconsistent DICOM slice dimensions within 3D series".to_string(),
@@ -1737,6 +1790,22 @@ where
                 },
             );
             native_slices = slices.into_iter().map(|(hu, _, _)| hu).collect();
+            if let Some(places) = places {
+                // Empty means as dark as the darkest spot: seen at once, and never tissue.
+                let lowest = native_slices
+                    .par_iter()
+                    .flatten()
+                    .copied()
+                    .reduce(|| f32::INFINITY, f32::min);
+                let mut placed = vec![Vec::new(); nz];
+                for (slice, z) in native_slices.into_iter().zip(places) {
+                    placed[z] = slice;
+                }
+                for slice in placed.iter_mut().filter(|slice| slice.is_empty()) {
+                    *slice = vec![lowest; nx * ny];
+                }
+                native_slices = placed;
+            }
 
             (
                 x_fastest,
@@ -1770,7 +1839,8 @@ where
             spacing,
             origin,
             direction: series.direction,
-            uniform_slice_spacing: series.uniform_slice_spacing,
+            uniform_slice_spacing: evenly_spaced,
+            missing_slices,
             spacing_known: series.spacing_source.is_some(),
         },
         scalar_stats,

@@ -4,6 +4,8 @@ mod capture_store_tests;
 mod dicom_2d_rendering;
 #[path = "integration/geometry_tests.rs"]
 mod geometry_tests;
+#[path = "integration/machine_formats.rs"]
+mod machine_formats;
 #[path = "integration/parser_tests.rs"]
 mod parser_tests;
 #[path = "integration/scalar_stats_tests.rs"]

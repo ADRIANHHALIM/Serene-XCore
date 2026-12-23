@@ -355,6 +355,7 @@ export const t = Object.freeze({
     showAll: 'Tampilkan semua',
     mirrored: 'Foto dicerminkan: kiri dan kanan tertukar dari aslinya',
     placeholderScale: 'Ukuran voxel tidak tercatat: angka mm tidak bisa dipercaya',
+    missingSlices: (count) => `${count} irisan tidak ada di berkasnya: bagian itu hitam`,
     unevenSlices: 'Jarak antaririsan tidak rata: ukuran tegak lurus irisan bisa meleset',
     hidden: (count) => `${count} objek disembunyikan`,
     waiting: (count) => `${count} implan belum tampil karena foto ini belum berskala`,

@@ -10,7 +10,7 @@ use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use xcore_domain::models::SliceAxis;
 
-use crate::dicom::open_dicom_robust;
+use crate::dicom::{open_dicom_robust, rescale_of};
 use crate::error::ImagingError;
 use crate::scalar_stats::{compute_scalar_stats_from_normalized_samples, VolumeScalarStats};
 use crate::storage_io::read_bytes_transparent;
@@ -570,11 +570,9 @@ struct Radiograph {
 fn rescaled_pixels(
     obj: &dicom_object::DefaultDicomObject,
     decoded: crate::vti::DecodedDicomFrame,
+    frame: u32,
 ) -> Result<Radiograph, ImagingError> {
-    let slope = parse_first_dicom_float(obj, tags::RESCALE_SLOPE)
-        .filter(|&v| v != 0.0)
-        .unwrap_or(1.0);
-    let intercept = parse_first_dicom_float(obj, tags::RESCALE_INTERCEPT).unwrap_or(0.0);
+    let (slope, intercept) = rescale_of(obj, frame as usize);
     let is_monochrome1 = obj
         .element(tags::PHOTOMETRIC_INTERPRETATION)
         .ok()
@@ -658,7 +656,7 @@ pub fn load_2d_source(
     let Radiograph {
         mut pixels,
         is_monochrome1,
-    } = rescaled_pixels(&obj, decoded)?;
+    } = rescaled_pixels(&obj, decoded, frame)?;
     let (mut low, mut high) = pixels
         .iter()
         .filter(|v| v.is_finite())
@@ -766,7 +764,7 @@ pub fn render_2d_instance_png_with_options(
     let Radiograph {
         pixels,
         is_monochrome1,
-    } = rescaled_pixels(&obj, decoded)?;
+    } = rescaled_pixels(&obj, decoded, target_frame)?;
     let (low, high) = match (wc_override, ww_override) {
         (Some(wc), Some(ww)) if ww.is_finite() && ww > 0.0 && wc.is_finite() => {
             (wc - ww * 0.5, wc + ww * 0.5)

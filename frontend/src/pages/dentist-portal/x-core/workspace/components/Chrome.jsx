@@ -143,6 +143,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
       {!volume.spacingKnown && warn(t.status.placeholderScale)}
       {!volume.flat && !volume.orientationKnown && warn(t.status.orientationUnknown)}
       {!volume.uniformSliceSpacing && warn(t.status.unevenSlices)}
+      {volume.missingSlices > 0 && warn(t.status.missingSlices(volume.missingSlices))}
       {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
       <span className="ws-status-end">
         {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}

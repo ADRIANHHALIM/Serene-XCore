@@ -199,7 +199,7 @@ fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
         return false;
     };
     // Without a range the values were cut off when they were stored.
-    meta.raw_range.is_some() && volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
+    !meta.is_outdated() && volume_cache_dir(study_dir).join(&meta.raw_file).is_file()
 }
 
 async fn resolve_or_build_volume_meta(
@@ -823,6 +823,8 @@ pub struct VolumeSourceResponse {
     /// LPS unit vectors of the x, y and z index axes; `null` when the source has none.
     pub direction: Option<[[f64; 3]; 3]>,
     pub uniform_slice_spacing: bool,
+    /// Places kept empty because their slice is not among the files.
+    pub missing_slices: usize,
     pub spacing_known: bool,
     pub byte_length: u64,
     /// Native grey value of stored 0 and 65535.
@@ -908,6 +910,7 @@ pub async fn get_volume_source(
         origin: meta.origin,
         direction: meta.direction,
         uniform_slice_spacing: meta.uniform_slice_spacing,
+        missing_slices: meta.missing_slices.unwrap_or(0),
         spacing_known: meta.spacing_known,
         byte_length: (nx * ny * nz * 2) as u64,
         value_range,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -207,7 +207,7 @@ pub fn detect_dental_modality(
     }
 }
 
-fn tag_string(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<String> {
+fn tag_string(obj: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
     obj.element(tag)
         .ok()
         .and_then(|el| el.to_str().ok())
@@ -215,7 +215,7 @@ fn tag_string(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<String> 
         .filter(|s| !s.is_empty())
 }
 
-fn tag_i32(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<i32> {
+fn tag_i32(obj: &InMemDicomObject, tag: dicom_core::Tag) -> Option<i32> {
     obj.element(tag)
         .ok()
         .and_then(|el| el.to_int::<i32>().ok())
@@ -224,7 +224,7 @@ fn tag_i32(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<i32> {
         })
 }
 
-fn tag_u32(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<u32> {
+fn tag_u32(obj: &InMemDicomObject, tag: dicom_core::Tag) -> Option<u32> {
     obj.element(tag)
         .ok()
         .and_then(|el| el.to_int::<u32>().ok())
@@ -233,7 +233,7 @@ fn tag_u32(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<u32> {
         })
 }
 
-fn tag_f64(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<f64> {
+fn tag_f64(obj: &InMemDicomObject, tag: dicom_core::Tag) -> Option<f64> {
     obj.element(tag)
         .ok()
         .and_then(|el| el.to_float64().ok())
@@ -242,7 +242,92 @@ fn tag_f64(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Option<f64> {
         })
 }
 
-fn tag_f64_vec(obj: &DefaultDicomObject, tag: dicom_core::Tag) -> Vec<f64> {
+/// Files that hold a whole scan describe their frames in functional groups: once for all of
+/// them, or for each one apart. What is said about the frame itself comes first.
+fn functional_group(
+    obj: &InMemDicomObject,
+    frame: usize,
+    group: dicom_core::Tag,
+) -> Option<&InMemDicomObject> {
+    let within = |holder: dicom_core::Tag, item: usize| {
+        obj.element(holder)
+            .ok()?
+            .items()?
+            .get(item)?
+            .element(group)
+            .ok()?
+            .items()?
+            .first()
+    };
+    within(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, frame)
+        .or_else(|| within(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, 0))
+}
+
+/// Slope and intercept from stored numbers to the scanner's own values.
+pub(crate) fn rescale_of(obj: &InMemDicomObject, frame: usize) -> (f32, f32) {
+    let nested = functional_group(obj, frame, tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE);
+    let read = |tag| {
+        tag_f64(obj, tag)
+            .or_else(|| nested.and_then(|group| tag_f64(group, tag)))
+            .filter(|v| v.is_finite())
+    };
+    (
+        read(tags::RESCALE_SLOPE)
+            .filter(|v| *v != 0.0)
+            .unwrap_or(1.0) as f32,
+        read(tags::RESCALE_INTERCEPT).unwrap_or(0.0) as f32,
+    )
+}
+
+fn point(values: &[f64]) -> Option<[f64; 3]> {
+    <[f64; 3]>::try_from(values.get(..3)?).ok()
+}
+
+/// Where each frame of a file lies. Older files with several frames give the place of the
+/// first one and the steps to the others, or only how thick a slice is.
+fn frame_positions(
+    obj: &InMemDicomObject,
+    frames: usize,
+    first: Option<[f64; 3]>,
+    orientation: Option<[f64; 6]>,
+    thickness: Option<f64>,
+) -> Vec<Option<[f64; 3]>> {
+    let stated: Vec<_> = (0..frames)
+        .map(|frame| {
+            functional_group(obj, frame, tags::PLANE_POSITION_SEQUENCE)
+                .and_then(|group| point(&tag_f64_vec(group, tags::IMAGE_POSITION_PATIENT)))
+        })
+        .collect();
+    if stated.iter().all(Option::is_some) {
+        return stated;
+    }
+    let normal = orientation
+        .and_then(direction_from_image_orientation)
+        .map(|d| d[2]);
+    let (Some(first), Some(normal)) = (first, normal) else {
+        return vec![None; frames];
+    };
+    let steps = [tags::GRID_FRAME_OFFSET_VECTOR, tags::SLICE_LOCATION_VECTOR]
+        .into_iter()
+        .map(|tag| tag_f64_vec(obj, tag))
+        .find(|steps| steps.len() == frames);
+    let step = tag_f64(obj, tags::SPACING_BETWEEN_SLICES)
+        .map(f64::abs)
+        .filter(|v| *v > 0.0)
+        .or(thickness);
+    (0..frames)
+        .map(|frame| {
+            let by = match (&steps, step) {
+                (Some(steps), _) => steps[frame] - steps[0],
+                (None, Some(step)) => step * frame as f64,
+                (None, None) => return None,
+            };
+            Some([0, 1, 2].map(|axis| first[axis] + normal[axis] * by))
+        })
+        .collect()
+}
+
+fn tag_f64_vec(obj: &InMemDicomObject, tag: dicom_core::Tag) -> Vec<f64> {
     if let Ok(el) = obj.element(tag) {
         if let Ok(multi) = el.to_multi_float64() {
             return multi;
@@ -294,7 +379,7 @@ fn is_dicom_candidate(path: &Path) -> bool {
     ext.is_none() || numeric_name || has_dicom_preamble(path)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ParsedDicomFile {
     file_path: PathBuf,
     study_uid: Option<String>,
@@ -320,12 +405,15 @@ struct ParsedDicomFile {
     slice_thickness: Option<f64>,
     rows: Option<u32>,
     columns: Option<u32>,
-    number_of_frames: usize,
+    /// Set when the file holds several frames; each is listed as a picture of its own.
+    frame_index: Option<usize>,
     has_pixel_data: bool,
 }
 
-fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
+/// Every picture in a file: one, or as many as it has frames.
+fn parse_single_dicom(path: &Path) -> Option<Vec<ParsedDicomFile>> {
     let obj = open_dicom_robust(path).ok()?;
+    let measures = functional_group(&obj, 0, tags::PIXEL_MEASURES_SEQUENCE);
 
     let modality = tag_string(&obj, tags::MODALITY).unwrap_or_default();
     let sop_class_uid = tag_string(&obj, tags::SOP_CLASS_UID);
@@ -342,11 +430,17 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
     };
 
     let iop_vals = tag_f64_vec(&obj, tags::IMAGE_ORIENTATION_PATIENT);
-    let image_orientation_patient = <[f64; 6]>::try_from(iop_vals.as_slice()).ok();
+    let image_orientation_patient = <[f64; 6]>::try_from(iop_vals.as_slice()).ok().or_else(|| {
+        let group = functional_group(&obj, 0, tags::PLANE_ORIENTATION_SEQUENCE)?;
+        <[f64; 6]>::try_from(tag_f64_vec(group, tags::IMAGE_ORIENTATION_PATIENT).as_slice()).ok()
+    });
 
     // DICOM order is row spacing, column spacing; ours is x, y.
     let spacing_of = |tag| {
-        let values = tag_f64_vec(&obj, tag);
+        let mut values = tag_f64_vec(&obj, tag);
+        if values.is_empty() {
+            values = measures.map_or_else(Vec::new, |group| tag_f64_vec(group, tag));
+        }
         (values.len() >= 2 && values[0] > 0.0 && values[1] > 0.0).then(|| [values[1], values[0]])
     };
     let detector_spacing = spacing_of(tags::IMAGER_PIXEL_SPACING);
@@ -377,7 +471,11 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
         .filter(|&n| n > 0)
         .unwrap_or(1) as usize;
 
-    Some(ParsedDicomFile {
+    let slice_thickness = tag_f64(&obj, tags::SLICE_THICKNESS)
+        .or_else(|| measures.and_then(|group| tag_f64(group, tags::SLICE_THICKNESS)))
+        .filter(|&v| v > 0.0);
+
+    let parsed = ParsedDicomFile {
         file_path: path.to_path_buf(),
         study_uid: tag_string(&obj, tags::STUDY_INSTANCE_UID),
         study_date: tag_string(&obj, tags::STUDY_DATE),
@@ -404,12 +502,108 @@ fn parse_single_dicom(path: &Path) -> Option<ParsedDicomFile> {
         pixel_spacing: pixel_scale.map(|scale| scale.mm),
         pixel_scale,
         device,
-        slice_thickness: tag_f64(&obj, tags::SLICE_THICKNESS).filter(|&v| v > 0.0),
+        slice_thickness,
         rows: tag_u32(&obj, tags::ROWS),
         columns: tag_u32(&obj, tags::COLUMNS),
-        number_of_frames,
+        frame_index: None,
         has_pixel_data,
-    })
+    };
+    if number_of_frames < 2 {
+        return Some(vec![parsed]);
+    }
+    let positions = frame_positions(
+        &obj,
+        number_of_frames,
+        image_position_patient,
+        image_orientation_patient,
+        slice_thickness,
+    );
+    Some(
+        positions
+            .into_iter()
+            .enumerate()
+            .map(|(frame, position)| ParsedDicomFile {
+                frame_index: Some(frame),
+                image_position_patient: position.or(image_position_patient),
+                ..parsed.clone()
+            })
+            .collect(),
+    )
+}
+
+/// The body axis a slice looks along, for slices that say how they lie.
+fn facing(file: &ParsedDicomFile) -> Option<&'static str> {
+    let normal = direction_from_image_orientation(file.image_orientation_patient?)?[2];
+    let along = (0..3).max_by(|a, b| normal[*a].abs().total_cmp(&normal[*b].abs()))?;
+    Some(["sagittal", "coronal", "axial"][along])
+}
+
+/// Machines file more under one series than one stack of slices: a scout view, or the same
+/// scan cut three ways. Those are taken apart. The largest stack keeps the number of the
+/// series, so what was drawn on it stays with it; the others get a name of their own that
+/// is the same at every visit.
+fn split_stacks(
+    series_uid: &str,
+    files: Vec<ParsedDicomFile>,
+) -> Vec<(String, Vec<ParsedDicomFile>)> {
+    let volume = files
+        .first()
+        .is_some_and(|f| NATIVE_3D_MODALITIES.contains(&f.modality.trim().to_uppercase().as_str()));
+    if !volume {
+        return vec![(series_uid.to_string(), files)];
+    }
+    let mut stacks: Vec<(
+        (Option<u32>, Option<u32>, &'static str),
+        Vec<ParsedDicomFile>,
+    )> = Vec::new();
+    let mut unsure = Vec::new();
+    for file in files {
+        let Some(facing) = facing(&file) else {
+            unsure.push(file);
+            continue;
+        };
+        let key = (file.rows, file.columns, facing);
+        match stacks.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, stack)) => stack.push(file),
+            None => stacks.push((key, vec![file])),
+        }
+    }
+    // A slice that does not say how it lies goes with those of its size.
+    for file in unsure {
+        let size = (file.rows, file.columns);
+        match stacks
+            .iter_mut()
+            .filter(|((rows, columns, _), _)| (*rows, *columns) == size)
+            .max_by_key(|(_, stack)| stack.len())
+        {
+            Some((_, stack)) => stack.push(file),
+            None => stacks.push(((size.0, size.1, "stack"), vec![file])),
+        }
+    }
+    let rank = |facing: &str| usize::from(facing != "axial");
+    stacks.sort_by(|((r1, c1, f1), a), ((r2, c2, f2), b)| {
+        b.len()
+            .cmp(&a.len())
+            .then_with(|| rank(f1).cmp(&rank(f2)))
+            .then_with(|| f1.cmp(f2))
+            .then_with(|| (r2, c2).cmp(&(r1, c1)))
+    });
+    stacks
+        .into_iter()
+        .enumerate()
+        .map(|(at, ((rows, columns, facing), stack))| {
+            let name = if at == 0 {
+                series_uid.to_string()
+            } else {
+                format!(
+                    "{series_uid}~{facing}-{}x{}",
+                    columns.unwrap_or(0),
+                    rows.unwrap_or(0)
+                )
+            };
+            (name, stack)
+        })
+        .collect()
 }
 
 /// What a projection image says about its own scale (PS3.3, 10.7.1.3). Sizes at the
@@ -497,6 +691,7 @@ fn sort_dicom_files_deterministically(files: &mut [ParsedDicomFile], normal: [f6
             inst_a
                 .cmp(&inst_b)
                 .then_with(|| a.file_path.cmp(&b.file_path))
+                .then_with(|| a.frame_index.cmp(&b.frame_index))
         }
     });
 }
@@ -570,7 +765,9 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             spacing,
             spacing_source: Some(SpacingSource::Object),
             origin,
-            direction: None,
+            direction: vol
+                .turned
+                .then_some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
             uniform_slice_spacing: true,
             dimensions: Some(dims),
             instances: vec![InstanceInfo {
@@ -616,10 +813,18 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
     }
 
     // Parallel DICOM header parsing via rayon
-    let parsed_dicoms: Vec<ParsedDicomFile> = dicom_candidates
+    dicom_candidates.sort();
+    let mut parsed_dicoms: Vec<ParsedDicomFile> = dicom_candidates
         .par_iter()
         .filter_map(|path| parse_single_dicom(path))
+        .flatten()
         .collect();
+    // An export copied into two folders is still one set of slices.
+    let mut seen = HashSet::new();
+    parsed_dicoms.retain(|file| match &file.sop_instance_uid {
+        Some(sop) => seen.insert((sop.clone(), file.frame_index)),
+        None => true,
+    });
 
     if let Some(first) = parsed_dicoms.first() {
         metadata.study_instance_uid = first.study_uid.clone();
@@ -638,20 +843,20 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             .push(item);
     }
 
-    let mut sorted_uids: Vec<String> = grouped.keys().cloned().collect();
-    sorted_uids.sort();
+    let mut stacks: Vec<(String, Vec<ParsedDicomFile>)> = grouped
+        .into_iter()
+        .flat_map(|(series_uid, files)| split_stacks(&series_uid, files))
+        .collect();
+    stacks.sort_by(|a, b| a.0.cmp(&b.0));
 
-    for series_uid in sorted_uids {
-        let Some(mut files) = grouped.remove(&series_uid) else {
-            continue;
-        };
+    for (series_uid, mut files) in stacks {
         let direction = series_direction(&files);
         let normal = direction.map_or([0.0, 0.0, 1.0], |d| d[2]);
         sort_dicom_files_deterministically(&mut files, normal);
         let slice_geometry = measure_slice_geometry(&files, normal);
 
         let first = &files[0];
-        let total_frames: usize = files.iter().map(|f| f.number_of_frames.max(1)).sum();
+        let total_frames = files.len();
         let has_pixel = files.iter().any(|f| f.has_pixel_data);
         let classification = classify_series(
             total_frames,
@@ -701,53 +906,27 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
         let mut image_index: i32 = 0;
 
         for parsed in &files {
-            if parsed.number_of_frames > 1 {
-                for frame_idx in 0..parsed.number_of_frames {
-                    let key = SourceInstanceKey::compute(
-                        &series_uid,
-                        parsed.sop_instance_uid.as_deref(),
-                        Some(frame_idx as i32),
-                        Some(image_index),
-                    );
-                    instances.push(InstanceInfo {
-                        file_path: parsed.file_path.clone(),
-                        sop_instance_uid: parsed.sop_instance_uid.clone(),
-                        instance_number: parsed.instance_number,
-                        slice_location: parsed.slice_location,
-                        image_position_patient: parsed.image_position_patient,
-                        frame_index: Some(frame_idx as i32),
-                        image_index,
-                        rows: parsed.rows,
-                        columns: parsed.columns,
-                        pixel_scale: parsed.pixel_scale,
-                        device: parsed.device.clone(),
-                        source_instance_key: key,
-                    });
-                    image_index += 1;
-                }
-            } else {
-                let key = SourceInstanceKey::compute(
+            let frame_index = parsed.frame_index.map(|frame| frame as i32);
+            instances.push(InstanceInfo {
+                file_path: parsed.file_path.clone(),
+                sop_instance_uid: parsed.sop_instance_uid.clone(),
+                instance_number: parsed.instance_number,
+                slice_location: parsed.slice_location,
+                image_position_patient: parsed.image_position_patient,
+                frame_index,
+                image_index,
+                rows: parsed.rows,
+                columns: parsed.columns,
+                pixel_scale: parsed.pixel_scale,
+                device: parsed.device.clone(),
+                source_instance_key: SourceInstanceKey::compute(
                     &series_uid,
                     parsed.sop_instance_uid.as_deref(),
-                    None,
+                    frame_index,
                     Some(image_index),
-                );
-                instances.push(InstanceInfo {
-                    file_path: parsed.file_path.clone(),
-                    sop_instance_uid: parsed.sop_instance_uid.clone(),
-                    instance_number: parsed.instance_number,
-                    slice_location: parsed.slice_location,
-                    image_position_patient: parsed.image_position_patient,
-                    frame_index: None,
-                    image_index,
-                    rows: parsed.rows,
-                    columns: parsed.columns,
-                    pixel_scale: parsed.pixel_scale,
-                    device: parsed.device.clone(),
-                    source_instance_key: key,
-                });
-                image_index += 1;
-            }
+                ),
+            });
+            image_index += 1;
         }
 
         series_list.push(SeriesInfo {

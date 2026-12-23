@@ -2,6 +2,7 @@ use std::path::Path;
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use md5::{Digest, Md5};
+use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::error::ImagingError;
@@ -11,6 +12,27 @@ use crate::types::MoritaVolumeHeader;
 pub const JM_VOLUME_MAGIC: &[u8] = b"JmVolumeVersion=";
 pub const JM_VOLUME_ARRAY_MARKER: &[u8] = b"CArray3D";
 pub const JM_VOLUME_BACKGROUND: i16 = -32768;
+
+/// How a `.vol` lies in the patient. Its x and y axes run at 45 degrees to the body and in
+/// mirrored order: patient x = (y - x) / sqrt 2, patient y = (x + y) / sqrt 2, z unchanged.
+/// Found by laying eight volumes over the DICOM export of the same scan (0.08, 0.125 and
+/// 0.25 mm, three fields of view): all agree within 0.1 degree. The matrix is its own inverse.
+pub const STORED_TURN: [[f64; 2]; 2] = [
+    [
+        -std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ],
+    [
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ],
+];
+/// The start angle of the machine in every file this was found on. A file with another one
+/// may lie differently, and is then reported as of unknown orientation.
+const KNOWN_START_ANGLE: f64 = 2.26893;
+/// The DICOM export holds a hundred times the value that `MinValue..MaxValue` spans.
+const EXPORT_SCALE: f64 = 100.0;
+
 pub const DEFAULT_PIXEL_SPACING: f64 = 0.25;
 pub const DEFAULT_SLICE_THICKNESS: f64 = 1.0;
 
@@ -40,42 +62,43 @@ fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usiz
 }
 
 fn extract_xml_float_attr(xml: &str, tag_name: &str, fallback: f64) -> f64 {
-    let needle = format!("<{tag_name}");
-    let Some(tag_pos) = xml.find(&needle) else {
-        return fallback;
-    };
-    let rest = &xml[tag_pos + needle.len()..];
-    let Some(end_pos) = rest.find('>') else {
-        return fallback;
-    };
-    let tag_body = &rest[..end_pos];
-    let Some(val_pos) = tag_body.find("value=") else {
-        return fallback;
-    };
-    let after_eq = &tag_body[val_pos + 6..].trim_start();
-    let quote = match after_eq.chars().next() {
-        Some('"') => '"',
-        Some('\'') => '\'',
-        _ => return fallback,
-    };
-    let quoted = &after_eq[1..];
-    let Some(close) = quoted.find(quote) else {
-        return fallback;
-    };
-    match quoted[..close].trim().parse::<f64>() {
-        Ok(val) if val.is_finite() && val > 0.0 => val,
-        _ => fallback,
-    }
+    xml_float(xml, tag_name)
+        .filter(|v| *v > 0.0)
+        .unwrap_or(fallback)
 }
 
-fn morita_volume_uid(file_path: &Path, study_path: &Path) -> String {
+fn xml_float(xml: &str, tag_name: &str) -> Option<f64> {
+    let tag_pos = xml.find(&format!("<{tag_name}"))?;
+    let rest = &xml[tag_pos + tag_name.len() + 1..];
+    let tag_body = &rest[..rest.find('>')?];
+    let after_eq = tag_body[tag_body.find("value=")? + 6..].trim_start();
+    let quote = after_eq
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\''))?;
+    let quoted = &after_eq[1..];
+    quoted[..quoted.find(quote)?]
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// A volume that is laid straight gets another name than the mirrored one it used to be:
+/// what was drawn on that one would now lie in the wrong place.
+fn morita_volume_uid(file_path: &Path, study_path: &Path, turned: bool) -> String {
     let relative = file_path
         .strip_prefix(study_path)
         .unwrap_or(file_path)
         .to_string_lossy()
         .replace('\\', "/");
     let digest = Md5::digest(relative.as_bytes());
-    format!("morita_volume_{}", hex::encode(digest))
+    let kind = if turned {
+        "morita_lps"
+    } else {
+        "morita_volume"
+    };
+    format!("{kind}_{}", hex::encode(digest))
 }
 
 pub fn read_jm_volume_header(
@@ -151,11 +174,30 @@ pub fn read_jm_volume_header(
         extract_xml_float_attr(&xml_str, "tfYGridSize", DEFAULT_PIXEL_SPACING),
         extract_xml_float_attr(&xml_str, "tfZGridSize", DEFAULT_PIXEL_SPACING),
     ];
-    let origin = [
+    let mut origin = [
         x_min as f64 * spacing[0],
         y_min as f64 * spacing[1],
         z_min as f64 * spacing[2],
     ];
+    let turned = dims[0] == dims[1]
+        && (spacing[0] - spacing[1]).abs() < 1e-9
+        && xml_float(&xml_str, "tfInitialAngleInRadian")
+            .is_some_and(|angle| (angle - KNOWN_START_ANGLE).abs() < 1e-3);
+    if turned {
+        // The same square field about the same middle, along the body's own axes.
+        let half = (dims[0] - 1) as f64 / 2.0 * spacing[0];
+        let middle = [origin[0] + half, origin[1] + half];
+        for (axis, row) in STORED_TURN.iter().enumerate() {
+            origin[axis] = row[0] * middle[0] + row[1] * middle[1] - half;
+        }
+    }
+    let grey = xml_float(&xml_str, "MinValue")
+        .zip(xml_float(&xml_str, "MaxValue"))
+        .filter(|(low, high)| high > low)
+        .map(|(low, high)| {
+            let slope = EXPORT_SCALE * (high - low) / 65534.0;
+            [slope, EXPORT_SCALE * low + 32767.0 * slope]
+        });
 
     let resolved_study = study_path.unwrap_or_else(|| file_path.parent().unwrap_or(Path::new(".")));
     let filename = file_path
@@ -165,13 +207,15 @@ pub fn read_jm_volume_header(
 
     Ok(MoritaVolumeHeader {
         file_path: file_path.to_path_buf(),
-        series_uid: morita_volume_uid(file_path, resolved_study),
+        series_uid: morita_volume_uid(file_path, resolved_study, turned),
         dimensions: dims,
         spacing,
         origin,
         data_offset,
         num_slices: dims[2],
         description: format!("J. Morita CBCT ({filename})"),
+        grey,
+        turned,
     })
 }
 
@@ -252,7 +296,7 @@ pub fn load_jm_volume_normalized(
 ) -> Result<(Vec<f32>, [usize; 3], [f64; 3], [f64; 3]), ImagingError> {
     let loaded = load_jm_volume_calibrated(header, requested_spacing)?;
     Ok((
-        loaded.normalized,
+        loaded.normalized(),
         loaded.dims,
         loaded.spacing,
         loaded.origin,
@@ -260,8 +304,7 @@ pub fn load_jm_volume_normalized(
 }
 
 pub struct CalibratedMoritaVolume {
-    pub normalized: Vec<f32>,
-    /// The same voxels in the scanner's own values, nothing cut off. Outside the field of
+    /// Voxels in the scanner's own values, z fastest, nothing cut off. Outside the field of
     /// view they hold the lowest value found inside it.
     pub native: Vec<f32>,
     pub dims: [usize; 3],
@@ -272,6 +315,45 @@ pub struct CalibratedMoritaVolume {
     pub native_high: f64,
     /// Strided sample of native (non-background) voxel intensities, sorted ascending.
     pub native_samples: Vec<f32>,
+}
+
+impl CalibratedMoritaVolume {
+    pub fn normalized(&self) -> Vec<f32> {
+        let (low, span) = (
+            self.native_low as f32,
+            (self.native_high - self.native_low) as f32,
+        );
+        self.native
+            .iter()
+            .map(|v| ((v - low) / span).clamp(0.0, 1.0))
+            .collect()
+    }
+}
+
+/// The columns around a place between them and their weights, for a picture that is turned.
+/// Cubic, because averaging neighbours would blur a root canal that is two voxels wide.
+fn columns_around(place: [f64; 2], size: usize) -> Option<[([usize; 2], f32); 16]> {
+    let base = place.map(f64::floor);
+    let inside = |v: f64| v >= 1.0 && v + 2.0 <= (size - 1) as f64;
+    if !(inside(base[0]) && inside(base[1])) {
+        return None;
+    }
+    let weights = |t: f64| {
+        [
+            ((-0.5 * t + 1.0) * t - 0.5) * t,
+            (1.5 * t - 2.5) * t * t + 1.0,
+            ((-1.5 * t + 2.0) * t + 0.5) * t,
+            (0.5 * t - 0.5) * t * t,
+        ]
+    };
+    let (wx, wy) = (weights(place[0] - base[0]), weights(place[1] - base[1]));
+    Some(std::array::from_fn(|i| {
+        let (a, b) = (i / 4, i % 4);
+        (
+            [base[0] as usize + a - 1, base[1] as usize + b - 1],
+            (wx[a] * wy[b]) as f32,
+        )
+    }))
 }
 
 pub fn load_jm_volume_calibrated(
@@ -304,6 +386,9 @@ pub fn load_jm_volume_calibrated(
         i16::from_le_bytes([raw_bytes[off], raw_bytes[off + 1]])
     };
 
+    let [slope, intercept] = header.grey.unwrap_or([1.0, 0.0]).map(|v| v as f32);
+    let grey = |stored: f32| stored * slope + intercept;
+
     let sample_stride = stride.max(4);
     let mut valid_samples = Vec::new();
     for x in (0..nx).step_by(sample_stride) {
@@ -311,7 +396,7 @@ pub fn load_jm_volume_calibrated(
             for z in (0..nz).step_by(sample_stride) {
                 let v = read_i16(x, y, z);
                 if v != JM_VOLUME_BACKGROUND {
-                    valid_samples.push(v as f32);
+                    valid_samples.push(grey(f32::from(v)));
                 }
             }
         }
@@ -324,7 +409,7 @@ pub fn load_jm_volume_calibrated(
                 for z in 0..nz {
                     let v = read_i16(x, y, z);
                     if v != JM_VOLUME_BACKGROUND {
-                        valid_samples.push(v as f32);
+                        valid_samples.push(grey(f32::from(v)));
                     }
                 }
             }
@@ -353,30 +438,64 @@ pub fn load_jm_volume_calibrated(
     let out_x = nx.div_ceil(stride);
     let out_y = ny.div_ceil(stride);
     let out_z = nz.div_ceil(stride);
-    let mut normalized = Vec::with_capacity(out_x * out_y * out_z);
-    let mut native = Vec::with_capacity(out_x * out_y * out_z);
-    let mut lowest = f32::INFINITY;
-    let denom = high - low;
-
-    for x in (0..nx).step_by(stride) {
-        for y in (0..ny).step_by(stride) {
-            for z in (0..nz).step_by(stride) {
-                let v = read_i16(x, y, z);
-                if v == JM_VOLUME_BACKGROUND {
-                    normalized.push(0.0);
-                    native.push(f32::NAN);
+    let half = (nx - 1) as f64 / 2.0;
+    // Where a column of the result is found in the file.
+    let place = |x: usize, y: usize| {
+        let (dx, dy) = (x as f64 - half, y as f64 - half);
+        STORED_TURN.map(|row| row[0] * dx + row[1] * dy + half)
+    };
+    let mut native = vec![0.0f32; out_x * out_y * out_z];
+    let lowest = native
+        .par_chunks_mut(out_y * out_z)
+        .enumerate()
+        .map(|(ix, sheet)| {
+            let mut lowest = f32::INFINITY;
+            for (iy, column) in sheet.chunks_mut(out_z).enumerate() {
+                let (x, y) = (ix * stride, iy * stride);
+                let at = if header.turned {
+                    place(x, y)
                 } else {
-                    lowest = lowest.min(f32::from(v));
-                    native.push(f32::from(v));
-                    let norm = ((v as f32 - low) / denom).clamp(0.0, 1.0);
-                    normalized.push(norm);
+                    [x as f64, y as f64]
+                };
+                let around = header.turned.then(|| columns_around(at, nx)).flatten();
+                let nearest = at.map(f64::round);
+                let within = nearest
+                    .iter()
+                    .zip([nx, ny])
+                    .all(|(v, size)| *v >= 0.0 && *v < size as f64);
+                for (iz, voxel) in column.iter_mut().enumerate() {
+                    let z = iz * stride;
+                    let own = if within {
+                        read_i16(nearest[0] as usize, nearest[1] as usize, z)
+                    } else {
+                        JM_VOLUME_BACKGROUND
+                    };
+                    if own == JM_VOLUME_BACKGROUND {
+                        *voxel = f32::NAN;
+                        continue;
+                    }
+                    let mut value = f32::from(own);
+                    if let Some(columns) = &around {
+                        let mut sum = 0.0;
+                        let mut whole = true;
+                        for ([cx, cy], weight) in columns {
+                            let v = read_i16(*cx, *cy, z);
+                            whole &= v != JM_VOLUME_BACKGROUND;
+                            sum += f32::from(v) * weight;
+                        }
+                        if whole {
+                            value = sum;
+                        }
+                    }
+                    *voxel = grey(value);
+                    lowest = lowest.min(*voxel);
                 }
             }
-        }
-    }
-
+            lowest
+        })
+        .reduce(|| f32::INFINITY, f32::min);
     native
-        .iter_mut()
+        .par_iter_mut()
         .filter(|v| v.is_nan())
         .for_each(|v| *v = lowest);
 
@@ -387,7 +506,6 @@ pub fn load_jm_volume_calibrated(
     ];
 
     Ok(CalibratedMoritaVolume {
-        normalized,
         native,
         dims: [out_x, out_y, out_z],
         spacing: eff_spacing,

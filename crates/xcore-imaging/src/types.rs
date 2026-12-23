@@ -82,6 +82,12 @@ pub struct MoritaVolumeHeader {
     pub data_offset: usize,
     pub num_slices: usize,
     pub description: String,
+    /// Slope and intercept from stored numbers to the values of the machine's DICOM export.
+    #[serde(default)]
+    pub grey: Option<[f64; 2]>,
+    /// The file lies as `morita::STORED_TURN` says, so it can be laid straight.
+    #[serde(default)]
+    pub turned: bool,
 }
 
 /// Where a pixel size in millimetres comes from. A missing source means the size is a

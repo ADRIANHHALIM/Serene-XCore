@@ -33,6 +33,10 @@ const { createRoot } = await import('react-dom/client');
 const { flushSync } = (await import('react-dom')).default;
 const { default: usePersistentAnnotations } = await import('./usePersistentAnnotations.js');
 
+// Lost connections are part of these tests; what the hook says about them is not a finding.
+const { warn } = console;
+console.warn = (...args) => { if (!/^\[X-Core\] Annotation (save|load) failed/.test(args[0])) warn(...args); };
+
 const STUDY = { id: 7 };
 const SERIES = '1.2.3';
 const DRAFT_KEY = `xcore.annotationDraft.7.${SERIES}.slice.`;
@@ -141,7 +145,7 @@ for (const older of [false, true]) {
     await until(() => view.left);
     await tick(20);
     assert.equal(posts.length, 1);
-    assert.deepEqual(sentIds(posts[0]), ['a', 'b', 'c']);
+    assert.deepEqual(sentIds(posts[0]), ['c']);
     assert.deepEqual(posts[0].deleted_annotation_ids ?? [], []);
   });
 
@@ -153,7 +157,7 @@ for (const older of [false, true]) {
     await until(() => view.left);
     await tick(20);
     assert.equal(posts.length, 1);
-    assert.deepEqual(sentIds(posts[0]), ['a', 'b', 'draf']);
+    assert.deepEqual(sentIds(posts[0]), ['draf']);
   });
 }
 
@@ -167,7 +171,7 @@ test('a change made on top of a restored draft is saved with it', async () => {
   await until(() => view.left);
   await tick(20);
   assert.equal(posts.length, 1);
-  assert.deepEqual(sentIds(posts[0]), ['a', 'b', 'c', 'draf']);
+  assert.deepEqual(sentIds(posts[0]), ['c', 'draf']);
 });
 
 // A click is rendered ahead of a loaded answer that is still waiting to be rendered.
@@ -194,7 +198,7 @@ for (const draft of [false, true]) {
     leave();
     await tick(5);
     assert.equal(posts.length, 1);
-    assert.deepEqual(sentIds(posts[0]), [...loaded, 'c'].sort());
+    assert.deepEqual(sentIds(posts[0]), draft ? ['c', 'draf'] : ['c']);
     assert.deepEqual(posts[0].deleted_annotation_ids ?? [], []);
   });
 }
@@ -220,7 +224,7 @@ test('a change made while the answer to a save is taken in is saved too', async 
   leave();
   await tick(5);
   assert.equal(posts.length, 2);
-  assert.deepEqual(sentIds(posts[1]), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(sentIds(posts[1]), ['d']);
   posts.length = 0;
   await tick(20);
   leave();
@@ -432,6 +436,114 @@ for (const older of [false, true]) {
     assert.deepEqual(shownIds(view), ['a', 'b', 'c', 'rekan']);
   });
 
+  test(`${name}: a save touches only what was changed here`, async () => {
+    server = [record('a'), record('b'), record('z')];
+    const api = online();
+    const view = open({ older });
+    await ready(view, 3);
+    api.save({ annotations: [move('a', 7)([api.rows.get('a')])[0], record('rekan')], deleted_annotation_ids: ['z'] });
+    view.edit(move('b', 5));
+    await tick(20);
+    await view.state.flushPendingSave();
+    await tick(20);
+    assert.deepEqual(sentIds(posts[0]), ['b']);
+    assert.deepEqual(posts[0].deleted_annotation_ids, []);
+    view.edit((items) => [...items.filter(({ id }) => id !== 'b'), record('c')]);
+    await tick(20);
+    await view.state.flushPendingSave();
+    assert.deepEqual(sentIds(posts[1]), ['c']);
+    assert.deepEqual(posts[1].deleted_annotation_ids, ['b']);
+    assert.deepEqual(api.ids(), ['a', 'c', 'rekan'], 'what was deleted elsewhere does not come back');
+    assert.equal(placeOf(api.rows.get('a')), 7, 'what was changed elsewhere stays');
+  });
+
+  test(`${name}: nothing is sent when nothing was changed by hand`, async () => {
+    server = [record('a'), { ...record('m'), type: 'measurement', review_status: 'approved' }];
+    online();
+    const view = open({ older });
+    await ready(view, older ? 1 : 2);
+    await view.state.flushPendingSave();
+    // Names with a number, the size of the window and values that follow from the points.
+    view.edit((items) => items.map((item) => ({ ...item, metadata: { ...item.metadata, summary: 'Garis 2', source_width: 640, distance_mm: 1.001 }, ...(item.type === 'measurement' ? { review_status: 'draft' } : {}) })));
+    await tick(700);
+    leave();
+    await tick(20);
+    assert.deepEqual(posts, []);
+    assert.equal(draftLeft(), null);
+    assert.equal(view.state.waiting, false);
+  });
+
+  test(`${name}: a save that failed is made up for in full by the next one`, async () => {
+    const api = online({ lose: (n) => n === 1 });
+    const view = open({ older });
+    await ready(view, 2);
+    view.edit((items) => [...move('a', 5)(items.filter(({ id }) => id !== 'b')), record('c')]);
+    await tick(20);
+    await assert.rejects(view.state.flushPendingSave());
+    view.edit((items) => [...items, record('d')]);
+    await tick(20);
+    await view.state.flushPendingSave();
+    assert.deepEqual(sentIds(posts[1]), ['a', 'c', 'd']);
+    assert.deepEqual(posts[1].deleted_annotation_ids, ['b']);
+    assert.deepEqual(api.ids(), ['a', 'c', 'd']);
+    assert.equal(placeOf(api.rows.get('a')), 5);
+  });
+
+  test(`${name}: what is undone after a save of unknown outcome is undone on the server too`, async () => {
+    const api = online();
+    const view = open({ older });
+    await ready(view, 2);
+    const { fetch } = globalThis;
+    // The save arrives, the connection breaks before the answer.
+    globalThis.fetch = async (url, options = {}) => { const answer = await fetch(url, options); if (options.method === 'POST' && posts.length === 1) throw new TypeError('Failed to fetch'); return answer; };
+    const before = view.shown;
+    view.edit((items) => [...move('a', 5)(items.filter(({ id }) => id !== 'b')), record('c')]);
+    await tick(20);
+    await assert.rejects(view.state.flushPendingSave());
+    assert.deepEqual(api.ids(), ['a', 'c']);
+    view.edit(() => before);
+    await tick(20);
+    await view.state.flushPendingSave();
+    assert.deepEqual(api.ids(), ['a', 'b']);
+    assert.equal(placeOf(api.rows.get('a')), 0);
+  });
+
+  test(`${name}: changes made while a save is on its way are sent after it, and only those`, async () => {
+    const api = online();
+    const view = open({ older });
+    await ready(view, 2);
+    let answer;
+    api.answers = new Promise((resolve) => { answer = resolve; });
+    view.edit(move('a', 5));
+    await tick(20);
+    view.state.flushPendingSave();
+    await until(() => posts.length === 1);
+    view.edit((items) => [...move('b', 6)(items), record('c')]);
+    await tick(20);
+    const second = view.state.flushPendingSave();
+    api.save({ annotations: [move('a', 9)([record('a')])[0]] });
+    answer();
+    await second;
+    assert.deepEqual(posts.map(sentIds), [['a'], ['b', 'c']]);
+    assert.deepEqual(['a', 'b'].map((id) => placeOf(api.rows.get(id))), [9, 6]);
+  });
+
+  test(`${name}: a draft sends what was changed here and leaves the rest`, async () => {
+    const api = online({ lose: (n) => n === 1 });
+    let view = open({ older });
+    await ready(view, 2);
+    view.edit(move('a', 5));
+    await tick(20);
+    await closePage();
+    posts.push('lost before');
+    view = open({ older });
+    await ready(view, 2);
+    leave();
+    await tick(20);
+    assert.deepEqual(sentIds(posts[1]), ['a']);
+    assert.equal(placeOf(api.rows.get('a')), 5);
+  });
+
   test(`${name}: an answer that comes after another image was opened leaves that image alone`, async () => {
     server = [{ ...record('a'), source_instance_key: 'satu' }, { ...record('b'), source_instance_key: 'dua' }];
     const api = online();
@@ -492,3 +604,50 @@ for (const older of [false, true]) {
     assert.equal(placeOf(api.rows.get('a')), 7);
   });
 }
+
+test('what a viewer cannot show is not deleted by it, now or from its draft', async () => {
+  // The older viewer of this test has no place for measurements.
+  server = [record('a'), { ...record('m'), type: 'measurement' }];
+  const api = online({ lose: (n) => n === 1 });
+  let view = open({ older: true });
+  await ready(view, 1);
+  view.edit((items) => [...items, record('c')]);
+  await tick(20);
+  await closePage();
+  posts.push('lost before');
+  view = open({ older: true });
+  await ready(view, 2);
+  view.edit((items) => items.filter(({ id }) => id !== 'a'));
+  await tick(20);
+  await view.state.flushPendingSave();
+  assert.deepEqual(posts.at(-1).deleted_annotation_ids, ['a']);
+  assert.deepEqual(api.ids(), ['c', 'm']);
+});
+
+test('changes and deletions of a draft shown without the server are all sent later', async () => {
+  const api = online({ lose: (n) => n === 1 });
+  let view = open();
+  await ready(view, 2);
+  view.edit((items) => [...items.filter(({ id }) => id !== 'b'), record('c')]);
+  await tick(20);
+  await closePage();
+  posts.push('lost before');
+  api.save({ annotations: [move('a', 7)([api.rows.get('a')])[0]] });
+  api.down = true;
+  view = open();
+  await ready(view, 2);
+  view.edit((items) => [...items, record('d')]);
+  await tick(20);
+  await assert.rejects(view.state.flushPendingSave());
+  await closePage();
+  posts.push('lost before');
+  api.down = false;
+  view = open();
+  await ready(view, 3);
+  leave();
+  await tick(20);
+  assert.deepEqual(sentIds(posts[1]), ['c', 'd']);
+  assert.deepEqual(posts[1].deleted_annotation_ids, ['b']);
+  assert.deepEqual(api.ids(), ['a', 'c', 'd']);
+  assert.equal(placeOf(api.rows.get('a')), 7);
+});

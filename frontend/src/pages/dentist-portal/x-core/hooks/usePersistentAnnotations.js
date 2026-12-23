@@ -8,6 +8,7 @@ import {
   DRAFT_VERSION,
   OLD_DRAFT_VERSION,
   buildAnnotationDraftBackup,
+  decisionSignature,
   getDeletedAnnotationIds,
   mergeAnnotationDraft,
   originAfterSave,
@@ -59,6 +60,7 @@ export default function usePersistentAnnotations({
   const loadKeyRef = useRef('');
   const saveTimerRef = useRef(null);
   const scopeRef = useRef(scope);
+  // Shown here at some time, and on the server: missing now, they were deleted here.
   const knownIdsRef = useRef(new Set());
   const [adoptedRevision, setAdoptedRevision] = useState(0);
   const shownRevisionRef = useRef(0);
@@ -74,6 +76,15 @@ export default function usePersistentAnnotations({
   const originRef = useRef({ base: {}, sent: {} });
   // The server could not be read: what is shown has to be compared with it before a save.
   const unreadRef = useRef(false);
+  // By id, the forms in which a record was last known to be the same here and on the server.
+  // A record that matches none of them was added or changed here.
+  const settledRef = useRef(new Map());
+  const settledSignaturesRef = useRef({ scope: null, of: new WeakMap() });
+  // Sent without an answer, or restored from a draft: to be sent however it looks. Null while
+  // it is not known which records those are.
+  const unsettledRef = useRef(new Set());
+  // Records are rewritten when they are shown. How the loaded ones came out is not an edit.
+  const shownRef = useRef(null);
   const flushRef = useRef(() => Promise.resolve(null));
   const saveQueueRef = useRef(Promise.resolve());
   const changeVersionRef = useRef(0);
@@ -135,6 +146,7 @@ export default function usePersistentAnnotations({
   }
   // A draft can differ from the server in nothing but a deletion, which shows no difference here.
   if (showsAdopted && adoptedVersionRef.current === null && versionBefore === changeVersionRef.current) changeVersionRef.current += 1;
+  if (showsAdopted && shownRef.current === 'next') shownRef.current = [annotations, clinicalRecords];
   if (nothingToSave) savedVersionRef.current = changeVersionRef.current;
 
   // Marks state that is about to be set as what the server already has, so that showing it
@@ -146,6 +158,7 @@ export default function usePersistentAnnotations({
 
   const hydratePersistedItems = useCallback((items, fromServer) => {
     hydratingRef.current = true;
+    shownRef.current = 'next';
     adoptState(fromServer);
     // The older viewers do not know workspace records. A record that is loaded and then
     // missing from a save counts as deleted, so they are set aside and saved back as is.
@@ -214,6 +227,7 @@ export default function usePersistentAnnotations({
         annotations: snapshot.annotations,
         deletedAnnotationIds: snapshot.deletedAnnotationIds,
         origin: snapshot.origin,
+        changedAnnotationIds: snapshot.changedAnnotationIds,
       })));
     } catch (draftError) {
       console.warn('[X-Core] Annotation draft write failed:', draftError);
@@ -270,15 +284,38 @@ export default function usePersistentAnnotations({
       ...(Array.isArray(annotationsRef.current) ? annotationsRef.current : []),
       ...(Array.isArray(clinicalRecordsRef.current) ? clinicalRecordsRef.current : []),
     ];
-    const normalized = itemsToPersist.map((annotation) => normalizeAnnotationForPersistence(annotation, {
+    const normalize = (annotation) => normalizeAnnotationForPersistence(annotation, {
       ...scopeRef.current,
       seriesUid,
       viewerType,
-    }));
-    const deletedAnnotationIds = getDeletedAnnotationIds(knownIdsRef.current, normalized);
+    });
+    const normalized = itemsToPersist.map(normalize);
+    const settled = settledRef.current;
+    if (Array.isArray(shownRef.current)) {
+      shownRef.current.flat().filter((item) => settled.has(item?.id)).forEach((item) => {
+        settled.get(item.id).push(item);
+        knownIdsRef.current.add(item.id);
+      });
+      shownRef.current = null;
+    }
+    // Only what was on screen can be deleted here. A viewer leaves out what it cannot show.
+    normalized.forEach(({ id }) => { if (settled.has(id)) knownIdsRef.current.add(id); });
+    const unsettled = unsettledRef.current;
+    const isChanged = (annotation) => {
+      if (unsettled.has(annotation.id) || !settled.has(annotation.id)) return true;
+      const signature = decisionSignature(annotation);
+      return !settled.get(annotation.id).some((form) => {
+        // While something is dragged this runs again and again; these do not change.
+        const known = settledSignaturesRef.current;
+        if (known.scope !== scopeRef.current) { known.scope = scopeRef.current; known.of = new WeakMap(); }
+        if (!known.of.has(form)) known.of.set(form, decisionSignature(normalize(form)));
+        return known.of.get(form) === signature;
+      });
+    };
     return {
       annotations: normalized,
-      deletedAnnotationIds,
+      changedAnnotationIds: unsettled ? normalized.filter(isChanged).map(({ id }) => id) : undefined,
+      deletedAnnotationIds: getDeletedAnnotationIds(new Set([...knownIdsRef.current, ...(unsettled || [])].filter(Boolean)), normalized),
       changeVersion: changeVersionRef.current,
       origin: originRef.current,
     };
@@ -295,10 +332,12 @@ export default function usePersistentAnnotations({
     const signatures = signaturesOf(rows);
     const merged = draft
       ? mergeAnnotationDraft({ draft: { ...draft, annotations: draft.annotations.map(normalize) }, server: serverAnnotations, signatures })
-      : { annotations: serverAnnotations, pending: false };
+      : { annotations: serverAnnotations, mine: [], removed: [], pending: false };
     originRef.current = { base: signatures, sent: {} };
     unreadRef.current = false;
-    knownIdsRef.current = new Set(Object.keys(signatures));
+    knownIdsRef.current = new Set();
+    unsettledRef.current = new Set([...merged.mine, ...merged.removed]);
+    settledRef.current = new Map(serverAnnotations.filter(({ id }) => !unsettledRef.current.has(id)).map((row) => [row.id, [row]]));
     hydratePersistedItems(merged.annotations, !merged.pending);
     writeLocalCache(serverAnnotations, []);
     if (!merged.pending) clearDraftBackup();
@@ -316,7 +355,11 @@ export default function usePersistentAnnotations({
     }
 
     // The page may be gone before an older save is answered and this one can leave.
-    if (options.keepalive) writeDraftBackup(buildSaveSnapshot());
+    const leaves = ({ changedAnnotationIds: changed, deletedAnnotationIds: deleted }) => !changed || changed.length + deleted.length > 0;
+    if (options.keepalive) {
+      const left = buildSaveSnapshot();
+      if (left && leaves(left)) writeDraftBackup(left);
+    }
 
     const queuedSave = saveQueueRef.current.catch(() => null).then(async () => {
       // Another image is open by now, and so is what the refs hold. This edit is in its draft.
@@ -325,9 +368,22 @@ export default function usePersistentAnnotations({
       let snapshot = buildSaveSnapshot();
       if (!snapshot) return null;
       cancelScheduledLocalWrite();
+      if (!unreadRef.current && !leaves(snapshot)) {
+        // Only something that follows from other things is different, or nothing at all.
+        savedVersionRef.current = snapshot.changeVersion;
+        clearDraftBackup();
+        if (!options.silent) setError(null);
+        return null;
+      }
+      // Only what was added or changed here. The rest may have been changed elsewhere since.
+      let outgoing = null;
       const markSent = () => {
-        originRef.current = withSent(originRef.current, snapshot);
+        const changed = new Set(snapshot.changedAnnotationIds);
+        outgoing = { annotations: snapshot.annotations.filter(({ id }) => changed.has(id)), deletedAnnotationIds: snapshot.deletedAnnotationIds };
+        originRef.current = withSent(originRef.current, outgoing);
         snapshot.origin = originRef.current;
+        // Until the answer is in, the server may have it or not.
+        unsettledRef.current = new Set([...unsettledRef.current, ...changed, ...outgoing.deletedAnnotationIds]);
       };
       if (!unreadRef.current) markSent();
       writeDraftBackup(snapshot);
@@ -343,7 +399,7 @@ export default function usePersistentAnnotations({
           viewerType,
           ...scopeRef.current,
           annotations: annotationsToSave,
-          deletedAnnotationIds: snapshot.deletedAnnotationIds,
+          deletedAnnotationIds: outgoing.deletedAnnotationIds,
         }, { keepalive: options.keepalive });
 
       try {
@@ -352,11 +408,12 @@ export default function usePersistentAnnotations({
           if (options.keepalive) return null;
           const rows = await loadStudyAnnotations(studyId, { seriesUid, viewerType, ...scopeRef.current });
           if (loadKeyRef.current !== loadKey) return null;
-          const { annotations: compared, pending } = takeServerRows(rows, buildSaveSnapshot());
+          const { annotations: compared, mine, removed, pending } = takeServerRows(rows, buildSaveSnapshot());
           if (!pending) return { annotations: rows };
           snapshot = {
             annotations: compared,
-            deletedAnnotationIds: getDeletedAnnotationIds(knownIdsRef.current, compared),
+            changedAnnotationIds: mine,
+            deletedAnnotationIds: removed,
             // Never the latest: showing it counts as a change, and the save after that settles it.
             changeVersion: null,
           };
@@ -365,7 +422,7 @@ export default function usePersistentAnnotations({
         }
         let payload;
         try {
-          payload = await saveSnapshot(snapshot.annotations);
+          payload = await saveSnapshot(outgoing.annotations);
         } catch (saveError) {
           // A debounced save and an explicit report capture can observe different
           // updated_at values. Rebase once on the authoritative server revision,
@@ -378,7 +435,7 @@ export default function usePersistentAnnotations({
             ...scopeRef.current,
           });
           const currentById = new Map((currentRows || []).map((row) => [row.id, row]));
-          const rebasedAnnotations = snapshot.annotations.map((annotation) => {
+          const rebasedAnnotations = outgoing.annotations.map((annotation) => {
             const current = currentById.get(annotation.id);
             return current?.updated_at
               ? { ...annotation, updated_at: current.updated_at }
@@ -388,10 +445,20 @@ export default function usePersistentAnnotations({
         }
         if (loadKeyRef.current !== loadKey) return payload;
         const savedAnnotations = Array.isArray(payload?.annotations) ? payload.annotations : snapshot.annotations;
-        // Only what was sent. The answer also has what others added meanwhile, which is not on
-        // this screen: taken as known, it would count as deleted here at the next save.
-        knownIdsRef.current = new Set(snapshot.annotations.map((annotation) => annotation.id).filter(Boolean));
-        originRef.current = originAfterSave(snapshot, payload?.annotations);
+        // Only what was sent. The answer also has what others added or changed meanwhile, which is
+        // not on this screen: taken as known, it would count as deleted or changed here.
+        const answered = new Map((payload?.annotations || []).map((row) => [row.id, row]));
+        const isSent = new Set(outgoing.annotations.map(({ id }) => id));
+        outgoing.annotations.filter(({ id }) => id).forEach((annotation) => {
+          knownIdsRef.current.add(annotation.id);
+          settledRef.current.set(annotation.id, [annotation, answered.get(annotation.id)].filter(Boolean));
+        });
+        outgoing.deletedAnnotationIds.forEach((id) => {
+          knownIdsRef.current.delete(id);
+          settledRef.current.delete(id);
+        });
+        unsettledRef.current = new Set([...unsettledRef.current].filter((id) => !isSent.has(id) && !outgoing.deletedAnnotationIds.includes(id)));
+        originRef.current = originAfterSave(originRef.current, outgoing, payload?.annotations);
         const isLatestSave = snapshot.changeVersion === changeVersionRef.current;
         if (isLatestSave) {
           clearDraftBackup();
@@ -400,7 +467,7 @@ export default function usePersistentAnnotations({
         if (isLatestSave && Array.isArray(payload?.annotations)) {
           adoptState(true);
           const savedById = new Map(payload.annotations
-            .filter((annotation) => !isClinicalRecord?.(annotation))
+            .filter((annotation) => isSent.has(annotation.id) && !isClinicalRecord?.(annotation))
             .map((annotation) => [annotation.id, annotation]));
           // Keep the mutable source in sync before the next queued save starts.
           // React state updates are asynchronous; without this, a second save can
@@ -466,8 +533,9 @@ export default function usePersistentAnnotations({
       }));
       const source = draft || cache;
       originRef.current = source.origin || { base: null, sent: {}, at: source.updatedAt };
+      unsettledRef.current = source.changedAnnotationIds ? new Set([...source.changedAnnotationIds, ...source.deletedAnnotationIds]) : null;
+      settledRef.current = new Map(localAnnotations.filter(({ id }) => !unsettledRef.current?.has(id)).map((item) => [item.id, [item]]));
       hydratePersistedItems(localAnnotations, true);
-      knownIdsRef.current = new Set(localAnnotations.map((annotation) => annotation.id).filter(Boolean));
       hydratedRef.current = true;
       return true;
     };
@@ -497,6 +565,8 @@ export default function usePersistentAnnotations({
         unreadRef.current = true;
         originRef.current = { base: {}, sent: {} };
         knownIdsRef.current = new Set();
+        unsettledRef.current = new Set();
+        settledRef.current = new Map();
         hydrateFromLocalOnly();
         hydratedRef.current = true;
         setHydrated(true);

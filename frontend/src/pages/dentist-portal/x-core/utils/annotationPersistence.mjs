@@ -17,12 +17,14 @@ export const buildAnnotationDraftBackup = ({
   deletedAnnotationIds = [],
   updatedAt = new Date().toISOString(),
   origin,
+  changedAnnotationIds,
 }) => ({
   version,
   updatedAt,
   annotations: Array.isArray(annotations) ? annotations : [],
   deletedAnnotationIds: Array.isArray(deletedAnnotationIds) ? deletedAnnotationIds : [],
   ...(origin ? { origin } : {}),
+  ...(changedAnnotationIds ? { changedAnnotationIds } : {}),
 });
 
 export const readAnnotationDraftBackup = (raw, ...expectedVersions) => {
@@ -69,6 +71,21 @@ export const annotationSignature = (annotation) => {
   return digest(JSON.stringify(canonical(said)));
 };
 
+// These follow from something else: the numbering of the list, the size of the window, or the
+// points and the scale, which are compared themselves.
+const DERIVED = ['summary', 'source_width', 'source_height', 'distance_mm', 'distance_px', 'angle_degrees', 'angle_deg'];
+
+/** Stands for what somebody decided about a record. Two that agree are not worth a save. */
+export const decisionSignature = (annotation) => {
+  const metadata = { ...annotation.metadata };
+  DERIVED.forEach((key) => { delete metadata[key]; });
+  const decided = { ...annotation, metadata };
+  // The older viewers build a measurement anew each time, always as a draft. Its review is
+  // stored by a request of its own.
+  if ((annotation.type || annotation.annotation_type) === 'measurement') decided.review_status = 'draft';
+  return annotationSignature(decided);
+};
+
 export const signaturesOf = (annotations = []) => Object.fromEntries(
   annotations.filter(({ id }) => id).map((annotation) => [annotation.id, annotationSignature(annotation)]),
 );
@@ -82,11 +99,16 @@ export const withSent = (origin, { annotations, deletedAnnotationIds }) => {
   return { ...origin, sent };
 };
 
-/** What the screen is based on once the server has answered a save. Rows it does not show are not part of it. */
-export const originAfterSave = ({ annotations }, rows = []) => {
-  const base = signaturesOf(annotations);
+/**
+ * What the screen is based on once the server has answered a save. Of the rows in the answer
+ * only those that were sent count: the others may have been changed by somebody else, and
+ * this screen does not show that.
+ */
+export const originAfterSave = (origin, { annotations, deletedAnnotationIds }, rows = []) => {
+  const base = { ...origin.base };
   const answered = signaturesOf(rows);
-  Object.keys(base).forEach((id) => { base[id] = answered[id] ?? base[id]; });
+  Object.entries(signaturesOf(annotations)).forEach(([id, signature]) => { base[id] = answered[id] ?? signature; });
+  deletedAnnotationIds.forEach((id) => { delete base[id]; });
   return { base, sent: {} };
 };
 
@@ -96,29 +118,35 @@ export const originAfterSave = ({ annotations }, rows = []) => {
  * else changed, added or deleted a record since, theirs stays.
  *
  * `server` holds the rows as they are shown, `signatures` those of the rows as they came.
- * Returns the records to show and whether any of it is still to be sent.
+ * Returns the records to show, which of them are still to be sent, and which rows are
+ * still to be deleted.
  */
 export const mergeAnnotationDraft = ({ draft, server, signatures }) => {
   const { base = null, sent = {}, at = draft.updatedAt } = draft.origin || {};
   const madeAt = Date.parse(at) - CLOCK_MARGIN_MS;
+  // Drafts of an earlier version do not say what was changed, so there all of it may be.
+  const changed = draft.changedAnnotationIds ? new Set(draft.changedAnnotationIds) : null;
   const drafted = new Map(draft.annotations.filter(({ id }) => id).map((annotation) => [annotation.id, annotation]));
   const deleted = new Set(draft.origin ? draft.deletedAnnotationIds : []);
   const untouched = (row) => (base
     ? base[row.id] === signatures[row.id] || Boolean(sent[row.id]?.includes(signatures[row.id]))
     : Date.parse(row.updated_at) < madeAt || Boolean(row.updated_at && drafted.get(row.id)?.updated_at === row.updated_at));
-  let pending = false;
+  const mine = [];
+  const removed = [];
 
   const kept = server.flatMap((row) => {
-    const mine = drafted.get(row.id);
-    if (!mine) {
+    const local = drafted.get(row.id);
+    if (!local) {
       // The list of deletions of an old draft may name records of others, so it is not followed.
-      if (!(base || deleted.has(row.id)) || !untouched(row)) return [row];
-      pending = true;
+      // A later one says it only by what is missing, and the present ones by their list.
+      if (!((base && !changed) || deleted.has(row.id)) || !untouched(row)) return [row];
+      removed.push(row.id);
       return [];
     }
-    if (!untouched(row) || annotationSignature(mine) === annotationSignature(row)) return [row];
-    pending = true;
-    return [{ ...mine, updated_at: row.updated_at }];
+    if (changed && !changed.has(row.id)) return [row];
+    if (!untouched(row) || decisionSignature(local) === decisionSignature(row)) return [row];
+    mine.push(row.id);
+    return [{ ...local, updated_at: row.updated_at }];
   });
 
   const present = new Set(server.map(({ id }) => id));
@@ -127,5 +155,6 @@ export const mergeAnnotationDraft = ({ draft, server, signatures }) => {
     const wasThere = base ? base[annotation.id] && !sent[annotation.id]?.includes(null) : annotation.updated_at;
     return !wasThere;
   });
-  return { annotations: [...kept, ...added], pending: pending || added.length > 0 };
+  mine.push(...added.map(({ id }) => id));
+  return { annotations: [...kept, ...added], mine, removed, pending: mine.length + removed.length > 0 };
 };

@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import ImagePane from './ImagePane';
 import ObjectBar, { createPlaces } from './ObjectBar';
 import { EmptyPane, grey, PicturePane, reticle, ScaleBar, sliceGeometry, SlicePane, SpotMarks } from './Panes';
-import { arrangeComparison } from '../volume/arrange.mjs';
+import { arrangeComparison, fitScale } from '../volume/arrange.mjs';
 import { through } from '../volume/align.mjs';
 import { PLANE_IDS, TILTED_MM } from '../volume/planes.mjs';
 import { isAbout, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
@@ -149,7 +149,7 @@ function OverPicture({ children, ...props }) {
   return children(useMemo(() => ({ image, lut }), [image, lut]));
 }
 
-function ThereSlice({ here, there, planeId, scale, fit, back, places, spots, ...common }) {
+function ThereSlice({ here, there, planeId, scale, fit, back, places, spots, near = null, ...common }) {
   const { state, dispatch } = here;
   const { volume, plane, n, image } = useSlice({ here, there, planeId, fit });
   const beforeClickRef = useRef(null);
@@ -159,7 +159,7 @@ function ThereSlice({ here, there, planeId, scale, fit, back, places, spots, ...
     return {
       image,
       planeId: 'oblique',
-      near: TILTED_MM,
+      near: near ?? TILTED_MM,
       pixel: own.pixel,
       geometry: own.toWorld,
       toWorld,
@@ -167,7 +167,7 @@ function ThereSlice({ here, there, planeId, scale, fit, back, places, spots, ...
       valueAt: (x, y) => grey(there.state.volume, toWorld(x, y)),
       refuses,
     };
-  }, [back, fit, image, n, plane, there.state.volume, volume]);
+  }, [back, fit, image, n, near, plane, there.state.volume, volume]);
   const middle = sliceGeometry(volume, plane, n).project(indexToWorld(volume, state.view.centre));
   return (
     <ImagePane
@@ -206,7 +206,7 @@ function ThereSlice({ here, there, planeId, scale, fit, back, places, spots, ...
   );
 }
 
-function TherePicture({ here, there, scale, fit, back, places, spots, planeId, ...common }) {
+function TherePicture({ here, there, scale, fit, back, places, spots, planeId, near, ...common }) {
   const { state, dispatch } = here;
   const { volume, orientation } = state;
   const { image, finer } = usePicture({ here, there, fit });
@@ -257,5 +257,41 @@ function TherePicture({ here, there, scale, fit, back, places, spots, planeId, .
         </>
       )}
     </ImagePane>
+  );
+}
+
+const silent = { set: () => {} };
+const nothing = () => {};
+
+/**
+ * One picture of a comparison for the report: this examination, the other one at the same
+ * place, or one laid over the other. The same drawing code, without anything to operate.
+ */
+export function StillPane({ side, planeId, here, there, fit, back, near = null }) {
+  const ref = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => flushSync(() => setSize({ width, height })));
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  const { volume, orientation } = here.state;
+  const plane = volume.planes?.[planeId];
+  const whole = plane ? [plane.width * plane.uSpacing, plane.height * plane.vSpacing] : [volume.dimensions[orientation.rotation % 180 ? 1 : 0], volume.dimensions[orientation.rotation % 180 ? 0 : 1]];
+  const scale = fitScale(whole, size, plane ? 6 : 0);
+  const Mine = volume.flat ? PicturePane : SlicePane;
+  const Theirs = volume.flat ? TherePicture : ThereSlice;
+  const own = (tint) => <Mine state={here.state} dispatch={nothing} run={nothing} lut={here.lut} hover={silent} readOnly planeId={planeId} pane={size} scale={scale} date=" " tint={tint} />;
+  return (
+    <main ref={ref} className="ws-stage is-still">
+      {size.width > 0 && (
+        <div className="ws-slot" style={{ inset: 0 }}>
+          {side === 'here' && own(null)}
+          {side === 'over' && <Overlaid on here={here} there={there} planeId={planeId} fit={fit} back={back}>{own}</Overlaid>}
+          {side === 'there' && <Theirs here={here} there={there} planeId={planeId} scale={scale} fit={fit} back={back} near={near} places={null} spots={null} hover={silent} />}
+        </div>
+      )}
+      <span className="ws-date">{side === 'over' ? '' : (side === 'here' ? here : there).date}</span>
+    </main>
   );
 }

@@ -600,6 +600,113 @@ fn measurements_table(paper: &mut Paper, input: &PdfReportInput) {
     }
 }
 
+/// What was measured at two examinations of the patient, from the older to the newer one.
+/// Left out when there is nothing to set side by side.
+fn comparison_table(paper: &mut Paper, input: &PdfReportInput) {
+    const DATE: f32 = 84.0;
+    let Some(comparison) = input.clinical_data.get("comparison") else {
+        return;
+    };
+    let said = |value: &Value, key: &str| -> Option<String> {
+        filled(value.get(key).and_then(Value::as_str)).map(ToString::to_string)
+    };
+    let found = comparison
+        .get("rows")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (Some(older), Some(newer)) = (said(comparison, "older"), said(comparison, "newer")) else {
+        return;
+    };
+    // A label that is more than a date stands under the table instead of over a column.
+    let short = [&older, &newer]
+        .iter()
+        .all(|label| width(label, CELL, true) <= DATE - 6.0);
+    let (first, second) = if short {
+        (older.as_str(), newer.as_str())
+    } else {
+        ("Pertama", "Kedua")
+    };
+    let table = Table {
+        columns: &[
+            ("No.", 28.0),
+            ("Temuan", CONTENT_WIDTH - 28.0 - DATE - DATE - 74.0 - 42.0),
+            (first, DATE),
+            (second, DATE),
+            ("Perubahan", 74.0),
+            ("Gambar", 42.0),
+        ],
+    };
+    let number = |row: &Value, key: &str| {
+        row.get(key)
+            .and_then(Value::as_i64)
+            .map_or_else(|| "-".to_string(), |n| n.to_string())
+    };
+    let rows: Vec<Vec<Cell>> = found
+        .iter()
+        .filter_map(|row| {
+            let name = said(row, "name")?;
+            let teeth: Vec<&str> = row
+                .get("teeth")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|tooth| !name.contains(tooth))
+                .collect();
+            let name = if teeth.is_empty() {
+                name
+            } else {
+                format!("{name} (gigi {})", teeth.join(", "))
+            };
+            let change = said(row, "change").unwrap_or_else(|| "-".to_string());
+            let changed = change.starts_with(['+', '-', '−']) && change.chars().count() > 1;
+            let cell = |key: &str| said(row, key).unwrap_or_else(|| "-".to_string());
+            Some(vec![
+                table.wrap(0, &number(row, "number"), false),
+                table.wrap(1, &name, false),
+                table.wrap(2, &cell("older"), false),
+                table.wrap(3, &cell("newer"), false),
+                table.wrap(4, &change, changed),
+                table.wrap(5, &number(row, "figure"), false),
+            ])
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    paper.heading("Perbandingan Antarpemeriksaan", 60.0);
+    paper.y -= 2.0;
+    table.rows(paper, &rows);
+    paper.y -= 5.0;
+    let column = (MARGIN_X, CONTENT_WIDTH);
+    if !short {
+        let which = format!("Pertama: {older}. Kedua: {newer}.");
+        paper.lines(&which, NOTE, false, column, Side::Left);
+    }
+    if let Some(note) = said(comparison, "note") {
+        paper.lines(&note, NOTE, false, column, Side::Left);
+    }
+}
+
+/// What the marks of a figure measured at the older examination, which is in the same
+/// figure under the same number.
+fn earlier_values(input: &PdfReportInput, figure: usize) -> BTreeMap<i64, String> {
+    let whole = |row: &Value, key: &str| row.get(key).and_then(Value::as_i64);
+    input
+        .clinical_data
+        .pointer("/comparison/rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| whole(row, "figure") == i64::try_from(figure).ok())
+        .filter_map(|row| {
+            let older = filled(row.get("older").and_then(Value::as_str))?;
+            Some((whole(row, "number")?, older.to_string()))
+        })
+        .collect()
+}
+
 /// Numbered paragraphs keep their number in the margin of the text.
 fn paragraphs(paper: &mut Paper, text: &str) {
     for paragraph in text.lines().map(str::trim).filter(|p| !p.is_empty()) {
@@ -687,6 +794,7 @@ fn figure(
     item: &PdfReportItem,
     annotated: &EncodedImage,
     clean: Option<&EncodedImage>,
+    earlier: &BTreeMap<i64, String>,
 ) {
     let tall_for = |image: &EncodedImage, w: f32, most: f32| {
         (w * image.height.max(1) as f32 / image.width.max(1) as f32).min(most)
@@ -700,6 +808,10 @@ fn figure(
     let mut legend: Vec<(String, String)> = Vec::new();
     for finding in &item.structured_findings {
         let description = finding.description.trim();
+        let both = earlier
+            .get(&i64::from(finding.marker_number))
+            .map(|older| format!("{older}, lalu {description}"));
+        let description = both.as_deref().unwrap_or(description);
         let text = match filled(finding.title.as_deref()) {
             Some(title) if description.chars().count() <= 48 => format!("{title}: {description}"),
             Some(title) => title.to_string(),
@@ -880,6 +992,7 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
     }
     findings_table(&mut paper, input);
     measurements_table(&mut paper, input);
+    comparison_table(&mut paper, input);
 
     if let Some(open) = input
         .clinical_data
@@ -917,7 +1030,8 @@ pub fn build_analysis_report_pdf(input: &PdfReportInput) -> Result<Vec<u8>, Repo
         }
     }
     for (i, (item, (annotated, clean))) in input.items.iter().zip(&pictures).enumerate() {
-        figure(&mut paper, i, item, annotated, clean.as_ref());
+        let earlier = earlier_values(input, i + 1);
+        figure(&mut paper, i, item, annotated, clean.as_ref(), &earlier);
     }
 
     let total = paper.pages.len();

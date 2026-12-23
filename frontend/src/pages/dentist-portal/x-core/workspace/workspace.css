@@ -515,6 +515,9 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .is-still :is(.ws-pane-head, .ws-pane-tools, .ws-ruler, .ws-teeth i, .ws-views, .ws-offset) { display: none; }
 .is-still :is(.ws-sections, .ws-pane) { border: 0; outline: 0; box-shadow: none; }
 .is-still .ws-pane.is-here::after { display: none; }
+/* Two examinations look alike, so on paper each says from when it is. */
+.ws-date { position: absolute; top: 8px; left: 10px; color: #fff; font-weight: 700; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 5px #000; }
+.ws-date:empty { display: none; }
 .is-still .ws-teeth.is-upper { top: 6px; }
 .is-still .ws-teeth.is-lower { bottom: 6px; }
 .is-still .ws-teeth button[aria-pressed='true'] { background: none; color: inherit; }
@@ -558,6 +561,11 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-report th:nth-child(4) { width: 122px; }
 .ws-report th:last-child { width: 56px; padding-right: 0; }
 .ws-report td strong { display: block; }
+.ws-report .ws-report-compared :is(th, td):nth-child(2) { width: auto; }
+.ws-report .ws-report-compared :is(th, td):nth-child(n + 3) { width: 104px; }
+.ws-report .ws-report-compared :is(th, td):last-child { width: 56px; }
+.ws-report .ws-report-note { margin-top: 6px; color: #57534a; font-size: 13px; }
+.ws-report .ws-report-choice { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; }
 .ws-report-figures { padding-top: 18px; border-top: 1px solid #c9c5bc; }
 .ws-report figure { margin: 0 0 26px; break-inside: avoid; }
 .ws-figure { position: relative; width: fit-content; }
@@ -569,7 +577,7 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 @media print {
   body > *:not(.ws-report) { display: none !important; }
   .ws-report { position: static; overflow: visible; background: #fff; }
-  .ws-report-bar, .ws-figure > button, .ws-report-back { display: none; }
+  .ws-report-bar, .ws-figure > button, .ws-report-back, .ws-report-choice { display: none; }
   .ws-report article { width: 604px; margin: 0; padding: 0; box-shadow: none; }
   .ws-report-figures { break-before: page; border-top: 0; }
   .ws-report textarea { border-bottom: 0; }

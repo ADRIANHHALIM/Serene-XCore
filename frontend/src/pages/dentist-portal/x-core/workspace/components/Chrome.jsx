@@ -92,7 +92,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
         )}
         <Line />
         {icon('palette')}
-        {!readOnly && !compare?.active && icon('capture')}
+        {!readOnly && icon('capture')}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className="ws-btn is-plate ws-report-open" title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>

@@ -10,6 +10,7 @@ import { indexToPlane, PLANE_IDS, planeToIndex, sliceNumber, TILTED_MM } from '.
 import { isAbout } from '../volume/radiograph.mjs';
 import { cornersOf, widestPlane } from '../volume/mask.mjs';
 import { worldToIndex } from '../volume/sourceVolume.mjs';
+import { inOrder, seenFromHere } from './compared.mjs';
 import { matterText, scaleText } from '../describe.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
@@ -26,6 +27,9 @@ const NEAR = 0.6;
 // Two pictures with their words fit on a page.
 const PLANE_SIZE = { width: PAGE_WIDTH, height: 372 };
 const SECTION_SIZE = { width: 298, height: 372 };
+const GAP = 8;
+const HALF = { width: (PAGE_WIDTH - GAP) / 2, height: 330 };
+const THIRD = { width: (PAGE_WIDTH - (2 * GAP)) / 3, height: 200 };
 const copy = t.report;
 
 const extent = (points) => [0, 1].map((axis) => {
@@ -167,10 +171,79 @@ function savedFigure(state, view) {
   };
 }
 
-export function planFigures(state) {
+const wholePicture = ({ dimensions }) => ({ zoom: 1, centre: [(dimensions[0] - 1) / 2, (dimensions[1] - 1) / 2, 0] });
+
+/** The slice on which both can be shown, or null when they were not measured on one. */
+function sharedHome(state, { here }) {
+  const home = homeOf(state, here);
+  if (home && PLANE_IDS.includes(home.planeId)) return home;
+  return here.kind === 'segment' ? null : homeOf(state, { ...here, planeId: 'oblique' });
+}
+
+/**
+ * The same place at both examinations, side by side and equally large, the older one on
+ * the left. Each shows its own measurement under one number.
+ */
+function pairFigure(state, compared, { home, pairs }) {
+  const { volume } = state;
+  const plane = volume.planes[home.planeId];
+  const whole = [plane.width * plane.uSpacing, plane.height * plane.vSpacing];
+  const spots = (object, own) => (object.kind === 'segment' ? cornersOf(object.mask, own) : object.points);
+  const mine = pairs.flatMap(({ here }) => spots(here, volume));
+  const theirs = pairs.map(({ there }) => seenFromHere(compared, spots(there, compared.far.state.volume)));
+  const [x, y] = extent([...mine, ...theirs.flat()].map((point) => { const { u, v } = indexToPlane(plane, worldToIndex(volume, point)); return [u * plane.uSpacing, v * plane.vSpacing]; }));
+  const fit = fitScale(whole, HALF);
+  const perMm = Math.max(fit, Math.min(HALF.width / Math.max(40, x.span * 1.9), HALF.height / Math.max(44, y.span * 1.7)));
+  const middle = [x, y].map(({ middle: m }, axis) => (whole[axis] / 2) + within(m - (whole[axis] / 2), [HALF.width, HALF.height][axis] / perMm, whole[axis]));
+  const view = { zoom: perMm / fit, centre: planeToIndex(plane, middle[0] / plane.uSpacing, middle[1] / plane.vSpacing, home.at) };
+  const at = (n) => { const crosshair = [...worldToIndex(volume, mine[0])]; crosshair[plane.n.axis] = n; return crosshair; };
+  // Measured by itself it may lie a slice or two further on; that slice is the one to show.
+  const depth = theirs[0].map((point) => worldToIndex(volume, point)[plane.n.axis]);
+  const own = pairs[0].there.kind === 'segment' ? home.at : Math.round((Math.min(...depth) + Math.max(...depth)) / 2);
+  const part = (side, n) => ({ side, layout: 'mpr', maximized: home.planeId, crosshair: at(Math.max(0, Math.min(plane.depth - 1, n))), view, size: HALF });
+  return {
+    id: `pair-${pairs[0].id}`,
+    title: `${t.planes[home.planeId]}, ${copy.compared.sides(...inOrder(compared, compared.dates.here, compared.dates.there))}`,
+    teeth: teethOf(pairs.map(({ here }) => here)), objects: pairs.map(({ here }) => here), pairs,
+    size: HALF, parts: inOrder(compared, part('here', home.at), part('there', own)),
+  };
+}
+
+/** Two radiographs side by side. What was measured has its number from the picture itself. */
+function photoPair(state, compared) {
+  const [width, height] = state.orientation.rotation % 180 ? [state.volume.dimensions[1], state.volume.dimensions[0]] : state.volume.dimensions;
+  const size = { width: HALF.width, height: Math.min(420, Math.round((HALF.width * height) / width)) };
+  const part = (side) => ({ side, layout: 'image', view: wholePicture(state.volume), tight: true, size });
+  return {
+    id: 'pair-image', title: `${copy.pictureKinds[state.volume.modality] || copy.picture}, ${copy.compared.sides(...inOrder(compared, compared.dates.here, compared.dates.there))}`,
+    teeth: [], objects: [], pairs: compared.pairs, size, parts: inOrder(compared, part('here'), part('there')),
+  };
+}
+
+/** A view of both examinations that a person saved while comparing. */
+function savedPair(state, compared, view) {
+  const { compare, maximized, crosshair, view: zoomed, slab } = view.look;
+  if (compared?.id !== compare.exam) return null;
+  const { flat } = state.volume;
+  const planes = flat ? ['image'] : PLANE_IDS.filter((id) => id === maximized);
+  const shown = planes.length ? planes : PLANE_IDS;
+  const [older, newer] = inOrder(compared, compared.dates.here, compared.dates.there);
+  const aspect = flat ? state.volume.dimensions[1] / state.volume.dimensions[0] : null;
+  const one = compare.stacked ? { width: PAGE_WIDTH, height: flat ? Math.min(440, Math.round(PAGE_WIDTH * aspect)) : PLANE_SIZE.height } : { width: HALF.width, height: flat ? Math.min(420, Math.round(HALF.width * aspect)) : HALF.height };
+  const size = shown.length > 1 ? THIRD : one;
+  const part = (side) => (id) => ({ side, layout: flat ? 'image' : 'mpr', maximized: flat ? undefined : id, crosshair, view: zoomed, slab, size });
+  const parts = compare.stacked ? shown.map(part('over')) : inOrder(compared, 'here', 'there').flatMap((side) => shown.map(part(side)));
+  const how = (compare.stacked && copy.compared.stacked) || (shown.length > 1 ? copy.compared.rows : copy.compared.sides);
+  const names = flat ? t.planes.image : shown.map((id) => t.planes[id]).join(', ');
+  return { id: view.id, title: [view.label, `${names}. ${how(older, newer)}`].filter(Boolean).join('. '), teeth: [], objects: [], size, parts, rows: compare.stacked || shown.length === 1 ? 1 : 2 };
+}
+const savedPairs = (state, compared) => state.objects.filter((o) => o.kind === 'keyview' && o.look?.compare).map((view) => savedPair(state, compared, view)).filter(Boolean);
+
+/** `compared`: another examination the report speaks of as well, from `comparedOf`. */
+export function planFigures(state, compared = null) {
   const { volume, objects } = state;
-  const drawn = objects.filter(isDrawn);
   if (volume.flat) {
+    const drawn = objects.filter(isDrawn);
     const [width, height] = state.orientation.rotation % 180 ? [volume.dimensions[1], volume.dimensions[0]] : volume.dimensions;
     const wide = Math.min(PAGE_WIDTH, (560 * width) / height);
     const implants = objects.filter((o) => o.kind === 'implant');
@@ -179,8 +252,20 @@ export function planFigures(state) {
       size: { width: Math.round(wide), height: Math.round((wide * height) / width) },
       parts: [{ view: { zoom: 1, centre: [(volume.dimensions[0] - 1) / 2, (volume.dimensions[1] - 1) / 2, 0] }, tight: true }],
       text: implants.map((implant) => `${[t.kinds.implant, implant.tooth].filter(Boolean).join(' ')}: ${implantText(state, implant)}`).join('\n'),
-    }], state);
+    }, compared?.pairs.length && photoPair(state, compared), ...savedPairs(state, compared)].filter(Boolean), state);
   }
+
+  // What both examinations have is shown on both, and not once more by itself.
+  const beside = [];
+  (compared?.pairs || []).forEach((pair) => {
+    const home = sharedHome(state, pair);
+    if (!home) return;
+    const same = beside.find((group) => group.home.key === home.key);
+    if (same) same.pairs.push(pair);
+    else beside.push({ home, pairs: [pair] });
+  });
+  const paired = new Set(beside.flatMap(({ pairs }) => pairs.map(({ here }) => here)));
+  const drawn = objects.filter((object) => isDrawn(object) && !paired.has(object));
 
   const groups = [];
   const loose = [];
@@ -197,7 +282,7 @@ export function planFigures(state) {
     id: group.objects[0].id, home: group.home, teeth: teethOf(group.objects), objects: group.objects,
     ...(group.home.planeId === 'sections' ? sectionFigure : planeFigure)(state, group.home, group.objects),
   }));
-  objects.filter((o) => o.kind === 'keyview').forEach((view) => {
+  objects.filter((o) => o.kind === 'keyview' && !o.look?.compare).forEach((view) => {
     const saved = savedFigure(state, view);
     if (!saved) return;
     // A saved view of a plane that already has its picture gives that picture its name.
@@ -215,25 +300,35 @@ export function planFigures(state) {
     const on = groups.find(({ home }) => home.planeId === 'implant' && home.at.id === implant.id);
     figures.push({ id: implant.id, teeth: implant.tooth ? [implant.tooth] : [], ...implantFigure(state, implant, on?.objects || []) });
   });
-  return numbered([whole, ...figures].filter(Boolean), state);
+  return numbered([whole, ...beside.map((group) => pairFigure(state, compared, group)), ...savedPairs(state, compared), ...figures].filter(Boolean), state);
 }
 
 /**
  * What is drawn on a picture: its own objects and the canals to judge them by. Implants have
  * pictures of their own; over a measurement they would cover what was measured.
  */
-export const drawnOn = ({ objects: own, parts }, objects) => {
+export const drawnOn = ({ objects: own, pairs = [], parts }, objects) => {
+  // Beside another examination only what both have: a canal on one of them would look new.
+  if (parts[0].side) return pairs.map(({ here }) => here);
   const plan = parts.some(({ maximized }) => ['pano', 'across', 'along', undefined].includes(maximized));
   return objects.filter((object) => own.includes(object) || ['nerve', 'arch'].includes(object.kind) || (plan && ['implant', 'segment'].includes(object.kind)));
 };
 
 /** Numbers run through the whole report, so "3" is one thing on every page. */
-function numbered(figures, state) {
+const numbered = (figures, state) => renumbered(figures.map(({ home, named, implant, at, ...figure }) => ({
+  text: '', clean: false, ...figure, findings: figure.objects.map((object) => ({ object, ...findingOf(object, state.volume) })),
+})));
+
+/** Without the pictures left out the numbers still run on. A pair has one number for both. */
+export function renumbered(figures) {
   let next = 0;
-  return figures.map(({ home, named, implant, at, ...figure }) => ({
-    text: '', clean: false, ...figure,
-    numbers: Object.fromEntries(figure.objects.map(({ id }) => { next += 1; return [id, next]; })),
-    findings: figure.objects.map((object) => ({ object, ...findingOf(object, state.volume) })),
+  const all = {};
+  figures.forEach(({ objects }) => objects.forEach(({ id }) => { next += 1; all[id] = next; }));
+  const some = (entries) => Object.fromEntries(entries.filter(([, number]) => number));
+  return figures.map((figure) => ({
+    ...figure,
+    numbers: some([...figure.objects, ...(figure.pairs || []).map(({ here }) => here)].map(({ id }) => [id, all[id]])),
+    numbersThere: some((figure.pairs || []).map(({ here, there }) => [there.id, all[here.id]])),
   }));
 }
 

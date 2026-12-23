@@ -5,7 +5,9 @@ import { buildWindowPresets } from '../volume/windowing.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { createWorkspaceState, lookOf, workspaceReducer } from './workspaceState.mjs';
 import { activeArch, implantFrom } from './plan.mjs';
-import { drawnOn, findingOf, openPoints, PAGE_WIDTH, planFigures } from './figures.mjs';
+import { UNMOVED } from '../volume/align.mjs';
+import { comparedNote, comparedOf, comparedRows } from './compared.mjs';
+import { drawnOn, findingOf, openPoints, PAGE_WIDTH, planFigures, renumbered } from './figures.mjs';
 import { itemOf } from '../officialItem.mjs';
 
 const jaw = createSourceVolume({ seriesUid: 'r', dimensions: [160, 160, 80], spacing: [0.5, 0.5, 0.5], origin: [0, 0, 0], direction: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], valueRange: [0, 4000] }, new Uint16Array(160 * 160 * 80).fill(9000));
@@ -96,4 +98,44 @@ test('ukuran yang dibuat saat membandingkan agak miring, dan tetap tergambar di 
   const found = figures.find(({ id }) => id === 'a');
   assert.equal(found.parts[0].maximized, 'coronal');
   assert.ok(!figures.some(({ id }) => id === 'b'), 'terlalu miring untuk satu irisan');
+});
+
+/** The same jaw three months earlier, lying 4 mm further to the left. */
+const earlier = (state, theirs, more = {}) => comparedOf(state, { state: { objects: theirs, volume: jaw } }, {
+  attached: { id: '7|r', study: { id: 7 } }, fit: { turn: UNMOVED.turn, shift: [4, 0, 0] }, back: { turn: UNMOVED.turn, shift: [-4, 0, 0] },
+  date: '15 Jul 2025', hereDate: '15 Okt 2025', olderFirst: true, like: 0.9, left: Array.from({ length: 9 }, () => ({ at: [25, 20, 10], mm: 0.2 })), by: 'whole', ...more,
+});
+
+test('ukuran yang ada di kedua pemeriksaan tampil berdampingan, yang lama di kiri, dengan satu nomor', () => {
+  const state = open([mark('a', 'axial', [[20, 20, 10], [30, 20, 10]], { label: 'Lebar' }), mark('b', 'axial', [[25, 60, 10], [25, 66, 10]])]);
+  const compared = earlier(state, [mark('x', 'axial', [[24, 20, 10], [31, 20, 10]])]);
+  const figures = planFigures(state, compared);
+  assert.deepEqual(figures.map(({ id }) => id), ['pano', 'pair-a', 'b'], 'yang berpasangan tidak diulang sendirian');
+  const [, pair] = figures;
+  assert.deepEqual(pair.parts.map(({ side, maximized }) => `${side} ${maximized}`), ['there axial', 'here axial']);
+  assert.deepEqual([pair.numbers, pair.numbersThere], [{ a: 1 }, { x: 1 }]);
+  assert.match(pair.title, /15 Jul 2025 \(kiri\) dan 15 Okt 2025 \(kanan\)/);
+  const [row] = comparedRows(compared, jaw, { nameOf: (o) => findingOf(o, jaw), numberOf: () => 1, figureOf: () => 2 });
+  assert.deepEqual([row.name, row.older, row.newer, row.change, row.same], ['Lebar', '7,0 mm', '10,0 mm', '+3,0 mm', false]);
+  assert.match(comparedNote(compared, jaw), /paling banyak 0,2 mm/);
+  assert.match(comparedNote(earlier(state, [mark('x', 'axial', [[24, 20, 10], [31, 20, 10]])], { left: [], like: 0.5 }), jaw), /perlu dilihat sendiri/);
+});
+
+test('gambar pasangan yang dilepas tidak meninggalkan nomor, dan tanpa pembanding tidak ada yang berubah', () => {
+  const objects = [mark('a', 'axial', [[20, 20, 10], [30, 20, 10]]), mark('b', 'coronal', [[20, 30, 10], [20, 30, 20]])];
+  const state = open(objects);
+  const figures = planFigures(state, earlier(state, [mark('x', 'axial', [[24, 20, 10], [31, 20, 10]])]));
+  assert.deepEqual(renumbered(figures.filter(({ id }) => id !== 'pair-a')).map(({ numbers }) => numbers), [{}, { b: 1 }]);
+  assert.deepEqual(planFigures(state, null).map(({ id }) => id), ['pano', 'a', 'b']);
+});
+
+test('tampilan banding yang disimpan masuk laporan hanya bersama pembandingnya', () => {
+  const look = (stacked) => ({ layout: 'mpr', maximized: null, crosshair: [40, 40, 20], view: { zoom: 1, centre: [80, 80, 40] }, slab: { thicknessMm: 0, mode: 'mean' }, compare: { exam: '7|r', stacked } });
+  const view = (id, stacked) => ({ id, kind: 'keyview', planeId: null, points: [[20, 20, 10]], label: 'Implan baru', locked: false, look: look(stacked) });
+  const state = open([view('k', true), view('m', false)]);
+  assert.deepEqual(planFigures(state).map(({ id }) => id), ['pano']);
+  const [, over, both] = planFigures(state, earlier(state, []));
+  assert.deepEqual(over.parts.map(({ side, maximized }) => `${side} ${maximized}`), ['over axial', 'over coronal', 'over sagittal']);
+  assert.match(over.title, /^Implan baru\. Aksial, Koronal, Sagital\. Ditumpuk\. Hijau: hanya pada 15 Okt 2025/);
+  assert.deepEqual([both.parts.length, both.rows, both.parts[0].side, both.parts[3].side], [6, 2, 'there', 'here']);
 });

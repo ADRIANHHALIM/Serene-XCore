@@ -441,3 +441,109 @@ fn a_draft_from_the_workspace_says_what_is_missing_and_numbers_across_figures() 
     }
     assert!(!text.contains("Tingkat keparahan"));
 }
+
+fn compared(comparison: serde_json::Value) -> String {
+    let input = PdfReportInput {
+        title: "Laporan CBCT".to_string(),
+        report_number: "4DD5435B/2".to_string(),
+        report_version: 2,
+        report_status: "DRAFT".to_string(),
+        generated_at: "23 Desember 2026, 09.05 WIB".to_string(),
+        snapshot_checksum: "cd".repeat(32),
+        patient_name: "Pasien Uji".to_string(),
+        creator_name: "drg. Contoh".to_string(),
+        clinical_data: json!({ "comparison": comparison }),
+        ..Default::default()
+    };
+    let bytes = build_analysis_report_pdf(&input).expect("report must build");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[test]
+fn two_examinations_are_set_side_by_side_from_the_older_to_the_newer() {
+    let rows = json!([
+        { "number": 1, "figure": 2, "teeth": [], "name": "Tebal isi sinus kiri", "older": "3,3 mm", "newer": "14,8 mm", "change": "+11,5 mm" },
+        { "number": null, "figure": null, "teeth": ["36"], "name": "Lebar tulang", "older": "≈ 6,1 mm", "newer": "≈ 6,0 mm", "change": "≈ sama" }
+    ]);
+    let text = compared(json!({
+        "older": "15 Jul 2025", "newer": "15 Okt 2025", "rows": rows,
+        "note": "Kedua pemindaian disejajarkan otomatis."
+    }));
+    for expected in [
+        "Perbandingan Antarpemeriksaan",
+        "15 Jul 2025",
+        "15 Okt 2025",
+        "3,3 mm",
+        "14,8 mm",
+        "+11,5 mm",
+        "gigi",
+        "disejajarkan otomatis",
+    ] {
+        assert!(text.contains(expected), "missing: {expected}");
+    }
+    assert!(text.find("(3,3 mm)") < text.find("(14,8 mm)"));
+
+    // Two scans of one day are told apart by more than a date, which no column can hold.
+    let long = compared(json!({
+        "older": "15 Agu 2025, voxel 0,25 mm", "newer": "15 Agu 2025, voxel 0,08 mm", "rows": rows
+    }));
+    assert!(long.contains("(Pertama)") && long.contains("Kedua: 15 Agu 2025, voxel 0,08 mm"));
+}
+
+#[test]
+fn a_report_without_a_comparison_does_not_mention_one() {
+    for nothing in [
+        json!(null),
+        json!({}),
+        json!("teks"),
+        json!({ "older": "15 Jul 2025", "newer": "15 Okt 2025", "rows": [] }),
+        json!({ "older": "15 Jul 2025", "newer": "15 Okt 2025", "rows": [1, {}, { "name": " " }] }),
+        json!({ "rows": [{ "name": "Jarak" }] }),
+    ] {
+        assert!(
+            !compared(nothing.clone()).contains("Perbandingan"),
+            "{nothing}"
+        );
+    }
+}
+
+#[test]
+fn a_figure_of_both_examinations_names_both_values() {
+    let finding = StructuredFinding {
+        id: Uuid::new_v4(),
+        marker_number: 1,
+        region: None,
+        tooth_numbers: vec![],
+        title: Some("Tebal isi sinus".to_string()),
+        description: "14,8 mm".to_string(),
+        annotation_id: "ann-1".to_string(),
+        annotation_type: None,
+        measurement_id: None,
+        display_order: 0,
+    };
+    let input = PdfReportInput {
+        title: "Laporan CBCT".to_string(),
+        report_status: "DRAFT".to_string(),
+        snapshot_checksum: "ef".repeat(32),
+        clinical_data: json!({ "comparison": {
+            "older": "15 Jul 2025", "newer": "15 Okt 2025",
+            "rows": [{ "number": 1, "figure": 1, "name": "Tebal isi sinus", "older": "3,3 mm", "newer": "14,8 mm", "change": "+11,5 mm" }]
+        }}),
+        items: vec![PdfReportItem {
+            display_order: 0,
+            radiograph_type: "OTHER".to_string(),
+            tooth_numbers: vec![],
+            title: Some("Koronal".to_string()),
+            findings: None,
+            structured_findings: vec![finding],
+            measurements: vec![],
+            annotated_image_bytes: make_png(600, 320, 3),
+            clean_image_bytes: None,
+            finding_severities: BTreeMap::new(),
+        }],
+        ..Default::default()
+    };
+    let bytes = build_analysis_report_pdf(&input).expect("report must build");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("Tebal isi sinus: 3,3 mm, lalu 14,8 mm"));
+}

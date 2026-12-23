@@ -60,7 +60,7 @@ export async function rasterize(figure, { scale = 2.4, marks = true } = {}) {
   }
   context.textAlign = 'center';
   context.textBaseline = 'middle';
-  figure.querySelectorAll('.ws-side, .ws-scale span, .ws-teeth button').forEach((word) => {
+  figure.querySelectorAll('.ws-side, .ws-scale span, .ws-teeth button, .ws-date').forEach((word) => {
     const style = getComputedStyle(word);
     if (style.display === 'none' || !word.textContent.trim()) return;
     const [x, y, width, height] = place(word);

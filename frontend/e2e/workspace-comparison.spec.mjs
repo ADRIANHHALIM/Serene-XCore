@@ -70,6 +70,29 @@ test('Workspace comparison: measure at both visits, see the difference, come bac
   await page.keyboard.press('Control+Shift+z');
   await expect.poll(async () => (await lengths(older)).length, { timeout: 15_000 }).toBe(1);
 
+  // The report speaks of both, unless somebody leaves the other one out.
+  await expect(page.locator('.ws-save')).toHaveText('Tersimpan', { timeout: 15_000 });
+  await page.getByRole('button', { name: 'Laporan', exact: true }).click();
+  const table = page.locator('.ws-report-compared');
+  await expect(table).toContainText('15 Jan 2024');
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(page.locator('.ws-report figcaption').filter({ hasText: '15 Jan 2024 (kiri) dan 20 Mar 2025 (kanan)' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Tanpa perbandingan' }).click();
+  await expect(table).toHaveCount(0);
+  await page.getByRole('button', { name: 'Bandingkan dengan 15 Jan 2024' }).click();
+  await expect(table).toHaveCount(1);
+  await page.getByRole('button', { name: 'Buat PDF' }).click();
+  await expect(page.getByRole('link', { name: 'Buka PDF' })).toBeVisible({ timeout: 60_000 });
+  const headers = { Authorization: `Bearer ${token}` };
+  const { cases } = await (await request.get(`${API_BASE}/x-core/analysis-cases`, { headers })).json();
+  const { comparison } = cases[0].clinical_data;
+  expect([comparison.older, comparison.newer, comparison.study_id]).toEqual(['15 Jan 2024', '20 Mar 2025', older.studyId]);
+  expect(comparison.rows).toHaveLength(1);
+  expect(comparison.rows[0].change).toMatch(/^−\d+,\d mm$/);
+  await page.keyboard.press('Escape');
+  await page.locator('.ws-top').getByRole('button', { name: 'Banding' }).click();
+  await expect(far.locator('canvas')).toBeVisible({ timeout: 60_000 });
+
   await page.getByRole('radio', { name: 'Bertumpuk' }).click();
   await expect(far).toHaveCount(0);
   await expect(page.locator('.ws-legend')).toContainText('15 Jan 2024');

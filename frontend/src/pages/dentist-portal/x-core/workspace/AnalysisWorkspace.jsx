@@ -135,12 +135,23 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   const comparing = comparison.active;
   const comparisonRef = useRef(comparison);
   comparisonRef.current = comparison;
-  const there = useOtherSide({ other: comparing ? other : null, comparison, state, dispatch, presets, bare });
+  const far = useOtherSide({ other: comparison.attached ? other : null, comparison, state, dispatch, presets, bare });
+  const there = comparing ? far : null;
   const thereRef = useRef(there);
   thereRef.current = there;
   // Choosing something on one side lets go of what was chosen on the other.
   const releaseThere = there?.release;
-  const dispatchHere = useCallback((action) => { if (CHOOSES.has(action.type) && action.id) releaseThere?.(); dispatch(action); }, [releaseThere]);
+  const dispatchHere = useCallback((action) => {
+    if (CHOOSES.has(action.type) && action.id) releaseThere?.();
+    dispatch(action);
+    // A saved view of two examinations opens both again; any other one is about this alone.
+    const view = action.type === 'focus' && stateRef.current.objects.find(({ id, kind }) => id === action.id && kind === 'keyview');
+    if (!view) return;
+    const { exams, choose, close, setStacked } = comparisonRef.current;
+    const wanted = view.look?.compare;
+    if (!wanted) close();
+    else if (exams.some(({ id }) => id === wanted.exam)) { setStacked(Boolean(wanted.stacked)); choose(wanted.exam); }
+  }, [releaseThere]);
   // One step back is a step on the side where the last one was made.
   const lastSide = useRef('here');
   useEffect(() => { lastSide.current = 'here'; }, [state.past]);
@@ -255,7 +266,9 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
         type: 'add',
         object: {
           id: newId(), kind: 'keyview', planeId: null, points: [crosshairWorld(now)], label: '', locked: false,
-          look: { ...lookOf(now), splits: now.splits, volumeImage: snapshotRef.current?.() || null },
+          look: beside.active
+            ? { ...lookOf(now), layout: now.volume.flat ? 'image' : 'mpr', compare: { exam: beside.exam.id, stacked: beside.stacked } }
+            : { ...lookOf(now), splits: now.splits, volumeImage: snapshotRef.current?.() || null },
         },
       });
       setMessage(t.status.captured);
@@ -345,7 +358,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
             canPlan={canPlan}
           />
         ) : <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />}
-        {comparison.loaded && <OtherExam key={comparison.exam.id} exam={comparison.exam} volume={comparison.loaded} onChange={setOther} />}
+        {comparison.loaded && <OtherExam key={comparison.attached.id} exam={comparison.attached} volume={comparison.loaded} onChange={setOther} />}
         {strip}
         <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
@@ -353,7 +366,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
-      {dialog === 'report' && <Report study={study} state={state} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
+      {dialog === 'report' && <Report study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
     </div>
   );
 }

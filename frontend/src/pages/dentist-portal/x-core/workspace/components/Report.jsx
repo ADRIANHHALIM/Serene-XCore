@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Glyph from './Glyph';
+import { StillPane } from './CompareStage';
 import Stage from './Stage';
 import { itemOf } from '../officialItem.mjs';
 import { findCase, makeReport, patientOf } from '../officialReport.mjs';
 import { rasterize } from '../raster.mjs';
-import { drawnOn, ON_PAPER, openPoints, planFigures, techniqueOf } from '../state/figures.mjs';
+import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
+import { drawnOn, findingOf, ON_PAPER, openPoints, planFigures, renumbered, techniqueOf } from '../state/figures.mjs';
 import { toRecord } from '../state/measurements.mjs';
 import { toPictureRecord } from '../state/pictureRecords.mjs';
 import { buildWindowLut } from '../volume/windowing.mjs';
@@ -23,18 +25,20 @@ const typed = new Map();
  * the official PDF, which is made from exactly this: every number and picture is worked
  * out now, from the scan and the current plan.
  */
-export default function Report({ study, state, instance, saved, readOnly, onClose }) {
+export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose }) {
   const { volume } = state;
   const [words, setWords] = useState(() => typed.get(study.id) || NO_WORDS);
   const [left, setLeft] = useState([]);
   const [work, setWork] = useState(null); // { step, all } | { version, url } | { problem }
-  const figures = useMemo(() => planFigures(state), [state]);
+  const compared = useCompared({ state, comparison, far });
+  const figures = useMemo(() => planFigures(state, compared), [compared, state]);
   const shown = useMemo(() => renumbered(figures.filter(({ id }) => !left.includes(id))), [figures, left]);
   const open = useMemo(() => openPoints(state), [state]);
   const technique = useMemo(() => techniqueOf(state), [state]);
   const sheets = useRef(new Map());
   const patient = patientOf(study);
   const busy = Boolean(work?.all);
+  const waiting = comparison.attached && !compared ? comparison.waiting || t.compare.aligning : null;
 
   useEffect(() => { if (words !== NO_WORDS) typed.set(study.id, words); }, [study.id, words]);
   // What was written for an earlier version of the report of this study is still there.
@@ -61,6 +65,12 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
   }, [busy, onClose]);
   useEffect(() => () => { if (work?.url) URL.revokeObjectURL(work.url); }, [work?.url]);
 
+  const inWhich = (id) => { const at = shown.findIndex((figure) => figure.pairs?.some(({ here }) => here.id === id)); return (at < 0 ? shown.findIndex(({ objects }) => objects.some((object) => object.id === id)) : at) + 1 || null; };
+  const numbers = Object.assign({}, ...shown.map((figure) => figure.numbers));
+  const changes = compared ? comparedRows(compared, volume, { nameOf: (object) => findingOf(object, volume), numberOf: (id) => numbers[id], figureOf: inWhich }) : [];
+  const [older, newer] = compared ? inOrder(compared, compared.dates.here, compared.dates.there) : [];
+  const note = changes.length ? comparedNote(compared, volume) : null;
+
   const make = async () => {
     if (!saved) { setWork({ problem: copy.unsaved }); return; }
     setWork({ step: 0, all: shown.length });
@@ -70,7 +80,7 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
       const { version, pdf } = await makeReport({
         study,
         title: `${t.report.title} ${study.originalName || study.description || study.id}`.slice(0, 255),
-        words: { ...words, technique, open_points: open },
+        words: { ...words, technique, open_points: open, comparison: changes.length ? { study_id: Number(compared.study), older, newer, rows: changes.map(({ id, same, ...row }) => row), note } : null },
         items,
         figures: shown.map(({ id, title: name }) => `${id} ${name}`),
         pictures: async (i) => {
@@ -102,11 +112,11 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
     <div className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
       <div className="ws-report-bar">
         <button type="button" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
-        <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || (!patient && !readOnly && copy.noPatient)}</p>
+        <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (!patient && !readOnly && copy.noPatient)}</p>
         <button type="button" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
         {work?.url
           ? <a className="is-main" href={work.url} target="_blank" rel="noreferrer">{copy.open}</a>
-          : !readOnly && <button type="button" className="is-main" disabled={busy || !patient} onClick={make}>{copy.make}</button>}
+          : !readOnly && <button type="button" className="is-main" disabled={busy || !patient || Boolean(waiting)} onClick={make}>{copy.make}</button>}
       </div>
       <article>
         <h1>{copy.heading} ({copy.draft})</h1>
@@ -128,6 +138,23 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
             <tbody>{rows.map(({ key, number, teeth, title, text, index }) => <tr key={key}><td>{number}</td><td>{teeth.join(', ') || copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>{index + 1}</td></tr>)}</tbody>
           </table>
         )}
+        {changes.length > 0 && (
+          <>
+            <h2>{copy.compared.heading}</h2>
+            <table className="ws-report-compared">
+              <thead><tr><th>{copy.number}</th><th>{copy.finding}</th><th>{older}</th><th>{newer}</th><th>{copy.compared.change}</th><th>{copy.figure}</th></tr></thead>
+              <tbody>{changes.map((row) => <tr key={row.id}><td>{row.number ?? '–'}</td><td>{row.name}</td><td>{row.older}</td><td>{row.newer}</td><td>{row.same ? row.change : <strong>{row.change}</strong>}</td><td>{row.figure ?? '–'}</td></tr>)}</tbody>
+            </table>
+            <p className="ws-report-note">{note}</p>
+          </>
+        )}
+        {!readOnly && !busy && comparison.exams.some(({ own }) => !own) && (
+          <p className="ws-report-choice">
+            {compared && !changes.length && !shown.some(({ parts }) => parts[0].side) && <span>{copy.compared.nothing}</span>}
+            {comparison.exams.filter(({ id, own }) => !own && id !== comparison.attached?.id).map(({ id, date }) => <button key={id} type="button" className="ws-report-back" onClick={() => { setWork(null); comparison.attach(id); }}>{copy.compared.include(date)}</button>)}
+            {comparison.attached && <button type="button" className="ws-report-back" onClick={() => { setWork(null); comparison.attach(null); }}>{copy.compared.leaveOut}</button>}
+          </p>
+        )}
         {open.length > 0 && <><h2>{copy.open_points}</h2><ol>{open.map((text) => <li key={text}>{text}</li>)}</ol></>}
 
         <h2>{copy.conclusion}</h2>
@@ -137,7 +164,7 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
 
         <h2 className="ws-report-figures">{copy.attachment}</h2>
         {shown.map((figure, index) => (
-          <Figure key={figure.id} figure={figure} index={index} state={state} keep={(element) => { if (element) sheets.current.set(figure.id, element); else sheets.current.delete(figure.id); }} onLeave={readOnly || busy ? null : () => { setWork(null); setLeft((ids) => [...ids, figure.id]); }} />
+          <Figure key={figure.id} figure={figure} index={index} state={state} compared={compared} changes={changes} keep={(element) => { if (element) sheets.current.set(figure.id, element); else sheets.current.delete(figure.id); }} onLeave={readOnly || busy ? null : () => { setWork(null); setLeft((ids) => [...ids, figure.id]); }} />
         ))}
         {left.length > 0 && <button type="button" className="ws-report-back" onClick={() => { setWork(null); setLeft([]); }}>{copy.putBack(left.length)}</button>}
       </article>
@@ -149,10 +176,23 @@ export default function Report({ study, state, instance, saved, readOnly, onClos
 /** A result is a value, not a sentence. Kept the same as in the PDF. */
 const isResult = (text) => text.length <= 20 && /^[\d≈±-]/.test(text);
 
-/** Without the pictures left out the numbers still run on. */
-function renumbered(figures) {
-  let next = 0;
-  return figures.map((figure) => ({ ...figure, numbers: Object.fromEntries(figure.objects.map(({ id }) => { next += 1; return [id, next]; })) }));
+/**
+ * The other examination, once it is there and lies on this one. The one that was looked
+ * at last, or that a saved view is about, comes along by itself.
+ */
+function useCompared({ state, comparison, far }) {
+  const { attached, exams, attach, recalled, loaded, fit, back, left, like, by, busy, olderFirst, date, hereDate } = comparison;
+  const saved = state.objects.find(({ kind, look }) => kind === 'keyview' && look?.compare)?.look.compare.exam;
+  useEffect(() => {
+    if (attached) return;
+    const wanted = [recalled(), saved].find((id) => exams.some((exam) => exam.id === id));
+    if (wanted) attach(wanted);
+    // Only when the list arrives: leaving it out again is a decision that stays.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exams]);
+  const ready = attached && loaded && far && fit && !busy;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (ready ? comparedOf(state, far, { attached, back, date, fit, hereDate, left, like, by, olderFirst }) : null), [ready, state, far, fit, left, date, hereDate]);
 }
 
 function Written({ label, value, readOnly, onChange }) {
@@ -162,23 +202,33 @@ function Written({ label, value, readOnly, onChange }) {
   return <textarea ref={ref} rows={1} aria-label={label} placeholder={readOnly ? '' : copy.write} value={value} readOnly={readOnly} onChange={(event) => onChange(event.target.value)} />;
 }
 
-function Figure({ figure, index, state, keep, onLeave }) {
+function Figure({ figure, index, state, compared, changes, keep, onLeave }) {
   const { width, height } = figure.size;
   const measured = useCallback((element) => keep(element), []); // eslint-disable-line react-hooks/exhaustive-deps
   const objects = useMemo(() => drawnOn(figure, state.objects), [figure, state.objects]);
+  const beside = Boolean(figure.parts[0].side);
   const wide = figure.parts.length > 1 ? (width - (8 * (figure.parts.length - 1))) / figure.parts.length : width;
+  const columns = figure.parts.length / (figure.rows || 1);
+  const frame = beside ? { width: (columns * width) + (8 * (columns - 1)), flexWrap: 'wrap' } : { width, height };
   return (
     <figure>
       <div className="ws-figure">
-        <div ref={measured} className="ws ws-print" style={{ width, height }}>
-          {figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
+        <div ref={measured} className="ws ws-print" style={frame}>
+          {beside
+            ? figure.parts.map((part) => <div key={`${part.side}${part.maximized || ''}`} style={{ width, height }}><SidePart state={state} compared={compared} objects={objects} part={part} figure={figure} /></div>)
+            : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
         </div>
         {onLeave && <button type="button" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
       </div>
       <figcaption>
         <strong>{copy.figure} {index + 1}. {figure.title}</strong>
         {figure.text && <p>{figure.text}</p>}
-        {figure.findings.map(({ object, title, text }) => <span key={object.id}><b>{figure.numbers[object.id]}</b>{[title, text.length <= 48 || !title ? text : ''].filter(Boolean).join(': ')}</span>)}
+        {figure.findings.map(({ object, title, text }) => {
+          // Two marks with one number: say what each of them measures.
+          const both = beside && changes.find(({ id }) => id === object.id);
+          const value = both ? copy.compared.became(both.older, both.newer) : text;
+          return <span key={object.id}><b>{figure.numbers[object.id]}</b>{[title, value.length <= 48 || !title ? value : ''].filter(Boolean).join(': ')}</span>;
+        })}
       </figcaption>
     </figure>
   );
@@ -188,4 +238,20 @@ function Part({ state, objects, part, numbers }) {
   const seen = useMemo(() => ({ ...state, ...ON_PAPER, splits: {}, ...part, objects, numbers }), [numbers, objects, part, state]);
   const lut = useMemo(() => buildWindowLut(state.volume, seen.window), [seen.window, state.volume]);
   return <Stage still readOnly state={seen} dispatch={() => {}} run={() => {}} lut={lut} />;
+}
+
+/** One of the two examinations in a figure that shows both. */
+function SidePart({ state, compared, objects, part, figure: { numbers, numbersThere, pairs = [] } }) {
+  const { side, maximized = 'image', ...look } = part;
+  const { far, fit, back, dates } = compared;
+  const here = useMemo(() => {
+    const seen = { ...state, ...ON_PAPER, splits: {}, ...look, maximized: null, objects, numbers };
+    return { state: seen, dispatch: () => {}, lut: buildWindowLut(state.volume, seen.window), date: dates.here };
+    // `look` is what is left of `part`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dates.here, numbers, objects, part, state]);
+  const there = useMemo(() => ({
+    ...far, state: { ...far.state, ...ON_PAPER, objects: pairs.map((pair) => pair.there), numbers: numbersThere }, dispatch: () => {}, date: dates.there,
+  }), [dates.there, far, numbersThere, pairs]);
+  return <StillPane side={side} planeId={maximized} here={here} there={there} fit={fit} back={back} near={pairs.length ? 6 : null} />;
 }

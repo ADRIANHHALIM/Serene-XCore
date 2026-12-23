@@ -8,6 +8,8 @@ import { loadStudyImages } from './useStudyImages';
 import { formatDay, formatNumber, t } from './strings.id.mjs';
 
 const NO_SPOTS = Object.freeze({ here: [], there: [] });
+const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+const remember = (key, id) => { try { if (id) localStorage.setItem(key, id); else localStorage.removeItem(key); } catch { /* only convenience is lost */ } };
 const toMegabytes = (bytes) => formatNumber(bytes / 1048576, 0);
 
 /** Everything of this patient that can stand beside `image`: same kind, scan or radiograph. */
@@ -54,10 +56,14 @@ function useExams({ study, image, images, readOnly }) {
 /**
  * A second examination beside the one that is open: which one, whether it is there yet,
  * and how the two lie on each other. Nothing is chosen until somebody asks for it.
+ *
+ * `exam` is the one on the screen. `attached` stays when the screen shows something else
+ * again: the report speaks of it as well.
  */
 export default function useComparison({ study, image, images, volume, readOnly }) {
   const { day, exams } = useExams({ study, image, images, readOnly });
   const [chosenId, setChosenId] = useState(null);
+  const [shown, setShown] = useState(false);
   const [stacked, setStacked] = useState(false);
   const [hand, setHand] = useState(null); // 'nudge' or 'spots', while the pictures are laid by hand
   const [spots, setSpots] = useState(NO_SPOTS);
@@ -70,8 +76,12 @@ export default function useComparison({ study, image, images, volume, readOnly }
   const { fit, lay, settle } = alignment;
 
   const rest = useCallback(() => { setHand(null); setSpots(NO_SPOTS); startRef.current = null; }, []);
-  const choose = useCallback((id) => { rest(); setChosenId(id); }, [rest]);
-  const close = useCallback(() => choose(null), [choose]);
+  const memory = `xcore.workspace.compared.${study.id}|${image.key}`;
+  const choose = useCallback((id) => { rest(); setChosenId(id); setShown(true); remember(memory, id); }, [memory, rest]);
+  const close = useCallback(() => { rest(); setShown(false); }, [rest]);
+  /** Loaded for the report without being put on the screen; `null` leaves it out again. */
+  const attach = useCallback((id) => { if (!id) close(); setChosenId(id); remember(memory, id); }, [close, memory]);
+  const recalled = useCallback(() => recall(memory), [memory]);
   // The one people mean first: another day, the same kind of picture, the latest.
   const open = useCallback(() => {
     const [best] = [...exams].sort((a, b) => Number(a.own) - Number(b.own) || Number(b.image.modality === image.modality) - Number(a.image.modality === image.modality));
@@ -106,8 +116,8 @@ export default function useComparison({ study, image, images, volume, readOnly }
   }
   return {
     ...alignment,
-    exams, exam, loaded, open, choose, close, waiting, retry: error ? retry : null,
-    active: Boolean(exam),
+    exams, exam: shown ? exam : null, attached: exam, loaded, open, choose, close, attach, recalled, waiting, retry: error ? retry : null,
+    active: Boolean(shown && exam),
     date,
     hereDate,
     olderFirst: Boolean(exam && !exam.own && exam.day && day && exam.day < day),

@@ -12,6 +12,8 @@ import {
 } from './utils/studentApprovalsApi';
 import SubmitToDpjpModal from './components/SubmitToDpjpModal';
 import { buildImagingUrl } from './utils/imagingUrl';
+import { aiHttp } from '../../../utils/httpClient';
+import { openAnalysisReport } from '../../../features/x-core-analysis/api';
 
 const STATUS_TABS = [
   { id: 'pending', label: 'Pending Review' },
@@ -53,6 +55,30 @@ const StudentApprovalsPage = () => {
   const [resubmitNote, setResubmitNote] = useState('');
   const [submittingId, setSubmittingId] = useState(null);
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [openingReportCaseId, setOpeningReportCaseId] = useState(null);
+
+  const handleOpenCasePdf = async (caseId) => {
+    setOpeningReportCaseId(caseId);
+    setError(null);
+    try {
+      const res = await aiHttp.get(`/x-core/analysis-cases/${caseId}/reports`);
+      const reports = res.data?.reports || [];
+      if (!reports.length) {
+        setError('Belum ada laporan PDF yang diterbitkan untuk analysis case ini.');
+        return;
+      }
+      await openAnalysisReport(caseId, reports[0].id);
+    } catch (err) {
+      setError(
+        err?.response?.data?.error?.message
+        || err?.response?.data?.message
+        || err?.message
+        || 'Gagal membuka laporan PDF.'
+      );
+    } finally {
+      setOpeningReportCaseId(null);
+    }
+  };
 
   const loadApprovals = useCallback(async () => {
     if (!canAccessPage) {
@@ -326,6 +352,11 @@ const StudentApprovalsPage = () => {
                         <div className="text-[11px] text-secondary">
                           {isDentist ? selectedDetail.approval.studentEmail : selectedDetail.approval.supervisorEmail}
                         </div>
+                        {selectedDetail.approval.patientName && (
+                          <div className="mt-1 text-[11px] text-secondary">
+                            Patient: <span className="font-medium text-primary">{selectedDetail.approval.patientName}</span>
+                          </div>
+                        )}
                       </div>
                       <div className="rounded-lg border border-primary bg-canvas p-3">
                         <div className="text-[10px] uppercase text-secondary">Status · Version</div>
@@ -337,6 +368,11 @@ const StudentApprovalsPage = () => {
                             v{selectedDetail.approval.submissionVersion || 1}
                           </span>
                         </div>
+                        {selectedDetail.approval.createdAt && (
+                          <div className="mt-1 font-mono text-[10px] text-secondary">
+                            Submitted: {String(selectedDetail.approval.createdAt).slice(0, 19).replace('T', ' ')}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -509,9 +545,20 @@ const StudentApprovalsPage = () => {
                       <div className="space-y-2">
                         {(selectedDetail.analysisCases || []).map((ac) => (
                           <div key={ac.id} className="rounded-lg border border-primary bg-canvas p-3 text-xs">
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-semibold text-primary">{ac.title}</span>
-                              <span className="font-mono text-[10px] uppercase text-secondary">{ac.status}</span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-[10px] uppercase text-secondary">{ac.status}</span>
+                                <button
+                                  type="button"
+                                  disabled={openingReportCaseId === ac.id}
+                                  onClick={() => handleOpenCasePdf(ac.id)}
+                                  className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                                >
+                                  <Icon name="FileText" size={11} />
+                                  <span>{openingReportCaseId === ac.id ? 'Membuka...' : 'Baca Laporan PDF'}</span>
+                                </button>
+                              </div>
                             </div>
                             {ac.diagnosisSummary && (
                               <p className="mt-1 text-secondary">{ac.diagnosisSummary}</p>

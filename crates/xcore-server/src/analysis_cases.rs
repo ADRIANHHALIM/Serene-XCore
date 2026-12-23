@@ -379,14 +379,28 @@ pub async fn has_case_report_read_access(
         )
         OR EXISTS (
             SELECT 1
-            FROM student_supervisor_approvals
-            WHERE supervisor_dentist_id = $2
-              AND analysis_case_id = $1
+            FROM student_supervisor_approvals ssa
+            WHERE ssa.supervisor_dentist_id = $2
+              AND (
+                ssa.analysis_case_id = $1
+                OR (
+                  ssa.analysis_case_id IS NULL
+                  AND ssa.study_id IS NOT NULL
+                  AND ssa.student_user_id = $3
+                  AND EXISTS (
+                    SELECT 1
+                    FROM xcore_analysis_case_items ci
+                    WHERE ci.case_id = $1
+                      AND ci.study_id = ssa.study_id
+                  )
+                )
+              )
         )
         "#,
     )
     .bind(header.id)
     .bind(user.id)
+    .bind(header.created_by)
     .fetch_one(pool)
     .await?;
     Ok(allowed)
@@ -445,14 +459,28 @@ pub async fn check_case_access_with_shares(
             )
             OR EXISTS (
                 SELECT 1
-                FROM student_supervisor_approvals
-                WHERE supervisor_dentist_id = $2
-                  AND analysis_case_id = $1
+                FROM student_supervisor_approvals ssa
+                WHERE ssa.supervisor_dentist_id = $2
+                  AND (
+                    ssa.analysis_case_id = $1
+                    OR (
+                      ssa.analysis_case_id IS NULL
+                      AND ssa.study_id IS NOT NULL
+                      AND ssa.student_user_id = $3
+                      AND EXISTS (
+                        SELECT 1
+                        FROM xcore_analysis_case_items ci
+                        WHERE ci.case_id = $1
+                          AND ci.study_id = ssa.study_id
+                      )
+                    )
+                  )
             )
             "#,
         )
         .bind(header.id)
         .bind(user.id)
+        .bind(header.created_by)
         .fetch_one(pool)
         .await?;
 
@@ -721,8 +749,21 @@ pub async fn list_cases(
            OR EXISTS (
              SELECT 1
              FROM student_supervisor_approvals ssa
-             WHERE ssa.analysis_case_id = c.id
-               AND ssa.supervisor_dentist_id = $1
+             WHERE ssa.supervisor_dentist_id = $1
+               AND (
+                 ssa.analysis_case_id = c.id
+                 OR (
+                   ssa.analysis_case_id IS NULL
+                   AND ssa.study_id IS NOT NULL
+                   AND ssa.student_user_id = c.created_by
+                   AND EXISTS (
+                     SELECT 1
+                     FROM xcore_analysis_case_items ci
+                     WHERE ci.case_id = c.id
+                       AND ci.study_id = ssa.study_id
+                   )
+                 )
+               )
            ))
         ORDER BY c.updated_at DESC
         "#,

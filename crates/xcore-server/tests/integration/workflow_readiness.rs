@@ -1605,3 +1605,315 @@ async fn phase_8e2_atomic_optimistic_concurrency_t23_to_t40() {
     .unwrap();
     assert_eq!(db_ver, 25);
 }
+
+#[tokio::test]
+async fn phase_9b_academic_validation_duplicates_rejection_and_snapshots() {
+    let pool = setup_test_pool().await;
+    let app = build_router(AppState::new(test_config(), Some(pool.clone())));
+    let tag = Uuid::new_v4();
+
+    let (st, stu_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("p9b-stu-{tag}@xcore.test"),
+            "password": "Password123!",
+            "full_name": "Student 9B"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let stu_id = stu_res["user"]["id"].as_i64().unwrap();
+    sqlx::query("UPDATE xcore_users SET roles = ARRAY['student']::TEXT[] WHERE id = $1")
+        .bind(stu_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, stu_login) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({
+            "email": format!("p9b-stu-{tag}@xcore.test"),
+            "password": "Password123!"
+        })),
+    )
+    .await;
+    let stu_tok = stu_login["accessToken"].as_str().unwrap().to_string();
+
+    let (_, dpjp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("p9b-dpjp-{tag}@xcore.test"),
+            "password": "Password123!",
+            "full_name": "Dr. DPJP 9B"
+        })),
+    )
+    .await;
+    let dpjp_id = dpjp_res["user"]["id"].as_i64().unwrap();
+    let dpjp_tok = dpjp_res["accessToken"].as_str().unwrap().to_string();
+
+    // Two patients, two studies, two cases for mismatch & separate reject fixture
+    let pat_1: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'P9B Pat 1') RETURNING id",
+    )
+    .bind(stu_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let pat_2: i64 = sqlx::query_scalar(
+        "INSERT INTO xcore_patients (owner_user_id, full_name) VALUES ($1, 'P9B Pat 2') RETURNING id",
+    )
+    .bind(stu_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let study_1: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'S1', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_1)
+    .bind(stu_id)
+    .bind(format!("p9b_s1_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let study_2: i64 = sqlx::query_scalar(
+        "INSERT INTO imaging_studies (patient_id, dentist_id, study_date, description, modality, folder_name, status) VALUES ($1, $2, CURRENT_DATE, 'S2', 'CBCT', $3, 'ready') RETURNING id",
+    )
+    .bind(pat_2)
+    .bind(stu_id)
+    .bind(format!("p9b_s2_{tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let case_1 = Uuid::new_v4();
+    let case_2 = Uuid::new_v4();
+    sqlx::query("INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status) VALUES ($1, $2, $3, 'C1', 'DRAFT')")
+        .bind(case_1).bind(pat_1).bind(stu_id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), $1, $2, 'ser_1', 'series:ser_1:legacy', '3d', 'OTHER', 0)")
+        .bind(case_1).bind(study_1).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO xcore_analysis_cases (id, patient_id, created_by, title, status) VALUES ($1, $2, $3, 'C2', 'DRAFT')")
+        .bind(case_2).bind(pat_2).bind(stu_id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO xcore_analysis_case_items (id, case_id, study_id, series_uid, source_instance_key, viewer_type, radiograph_type, display_order) VALUES (gen_random_uuid(), $1, $2, 'ser_2', 'series:ser_2:legacy', '3d', 'OTHER', 0)")
+        .bind(case_2).bind(study_2).execute(&pool).await.unwrap();
+
+    // B26: patient-study mismatch & patient-case mismatch rejected
+    let (st, err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/student-supervisors",
+        Some(&stu_tok),
+        Some(json!({ "supervisorDentistId": dpjp_id, "patientId": pat_2, "studyId": study_1 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "mismatch should fail: {err}");
+
+    let (st, err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/student-supervisors",
+        Some(&stu_tok),
+        Some(json!({ "supervisorDentistId": dpjp_id, "patientId": pat_1, "studyId": study_1, "analysisCaseId": case_2 })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "case mismatch should fail: {err}"
+    );
+
+    // Seed initial implant plan v1 before submit so snapshot records it
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&stu_tok),
+        Some(json!({ "seriesUid": "ser_1", "expectedVersion": 0, "implants": [{ "id": "i1" }], "nerveCanals": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // B06: Concurrent double-submit -> exactly one 201 and one 409
+    let submit_body = json!({
+        "supervisorDentistId": dpjp_id,
+        "patientId": pat_1,
+        "studyId": study_1,
+        "note": "Concurrent submit"
+    });
+    let (r1, r2) = tokio::join!(
+        send_json(
+            &app,
+            Method::POST,
+            "/api/v1/student-supervisors",
+            Some(&stu_tok),
+            Some(submit_body.clone())
+        ),
+        send_json(
+            &app,
+            Method::POST,
+            "/api/v1/student-supervisors",
+            Some(&stu_tok),
+            Some(submit_body)
+        ),
+    );
+    let ((ok_st, ok_body), (dup_st, _)) = if r1.0 == StatusCode::CREATED {
+        (r1, r2)
+    } else {
+        (r2, r1)
+    };
+    assert_eq!(ok_st, StatusCode::CREATED);
+    assert_eq!(dup_st, StatusCode::CONFLICT);
+    let approval_1 = ok_body["assignment"]["id"].as_i64().unwrap();
+    assert_eq!(
+        ok_body["assignment"]["decisionHistory"][0]["resourceSnapshot"]["implantPlanVersion"],
+        1
+    );
+
+    // DPJP can read case_1 via study_1 even though analysis_case_id was NULL at submit time
+    let (st, case_read) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/x-core/analysis-cases/{case_1}"),
+        Some(&dpjp_tok),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "DPJP should read study-linked case: {case_read}"
+    );
+    let (st, case_list) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/x-core/analysis-cases",
+        Some(&dpjp_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(case_list["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == case_1.to_string()));
+
+    // B21: Student self-approval denied
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_1}/decision"),
+        Some(&stu_tok),
+        Some(json!({ "decision": "approve" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // B13: Empty revision note rejected with 400
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_1}/decision"),
+        Some(&dpjp_tok),
+        Some(json!({ "decision": "request_revision", "note": "   " })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Revision requested with valid note, then resubmit rejects mismatched case_2
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_1}/decision"),
+        Some(&dpjp_tok),
+        Some(json!({ "decision": "request_revision", "note": "Fix position" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_1}/resubmit"),
+        Some(&stu_tok),
+        Some(json!({ "analysisCaseId": case_2, "note": "Wrong case" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Bump implant plan to v2, then resubmit -> resourceSnapshot captures v2
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/x-core/studies/{study_1}/implant-plan"),
+        Some(&stu_tok),
+        Some(json!({ "seriesUid": "ser_1", "expectedVersion": 1, "implants": [{ "id": "i1" }, { "id": "i2" }], "nerveCanals": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, resub) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_1}/resubmit"),
+        Some(&stu_tok),
+        Some(json!({ "analysisCaseId": case_1, "note": "Updated to v2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resub["approval"]["submissionVersion"], 2);
+    let hist = resub["approval"]["decisionHistory"].as_array().unwrap();
+    assert_eq!(
+        hist.last().unwrap()["resourceSnapshot"]["implantPlanVersion"],
+        2
+    );
+
+    // B19: Separate rejection flow & final lock
+    let (st, sub2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/student-supervisors",
+        Some(&stu_tok),
+        Some(json!({ "supervisorDentistId": dpjp_id, "patientId": pat_2, "studyId": study_2, "analysisCaseId": case_2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let approval_2 = sub2["assignment"]["id"].as_i64().unwrap();
+
+    let (st, rej) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_2}/decision"),
+        Some(&dpjp_tok),
+        Some(json!({ "decision": "reject", "note": "Not acceptable" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rej["approval"]["status"], "rejected");
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_2}/decision"),
+        Some(&dpjp_tok),
+        Some(json!({ "decision": "approve" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/student-approvals/{approval_2}/resubmit"),
+        Some(&stu_tok),
+        Some(json!({ "note": "Try resubmit rejected" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}

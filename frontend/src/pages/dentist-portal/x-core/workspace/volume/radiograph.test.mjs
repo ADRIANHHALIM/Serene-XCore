@@ -143,7 +143,13 @@ test('filter tidak mengubah citra asli dan tetap berada di skala nilainya', () =
   assert.notDeepEqual(filtered.data, volume.data);
   const lut = buildWindowLut(volume, buildWindowPresets(volume).auto);
   const seen = filtered.data.map((value) => lut[value] & 255);
-  assert.ok(Math.max(...seen) > 200 && Math.min(...seen) < 40);
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < seen.length; i += 1) {
+    if (seen[i] < min) min = seen[i];
+    if (seen[i] > max) max = seen[i];
+  }
+  assert.ok(max > 200 && min < 40);
 });
 
 test('ukuran dan catatan bertahan lewat format 2D yang sudah dipakai aplikasi', () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { aiHttp } from '../../../../utils/httpClient';
@@ -25,6 +25,7 @@ const AssignStudyPatientModal = ({
     const [selectedAnalysisCaseId, setSelectedAnalysisCaseId] = useState('');
     const [existingAssignment, setExistingAssignment] = useState(null);
     const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -66,7 +67,8 @@ const AssignStudyPatientModal = ({
 
     const handleAssign = async () => {
         const canSubmitDpjpOnly = isStudent && hasCurrentPatient && Boolean(selectedSupervisorId);
-        if ((!selectedPatient?.id && !canSubmitDpjpOnly) || saving) return;
+        if ((!selectedPatient?.id && !canSubmitDpjpOnly) || saving || savingRef.current) return;
+        savingRef.current = true;
         setSaving(true);
         setError('');
         try {
@@ -96,6 +98,7 @@ const AssignStudyPatientModal = ({
                 || 'Patient assignment failed.',
             );
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };

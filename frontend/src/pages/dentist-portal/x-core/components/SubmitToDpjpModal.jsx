@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { aiHttp } from '../../../../utils/httpClient';
@@ -73,6 +73,7 @@ const SubmitToDpjpModal = ({
   const [createNewMode, setCreateNewMode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
 
   const activeExisting = createNewMode ? null : existingSubmission;
@@ -129,6 +130,17 @@ const SubmitToDpjpModal = ({
         if (!initialStudy?.id && !initialAnalysisCase?.id && ownedStudies.length === 1) {
           setSelectedStudyId(String(ownedStudies[0].id));
         }
+        if (initialStudy?.id && !initialAnalysisCase?.id && !existingSubmission?.analysisCaseId) {
+          const matchedCase = (Array.isArray(caseRows) ? caseRows : []).find(
+            (c) => String(c?.clinical_data?.workspace_study) === String(initialStudy.id)
+              && c?.status !== 'FINALIZED'
+          ) || (Array.isArray(caseRows) ? caseRows : []).find(
+            (c) => String(c?.clinical_data?.workspace_study) === String(initialStudy.id)
+          );
+          if (matchedCase?.id) {
+            setSelectedCaseId(String(matchedCase.id));
+          }
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -170,7 +182,8 @@ const SubmitToDpjpModal = ({
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!canSubmit || isAlreadyActiveOrLocked) return;
+    if (!canSubmit || isAlreadyActiveOrLocked || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError('');
     try {
@@ -209,6 +222,7 @@ const SubmitToDpjpModal = ({
           'Gagal mengirim kasus ke DPJP.'
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

@@ -10,6 +10,7 @@ import AnalysisWorkspace from '../workspace/AnalysisWorkspace';
 import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
+import { submissionOf } from '../workspace/state/approval.mjs';
 import { useAuth } from '../../../../contexts/AuthContext';
 import { useToast } from '../../../../contexts/ToastContext';
 import { isStudentUser } from '../../../../utils/clinicRoles';
@@ -88,7 +89,7 @@ const Viewer3D = ({
         }
         try {
             const assignments = await listStudentSupervisors();
-            const match = (assignments || []).find((a) => Number(a.studyId) === Number(activeStudy.id)) || null;
+            const match = submissionOf(assignments || [], activeStudy.id);
             setDpjpSubmission(match);
         } catch {
             // Keep existing state if transient network error

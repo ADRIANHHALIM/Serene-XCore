@@ -170,6 +170,35 @@ fn require_dentist_role(user: &AuthenticatedUser) -> Result<(), ApiError> {
     Ok(())
 }
 
+async fn capture_resource_snapshot(pool: &PgPool, study_id: Option<i64>) -> Value {
+    let Some(sid) = study_id else {
+        return Value::Null;
+    };
+    let implant_version: Option<i32> =
+        sqlx::query_scalar("SELECT MAX(version) FROM study_implant_plans WHERE study_id = $1")
+            .bind(sid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    let ann_stats: Option<(i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, MAX(updated_at) FROM study_annotations WHERE study_id = $1",
+    )
+    .bind(sid)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (annotation_count, annotations_updated_at) = ann_stats.unwrap_or((0, None));
+    json!({
+        "studyId": sid,
+        "implantPlanVersion": implant_version.unwrap_or(0),
+        "annotationCount": annotation_count,
+        "annotationsUpdatedAt": annotations_updated_at.map(|ts| ts.to_rfc3339()),
+    })
+}
+
 pub async fn list_supervisor_dentists(
     State(state): State<AppState>,
     user: AuthenticatedUser,
@@ -260,8 +289,9 @@ pub async fn create_student_supervisor(
     }
 
     let mut resolved_patient_id = payload.patient_id;
+    let mut study_patient_id_resolved: Option<i64> = None;
 
-    // Verify ownership of study if provided
+    // Verify ownership and patient consistency of study if provided
     if let Some(study_id) = payload.study_id {
         let study_row: Option<(Option<i64>, Option<i64>)> =
             sqlx::query_as("SELECT dentist_id, patient_id FROM imaging_studies WHERE id = $1")
@@ -278,12 +308,21 @@ pub async fn create_student_supervisor(
                 "Students can only submit studies they own",
             ));
         }
+        if let (Some(req_pid), Some(st_pid)) = (payload.patient_id, study_patient_id) {
+            if req_pid != st_pid {
+                return Err(ApiError::bad_request(
+                    "patient_study_mismatch",
+                    "Selected patient does not match the patient linked to this study",
+                ));
+            }
+        }
+        study_patient_id_resolved = study_patient_id;
         if resolved_patient_id.is_none() {
             resolved_patient_id = study_patient_id;
         }
     }
 
-    // Verify ownership of analysis case if provided
+    // Verify ownership and patient/study consistency of analysis case if provided
     if let Some(case_id) = payload.analysis_case_id {
         let case_row: Option<(i64, i64)> =
             sqlx::query_as("SELECT created_by, patient_id FROM xcore_analysis_cases WHERE id = $1")
@@ -303,7 +342,43 @@ pub async fn create_student_supervisor(
                 "Students can only submit analysis cases they created",
             ));
         }
+        if let Some(req_pid) = payload.patient_id {
+            if req_pid != case_patient_id {
+                return Err(ApiError::bad_request(
+                    "patient_case_mismatch",
+                    "Selected patient does not match the patient linked to this analysis case",
+                ));
+            }
+        }
+        if let Some(st_pid) = study_patient_id_resolved {
+            if st_pid != case_patient_id {
+                return Err(ApiError::bad_request(
+                    "patient_case_mismatch",
+                    "Analysis case patient does not match the selected study's patient",
+                ));
+            }
+        }
         require_case_studies_owned(pool, case_id, user.id).await?;
+        if let Some(sid) = payload.study_id {
+            let (item_count, has_study): (i64, bool) = sqlx::query_as(
+                r#"
+                SELECT COUNT(*)::BIGINT,
+                       COALESCE(BOOL_OR(study_id = $2), FALSE)
+                FROM xcore_analysis_case_items
+                WHERE case_id = $1
+                "#,
+            )
+            .bind(case_id)
+            .bind(sid)
+            .fetch_one(pool)
+            .await?;
+            if item_count > 0 && !has_study {
+                return Err(ApiError::bad_request(
+                    "study_case_mismatch",
+                    "Selected analysis case does not reference the submitted study",
+                ));
+            }
+        }
         if resolved_patient_id.is_none() {
             resolved_patient_id = Some(case_patient_id);
         }
@@ -338,14 +413,65 @@ pub async fn create_student_supervisor(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    let snapshot = capture_resource_snapshot(pool, payload.study_id).await;
     let initial_history = json!([{
         "action": "submitted",
         "status": "pending",
         "version": 1,
         "actorUserId": user.id,
         "note": note,
+        "resourceSnapshot": snapshot,
         "at": Utc::now().to_rfc3339(),
     }]);
+
+    let lock_key = format!(
+        "student_approval:{}:{}:{}:{}",
+        user.id,
+        payload.study_id.map(|v| v.to_string()).unwrap_or_default(),
+        payload
+            .analysis_case_id
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+        resolved_patient_id
+            .map(|v| v.to_string())
+            .unwrap_or_default(),
+    );
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 902))")
+        .bind(&lock_key)
+        .execute(&mut *tx)
+        .await?;
+
+    let duplicate_active: Option<(i64, String)> = sqlx::query_as(
+        r#"
+        SELECT id, status
+        FROM student_supervisor_approvals
+        WHERE student_user_id = $1
+          AND status IN ('pending', 'revision_requested')
+          AND (
+            ($2::BIGINT IS NOT NULL AND study_id = $2)
+            OR ($2::BIGINT IS NULL AND $3::UUID IS NOT NULL AND study_id IS NULL AND analysis_case_id = $3)
+            OR ($2::BIGINT IS NULL AND $3::UUID IS NULL AND $4::BIGINT IS NOT NULL AND study_id IS NULL AND analysis_case_id IS NULL AND patient_id = $4)
+          )
+        LIMIT 1
+        "#,
+    )
+    .bind(user.id)
+    .bind(payload.study_id)
+    .bind(payload.analysis_case_id)
+    .bind(resolved_patient_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some((existing_id, existing_status)) = duplicate_active {
+        return Err(ApiError::conflict(
+            "duplicate_active_submission",
+            format!(
+                "An active submission (#{existing_id}, status: {existing_status}) already exists for this target"
+            ),
+        ));
+    }
 
     let inserted_id: (i64,) = sqlx::query_as(
         r#"
@@ -371,7 +497,7 @@ pub async fn create_student_supervisor(
     .bind(payload.analysis_case_id)
     .bind(&note)
     .bind(&initial_history)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
 
     if let Some(case_id) = payload.analysis_case_id {
@@ -385,9 +511,11 @@ pub async fn create_student_supervisor(
         .bind(case_id)
         .bind(payload.supervisor_dentist_id)
         .bind(user.id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
+
+    tx.commit().await?;
 
     let mut rows =
         fetch_approval_rows(pool, "WHERE ssa.id = $1", Some(inserted_id.0), None).await?;
@@ -474,9 +602,9 @@ pub async fn decide_student_approval(
         }
     };
 
-    let existing: Option<(i64, String, i32)> = sqlx::query_as(
+    let existing: Option<(i64, String, i32, Option<i64>)> = sqlx::query_as(
         r#"
-        SELECT supervisor_dentist_id, status, submission_version
+        SELECT supervisor_dentist_id, status, submission_version, study_id
         FROM student_supervisor_approvals
         WHERE id = $1
         "#,
@@ -485,7 +613,7 @@ pub async fn decide_student_approval(
     .fetch_optional(pool)
     .await?;
 
-    let Some((supervisor_id, current_status, submission_version)) = existing else {
+    let Some((supervisor_id, current_status, submission_version, study_id)) = existing else {
         return Err(ApiError::not_found(
             "approval_not_found",
             "Student approval request not found",
@@ -516,12 +644,21 @@ pub async fn decide_student_approval(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    if next_status == "revision_requested" && note.is_none() {
+        return Err(ApiError::bad_request(
+            "revision_note_required",
+            "A revision note is required when requesting revision",
+        ));
+    }
+
+    let snapshot = capture_resource_snapshot(pool, study_id).await;
     let history_entry = json!([{
         "action": "decided",
         "status": next_status,
         "version": submission_version,
         "actorUserId": user.id,
         "note": note,
+        "resourceSnapshot": snapshot,
         "at": Utc::now().to_rfc3339(),
     }]);
 
@@ -569,9 +706,9 @@ pub async fn resubmit_student_approval(
     user.forbid_embed()?;
     require_student_role(&user)?;
 
-    let existing: Option<(i64, String, i32, i64)> = sqlx::query_as(
+    let existing: Option<(i64, String, i32, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
         r#"
-        SELECT student_user_id, status, submission_version, supervisor_dentist_id
+        SELECT student_user_id, status, submission_version, supervisor_dentist_id, patient_id, study_id
         FROM student_supervisor_approvals
         WHERE id = $1
         "#,
@@ -580,7 +717,15 @@ pub async fn resubmit_student_approval(
     .fetch_optional(pool)
     .await?;
 
-    let Some((student_id, current_status, current_version, supervisor_id)) = existing else {
+    let Some((
+        student_id,
+        current_status,
+        current_version,
+        supervisor_id,
+        existing_patient_id,
+        existing_study_id,
+    )) = existing
+    else {
         return Err(ApiError::not_found(
             "approval_not_found",
             "Student approval request not found",
@@ -605,18 +750,52 @@ pub async fn resubmit_student_approval(
     }
 
     if let Some(case_id) = payload.analysis_case_id {
-        let case_owner: Option<(i64,)> =
-            sqlx::query_as("SELECT created_by FROM xcore_analysis_cases WHERE id = $1")
+        let case_row: Option<(i64, i64)> =
+            sqlx::query_as("SELECT created_by, patient_id FROM xcore_analysis_cases WHERE id = $1")
                 .bind(case_id)
                 .fetch_optional(pool)
                 .await?;
-        if case_owner.map(|r| r.0) != Some(user.id) {
+        let Some((case_owner, case_patient_id)) = case_row else {
+            return Err(ApiError::not_found(
+                "case_not_found",
+                "Analysis case not found",
+            ));
+        };
+        if case_owner != user.id {
             return Err(ApiError::forbidden(
                 "case_ownership_required",
                 "Students can only attach analysis cases they created",
             ));
         }
+        if let Some(pat_id) = existing_patient_id {
+            if pat_id != case_patient_id {
+                return Err(ApiError::bad_request(
+                    "patient_case_mismatch",
+                    "Attached analysis case does not match the patient of this submission",
+                ));
+            }
+        }
         require_case_studies_owned(pool, case_id, user.id).await?;
+        if let Some(sid) = existing_study_id {
+            let (item_count, has_study): (i64, bool) = sqlx::query_as(
+                r#"
+                SELECT COUNT(*)::BIGINT,
+                       COALESCE(BOOL_OR(study_id = $2), FALSE)
+                FROM xcore_analysis_case_items
+                WHERE case_id = $1
+                "#,
+            )
+            .bind(case_id)
+            .bind(sid)
+            .fetch_one(pool)
+            .await?;
+            if item_count > 0 && !has_study {
+                return Err(ApiError::bad_request(
+                    "study_case_mismatch",
+                    "Attached analysis case does not reference the study of this submission",
+                ));
+            }
+        }
         let _ = sqlx::query(
             "UPDATE xcore_analysis_cases SET supervisor_dentist_id = $2 WHERE id = $1 AND created_by = $3",
         )
@@ -635,12 +814,14 @@ pub async fn resubmit_student_approval(
         .map(str::to_string);
     let next_version = current_version + 1;
 
+    let snapshot = capture_resource_snapshot(pool, existing_study_id).await;
     let history_entry = json!([{
         "action": "resubmitted",
         "status": "pending",
         "version": next_version,
         "actorUserId": user.id,
         "note": note,
+        "resourceSnapshot": snapshot,
         "at": Utc::now().to_rfc3339(),
     }]);
 

@@ -66,6 +66,7 @@ export const t = Object.freeze({
     layoutArch: ['Lengkung', 'Panoramik dan potongan melintang di sepanjang rahang.'],
     layoutImplant: ['Implan', 'Dua bidang yang sejajar dengan implan terpilih.'],
     layoutVolume: ['3D', ''],
+    compare: ['Banding', 'Pemeriksaan lain pasien ini di samping yang sedang dibuka, pada tempat yang sama.'],
     peek: ['Tanpa coretan', 'Tahan untuk melihat citra saja, misalnya saat menunjukkannya ke pasien.'],
     panel: ['Buka atau tutup panel kanan', ''],
     palette: ['Cari', ''],
@@ -74,7 +75,7 @@ export const t = Object.freeze({
 
   planes: {
     axial: 'Aksial', coronal: 'Koronal', sagittal: 'Sagital', volume: '3D', image: 'Foto', pano: 'Panoramik', sections: 'Potongan melintang',
-    across: 'Melintang implan', along: 'Memanjang implan',
+    oblique: 'Miring', across: 'Melintang implan', along: 'Memanjang implan',
   },
   pictureTurned: { mirrored: 'dicerminkan', rotated: (degrees) => `diputar ${degrees}°` },
   cheek: 'Pipi',
@@ -108,7 +109,7 @@ export const t = Object.freeze({
   presets: { contrast: 'Kontras tinggi', auto: 'Otomatis', bone: 'Tulang', teeth: 'Gigi', soft: 'Jaringan lunak', full: 'Rentang penuh' },
   custom: 'Diatur sendiri',
 
-  panels: { case: 'Kasus', view: 'Tampilan', info: 'Info', approval: 'Tinjauan' },
+  panels: { case: 'Kasus', view: 'Tampilan', compare: 'Banding', info: 'Info', approval: 'Tinjauan' },
   sideRail: 'Panel',
   closePanel: 'Tutup panel',
   openPanel: (name) => `Buka panel ${name}`,
@@ -137,6 +138,42 @@ export const t = Object.freeze({
     sure: { approve: 'Ya, setujui', reject: 'Ya, tolak' },
     final: 'Keputusan ini tidak bisa diubah lagi.',
     waiting: { student: 'ada yang perlu diperbaiki', supervisor: 'menunggu keputusanmu' },
+  },
+
+  // Two examinations of one patient beside each other.
+  compare: {
+    exams: 'Pemeriksaan lain',
+    none: 'Pasien ini belum punya pemeriksaan lain yang sejenis.',
+    thisOne: 'Pemeriksaan ini',
+    how: 'Cara membandingkan',
+    beside: 'Berdampingan',
+    stacked: 'Bertumpuk',
+    close: 'Selesai',
+    loading: (done, total) => `Memuat ${done} dari ${total} MB`,
+    aligning: 'Menyejajarkan…',
+    refuse: 'Pakai alat ini saat pemeriksaan itu dibuka sendiri.',
+    fit: 'Posisi',
+    left: (mm) => `selisih ${mm} di sini`,
+    leftHint: 'Jarak antara tempat yang sama di kedua pemeriksaan, di sekitar garis bidik.',
+    near: 'Paskan di sini',
+    nearHint: 'Menyejajarkan tempat di garis bidik saja, misalnya rahang bawah yang dulu lebih terbuka.',
+    whole: 'Paskan semua',
+    wholeHint: 'Menyejajarkan seluruh pemindaian dari awal.',
+    nudge: 'Geser',
+    nudgeHint: 'Seret citra pembandingnya. Tekan lagi bila selesai.',
+    spots: 'Samakan 2 titik',
+    spotsHint: 'Klik titik yang sama di kedua foto, dua kali.',
+    flatNote: 'Belum disejajarkan. Tandai dua titik yang sama di kedua foto, misalnya dua ujung akar.',
+    untrusted: 'Keduanya tidak cukup mirip untuk disejajarkan otomatis. Arahkan garis bidik ke gigi yang sama, geser sampai dekat, lalu paskan di sini.',
+    moved: 'Selisihnya masih besar di tempat ini. Paskan di sini supaya irisannya tepat.',
+    failed: 'Tidak bisa disejajarkan di sini. Pindah ke tempat yang ada tulang atau giginya.',
+    changes: 'Perubahan',
+    nothing: 'Ukur hal yang sama di kedua pemeriksaan, lalu selisihnya muncul di sini.',
+    same: '≈ sama',
+    sameNote: 'Di bawah 0,5 mm, 2°, 5% kehilangan tulang, atau 10% luas dan volume masih wajar sebagai selisih cara mengukur.',
+    measure: 'Ukur',
+    measureHint: (date) => `Ukur hal yang sama di ${date}`,
+    hint: { nudge: 'seret citra pembanding sampai pas', spots: (n, date) => `klik titik ${n} di ${date}` },
   },
 
   copilot: { title: 'AI Copilot', chat: 'Chat baru', soon: 'Coming soon', ask: 'Tanya apa saja', wide: 'Perlebar', narrow: 'Kembalikan lebar', close: 'Tutup' },
@@ -396,6 +433,8 @@ export const formatNumber = (value, digits = 1) => {
 
 /** Lengths that were not measured on this very picture carry the sign for "about". */
 export const formatWhen = (at) => { const when = new Date(at); return Number.isNaN(when.getTime()) ? '' : when.toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+/** A calendar day as the server gives it: 2024-01-31. */
+export const formatDay = (day) => { const when = new Date(`${day}T00:00`); return Number.isNaN(when.getTime()) ? '' : when.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }); };
 export const formatMm = (value, about = false) => `${about ? '≈ ' : ''}${formatNumber(value, 1)} mm`;
 
 /** Precision never finer than the scan supports: 0.1 mm lengths, 0.1 degree, whole grey values. */
@@ -410,4 +449,13 @@ export const formatMeasurement = ({ value, unit, about, size }) => {
   if (unit === '%' || unit === 'px') return `${formatNumber(value, 0)}${unit === '%' ? '%' : ' px'}`;
   if (unit === 'mm') return formatMm(value, about);
   return unit ? `${formatNumber(value, 1)} ${unit}` : formatNumber(value, 0);
+};
+
+/** How much a measurement changed, always with its sign. */
+export const formatChange = ({ by, unit }) => {
+  const sign = by > 0 ? '+' : '−';
+  const size = Math.abs(by);
+  if (unit === 'share') return `${sign}${formatNumber(size, 0)}%`;
+  if (unit === '%') return `${sign}${formatNumber(size, 0)} poin`;
+  return `${sign}${formatNumber(size, 1)}${unit === '°' ? '°' : ` ${unit}`}`;
 };

@@ -34,7 +34,7 @@ export function Identity({ study, onBack }) {
  * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
  * control is in the same spot for every patient.
  */
-export function TopBar({ study, state, dispatch, run, save, readOnly, approval, onBack }) {
+export function TopBar({ study, state, dispatch, run, save, readOnly, approval, steps, compare = null, onBack }) {
   const { volume, window: win, presets, filter } = state;
   const [darkest, brightest] = volume.valueRange;
   const share = (value) => (value - darkest) / (brightest - darkest);
@@ -52,12 +52,14 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
         <>
           <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
             {LAYOUT_COMMANDS.map((command) => (
-              <button key={command.id} type="button" role="radio" aria-checked={state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} /><span>{nameOf(command.id)}</span></button>
+              <button key={command.id} type="button" role="radio" aria-checked={!compare?.active && state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-btn" title={`${t.commands[command.id][1] || nameOf(command.id)} (${formatKey(command.key)})`} onClick={() => run(command)}><Glyph of={command.id} size={18} /><span>{nameOf(command.id)}</span></button>
             ))}
+            {compare && <Beside compare={compare} run={run} />}
           </div>
           <Line />
         </>
       )}
+      {volume.flat && compare && <><Beside compare={compare} run={run} /><Line /></>}
       <DropButton
         glyph="window"
         label={t.view.window}
@@ -78,7 +80,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
           items={FILTERS.map((id) => ({ id, name: t.view.filters[id], checked: filter === id, onPress: () => dispatch({ type: 'filter', filter: id }) }))}
         />
       )}
-      {!readOnly && <><Line />{icon('undo', { disabled: !state.past.length })}{icon('redo', { disabled: !state.future.length })}</>}
+      {!readOnly && <><Line />{icon('undo', { disabled: !steps.past })}{icon('redo', { disabled: !steps.future })}</>}
       <div className="ws-top-end">
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
@@ -90,13 +92,16 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, approval, 
         )}
         <Line />
         {icon('palette')}
-        {!readOnly && icon('capture')}
+        {!readOnly && !compare?.active && icon('capture')}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className="ws-btn is-plate ws-report-open" title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>
     </header>
   );
 }
+
+/** There only when this patient has something to compare with. */
+const Beside = ({ compare, run }) => <button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} className="ws-btn" title={`${t.commands.compare[1]} (${formatKey(getCommand('compare').key)})`} onClick={() => run('compare')}><Glyph of="compare" size={18} /><span>{nameOf('compare')}</span></button>;
 
 /** Sends a student's work, or says where it stands. The rest is in its panel. */
 function Submission({ approval: { submission, submit }, save, open }) {
@@ -122,7 +127,7 @@ export function createHoverStore() {
  * open matter in words, and anything about this picture that changes how to read it.
  */
 export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveScale, hover, hint: pointed, message, bare, onShow }) {
-  const { volume, tool, draft, keepTool, window: win, slab, orientation } = state;
+  const { volume, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
   const drawn = draft?.points.length || 0;

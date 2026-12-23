@@ -322,6 +322,26 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-general span { flex: 1; }
 
 .ws-list { list-style: none; margin: 0 -16px !important; }
+.ws-list + .ws-group { margin-top: 20px; }
+.ws-note.is-warn { color: var(--ws-warn); }
+/* Another examination: its picture says more than its name. */
+.ws-row-main.ws-exam { min-height: 48px; }
+.ws-exam img { flex: none; width: 52px; height: 40px; border-radius: 2px; background: #000; object-fit: cover; }
+.ws-row:is(:hover, :focus-within) .ws-exam output { display: inline; }
+/* On the picture, because the colours mean nothing without it. */
+.ws-legend { position: absolute; left: 14px; top: 36px; display: flex; align-items: center; gap: 7px; font-size: 12px; text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 5px #000; pointer-events: none; }
+.ws-legend i { width: 9px; height: 9px; border-radius: 50%; background: #3fd65a; }
+.ws-legend i.is-there { background: #e45be0; }
+.ws-legend i:not(:first-child) { margin-left: 8px; }
+/* What changed: the difference is what people came for, the two values explain it. */
+.ws-change { padding-right: 16px; }
+.ws-change .ws-row-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; min-height: 46px; padding-block: 5px; }
+.ws-change small { grid-row: 2; color: var(--ws-dim); font-size: 12px; }
+.ws-change strong { grid-area: 1 / 2 / span 2; font-weight: 700; }
+.ws-change .is-same { color: var(--ws-dim); font-weight: 400; }
+.ws-spot { fill: none; stroke: var(--ws-wax); stroke-width: 1.6; paint-order: stroke; }
+.ws-spot .is-middle { fill: var(--ws-wax); stroke: none; }
+.ws-spot text { fill: var(--ws-wax); stroke: #000; stroke-width: 3; font-size: 13px; font-weight: 700; }
 .ws-row { display: flex; align-items: center; min-height: 34px; padding: 0 8px; }
 .ws-row:hover, .ws-row:focus-within { background: var(--ws-hover); }
 .ws-row.is-selected { background: var(--ws-line); }

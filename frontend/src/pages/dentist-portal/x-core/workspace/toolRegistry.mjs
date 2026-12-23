@@ -50,6 +50,7 @@ export const COMMANDS = Object.freeze([
   { id: 'layoutArch', kind: 'action', key: '2', only: 'scan', action: { type: 'layout', layout: 'arch' } },
   { id: 'layoutImplant', kind: 'action', key: '3', only: 'scan', action: { type: 'layout', layout: 'implant' } },
   { id: 'layoutVolume', kind: 'action', key: '4', only: 'scan', action: { type: 'layout', layout: 'volume' } },
+  { id: 'compare', kind: 'ui', key: '5' },
   { id: 'archBack', kind: 'action', key: ',', only: 'scan', action: { type: 'archStep', mm: -1 } },
   { id: 'archNext', kind: 'action', key: '.', only: 'scan', action: { type: 'archStep', mm: 1 } },
   { id: 'rotateLeft', kind: 'action', key: '[', only: 'picture', action: { type: 'rotate', by: -90 } },

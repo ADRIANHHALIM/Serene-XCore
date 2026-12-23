@@ -90,3 +90,10 @@ test('yang dikirim ke server: nomor gambar, rekaman, dan tempatnya di laporan', 
   assert.deepEqual([item.study_id, item.image_index, item.viewer_type, item.display_order], [7, 1, 'slice', 1]);
   assert.deepEqual(item.structured_findings.map((f) => [f.marker_number, f.annotation_id, f.title, f.description]), [[1, 'rekaman-a', 'Jarak', '10,0 mm']]);
 });
+
+test('ukuran yang dibuat saat membandingkan agak miring, dan tetap tergambar di irisan terdekatnya', () => {
+  const figures = planFigures(open([mark('a', 'oblique', [[20, 20, 10], [30, 20, 11]]), mark('b', 'oblique', [[20, 20, 10], [30, 30, 20]])]));
+  const found = figures.find(({ id }) => id === 'a');
+  assert.equal(found.parts[0].maximized, 'coronal');
+  assert.ok(!figures.some(({ id }) => id === 'b'), 'terlalu miring untuk satu irisan');
+});

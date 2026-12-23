@@ -86,6 +86,38 @@ function keepScale([left], width, planes, scale) {
   return [Math.floor(x), Math.floor(x)];
 }
 
+/**
+ * Two examinations: the planes side by side, the older examination above the newer one,
+ * all at one scale. One plane alone, or a radiograph, stands where it gets largest. With
+ * `stacked` both are in one picture. `sizes` are millimetres by name; rects come in pairs.
+ */
+export function arrangeComparison({ sizes, size: { width, height }, stacked = false, margin = MARGIN }) {
+  const names = Object.keys(sizes);
+  const cell = (left, top, wide, tall) => ({ left, top, width: Math.max(0, wide), height: Math.max(0, tall) });
+  if (names.length === 1) {
+    const [name] = names;
+    if (stacked) { const rect = cell(0, 0, width, height); return { rects: { [name]: [rect, rect] }, scale: fitScale(sizes[name], rect, margin) }; }
+    const [half, low] = [Math.floor((width - GAP) / 2), Math.floor((height - GAP) / 2)];
+    const beside = [cell(0, 0, half, height), cell(half + GAP, 0, width - half - GAP, height)];
+    const under = [cell(0, 0, width, low), cell(0, low + GAP, width, height - low - GAP)];
+    const [a, b] = [beside, under].map(([rect]) => fitScale(sizes[name], rect, margin));
+    return { rects: { [name]: a >= b ? beside : under }, scale: Math.max(a, b) };
+  }
+  const low = stacked ? height : Math.floor((height - GAP) / 2);
+  // Every column gets its margins first and then its share of what is left.
+  const whole = names.reduce((sum, name) => sum + sizes[name][0], 0);
+  const free = width - (GAP * (names.length - 1)) - (2 * margin * names.length);
+  let left = 0;
+  const rects = Object.fromEntries(names.map((name, i) => {
+    const wide = i === names.length - 1 ? width - left : Math.floor((2 * margin) + (free * (sizes[name][0] / whole)));
+    const upper = cell(left, 0, wide, low);
+    const lower = stacked ? upper : cell(left, low + GAP, wide, height - low - GAP);
+    left += wide + GAP;
+    return [name, [upper, lower]];
+  }));
+  return { rects, scale: Math.min(...names.map((name) => fitScale(sizes[name], rects[name][0], margin))) };
+}
+
 const SECTION_SHOWN_MM = 20; // the jaw itself; panning shows the rest of the section
 const SECTION_LEAST_MM = 16; // what may be left of it before the picture gets smaller
 

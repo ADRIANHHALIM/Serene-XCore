@@ -9,6 +9,12 @@
 
 export const PLANE_IDS = Object.freeze(['axial', 'coronal', 'sagittal']);
 
+/**
+ * Something drawn while two examinations are compared lies along the planes of the other one,
+ * so in its own scan it is a little tilted. It still belongs to a slice this close by.
+ */
+export const TILTED_MM = 1.5;
+
 const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const PERMUTATIONS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 

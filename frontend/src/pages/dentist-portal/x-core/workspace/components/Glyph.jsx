@@ -72,6 +72,8 @@ const GLYPHS = {
   layoutImplant: <>{frame}<path d="M12 4.500v15M6.3 8h3M6.7 8l.5 6.5.6 1 .6-1 .5-6.500M14.7 8h3M15.1 8l.5 6.5.6 1 .6-1 .5-6.5" /></>,
   layoutVolume: <path d={`${cube}M4.5 7.75 12 12l7.5-4.250M12 12v8.5`} />,
 
+  // Two films side by side, the first a little behind.
+  compare: <><path d="M10.500 5.500h-7v13h7M13.500 5.500h7v13h-7z" /><path d="M12 3.500v17" strokeDasharray="2.200 2" /></>,
   case: <><path d="M9 6.500h11M9 12h11M9 17.500h11" />{dot(5, 6.5)}{dot(5, 12)}{dot(5, 17.5)}</>,
   view: <><path d="M3.5 7.500h8M16.5 7.500h4M3.5 16.500h3M11.5 16.500h9" /><circle cx="14" cy="7.5" r="2.5" /><circle cx="9" cy="16.5" r="2.5" /></>,
   info: <><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5.5" />{dot(12, 7.8, 1)}</>,

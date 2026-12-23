@@ -37,6 +37,23 @@ export function buildWindowPresets(volume) {
   };
 }
 
+/**
+ * The same look on another examination. A ready-made window is that one's own; one set by
+ * hand is carried over by where it lies in the greys of both, because the numbers of two
+ * CBCT scans do not mean the same. Radiographs always go by their greys: one was exposed
+ * longer than the other, and that is not a change in the patient.
+ */
+export function windowAcross(window, from, to) {
+  if (window.preset && to[window.preset] && !to.contrast) return { ...window, ...to[window.preset] };
+  const [a, b] = [from, to].map(({ contrast, auto }) => contrast || auto);
+  const by = b.width / a.width;
+  return {
+    ...window,
+    ...('width' in window ? { width: window.width * by } : {}),
+    ...('center' in window ? { center: ((window.center - a.center) * by) + b.center } : {}),
+  };
+}
+
 /** 65,536-entry table from stored value to opaque grey, as little-endian RGBA. */
 export function buildWindowLut(volume, { center, width, invert = false }, out = new Uint32Array(STORED_MAX + 1)) {
   const low = nativeToStored(volume, center - (width / 2));
@@ -53,6 +70,12 @@ export function buildWindowLut(volume, { center, width, invert = false }, out = 
 
 export function applyLut(slice, lut, rgba) {
   for (let i = 0; i < slice.length; i += 1) rgba[i] = lut[slice[i]];
+  return rgba;
+}
+
+/** Two pictures in one: `lut` in green, the other in magenta. Where they agree it is grey. */
+export function applyTint(slice, lut, { image, lut: other }, rgba) {
+  for (let i = 0; i < slice.length; i += 1) rgba[i] = (lut[slice[i]] & 0xff00ff00) | (other[image.data[i]] & 0x00ff00ff);
   return rgba;
 }
 

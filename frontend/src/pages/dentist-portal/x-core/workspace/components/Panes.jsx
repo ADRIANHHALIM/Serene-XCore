@@ -14,16 +14,32 @@ import { formatNumber, t } from '../strings.id.mjs';
 
 const RETICLE_GAP = 14; // the crosshair stays open in the middle, so it never covers what it points at
 
-const grey = (volume, point) => {
+export const grey = (volume, point) => {
   const stored = sampleNearest(volume, worldToIndex(volume, point));
   return stored === null ? null : storedToNative(volume, stored);
 };
 
-const reticle = ([x, y], { width, height }) => `M${x} 0V${y - RETICLE_GAP}M${x} ${y + RETICLE_GAP}V${height}M0 ${y}H${x - RETICLE_GAP}M${x + RETICLE_GAP} ${y}H${width}`;
+export const reticle = ([x, y], { width, height }) => `M${x} 0V${y - RETICLE_GAP}M${x} ${y + RETICLE_GAP}V${height}M0 ${y}H${x - RETICLE_GAP}M${x + RETICLE_GAP} ${y}H${width}`;
 
 /* ---- axial, coronal, sagittal ---- */
 
-export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], ...common }) {
+/** How the pixels of slice `n` relate to the scan. Shared with the other examination. */
+export function sliceGeometry(volume, plane, n) {
+  const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
+  const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
+  return {
+    pixel: [plane.uSpacing, plane.vSpacing],
+    toWorld,
+    geometry: toWorld, // the same for whatever else is shown on these pixels
+    project: (point) => {
+      const index = worldToIndex(volume, point);
+      const { u, v } = indexToPlane(plane, index);
+      return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
+    },
+  };
+}
+
+export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], date = null, ...common }) {
   const { state, dispatch } = common;
   const { volume, slab, objects, hiddenIds, tool, layout } = state;
   const plane = volume.planes[planeId];
@@ -36,21 +52,14 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
     [n, plane, slab.mode, thickness, volume],
   );
   const surface = useMemo(() => {
-    const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];
-    const toWorld = (x, y) => indexToWorld(volume, planeToIndex(plane, (x / plane.uSpacing) + cu, (y / plane.vSpacing) + cv, n));
+    const geometry = sliceGeometry(volume, plane, n);
     return {
+      ...geometry,
       image,
       planeId,
       near: (plane.nSpacing / 2) + 1e-6,
-      pixel: [plane.uSpacing, plane.vSpacing],
       confirmsDepth: planeId !== 'axial',
-      toWorld,
-      project: (point) => {
-        const index = worldToIndex(volume, point);
-        const { u, v } = indexToPlane(plane, index);
-        return [(u - cu) * plane.uSpacing, (v - cv) * plane.vSpacing, (index[plane.n.axis] - n) * plane.nSpacing];
-      },
-      valueAt: (x, y) => grey(volume, toWorld(x, y)),
+      valueAt: (x, y) => grey(volume, geometry.toWorld(x, y)),
       refuses: (name) => {
         if (name === 'arch' && planeId !== 'axial') return t.refuse.arch;
         return name === 'implant' && planeId === 'axial' ? t.refuse.implantAxial : null;
@@ -70,7 +79,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
   const name = t.planes[planeId];
   const marks = [...new Set(objects.filter((o) => o.planeId === planeId && o.kind !== 'arch' && !hiddenIds.includes(o.id))
     .map((o) => sliceNumber(plane, worldToIndex(volume, o.points[0])[plane.n.axis])))];
-  const showsArch = planeId === 'axial' && !state.bare && (layout !== 'mpr' || tool === 'arch');
+  const showsArch = planeId === 'axial' && !state.bare && !date && (layout !== 'mpr' || tool === 'arch');
 
   return (
     <ImagePane
@@ -101,7 +110,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], .
     >
       {({ perMm }) => (
         <>
-          <PaneHead name={name} known={volume.orientationKnown}>{t.sliceOf(number, plane.depth)}</PaneHead>
+          <PaneHead name={date?.trim() ? `${name}, ${date}` : name} known={volume.orientationKnown}>{/* Beside a date there is no room left before the side letter; the ruler has the number. */}{!date?.trim() && t.sliceOf(number, plane.depth)}</PaneHead>
           <PaneTools paneId={planeId} state={state} dispatch={dispatch} />
           {['left', 'right', 'top', 'bottom'].map((side) => (
             <span key={side} className={`ws-side is-${side}${/^[RL]/.test(plane.labels[side]) ? ' is-lateral' : ''}`}>{plane.labels[side]}</span>
@@ -152,7 +161,7 @@ function ArchLine({ state, toScreen, offsets }) {
 
 /* ---- radiograph ---- */
 
-export function PicturePane({ pane, ...common }) {
+export function PicturePane({ pane, scale = null, date = null, spots = null, ...common }) {
   const { state, dispatch } = common;
   const { volume, orientation, filter } = state;
   const [width, height] = volume.dimensions;
@@ -171,6 +180,7 @@ export function PicturePane({ pane, ...common }) {
       pixel: [1, 1],
       confirmsDepth: true,
       toWorld,
+      geometry: toWorld,
       project: (point) => [...turn([point[0] - cx, point[1] - cy], orientation), 0],
       valueAt: (x, y) => grey(volume, toWorld(x, y)),
       refuses: (name) => (name === 'implant' && !volume.scale ? t.refuse.implantNoScale : null),
@@ -183,16 +193,17 @@ export function PicturePane({ pane, ...common }) {
       {...common}
       id="image"
       surface={surface}
-      scale={fitScale([image.width, image.height], pane, state.tight ? 0 : 18)}
+      scale={scale ?? fitScale([image.width, image.height], pane, state.tight ? 0 : 18)}
       view={{ zoom: state.view.zoom, x: middle[0], y: middle[1] }}
       onView={({ zoom, x, y }) => dispatch({ type: 'view', zoom, centre: surface.toWorld(x, y) })}
       label={t.planes.image}
       onAim={() => {}}
       onEnlarge={() => dispatch({ type: 'view', zoom: 1, centre: [(width - 1) / 2, (height - 1) / 2, 0] })}
+      underlay={({ toScreen }) => spots && <SpotMarks points={spots.map(toScreen)} />}
     >
       {({ perMm }) => (
         <>
-          <div className="ws-pane-head"><span>{[filter !== 'none' && `${t.view.filter}: ${t.view.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
+          <div className="ws-pane-head">{date?.trim() && <h2>{date}</h2>}<span>{[filter !== 'none' && `${t.view.filter}: ${t.view.filters[filter]}`, !isUpright(orientation) && (orientation.mirrored ? t.pictureTurned.mirrored : t.pictureTurned.rotated(orientation.rotation))].filter(Boolean).join(', ')}</span></div>
           {volume.scale && !volume.scale.upright && <ScaleBar perMm={perMm / mmPerUnit(volume)} about={isAbout(volume)} />}
         </>
       )}
@@ -437,16 +448,21 @@ export function AlignedPane({ paneId, pane, ...common }) {
 
 /* ---- shared parts ---- */
 
-function ScaleBar({ perMm, about = false }) {
+/** Numbered, so it is clear which spot of one picture goes with which of the other. */
+export function SpotMarks({ points }) {
+  return points.map(([x, y], i) => <g key={i} className="ws-spot"><circle cx={x} cy={y} r={7} /><circle cx={x} cy={y} r={1.5} className="is-middle" /><text x={x + 11} y={y - 9}>{i + 1}</text></g>);
+}
+
+export function ScaleBar({ perMm, about = false }) {
   const { lengthMm, widthPx } = scaleBarFor(perMm);
   return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{about && '≈ '}{lengthMm} mm</span></div>;
 }
 
-function EmptyPane({ id, title, text, action, onAction }) {
+export function EmptyPane({ id, title, text, action = null, onAction = null }) {
   return (
     <section className="ws-pane is-empty" data-surface={id}>
       <div className="ws-pane-head"><h2>{title}</h2></div>
-      <div className="ws-empty"><p>{text}</p><button type="button" className="ws-btn is-plate" onClick={onAction}>{action}</button></div>
+      <div className="ws-empty"><p>{text}</p>{action && <button type="button" className="ws-btn is-plate" onClick={onAction}>{action}</button>}</div>
     </section>
   );
 }

@@ -5,12 +5,13 @@ import CasePanel from './panels/CasePanel';
 import ViewPanel from './panels/ViewPanel';
 import InfoPanel from './panels/InfoPanel';
 import ApprovalPanel from './panels/ApprovalPanel';
+import ComparePanel from './panels/ComparePanel';
 import Copilot from './Copilot';
 import { FIRST_PANEL, PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
 import { getCommand } from '../toolRegistry.mjs';
 import { t } from '../strings.id.mjs';
 
-const CONTENT = { case: CasePanel, view: ViewPanel, info: InfoPanel, approval: ApprovalPanel };
+const CONTENT = { case: CasePanel, view: ViewPanel, compare: ComparePanel, info: InfoPanel, approval: ApprovalPanel };
 
 /**
  * The right side: a rail that never moves and at most one panel beside it. The sign that

@@ -46,31 +46,38 @@ async function fetchPicture(studyKey, { seriesUid, instance }, shareToken, signa
   return { ...picture, calibrationKey: info.calibrationKey };
 }
 
-/** Loads one entry of `useStudyImages`: a scan, or a radiograph shaped like one. */
+/**
+ * Loads one entry of `useStudyImages`: a scan, or a radiograph shaped like one. `key` says
+ * which one the result is about; without a study or an image there is nothing to load.
+ */
 export default function useSourceVolume(study, image) {
   const studyKey = study?.folderName || study?.id || '';
   const seriesUid = image?.seriesUid || '';
   const imageKey = image?.key || '';
   const shareToken = study?.shareToken || '';
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState({ volume: null, progress: null, error: null });
+  const [result, setResult] = useState({ key: null, volume: null, progress: null, error: null });
 
   useEffect(() => {
     if (!studyKey || !seriesUid) return undefined;
     const key = `${studyKey}|${imageKey}`;
     if (cache.has(key)) {
-      setResult({ volume: cache.get(key), progress: null, error: null });
+      // The one used last goes last, so opening a second scan never throws out this one.
+      const known = cache.get(key);
+      cache.delete(key);
+      cache.set(key, known);
+      setResult({ key, volume: known, progress: null, error: null });
       return undefined;
     }
     const controller = new AbortController();
-    setResult({ volume: null, progress: { done: 0, total: 0 }, error: null });
+    setResult({ key, volume: null, progress: { done: 0, total: 0 }, error: null });
     if (image.flat) {
       // Not kept: its calibration can change, here or on another computer.
       fetchPicture(studyKey, image, shareToken, controller.signal, (done, total) => {
         if (!controller.signal.aborted) setResult((current) => ({ ...current, progress: { done, total } }));
       })
-        .then((volume) => { if (!controller.signal.aborted) setResult({ volume, progress: null, error: null }); })
-        .catch((error) => { if (!controller.signal.aborted) setResult({ volume: null, progress: null, error }); });
+        .then((volume) => { if (!controller.signal.aborted) setResult({ key, volume, progress: null, error: null }); })
+        .catch((error) => { if (!controller.signal.aborted) setResult({ key, volume: null, progress: null, error }); });
       return () => controller.abort();
     }
     (async () => {
@@ -92,9 +99,9 @@ export default function useSourceVolume(study, image) {
       const volume = createSourceVolume(info, new Uint16Array(data));
       cache.set(key, volume);
       while (cache.size > KEEP) cache.delete(cache.keys().next().value);
-      setResult({ volume, progress: null, error: null });
+      setResult({ key, volume, progress: null, error: null });
     })().catch((error) => {
-      if (!controller.signal.aborted) setResult({ volume: null, progress: null, error });
+      if (!controller.signal.aborted) setResult({ key, volume: null, progress: null, error });
     });
     return () => controller.abort();
     // `imageKey` stands for `image`.

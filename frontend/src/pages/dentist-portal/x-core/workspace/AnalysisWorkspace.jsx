@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import usePersistentAnnotations from '../hooks/usePersistentAnnotations';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume from './volume/useSourceVolume';
-import { buildWindowLut, buildWindowPresets } from './volume/windowing.mjs';
+import { buildWindowLut, buildWindowPresets, windowAcross } from './volume/windowing.mjs';
+import { through } from './volume/align.mjs';
+import { placeOf } from './state/changes.mjs';
+import useComparison from './useComparison';
+import CompareStage from './components/CompareStage';
+import OtherExam from './components/OtherExam';
 import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from './state/workspaceState.mjs';
-import { FEWEST, fromRecord, toRecord, variantByKey } from './state/measurements.mjs';
+import { FEWEST, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
-import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
 import useApproval from './useApproval';
 import useSegmenter from './useSegmenter';
+import useStoredObjects from './useStoredObjects';
 import useStoredPlan from './useStoredPlan';
 import useStudyImages from './useStudyImages';
 import { commandForEvent, getCommand } from './toolRegistry.mjs';
-import { nameOf, valueOf } from './describe.mjs';
 import { formatNumber, t } from './strings.id.mjs';
 import Glyph from './components/Glyph';
 import { newId } from './ids.mjs';
@@ -58,7 +61,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   }, [image?.key, known]);
 
   if (volume && image && volume.seriesUid === image.seriesUid) {
-    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} volume={volume} strip={strip} go={go} approval={approval} onBack={onBack} />;
+    return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} approval={approval} onBack={onBack} />;
   }
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
@@ -93,7 +96,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
 /** The words other pages use for an arrangement, as in a link to one series. */
 const ASKED_LAYOUT = { '3d': 'volume', slice: 'mpr', linked: 'mpr' };
 
-function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) {
+function LoadedWorkspace({ study, image, images, volume, strip, go, approval, onBack }) {
   const { flat = false } = volume;
   const studyReadOnly = Boolean(study.readOnly);
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
@@ -126,16 +129,35 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
   useSegmenter({ volume, state, dispatch, setMessage });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
-  const changed = state.past.length > 0;
+
+  const comparison = useComparison({ study, image, images, volume, readOnly });
+  const [other, setOther] = useState(null); // what is drawn on the other examination
+  const comparing = comparison.active;
+  const comparisonRef = useRef(comparison);
+  comparisonRef.current = comparison;
+  const there = useOtherSide({ other: comparing ? other : null, comparison, state, dispatch, presets, bare });
+  const thereRef = useRef(there);
+  thereRef.current = there;
+  // Choosing something on one side lets go of what was chosen on the other.
+  const releaseThere = there?.release;
+  const dispatchHere = useCallback((action) => { if (CHOOSES.has(action.type) && action.id) releaseThere?.(); dispatch(action); }, [releaseThere]);
+  // One step back is a step on the side where the last one was made.
+  const lastSide = useRef('here');
+  useEffect(() => { lastSide.current = 'here'; }, [state.past]);
+  const pastThere = other?.state.past;
+  useEffect(() => { if (pastThere?.length) lastSide.current = 'there'; }, [pastThere]);
+  const steps = { past: state.past.length + (there?.state.past.length ?? 0), future: state.future.length + (there?.state.future.length ?? 0) };
+
+  const changed = state.past.length > 0 || Boolean(other?.state.past.length);
   const save = useMemo(() => {
-    const parts = [notes.status, { unread: 'failed', loading: 'idle' }[plan.phase] || plan.phase];
+    const parts = [notes.status, { unread: 'failed', loading: 'idle' }[plan.phase] || plan.phase, other?.status];
     return {
       // Between a first change and the moment it is sent there is no "nothing changed".
       status: ['conflict', 'failed', 'saving', 'saved'].find((status) => parts.includes(status)) || (changed ? 'saving' : 'idle'),
-      retry: () => { if (notes.status === 'failed') notes.retry(); if (['failed', 'unread'].includes(plan.phase)) plan.retry(); },
+      retry: () => { if (notes.status === 'failed') notes.retry(); if (['failed', 'unread'].includes(plan.phase)) plan.retry(); if (other?.status === 'failed') other.retry(); },
       reload: plan.reload,
     };
-  }, [changed, notes, plan]);
+  }, [changed, notes, other, plan]);
 
   // A calibration belongs to the picture, not to the drawing on it, so it is saved apart.
   // `next`: a measured scale, one taken over (`sameSize`), `null` to clear, or `forget`
@@ -201,6 +223,26 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
 
   const run = useCallback((given, variant) => {
     const command = typeof given === 'string' ? getCommand(given) : given;
+    const beside = comparisonRef.current;
+    // Another arrangement, or a tool that needs one, is the end of comparing.
+    if (command.action?.type === 'layout' || ALONE.has(command.id)) beside.close();
+    else if (command.kind === 'tool') beside.rest();
+    if (command.id === 'compare') {
+      if (beside.active) { beside.close(); return; }
+      if (!beside.open()) { setMessage(t.compare.none); return; }
+      dispatch({ type: 'tool', tool: 'select' });
+      dispatch({ type: 'maximize', pane: null });
+      if (stateRef.current.panel !== 'compare') dispatch({ type: 'panel', panel: 'compare' });
+      return;
+    }
+    if (command.id === 'undo' || command.id === 'redo') {
+      const far = thereRef.current;
+      const which = command.id === 'undo' ? 'past' : 'future';
+      const farHas = Boolean(far?.state[which].length);
+      if (farHas && (lastSide.current === 'there' || !stateRef.current[which].length)) far.dispatch(command.action);
+      else dispatch(command.action);
+      return;
+    }
     if (command.id === 'imageBack' || command.id === 'imageNext') go(command.id === 'imageNext' ? 1 : -1);
     else if (command.kind === 'tool') {
       if (command.writes) setCovered(false); // nobody draws on what they cannot see
@@ -224,8 +266,11 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
     const onKeyDown = (event) => {
       if (event.defaultPrevented || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .ws-report, .ws-menu')) return;
       const editing = isEditableEventTarget(event.target);
+      const far = thereRef.current;
       if (event.key === 'Escape') {
         if (editing) event.target.blur();
+        else if (comparisonRef.current.nudging || comparisonRef.current.spotting) comparisonRef.current.rest();
+        else if (far?.state.draft || (far?.state.selectedId && stateRef.current.tool === 'select')) far.dispatch({ type: 'cancel' });
         else dispatch({ type: 'cancel' });
         return;
       }
@@ -235,13 +280,19 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
         dispatch({ type: 'finishDraft', id: newId() });
         return;
       }
+      if (event.key === 'Enter' && FEWEST[far?.state.draft?.kind]) {
+        event.preventDefault();
+        far.dispatch({ type: 'finishDraft', id: newId() });
+        return;
+      }
       if (event.key === ' ' && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
         setSpaceHeld(true);
         return;
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && !readOnly) {
-        dispatch({ type: 'delete', id: stateRef.current.selectedId });
+        if (far?.state.selectedId && !stateRef.current.selectedId) { if (!far.readOnly) far.dispatch({ type: 'delete', id: far.state.selectedId }); }
+        else dispatch({ type: 'delete', id: stateRef.current.selectedId });
         return;
       }
       const command = commandForEvent(event, { readOnly, flat });
@@ -272,17 +323,33 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
     else if (adopting.current && !plan.empty) settleLocalPlan(localPlanId);
   }, [localPlanId, plan.empty, state.localPlan]);
 
-  const shared = { state, dispatch, run, readOnly, canPlan };
+  const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
+  const hint = pointed || (comparison.nudging && { name: t.compare.nudge, hint: t.compare.hint.nudge })
+    || (comparison.spotting && { name: t.compare.spots, hint: t.compare.hint.spots(...nextSpot(comparison)) });
+  const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
   return (
     <div className={`ws${state.railNames ? ' has-names' : ''}`}>
-      <TopBar study={study} state={state} dispatch={dispatch} run={run} save={save} readOnly={readOnly} approval={approval} onBack={onBack} />
+      <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} approval={approval} onBack={onBack} />
       <ToolRail {...shared} bare={bare} onHint={setPointed} />
       <div className="ws-center">
-        <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />
+        {comparing ? (
+          <CompareStage
+            here={{ state: shownHere, dispatch: dispatchHere, lut, readOnly, date: comparison.hereDate }}
+            there={there}
+            comparison={comparison}
+            spaceHeld={spaceHeld}
+            hover={hover}
+            run={run}
+            onMenu={setMenu}
+            saveScale={saveScale}
+            canPlan={canPlan}
+          />
+        ) : <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />}
+        {comparison.loaded && <OtherExam key={comparison.exam.id} exam={comparison.exam} volume={comparison.loaded} onChange={setOther} />}
         {strip}
-        <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={pointed} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
+        <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
-      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} />
+      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp flat={flat} onClose={closeDialog} />}
@@ -291,66 +358,62 @@ function LoadedWorkspace({ study, image, volume, strip, go, approval, onBack }) 
   );
 }
 
-const NOTE_KINDS = ['segment', 'ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
-const everyRecord = () => true;
+/** Tools that bring the panoramic layout with them. */
+const ALONE = new Set(['arch', 'nerve', 'implant']);
+
+const nextSpot = ({ spots: { here, there }, date, hereDate }) => {
+  const mine = here.length <= there.length;
+  return [Math.min(here.length, there.length) + 1, mine ? hereDate : date];
+};
+
+/** What leaves something selected, so its bar comes up. */
+const CHOOSES = new Set(['select', 'draftPoint', 'drawn', 'finishDraft', 'dragStart', 'focus', 'nervePoint', 'segmentSeed']);
+
+/** What the other examination may change by itself; everything else is about how both are shown. */
+const ITS_OWN = new Set(['draftPoint', 'drawn', 'finishDraft', 'dragStart', 'dragPoint', 'dragEnd', 'update', 'delete', 'toggleHidden', 'select', 'cancel', 'undo', 'redo']);
 
 /**
- * Keeps workspace objects and the study's stored annotations in step. Records this
- * workspace cannot draw yet are carried along untouched, so saving never deletes them.
+ * The other examination as the pictures see it: its own drawings and greys, with the tool,
+ * the window and the way of looking of the one that is open.
  */
-function useStoredObjects({ study, volume, instance, objects, dispatch }) {
-  const { flat } = volume;
-  const [annotations, setAnnotations] = useState([]);
-  const [carried, setCarried] = useState([]);
-  const hydratedObjects = useRef(null);
+function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
+  const { tool, variants, keepTool, crosshairVisible, window: win } = state;
+  const { back, date } = comparison;
+  const hand = useMemo(() => ({ tool, variants, keepTool }), [keepTool, tool, variants]);
+  const window = useMemo(() => (other ? windowAcross(win, presets, other.presets) : null), [other?.presets, presets, win]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lut = useMemo(() => (other ? buildWindowLut(other.state.volume, window) : null), [other?.state.volume.data, window]); // eslint-disable-line react-hooks/exhaustive-deps
+  const latest = useRef(null);
+  latest.current = { other, hand, back };
 
-  const onHydrate = useCallback((records) => {
-    const pairs = records.map((record) => [record, (flat && fromPictureRecord(record, volume)) || fromRecord(record, volume)]);
-    const restored = pairs.map(([, object]) => object).filter(Boolean);
-    const restoredIds = new Set(restored.map((object) => object.id));
-    setCarried(pairs.filter(([, object]) => !object || !restoredIds.has(object.id)).map(([record]) => record));
-    hydratedObjects.current = restored;
-    dispatch({ type: 'hydrate', kinds: NOTE_KINDS, objects: restored });
-    // The scale of a picture may change later; what is read here does not depend on it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, flat, volume.data]);
+  const act = useCallback((action) => {
+    const { other: far, hand: held, back: home } = latest.current;
+    if (!far) return;
+    if (action.type === 'window') { dispatch({ ...action, patch: windowAcross(action.patch, far.presets, presets) }); return; }
+    if (action.type === 'focus') {
+      const object = far.state.objects.find(({ id }) => id === action.id);
+      if (object && home) dispatch({ type: 'lookAt', point: through(home, placeOf(object)) });
+      return;
+    }
+    if (action.type === 'stopDrawing') { far.dispatch(action); dispatch(action); return; }
+    if (!ITS_OWN.has(action.type)) { dispatch(action); return; }
+    if (CHOOSES.has(action.type) && action.id) dispatch({ type: 'select', id: null });
+    far.dispatch({ ...action, hand: held });
+    // Something finished frees the hand, and the hand is shared.
+    const next = workspaceReducer({ ...far.state, ...held }, action);
+    if (next.tool !== held.tool) dispatch({ type: 'tool', tool: next.tool, stay: true });
+  }, [dispatch, presets]);
+  const release = useCallback(() => { const { other: far } = latest.current; if (far?.state.selectedId) far.dispatch({ type: 'select', id: null }); }, []);
 
-  const clinicalRecords = useMemo(
-    () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => {
-      const record = flat ? toPictureRecord(object, volume) : toRecord(object, volume, study.id);
-      // For lists outside the workspace. A record that goes back as it came stays as it came.
-      return record && record !== object.record ? { ...record, metadata: { ...record.metadata, summary: [nameOf(object, objects), valueOf(object, volume)].filter(Boolean).join(', ') } } : record;
-    }).filter(Boolean)],
-    [carried, flat, objects, study.id, volume],
-  );
-  const scope = useMemo(() => (flat ? {
-    sourceWidth: volume.dimensions[0],
-    sourceHeight: volume.dimensions[1],
-    source_instance_key: instance?.source_instance_key || null,
-    sop_instance_uid: instance?.sop_instance_uid || null,
-    instance_number: instance?.instance_number ?? null,
-    frame_index: instance?.frame_index ?? null,
-    image_index: instance?.image_index ?? null,
-  } : {}), [flat, instance, volume.dimensions]);
-  const persistence = usePersistentAnnotations({
-    study,
-    seriesUid: volume.seriesUid,
-    viewerType: flat ? '2d' : 'slice',
-    scope,
-    annotations,
-    setAnnotations,
-    clinicalRecords,
-    onHydrateClinicalRecords: onHydrate,
-    isClinicalRecord: everyRecord,
-    enabled: true,
-  });
-
-  const [everSaved, setEverSaved] = useState(false);
-  useEffect(() => { if (persistence.saving) setEverSaved(true); }, [persistence.saving]);
-
-  let status = 'idle';
-  if (persistence.error) status = 'failed';
-  else if (persistence.saving) status = 'saving';
-  else if (everSaved) status = 'saved';
-  return { status, retry: () => persistence.flushPendingSave().catch(() => {}) };
+  return useMemo(() => {
+    if (!other) return null;
+    const { objects, hiddenIds } = other.state;
+    return {
+      state: { ...other.state, ...hand, window, crosshairVisible: crosshairVisible && !bare, bare, layout: 'mpr', hiddenIds: bare ? objects.map(({ id }) => id) : hiddenIds },
+      dispatch: act,
+      release,
+      lut,
+      readOnly: other.readOnly,
+      date,
+    };
+  }, [act, bare, crosshairVisible, date, hand, lut, other?.readOnly, other?.state, release, window]); // eslint-disable-line react-hooks/exhaustive-deps
 }

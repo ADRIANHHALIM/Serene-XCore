@@ -6,6 +6,7 @@ import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan
 import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
+import { TILTED_MM } from '../volume/planes.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { implantShape } from '../volume/implantShape.mjs';
 import { cutSurface, facing, partSurfaces, shadowOf } from '../volume/superstructure.mjs';
@@ -43,7 +44,8 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
       {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment'].includes(o.kind)).map((o) => {
         const points = o.points.map(toScreen);
         // A mark belongs to a picture only when all of it lies in that plane.
-        if (surface.curved || points.some(([, , off]) => Math.abs(off) > surface.near)) return null;
+        const near = o.planeId === 'oblique' ? Math.max(TILTED_MM, surface.near) : surface.near;
+        if (surface.curved || points.some(([, , off]) => Math.abs(off) > near)) return null;
         const { key, ...rest } = common(o);
         return <PlainMark key={key} {...rest} points={points} volume={state.volume} spot={spots[o.id]} />;
       })}

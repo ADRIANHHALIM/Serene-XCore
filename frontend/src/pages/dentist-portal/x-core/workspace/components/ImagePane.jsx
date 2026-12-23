@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { applyLut } from '../volume/windowing.mjs';
+import { applyLut, applyTint } from '../volume/windowing.mjs';
 import { BRUSH_MM, ellipseEnds, FEWEST, isOutline, isSegmentBrush, isStroke, kindDrawn, POINTS_NEEDED, thinned } from '../state/measurements.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { clampZoom } from '../state/workspaceState.mjs';
@@ -24,12 +24,18 @@ const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'def
  *   surface.project(point) -> [x, y, off]      the inverse, `off` = millimetres off the plane
  *   surface.shadow                             solids show their whole outline, not a cut
  *   surface.refuses(tool)                      reason a tool does not work here, or null
+ *   surface.enlarged                           pixels here per unit of what is drawn, when a
+ *                                              radiograph is shown on the pixels of another
+ *
+ * `tint` { image, lut } lays a second picture of the same size over this one: this one green,
+ * the other magenta, so whatever is the same in both turns grey. `onNudge(surface, from, to)`
+ * and `onSpot(point)` take the left button while two examinations are laid on each other.
  *
  * `view` is { zoom, x, y }: the image position, in millimetres, at the middle of the pane.
  */
 export default function ImagePane({
   id, surface, view, onView, scale, state, dispatch, lut, readOnly, spaceHeld, hover, label,
-  onAim, onStep, onEnlarge, onMenu, places = null, underlay = null, children = null, className = '',
+  onAim, onStep, onEnlarge, onMenu, onNudge = null, onNudged = null, onSpot = null, tint = null, places = null, underlay = null, children = null, className = '',
 }) {
   const { tool, draft, density = null } = state; // `density`: drawn for paper
   const { image, pixel } = surface;
@@ -73,7 +79,8 @@ export default function ImagePane({
       bufferRef.current.height = image.height;
     }
     const pixels = new ImageData(image.width, image.height);
-    applyLut(image.data, lut, new Uint32Array(pixels.data.buffer));
+    if (tint) applyTint(image.data, lut, tint, new Uint32Array(pixels.data.buffer));
+    else applyLut(image.data, lut, new Uint32Array(pixels.data.buffer));
     bufferRef.current.getContext('2d').putImageData(pixels, 0, 0);
     const dpr = density || window.devicePixelRatio || 1;
     canvas.width = Math.round(size.width * dpr);
@@ -90,7 +97,7 @@ export default function ImagePane({
       image.width * sx,
       image.height * sy,
     );
-  }, [density, halfX, halfY, image, lut, perMm, pixel, size, view.x, view.y]);
+  }, [density, halfX, halfY, image, lut, perMm, pixel, size, tint, view.x, view.y]);
 
   const local = (event) => {
     const rect = paneRef.current.getBoundingClientRect();
@@ -128,6 +135,9 @@ export default function ImagePane({
     else if (event.button === 1 || spaceHeld) mode = 'pan';
     else if (event.button !== 0) return;
     const begin = (drag) => { event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x, y, mm, view, surface, window: state.window, ...drag }; };
+
+    if (mode === tool && onSpot) { if (inside(mm)) onSpot(surface.toWorld(...mm)); return; }
+    if (mode === tool && onNudge) { begin({ mode: 'nudge' }); return; }
 
     const { object: hitId, handle } = event.target.dataset || {};
     const mayGrab = mode === 'select' || (mode === 'nerve' && handle !== undefined) || (mode === 'arch' && handle !== undefined);
@@ -192,6 +202,7 @@ export default function ImagePane({
       if (isSegmentBrush(drag.kind)) setPointer([x, y]);
       if (drag.moved && inside(mm) && Math.hypot(mm[0] - last[0], mm[1] - last[1]) * perMm >= 2) { drag.line = [...drag.line, mm]; setStroke({ kind: drag.kind, line: drag.line }); }
     } else if (drag.mode === 'select') { if (inside(mm)) onAim?.(drag.surface.toWorld(...mm), { dragging: true }); }
+    else if (drag.mode === 'nudge') onNudge?.(drag.surface, drag.mm, mm);
     else if (drag.mode === 'pan') onView({ ...drag.view, x: drag.view.x - (dx / perMm), y: drag.view.y - (dy / perMm) });
     else if (drag.mode === 'zoom') {
       // Around the spot where the drag began, as with the wheel: that is what is being looked at.
@@ -212,6 +223,7 @@ export default function ImagePane({
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag?.mode === 'object') dispatch({ type: 'dragEnd' });
+    if (drag?.mode === 'nudge' && drag.moved) onNudged?.();
     if (drag?.mode === 'stroke') {
       setStroke(null);
       if (event.type !== 'pointerup') return;
@@ -245,7 +257,7 @@ export default function ImagePane({
       data-surface={id}
       tabIndex={0}
       aria-label={label}
-      style={{ cursor: spaceHeld ? 'grab' : (refusal && 'not-allowed') || CURSOR[tool] || 'crosshair' }}
+      style={{ cursor: spaceHeld ? 'grab' : (onNudge && 'move') || (onSpot && 'crosshair') || (refusal && 'not-allowed') || CURSOR[tool] || 'crosshair' }}
       onPointerDown={onPointerDown}
       // Focus was set above. The browser would set it again after this and take it from a
       // field that the click has just opened.
@@ -261,7 +273,7 @@ export default function ImagePane({
       <canvas ref={canvasRef} />
       <svg className="ws-overlay" aria-hidden="true">
         {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
-        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
+        {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm / (surface.enlarged ?? 1)} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
       </svg>
       {typeof children === 'function' ? children({ perMm, size, toScreen }) : children}
     </section>

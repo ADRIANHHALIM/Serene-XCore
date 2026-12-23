@@ -6,7 +6,7 @@ import { applyLook, archPosition, crosshairWorld, toothOfPoint } from './workspa
 import { flatHeight, toFlat, SECTION_WIDTH_MM } from '../volume/arch.mjs';
 import { fitScale } from '../volume/arrange.mjs';
 import { implantFrames, intoFrame, sectionFrame } from '../volume/frames.mjs';
-import { indexToPlane, PLANE_IDS, planeToIndex, sliceNumber } from '../volume/planes.mjs';
+import { indexToPlane, PLANE_IDS, planeToIndex, sliceNumber, TILTED_MM } from '../volume/planes.mjs';
 import { isAbout } from '../volume/radiograph.mjs';
 import { cornersOf, widestPlane } from '../volume/mask.mjs';
 import { worldToIndex } from '../volume/sourceVolume.mjs';
@@ -48,6 +48,16 @@ function homeOf(state, object) {
     const widest = widestPlane(object.mask, volume, points[0]);
     const at = Math.round(worldToIndex(volume, points[0])[volume.planes[widest].n.axis]);
     return { key: `${widest} ${at}`, planeId: widest, at };
+  }
+  if (planeId === 'oblique') {
+    // Drawn while comparing, so a little tilted: it is shown on the slice it lies along.
+    const [flattest] = PLANE_IDS.map((id) => {
+      const { axis } = volume.planes[id].n;
+      const n = points.map((point) => worldToIndex(volume, point)[axis]);
+      const [low, high] = [Math.min(...n), Math.max(...n)];
+      return { id, at: Math.round((low + high) / 2), off: ((high - low) / 2) * volume.planes[id].nSpacing };
+    }).sort((a, b) => a.off - b.off);
+    return flattest.off <= TILTED_MM ? { key: `${flattest.id} ${flattest.at}`, planeId: flattest.id, at: flattest.at } : null;
   }
   if (PLANE_IDS.includes(planeId)) {
     const plane = volume.planes[planeId];

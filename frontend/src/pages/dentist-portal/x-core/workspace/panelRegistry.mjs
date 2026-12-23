@@ -15,6 +15,7 @@ import { openMatters } from './state/guidance.mjs';
 export const PANELS = Object.freeze([
   { id: 'case', badge: caseBadge },
   { id: 'view' },
+  { id: 'compare', needs: 'compare' },
   { id: 'info' },
   { id: 'approval', needs: 'approval', badge: (state, { approval }) => (needsAttention(approval.role, approval.submission) ? 0 : null) },
 ]);

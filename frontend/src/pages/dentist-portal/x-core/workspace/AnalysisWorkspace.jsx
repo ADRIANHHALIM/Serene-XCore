@@ -13,6 +13,7 @@ import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
 import { http } from '../../../../utils/httpClient';
 import useApproval from './useApproval';
+import useJoints from './useJoints';
 import useSegmenter from './useSegmenter';
 import useStoredObjects from './useStoredObjects';
 import useStoredPlan from './useStoredPlan';
@@ -127,6 +128,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
   const notes = useStoredObjects({ study, volume: state.volume, instance: image.instance, objects: state.objects, dispatch });
   const plan = useStoredPlan({ study, seriesUid: volume.calibrationKey || volume.seriesUid, volume: state.volume, objects: state.objects, dragging: state.dragging, dispatch });
   useSegmenter({ volume, state, dispatch, setMessage });
+  useJoints({ volume, state, dispatch, setMessage });
   const readOnly = studyReadOnly;
   const canPlan = !studyReadOnly && !plan.readOnly;
 
@@ -373,7 +375,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, approval, on
 }
 
 /** Tools that bring the panoramic layout with them. */
-const ALONE = new Set(['arch', 'nerve', 'implant']);
+const ALONE = new Set(['arch', 'nerve', 'implant', 'joint']);
 
 const nextSpot = ({ spots: { here, there }, date, hereDate }) => {
   const mine = here.length <= there.length;

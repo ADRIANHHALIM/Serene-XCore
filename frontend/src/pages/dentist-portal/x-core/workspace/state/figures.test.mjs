@@ -139,3 +139,17 @@ test('tampilan banding yang disimpan masuk laporan hanya bersama pembandingnya',
   assert.match(over.title, /^Implan baru\. Aksial, Koronal, Sagital\. Ditumpuk\. Hijau: hanya pada 15 Okt 2025/);
   assert.deepEqual([both.parts.length, both.rows, both.parts[0].side, both.parts[3].side], [6, 2, 'there', 'here']);
 });
+
+test('sendi rahang: keduanya dalam satu gambar, ukurannya di tabel, dan yang diukur di sampingnya punya gambar sendiri', () => {
+  const [w, h] = [80, 80];
+  const joint = (id, x, side) => { const at = (dx, dy, dz) => fromFlat(jaw, [(w * x) + dx, (h * 0.6) + dy, 20 + dz]); return { id, kind: 'joint', planeId: null, side, label: '', checked: true, spaces: ['front', 'top', 'back'], points: [at(-6, 0, 0), at(6, 0, 0), at(0, -3, 3), at(0, -4, 4), at(0, 0, 5), at(0, 0, 7), at(0, 3, 3), at(0, 5, 3)] }; };
+  const right = joint('r', 0.25, 'right');
+  const ruler = (id, off) => ({ id, kind: 'distance', planeId: 'jointRight', label: '', points: [[-2, 1], [3, 1]].map(([dy, dz]) => fromFlat(jaw, [(w * 0.25) + off, (h * 0.6) + dy, 20 + dz])) });
+  const figures = planFigures(open([joint('l', 0.75, 'left'), right, ruler('tengah', 0), ruler('samping', 3)]));
+  const both = figures.find(({ id }) => id === 'joints');
+  assert.deepEqual(both.parts.map(({ maximized }) => maximized), ['jointRight', 'jointLeft', 'poleRight', 'poleLeft']);
+  assert.deepEqual(both.findings.map(({ object }) => object.id), ['r', 'l', 'tengah'], 'kanan lebih dulu');
+  assert.match(both.findings[0].text, /^Celah depan 1,4 mm, atas 2,0 mm, belakang 2,0 mm; kepala sendi lebih ke depan \(\+17%\); sumbu 0°, lebar 12,0 mm$/);
+  assert.equal(figures.find(({ id }) => id === 'samping').parts[0].jointShift, 3);
+  assert.match(planFigures(open([{ ...right, checked: false, spaces: [], points: right.points.slice(0, 2) }])).find(({ id }) => id === 'joints').text, /belum semuanya dicek/);
+});

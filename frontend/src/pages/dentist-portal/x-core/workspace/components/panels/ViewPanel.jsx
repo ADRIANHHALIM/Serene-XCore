@@ -18,7 +18,7 @@ export default function ViewPanel({ state, dispatch, lut, run }) {
       <Window state={state} dispatch={dispatch} lut={lut} />
       {volume.flat && <Direction run={run} />}
       {layout === 'arch' && <ArchSettings state={state} dispatch={dispatch} />}
-      {(layout === 'mpr' || layout === 'implant') && <Slab slab={state.slab} dispatch={dispatch} />}
+      {['mpr', 'implant', 'tmj'].includes(layout) && <Slab slab={state.slab} dispatch={dispatch} />}
     </>
   );
 }

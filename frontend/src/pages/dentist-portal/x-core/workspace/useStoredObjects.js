@@ -4,7 +4,7 @@ import { nameOf, valueOf } from './describe.mjs';
 import { fromRecord, toRecord } from './state/measurements.mjs';
 import { fromPictureRecord, toPictureRecord } from './state/pictureRecords.mjs';
 
-const NOTE_KINDS = ['segment', 'ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
+const NOTE_KINDS = ['joint', 'segment', 'ellipse', 'region', 'brush', 'distance', 'path', 'angle', 'axes', 'probe', 'perio', 'arrow', 'text', 'shape', 'arch', 'keyview'];
 const everyRecord = () => true;
 
 /**

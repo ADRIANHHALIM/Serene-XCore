@@ -165,7 +165,7 @@ fn is_workspace_record(annotation: &AnnotationPayloadInput) -> bool {
 /// Fewest points each kind of workspace record needs to mean anything.
 fn workspace_points_needed(kind: &str) -> Option<usize> {
     match kind {
-        "distance_slice" | "path_slice" | "note_arrow" | "brush_slice" => Some(2),
+        "distance_slice" | "path_slice" | "note_arrow" | "brush_slice" | "jaw_joint" => Some(2),
         "angle_slice" | "arch_curve" | "region_slice" => Some(3),
         "axes_slice" | "ellipse_slice" => Some(4),
         "probe_slice" | "note_text" | "key_view" | "segment_volume" => Some(1),
@@ -190,12 +190,37 @@ fn validate_workspace_geometry(annotation: &AnnotationPayloadInput, errors: &mut
             "{kind} needs at least {needed} world point(s) in millimetres"
         ));
     }
+    if kind == "jaw_joint" && !is_jaw_joint(annotation) {
+        errors
+            .push("jaw_joint needs two poles and two points for every space it names".to_string());
+    }
     if kind == "segment_volume" && !is_segment_mask(annotation.coordinates.get("mask")) {
         errors.push(
             "segment_volume needs a mask whose runs fill its box and add up to its count"
                 .to_string(),
         );
     }
+}
+
+/// The two poles of a condyle, then where each space begins and ends. Without the names of
+/// the spaces nobody could tell later which distance is which.
+fn is_jaw_joint(annotation: &AnnotationPayloadInput) -> bool {
+    let points = annotation
+        .coordinates
+        .get("world_points")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let spaces: Option<Vec<&str>> = annotation
+        .metadata
+        .pointer("/joint/spaces")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().map(Value::as_str).collect());
+    spaces.is_some_and(|spaces| {
+        let known = spaces.iter().enumerate().all(|(i, space)| {
+            ["front", "top", "back"].contains(space) && !spaces[..i].contains(space)
+        });
+        known && points == 2 + 2 * spaces.len()
+    })
 }
 
 /// A whole sinus takes about a hundred kilobytes; this leaves room for a jaw.

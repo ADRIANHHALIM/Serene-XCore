@@ -122,8 +122,9 @@ export default function ImagePane({
   }, []);
 
   const inHand = kindDrawn(state);
-  const refusal = (POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment'].includes(tool) ? surface.refuses?.(tool) : null)
-    || (inHand === 'segmentOutline' && !state.volume.planes[surface.planeId] ? t.refuse.segmentOutline : null);
+  const refusal = (POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment', 'joint'].includes(tool) ? surface.refuses?.(tool) : null)
+    || (inHand === 'segmentOutline' && !state.volume.planes[surface.planeId] ? t.refuse.segmentOutline : null)
+    || (inHand === 'jointPoles' && surface.planeId !== 'axial' ? t.refuse.jointPoles : null);
 
   const onPointerDown = (event) => {
     if (event.target.closest?.('button, input')) return;
@@ -144,17 +145,18 @@ export default function ImagePane({
     if (mayGrab && hitId) {
       dispatch({ type: 'select', id: hitId, on: id });
       const object = state.objects.find((item) => item.id === hitId);
-      const movable = handle !== undefined || !['nerve', 'arch', 'shape', 'segment'].includes(object?.kind);
+      const movable = handle !== undefined || !['nerve', 'arch', 'shape', 'segment', 'joint'].includes(object?.kind);
       if (!movable || readOnly || object?.locked) return;
       dispatch({ type: 'dragStart', id: hitId });
       begin({ mode: 'object', id: hitId, handle: handle === undefined ? null : Number(handle) });
       return;
     }
-    if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch' || mode === 'segment') {
+    if (POINTS_NEEDED[mode] || mode === 'nerve' || mode === 'arch' || mode === 'segment' || mode === 'joint') {
       if (!inside(mm) || refusal) return;
       const point = surface.toWorld(...mm);
       const kind = kindDrawn(state);
       const own = draft?.surfaceId === id && draft.kind === kind ? draft.points : [];
+      if (kind === 'joint') { dispatch({ type: 'jointSeek', id: newId(), point }); return; }
       if (kind === 'segment') { dispatch({ type: 'segmentSeed', id: newId(), point, on: id, add: event.shiftKey }); return; }
       const near = (other) => other && Math.hypot(other[0] - x, other[1] - y) <= SAME_SPOT;
       if (mode === 'nerve' || mode === 'arch') {

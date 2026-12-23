@@ -209,14 +209,14 @@ function Figure({ figure, index, state, compared, changes, keep, onLeave }) {
   const beside = Boolean(figure.parts[0].side);
   const wide = figure.parts.length > 1 ? (width - (8 * (figure.parts.length - 1))) / figure.parts.length : width;
   const columns = figure.parts.length / (figure.rows || 1);
-  const frame = beside ? { width: (columns * width) + (8 * (columns - 1)), flexWrap: 'wrap' } : { width, height };
+  const frame = beside || figure.tiled ? { width: (columns * width) + (8 * (columns - 1)), flexWrap: 'wrap' } : { width, height };
   return (
     <figure>
       <div className="ws-figure">
         <div ref={measured} className="ws ws-print" style={frame}>
           {beside
             ? figure.parts.map((part) => <div key={`${part.side}${part.maximized || ''}`} style={{ width, height }}><SidePart state={state} compared={compared} objects={objects} part={part} figure={figure} /></div>)
-            : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
+            : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: figure.tiled ? width : wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
         </div>
         {onLeave && <button type="button" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
       </div>

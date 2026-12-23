@@ -18,7 +18,8 @@ export const fitScale = ([w, h], { width, height }, margin = MARGIN) => (
   Math.max(0.01, Math.min((width - (2 * margin)) / w, (height - (2 * margin)) / h))
 );
 
-const START = { arch: { top: 0.3, bottom: 0.3, y: 0.54 }, implant: { top: 0.3, bottom: 0.5, y: 0.42 } };
+const START = { arch: { top: 0.3, bottom: 0.3, y: 0.54 }, implant: { top: 0.3, bottom: 0.5, y: 0.42 }, tmj: { top: 0.32, bottom: 0.32, y: 0.52 } };
+const JOINT_MM = 40; // head, socket and eminence; the picture itself goes on beyond the edge
 
 /** Current proportions of a layout: { y, top, bottom }, `top` = `bottom` in MPR. */
 export function splitOf(layout, planes, custom) {
@@ -68,6 +69,20 @@ export function arrangePanes({ layout, panes, volume, size, custom, beside = 0 }
     if (custom) lefts = closed.map((left) => Math.min(left, widest));
     else if (layout === 'mpr') lefts = keepScale(closed, width - GAP, planes, shared(place(closed, width + beside)));
     else lefts = [split.top, split.bottom].map((share) => Math.round(leftBeside(share, width - GAP, full)));
+  }
+  if (layout === 'tmj') {
+    // The axial picture and 3D keep their column; beside it each joint has one, the patient's
+    // right one on the left as everywhere, all four pictures at one scale.
+    const [left, top] = [lefts[0] + GAP, upper + GAP];
+    const [wide, low] = [Math.max(0, width - left), Math.max(0, height - top)];
+    const half = Math.floor((wide - GAP) / 2);
+    const cell = (x, y, w, h) => ({ left: x, top: y, width: Math.max(0, w), height: h });
+    const [axial, volumePane, ...own] = panes;
+    const rects = { [axial]: cell(0, 0, lefts[0], upper), [volumePane]: cell(0, top, lefts[0], low) };
+    if (own.length < 4) return { rects: { ...rects, [own[0]]: cell(left, 0, wide, height) }, scales: {}, shares: full, lines: { top: lefts[0], bottom: lefts[0], y: upper, until: lefts[0] }, roomy: 0 };
+    own.forEach((id, i) => { rects[id] = i % 2 ? cell(left + half + GAP, i < 2 ? 0 : top, wide - half - GAP, i < 2 ? upper : low) : cell(left, i < 2 ? 0 : top, half, i < 2 ? upper : low); });
+    const scale = Math.min(...own.map((id) => fitScale([JOINT_MM, JOINT_MM], rects[id], 4)));
+    return { rects, scales: Object.fromEntries(own.map((id) => [id, scale])), shares: full, lines: { top: lefts[0], bottom: lefts[0], y: upper }, roomy: 0 };
   }
   const rects = place(lefts, width);
   const scales = {};

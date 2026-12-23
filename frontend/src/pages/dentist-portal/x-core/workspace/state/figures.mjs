@@ -11,6 +11,7 @@ import { isAbout } from '../volume/radiograph.mjs';
 import { cornersOf, widestPlane } from '../volume/mask.mjs';
 import { worldToIndex } from '../volume/sourceVolume.mjs';
 import { inOrder, seenFromHere } from './compared.mjs';
+import { halfOf, jointAt, JOINT_PANES, jointPane, planesOf, readingOf } from './joints.mjs';
 import { matterText, scaleText } from '../describe.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
@@ -42,7 +43,8 @@ const within = (middle, shown, whole) => { const spare = Math.max(0, (whole - sh
 export const ON_PAPER = Object.freeze({ selectedId: null, tool: 'select', draft: null, calibrating: null, hiddenIds: [], crosshairVisible: false, slab: { thicknessMm: 0, mode: 'mean' }, density: 2.4 });
 const teethOf = (objects) => [...new Set(objects.map(({ tooth }) => tooth).filter(Boolean))].sort();
 const regionOf = (state, object) => object.tooth || toothOfPoint(state, object.points[0]);
-const isDrawn = ({ kind }) => !['implant', 'nerve', 'arch', 'keyview'].includes(kind);
+const isDrawn = ({ kind }) => !['implant', 'nerve', 'arch', 'keyview', 'joint'].includes(kind);
+const JOINT_SIZE = { width: HALF.width, height: 236 };
 
 /** The plane an object lies in, or null when the curve or implant it was drawn on has moved. */
 function homeOf(state, object) {
@@ -68,6 +70,15 @@ function homeOf(state, object) {
     const n = points.map((point) => worldToIndex(volume, point)[plane.n.axis]);
     const at = Math.round(n[0]);
     return n.every((value) => Math.abs(value - at) * plane.nSpacing <= (plane.nSpacing / 2) + 1e-6) ? { key: `${planeId} ${at}`, planeId, at } : null;
+  }
+  const onJoint = jointPane(planeId);
+  if (onJoint) {
+    // Any slice beside the middle one will do, as long as all of it lies in that slice.
+    const joint = jointAt(state, onJoint.side);
+    const off = joint && points.map((point) => intoFrame(planesOf(volume, joint)[onJoint.cut], point)[2]);
+    if (!off || Math.max(...off) - Math.min(...off) > NEAR) return null;
+    const shift = Math.round(off[0] * 4) / 4;
+    return { key: `${planeId} ${shift}`, planeId: 'joint', at: joint, pane: planeId, shift };
   }
   const arch = activeArch(state);
   if (!arch) return null;
@@ -138,6 +149,25 @@ const implantFigure = (state, implant, objects) => {
     text: implantText(state, implant),
   };
 };
+
+/** One picture on a plane of a joint, for what was drawn beside its middle. */
+const besideJoint = (state, { pane, shift }, objects) => ({
+  id: objects[0].id, title: `${t.planes[pane]}, ${shift > 0 ? '+' : '−'}${formatMm(Math.abs(shift))}`, teeth: teethOf(objects), objects, size: { width: 420, height: 332 },
+  parts: [{ layout: 'tmj', maximized: pane, jointShift: shift, frames: { ...state.frames, joint: { zoom: 1, x: 0, y: 0 } } }],
+});
+
+/** Both joints side by side as on the screen: across the condyle above, along it below. */
+function jointFigure(state, joints, on) {
+  const sides = ['right', 'left'].filter((side) => jointAt(state, side));
+  const known = state.volume.orientationKnown;
+  const frames = { ...state.frames, joint: { zoom: 1.2, x: 0, y: 0 } };
+  const parts = [0, 1].flatMap((row) => sides.map((side) => ({ layout: 'tmj', maximized: JOINT_PANES[side][row], frames })));
+  return {
+    id: 'joints', title: sides.length > 1 ? copy.joints.both(known) : copy.joints.one(t.joint.side(sides[0], known)), teeth: teethOf(on), objects: [...joints, ...on],
+    size: JOINT_SIZE, tiled: true, rows: sides.length > 1 ? 2 : 1, parts,
+    text: [joints.every(({ checked }) => checked) ? copy.joints.seen : copy.joints.unseen, joints.some((joint) => readingOf(state.volume, joint).where) && copy.joints.where].filter(Boolean).join(' '),
+  };
+}
 
 function overview(state, loose) {
   const { volume } = state;
@@ -278,11 +308,20 @@ export function planFigures(state, compared = null) {
   });
 
   const whole = overview(state, loose);
-  const figures = groups.filter(({ home }) => home.planeId !== 'implant').map((group) => ({
+  const joints = objects.filter((o) => o.kind === 'joint').sort((a, b) => (halfOf(volume, a.points[0]) === 'right' ? 0 : 1) - (halfOf(volume, b.points[0]) === 'right' ? 0 : 1));
+  const onJoints = groups.filter(({ home }) => home.planeId === 'joint');
+  const middle = onJoints.filter(({ home }) => Math.abs(home.shift) <= NEAR).flatMap((group) => group.objects);
+  const both = joints.length > 0 ? jointFigure(state, joints, middle) : null;
+  const figures = groups.filter(({ home }) => !['implant', 'joint'].includes(home.planeId)).map((group) => ({
     id: group.objects[0].id, home: group.home, teeth: teethOf(group.objects), objects: group.objects,
     ...(group.home.planeId === 'sections' ? sectionFigure : planeFigure)(state, group.home, group.objects),
   }));
   objects.filter((o) => o.kind === 'keyview' && !o.look?.compare).forEach((view) => {
+    if (both && view.look?.layout === 'tmj' && (!view.look.maximized || jointPane(view.look.maximized))) {
+      // The joints are in the report as they are; what a person called that view is their title.
+      if (view.label && !both.named) { both.title = `${view.label}. ${both.title}`; both.named = true; }
+      return;
+    }
     const saved = savedFigure(state, view);
     if (!saved) return;
     // A saved view of a plane that already has its picture gives that picture its name.
@@ -300,7 +339,8 @@ export function planFigures(state, compared = null) {
     const on = groups.find(({ home }) => home.planeId === 'implant' && home.at.id === implant.id);
     figures.push({ id: implant.id, teeth: implant.tooth ? [implant.tooth] : [], ...implantFigure(state, implant, on?.objects || []) });
   });
-  return numbered([whole, ...beside.map((group) => pairFigure(state, compared, group)), ...savedPairs(state, compared), ...figures].filter(Boolean), state);
+  const asideJoints = onJoints.filter(({ home }) => Math.abs(home.shift) > NEAR).map((group) => besideJoint(state, group.home, group.objects));
+  return numbered([whole, ...beside.map((group) => pairFigure(state, compared, group)), ...savedPairs(state, compared), both, ...asideJoints, ...figures].filter(Boolean), state);
 }
 
 /**
@@ -338,6 +378,10 @@ export function findingOf(object, volume) {
   const teeth = object.tooth ? [object.tooth] : [];
   if (['arrow', 'text', 'brush', 'shape'].includes(object.kind)) {
     return object.label ? { teeth, title: condition, text: object.label } : { teeth, title: '', text: condition || copy.marked };
+  }
+  if (object.kind === 'joint') {
+    const reading = readingOf(volume, object);
+    return { teeth, title: object.label || t.joint.long(object.side), text: copy.joints.values(reading) };
   }
   const value = formatMeasurement(measure(object, volume));
   if (object.kind === 'segment') {

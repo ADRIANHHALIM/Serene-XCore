@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { nameOf } from '../describe.mjs';
 import { isOutline, isSegmentBrush, isTextual, kindDrawn, measure } from '../state/measurements.mjs';
 import { labelAt } from '../state/barPlace.mjs';
+import { centreOfJoint, endsOf, halfOf, jointPane, readingOf } from '../state/joints.mjs';
 import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
 import { SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
@@ -11,7 +12,7 @@ import { mmPerUnit } from '../volume/radiograph.mjs';
 import { implantShape } from '../volume/implantShape.mjs';
 import { cutSurface, facing, partSurfaces, shadowOf } from '../volume/superstructure.mjs';
 import { cylinderOutline, runsWithin, tubeOutline } from '../volume/outline.mjs';
-import { formatMeasurement, t } from '../strings.id.mjs';
+import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
 /** A long note would lie across the anatomy; in full it is in the list and in the report. */
 const onPicture = (text = '') => (text.length > 26 ? `${text.slice(0, 24).trimEnd()}…` : text);
@@ -35,13 +36,14 @@ export default function Marks({ id, state, surface, toScreen, perMm, pointer, st
   });
   const arch = useMemo(() => (state.volume.flat ? null : activeArch(state)), [state.objects, state.proposal, state.volume]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = { mm, perMm, diameter: state.nextImplant.diameter };
-  const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id]).map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
+  const spots = numbers ? numeralSpots(shown.filter((o) => numbers[o.id] && o.kind !== 'joint').map((o) => [o.id, o.kind, o.points.map(toScreen)])) : {};
   return (
     <>
       {shown.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} number={numbers?.[o.id]} />)}
       {shown.filter((o) => o.kind === 'nerve').map((o) => { const { key, ...rest } = common(o); return <NerveMark key={key} {...rest} />; })}
       {shown.filter((o) => o.kind === 'implant').map((o) => { const { key, ...rest } = common(o); return <ImplantMark key={key} {...rest} arch={arch} volume={state.volume} margin={state.limits.nerveMm} deeper={state.limits.apexMm} failing={assessImplant(state, o).verdict === 'fail'} />; })}
-      {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment'].includes(o.kind)).map((o) => {
+      {shown.filter((o) => o.kind === 'joint').map((o) => { const { key, ...rest } = common(o); return <JointMark key={key} {...rest} volume={state.volume} always={state.layout === 'tmj'} />; })}
+      {shown.filter((o) => !['nerve', 'implant', 'arch', 'keyview', 'segment', 'joint'].includes(o.kind)).map((o) => {
         const points = o.points.map(toScreen);
         // A mark belongs to a picture only when all of it lies in that plane.
         const near = o.planeId === 'oblique' ? Math.max(TILTED_MM, surface.near) : surface.near;
@@ -315,6 +317,64 @@ function NerveMark({ object, toScreen, perMm, units, surface, selected, pick, gr
         );
       })}
     </g>
+  );
+}
+
+const CROSS_MM = 11;
+/**
+ * A joint. In axial slices the long axis of the condyle, with the plane that cuts it drawn
+ * across; along the axis its width; across it the three spaces, each with its millimetres.
+ */
+function JointMark({ object, toScreen, perMm, surface, selected, number, pick, grab, volume, always }) {
+  const view = jointPane(surface.planeId);
+  const mine = view?.side === halfOf(volume, centreOfJoint(object));
+  const poles = object.points.slice(0, 2).map(toScreen);
+  const off = Math.max(...poles.map(([, , by]) => Math.abs(by)));
+  if (surface.planeId === 'axial' ? !always && off > 2 : !mine) return null;
+  const reading = readingOf(volume, object);
+  const handles = (points, from) => points.map(([x, y], i) => (
+    <g key={from + i}>
+      {selected && grab && <circle className="ws-node" cx={x} cy={y} r={from ? 2.8 : 4} />}
+      <circle className="ws-hit" cx={x} cy={y} r={10} style={{ cursor: grab ? 'move' : 'pointer' }} data-object={object.id} data-handle={from + i} />
+    </g>
+  ));
+  const group = (children) => <g className={`ws-joint${selected ? ' is-selected' : ''}`} style={{ pointerEvents: pick ? 'auto' : 'none' }}>{children}</g>;
+  const [a, b] = poles;
+  const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const axis = <><path className="ws-mark-halo" d={line(poles)} /><path className="ws-mark" d={line(poles)} /><path className="ws-hit" d={line(poles)} style={{ fill: 'none', strokeWidth: 12, pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} /></>;
+
+  if (surface.planeId === 'axial') {
+    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const across = [-(b[1] - a[1]) / long, (b[0] - a[0]) / long].map((value) => value * CROSS_MM * perMm);
+    const outer = reading.outer === 0 ? a : b;
+    return group(
+      <>
+        <path className="ws-mark is-guide" d={line([[middle[0] - across[0], middle[1] - across[1]], [middle[0] + across[0], middle[1] + across[1]]])} />
+        {axis}{handles(poles, 0)}
+        <Label at={[outer[0] + (Math.sign(outer[0] - middle[0]) * 26), outer[1] - 14]} text={`${formatNumber(reading.turn, 0)}°`} />
+      </>,
+    );
+  }
+  if (off > surface.near && view.cut === 'along') return null;
+  if (view.cut === 'along') return group(<>{axis}{handles(poles, 0)}<Label at={[middle[0], middle[1] + 20]} text={formatMm(reading.wide)} /></>);
+  const spaces = object.spaces.map((space, i) => ({ space, at: 2 + (i * 2), ends: endsOf(object, space).map(toScreen) })).filter(({ ends }) => ends.every(([, , by]) => Math.abs(by) <= surface.near));
+  return group(
+    <>
+      {spaces.map(({ space, at, ends }) => {
+        const [head, socket] = ends;
+        const [x, y] = toward(socket, head, space === 'top' ? -20 : -28);
+        return (
+          <g key={space}>
+            <path className="ws-mark-halo" d={line(ends) + details('distance', ends)} />
+            <path className="ws-mark" d={line(ends) + details('distance', ends)} />
+            <path className="ws-hit" d={line(ends)} style={{ fill: 'none', strokeWidth: 12, pointerEvents: pick ? 'stroke' : 'none', cursor: 'pointer' }} data-object={object.id} />
+            {handles(ends, at)}
+            <Label at={[x, y]} text={formatNumber(reading[space], 1)} />
+          </g>
+        );
+      })}
+      {number && <Numeral at={[20, 20]}>{number}</Numeral>}
+    </>,
   );
 }
 

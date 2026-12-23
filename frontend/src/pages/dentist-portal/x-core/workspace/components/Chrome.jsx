@@ -133,7 +133,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
   const drawn = draft?.points.length || 0;
   const kind = kindDrawn(state);
   const needed = POINTS_NEEDED[kind] ? POINTS_NEEDED[kind] - drawn : 0;
-  const hint = (state.seeding?.point && t.segment.working) || t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
+  const hint = (state.seeding?.point && t.segment.working) || (state.seeking?.point && t.joint.seeking) || t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">

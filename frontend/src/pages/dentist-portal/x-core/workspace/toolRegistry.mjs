@@ -15,7 +15,7 @@
 
 export const TOOL_GROUPS = Object.freeze([
   { id: 'look', families: [['select'], ['window', 'pan', 'zoom']] },
-  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['arrow', 'text'], ['ellipse', 'region', 'brush'], ['segment', 'segmentOutline', 'segmentPaint', 'segmentErase'], ['calibrate']] },
+  { id: 'measure', families: [['distance', 'path'], ['angle', 'axes'], ['perio'], ['probe'], ['joint', 'jointPoles'], ['arrow', 'text'], ['ellipse', 'region', 'brush'], ['segment', 'segmentOutline', 'segmentPaint', 'segmentErase'], ['calibrate']] },
   { id: 'plan', families: [['arch'], ['nerve'], ['implant']] },
 ]);
 
@@ -41,6 +41,7 @@ export const COMMANDS = Object.freeze([
   { id: 'region', kind: 'tool', key: 'j', writes: true },
   { id: 'brush', kind: 'tool', key: 'u', writes: true },
   { id: 'segment', kind: 'tool', key: 'y', writes: true, only: 'scan' },
+  { id: 'joint', kind: 'tool', key: 'c', writes: true, only: 'scan' },
   { id: 'arch', kind: 'tool', key: 'l', writes: true, only: 'scan' },
   { id: 'nerve', kind: 'tool', key: 'n', writes: true },
   { id: 'implant', kind: 'tool', key: 'm', writes: true },
@@ -50,6 +51,7 @@ export const COMMANDS = Object.freeze([
   { id: 'layoutArch', kind: 'action', key: '2', only: 'scan', action: { type: 'layout', layout: 'arch' } },
   { id: 'layoutImplant', kind: 'action', key: '3', only: 'scan', action: { type: 'layout', layout: 'implant' } },
   { id: 'layoutVolume', kind: 'action', key: '4', only: 'scan', action: { type: 'layout', layout: 'volume' } },
+  { id: 'layoutTmj', kind: 'action', key: '6', only: 'scan', action: { type: 'layout', layout: 'tmj' } },
   { id: 'compare', kind: 'ui', key: '5' },
   { id: 'archBack', kind: 'action', key: ',', only: 'scan', action: { type: 'archStep', mm: -1 } },
   { id: 'archNext', kind: 'action', key: '.', only: 'scan', action: { type: 'archStep', mm: 1 } },

@@ -350,6 +350,29 @@ fn a_missing_scan_axis_is_only_allowed_for_workspace_records() {
 }
 
 #[test]
+fn a_jaw_joint_names_every_space_it_has_points_for() {
+    let joint = workspace_records()
+        .into_iter()
+        .find(|r| r.metadata["measurement_kind"] == "jaw_joint")
+        .expect("the contract has a joint");
+    let check = |spaces: serde_json::Value| {
+        let mut record = joint.clone();
+        record.metadata["joint"]["spaces"] = spaces;
+        validate_annotation_payload(&record).valid
+    };
+    assert!(check(json!(["front", "back"])));
+    assert!(!check(json!(["front"])));
+    assert!(!check(json!(["front", "front"])));
+    assert!(!check(json!(["front", "side"])));
+    assert!(!check(serde_json::Value::Null));
+    let mut alone = joint.clone();
+    alone.metadata["joint"]["spaces"] = json!([]);
+    let poles = alone.coordinates["world_points"].as_array_mut().unwrap();
+    poles.truncate(2);
+    assert!(validate_annotation_payload(&alone).valid, "only its axis");
+}
+
+#[test]
 fn a_segment_is_only_kept_when_its_voxels_add_up() {
     let segment = workspace_records()
         .into_iter()

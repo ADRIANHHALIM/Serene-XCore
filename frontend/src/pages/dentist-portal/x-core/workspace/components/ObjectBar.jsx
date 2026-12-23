@@ -6,6 +6,7 @@ import { extentOf, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
 import { HEALTHY_CREST_MM, isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
 import { cornersOf } from '../volume/mask.mjs';
+import { readingOf, SPACES } from '../state/joints.mjs';
 import { assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
 import { abutmentAngle, PART_IDS, partsOn, switchPart } from '../volume/superstructure.mjs';
 import { crosshairWorld, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
@@ -105,7 +106,8 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
         {kind === 'implant' && <ImplantSize implant={object} state={state} dispatch={dispatch} run={run} fixed={fixed} update={update} />}
         {kind === 'nerve' && <NerveCheck nerve={object} state={state} dispatch={dispatch} fixed={fixed} />}
         {kind === 'segment' && <SegmentShape segment={object} state={state} dispatch={dispatch} fixed={fixed} update={update} />}
-        {!['implant', 'nerve', 'segment'].includes(kind) && (
+        {kind === 'joint' && <JointReading joint={object} volume={volume} fixed={fixed} update={update} />}
+        {!['implant', 'nerve', 'segment', 'joint'].includes(kind) && (
           <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}>
             <Glyph of={kind} size={18} />{!inWords && (value || nameOf(object, state.objects))}
             {lossMm !== null && <small title={lossMm < HEALTHY_CREST_MM ? copy.lossHealthy : undefined}>{copy.lossMm(lossMm, about)}</small>}
@@ -156,6 +158,22 @@ function ToothField({ object, state, fixed, update }) {
       <label title={`${label} (FDI)`}><Glyph of={object.kind === 'implant' ? 'implant' : 'tooth'} size={16} /><input type="text" inputMode="numeric" maxLength={2} aria-label={label} placeholder="–" value={typed ?? tooth} disabled={fixed} onChange={type} onBlur={() => setTyped(null)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} /></label>
       {guess && typed === null && <button type="button" className="ws-link" title={copy.toothGuess(guess)} aria-label={copy.toothGuess(guess)} onClick={() => update({ tooth: guess })}>{guess}?</button>}
     </span>
+  );
+}
+
+/** The three spaces of a joint and where its head stands; what could not be read says so. */
+function JointReading({ joint, volume, fixed, update }) {
+  const reading = readingOf(volume, joint);
+  return (
+    <>
+      <strong className="ws-bar-name"><Glyph of="joint" size={18} /></strong>
+      <span className="ws-bar-spaces" title={copy.spacesHint} aria-busy={Boolean(joint.pending)}>
+        {SPACES.map((space) => <span key={space} title={reading[space] === null && !joint.pending ? copy.noSpace : undefined}><small>{copy.spaces[space]}</small> <output>{formatNumber(reading[space], 1)}</output></span>)}
+        <small>mm</small>
+      </span>
+      {reading.where && <span className="ws-bar-where" title={copy.whereHint}>{t.joint.where(reading.where, reading.share)}</span>}
+      <button type="button" className="ws-btn is-icon" aria-pressed={joint.checked} aria-label={copy.axisChecked} title={copy.axisChecked} disabled={fixed || joint.pending} onClick={() => update({ checked: !joint.checked })}><Glyph of={joint.checked ? 'pass' : 'open'} size={16} /></button>
+    </>
   );
 }
 

@@ -967,5 +967,97 @@
     "source_instance_key": null,
     "review_status": "draft",
     "confidence_score": 0.95
+  },
+  {
+    "id": "measurement-slice-c14",
+    "type": "measurement",
+    "coordinates": {
+      "world_points": [
+        [
+          1,
+          2,
+          3
+        ],
+        [
+          4,
+          2,
+          3
+        ],
+        [
+          4,
+          6,
+          3
+        ],
+        [
+          1,
+          6,
+          4
+        ],
+        [
+          2,
+          5,
+          4
+        ],
+        [
+          2,
+          6,
+          4
+        ]
+      ],
+      "coordinate_space": "world_mm"
+    },
+    "label": null,
+    "color": null,
+    "metadata": {
+      "record_schema": "workspace/1",
+      "clinical_record_type": "measurement",
+      "measurement_kind": "jaw_joint",
+      "measurement_source_id": "c14",
+      "finding_type": "measurement",
+      "severity": "S1",
+      "severity_unset": true,
+      "axis": null,
+      "slice_index": null,
+      "coordinate_system": "world_mm",
+      "unit": null,
+      "distance_mm": null,
+      "angle_degrees": null,
+      "grey_value": null,
+      "measured_on": "source_volume",
+      "dimensions": [
+        160,
+        160,
+        80
+      ],
+      "spacing": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "locked": false,
+      "tooth_number": null,
+      "tooth_code": null,
+      "condition_code": null,
+      "condition": null,
+      "joint": {
+        "side": "right",
+        "spaces": [
+          "front",
+          "back"
+        ],
+        "checked": true
+      }
+    },
+    "series_uid": "r",
+    "viewer_type": "slice",
+    "slice_axis": null,
+    "slice_index": null,
+    "sop_instance_uid": null,
+    "instance_number": null,
+    "frame_index": null,
+    "image_index": null,
+    "source_instance_key": null,
+    "review_status": "draft",
+    "confidence_score": 0.95
   }
 ]

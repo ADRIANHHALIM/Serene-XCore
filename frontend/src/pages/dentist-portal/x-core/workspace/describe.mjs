@@ -1,4 +1,5 @@
 import { conditionOf } from './state/dentalCodes.mjs';
+import { readingOf } from './state/joints.mjs';
 import { isTextual, measure } from './state/measurements.mjs';
 import { formatMeasurement, t } from './strings.id.mjs';
 import { isAbout, offeredScale } from './volume/radiograph.mjs';
@@ -8,6 +9,7 @@ export function nameOf(object, objects) {
   const number = () => 1 + objects.filter((o) => o.kind === object.kind).findIndex((o) => o.id === object.id);
   if (object.kind === 'implant') return `${t.kinds.implant} ${object.tooth || number()}`;
   if (object.kind === 'nerve') return `${t.kinds.nerve} ${t.sides[object.side]}`;
+  if (object.kind === 'joint') return object.label || t.joint.name(t.sides[object.side]);
   if (object.kind === 'arch') return t.kinds.arch;
   // The tooth comes first: it is what people look for, and a narrow list cuts off the end.
   const condition = conditionOf(object.condition)?.name;
@@ -19,13 +21,14 @@ export function nameOf(object, objects) {
 export function valueOf(object, volume) {
   if (object.kind === 'implant') return t.implantSize(object.diameter, object.length);
   if (object.kind === 'nerve') return t.bar.nervePoints(object.points.length);
+  if (object.kind === 'joint') return t.joint.values(readingOf(volume, object));
   if (object.kind === 'arch' || object.kind === 'keyview' || object.kind === 'shape' || object.kind === 'brush' || isTextual(object.kind)) return '';
   return formatMeasurement(measure(object, volume));
 }
 
 export const matterText = (matter, { objects, volume, limits }) => t.matters[matter.text]({
   ...matter,
-  name: matter.implant || matter.segment ? nameOf(matter.implant || matter.segment, objects) : '',
+  name: matter.implant || matter.segment || matter.joint ? nameOf(matter.implant || matter.segment || matter.joint, objects) : '',
   about: isAbout(volume),
   limit: { implantFail_nerve: limits.nerveMm, implantFail_implant: limits.implantMm }[matter.text],
 });

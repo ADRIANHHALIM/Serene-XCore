@@ -241,13 +241,13 @@ test('kurva tiap studi punya rekaman sendiri, juga kalau pemindaiannya sama', ()
 });
 
 test('rekaman workspace sesuai kontrak yang juga diuji server', () => {
-  const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3], [1, 6, 4]];
+  const at = [[1, 2, 3], [4, 2, 3], [4, 6, 3], [1, 6, 4], [2, 5, 4], [2, 6, 4]];
   const made = [
     ['distance', 'axial', 2], ['angle', 'coronal', 3], ['probe', 'sagittal', 1], ['distance', 'sections', 2],
     ['arrow', 'across', 2], ['text', 'sections', 1], ['arch', 'axial', 3], ['keyview', null, 1],
-    ['path', 'sections', 4], ['axes', 'coronal', 4], ['ellipse', 'axial', 4], ['region', 'coronal', 4], ['brush', 'sections', 3], ['segment', null, 1],
+    ['path', 'sections', 4], ['axes', 'coronal', 4], ['ellipse', 'axial', 4], ['region', 'coronal', 4], ['brush', 'sections', 3], ['segment', null, 1], ['joint', null, 6],
   ].map(([kind, planeId, count], i) => toWireAnnotation(toRecord({
-    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}), ...(kind === 'brush' ? { width: 1.5 } : {}), ...(kind === 'segment' ? { colour: 1, checked: true, keys: { axis: 2, at: [4, 9] }, mask: painted(null, jaw, [[20, 20, 20], [24, 20, 20]], 3, 1) } : {}),
+    id: `c${i}`, kind, planeId, points: at.slice(0, count), label: kind === 'text' ? 'catatan' : '', locked: false, ...(kind === 'keyview' ? { look: { layout: 'arch' } } : {}), ...(kind === 'text' ? { tooth: '36', condition: 'car' } : {}), ...(kind === 'brush' ? { width: 1.5 } : {}), ...(kind === 'joint' ? { side: 'right', spaces: ['front', 'back'], checked: true } : {}), ...(kind === 'segment' ? { colour: 1, checked: true, keys: { axis: 2, at: [4, 9] }, mask: painted(null, jaw, [[20, 20, 20], [24, 20, 20]], 3, 1) } : {}),
   }, jaw)));
   const url = new URL('../../../../../../../contracts/workspace-records.json', import.meta.url);
   if (process.env.WRITE_CONTRACTS) fs.writeFileSync(url, `${JSON.stringify(made, null, 2)}\n`);

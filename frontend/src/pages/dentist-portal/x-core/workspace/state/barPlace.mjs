@@ -1,11 +1,12 @@
 import { cylinderOutline } from '../volume/outline.mjs';
+import { jointPane } from './joints.mjs';
 
 /** Where the bar of the selected object goes. Pure geometry, so it can be checked without a browser. */
 
 const GAP = 14; // between the bar and what it belongs to
 const EDGE = 8; // kept free along the border of the pictures
 // Where an object is judged best, when nobody clicked it in a particular picture.
-const PREFERRED = ['section0', 'along', 'across', 'image', 'coronal', 'sagittal', 'axial', 'pano'];
+const PREFERRED = ['jointRight', 'jointLeft', 'section0', 'along', 'across', 'image', 'coronal', 'sagittal', 'axial', 'pano'];
 
 export const surfaceOrder = (ids, chosen) => {
   const rank = (id) => { if (id === chosen) return -1; const at = PREFERRED.indexOf(id); return at < 0 ? PREFERRED.length : at; };
@@ -75,6 +76,11 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
     // Where the box around it is on this picture, if the picture passes through it.
     const spots = surface.curved ? [] : object.corners.map(toScreen);
     if (spots.some(([, , off]) => off >= 0) && spots.some(([, , off]) => off <= 0)) box = around(spots);
+  } else if (object.kind === 'joint') {
+    // Across the head its spaces, elsewhere its axis. The bar stays off all of what is measured.
+    const across = jointPane(surface.planeId)?.cut === 'across';
+    const spots = surface.curved ? [] : (across ? object.points.slice(2) : object.points.slice(0, 2)).map(toScreen);
+    if (spots.length && (surface.planeId === 'axial' || spots.every(([, , off]) => Math.abs(off) <= surface.near))) box = around(spots, across ? 40 : 16);
   } else if (!surface.curved && object.kind !== 'keyview' && object.kind !== 'arch') {
     const points = object.points.map(toScreen);
     // The reference of a calibration is often a ball: its size matters in every direction.

@@ -12,6 +12,7 @@ import { sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVol
 export const VARIANTS = Object.freeze({
   distance: { straight: 'distance', curve: 'path' },
   angle: { corner: 'angle', lines: 'axes' },
+  joint: { click: 'joint', poles: 'jointPoles' },
   segment: { click: 'segment', outline: 'segmentOutline', paint: 'segmentPaint', erase: 'segmentErase' },
 });
 export const kindDrawn = ({ tool, variants }) => VARIANTS[tool]?.[variants[tool]] || tool;
@@ -32,7 +33,7 @@ export function variantByKey({ tool, variants }, pressed) {
 export const HEALTHY_CREST_MM = 2;
 
 /** Points a kind needs before it is complete; a path has as many as the person wants. */
-export const POINTS_NEEDED = Object.freeze({ path: Infinity, region: Infinity, segmentOutline: Infinity, brush: Infinity, ellipse: 2, axes: 4, distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2 });
+export const POINTS_NEEDED = Object.freeze({ path: Infinity, region: Infinity, segmentOutline: Infinity, brush: Infinity, ellipse: 2, axes: 4, distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2, jointPoles: 2 });
 
 /** Kinds with as many points as the person wants, and the fewest that mean something. */
 export const FEWEST = Object.freeze({ path: 2, region: 3, segmentOutline: 3, brush: 2 });
@@ -150,7 +151,7 @@ export function measure(object, volume = null) {
   return { value: null, unit: '' };
 }
 
-const RECORD_KIND = { segment: 'segment_volume', ellipse: 'ellipse_slice', region: 'region_slice', brush: 'brush_slice', path: 'path_slice', axes: 'axes_slice', distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice', arrow: 'note_arrow', text: 'note_text', arch: 'arch_curve', keyview: 'key_view' };
+const RECORD_KIND = { joint: 'jaw_joint', segment: 'segment_volume', ellipse: 'ellipse_slice', region: 'region_slice', brush: 'brush_slice', path: 'path_slice', axes: 'axes_slice', distance: 'distance_slice', angle: 'angle_slice', probe: 'probe_slice', arrow: 'note_arrow', text: 'note_text', arch: 'arch_curve', keyview: 'key_view' };
 const OBJECT_KIND = Object.fromEntries(Object.entries(RECORD_KIND).map(([kind, record]) => [record, kind]));
 // The database accepts a fixed set of types; what the record means is in its metadata.
 const RECORD_TYPE = { segment: 'region', ellipse: 'circle', region: 'region', brush: 'brush', arrow: 'arrow', text: 'text', arch: 'freehand', keyview: 'region' };
@@ -206,6 +207,7 @@ export function toRecord(object, volume, studyId = null) {
       ...(unit === 'mm²' ? { lesion_area_mm2: value } : {}),
       ...(object.kind === 'brush' ? { brush_width_mm: object.width } : {}),
       ...(object.kind === 'segment' ? { volume_mm3: value, extent_mm: extentOfMask(object.mask, volume), edge_checked: Boolean(object.checked), outlines: object.keys, colour: object.colour } : {}),
+      ...(object.kind === 'joint' ? { joint: { side: object.side, spaces: object.spaces, checked: Boolean(object.checked) } } : {}),
       ...(object.kind === 'keyview' ? { look: object.look } : {}),
       ...(object.kind === 'arch' ? { midline_mm: object.midline ?? null } : {}),
     },
@@ -222,16 +224,25 @@ export const codesIn = ({ tooth_number: tooth, condition_code: condition } = {})
 
 const isPoint = (point) => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite);
 
+/** A joint has two poles and two points for each space it names; anything else is not one. */
+function readJoint(stored, points) {
+  const spaces = Array.isArray(stored?.spaces) ? stored.spaces : [];
+  const known = spaces.every((space, i) => ['front', 'top', 'back'].includes(space) && spaces.indexOf(space) === i);
+  return known && points.length === 2 + (2 * spaces.length) ? { planeId: null, side: stored?.side || 'unknown', spaces, checked: Boolean(stored?.checked) } : null;
+}
+
 /** Inverse of `toRecord`; returns `null` for records it cannot represent. */
 export function fromRecord(record, volume = null) {
   const kind = OBJECT_KIND[record?.metadata?.measurement_kind];
   if (!kind) return null;
   const { world_start: start, world_end: end, world_points: many = [] } = record.coordinates || {};
   const all = kind === 'distance' ? [start, end] : many;
-  const fewest = { arch: 3, ellipse: 4, ...FEWEST }[kind] || POINTS_NEEDED[kind] || 1;
-  const points = kind === 'arch' || FEWEST[kind] ? all : all.slice(0, fewest);
+  const fewest = { arch: 3, ellipse: 4, joint: 2, ...FEWEST }[kind] || POINTS_NEEDED[kind] || 1;
+  const points = ['arch', 'joint'].includes(kind) || FEWEST[kind] ? all : all.slice(0, fewest);
   if (points.length < fewest || !points.every(isPoint)) return null;
   const { metadata } = record;
+  const joint = kind === 'joint' ? readJoint(metadata.joint, points) : null;
+  if (kind === 'joint' && !joint) return null;
   const mask = kind === 'segment' ? readMask(record.coordinates.mask, volume) : null;
   if (kind === 'segment' && !mask) return null;
   const prefixed = String(record.id || '');
@@ -244,6 +255,7 @@ export function fromRecord(record, volume = null) {
     locked: Boolean(metadata.locked),
     ...codesIn(metadata),
     reviewStatus: record.review_status || 'draft',
+    ...(joint || {}),
     ...(kind === 'keyview' ? { look: metadata.look } : {}),
     ...(kind === 'segment' ? { planeId: null, mask, checked: Boolean(metadata.edge_checked), keys: metadata.outlines || null, colour: Number(metadata.colour) || 0 } : {}),
     ...(kind === 'brush' ? { width: Number(metadata.brush_width_mm) || BRUSH_MM } : {}),

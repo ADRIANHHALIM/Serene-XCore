@@ -7,7 +7,7 @@ import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
 
 const copy = t.casePanel;
-const ORDER = ['implant', 'nerve', 'arch', 'segment', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
+const ORDER = ['implant', 'nerve', 'arch', 'joint', 'segment', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
 
 /** What the case holds, one line each. How a thing is set lives beside the thing itself. */
 export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {

@@ -8,8 +8,10 @@ import { extractFrame, implantFrames, intoFrame, move, outOfFrame, sectionFrame 
 import { indexToPlane, planeToIndex, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
 import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
+import { jointAt, jointPane, planesOf, readingOf } from '../state/joints.mjs';
 import { activeArch, archObject, archPoints } from '../state/plan.mjs';
 import { archPosition, crosshairWorld, toothSitesOf } from '../state/workspaceState.mjs';
+import { newId } from '../ids.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
 const RETICLE_GAP = 14; // the crosshair stays open in the middle, so it never covers what it points at
@@ -79,7 +81,7 @@ export function SlicePane({ planeId, scale, shared, pane, sectionOffsets = [], d
   const name = t.planes[planeId];
   const marks = [...new Set(objects.filter((o) => o.planeId === planeId && o.kind !== 'arch' && !hiddenIds.includes(o.id))
     .map((o) => sliceNumber(plane, worldToIndex(volume, o.points[0])[plane.n.axis])))];
-  const showsArch = planeId === 'axial' && !state.bare && !date && (layout !== 'mpr' || tool === 'arch');
+  const showsArch = planeId === 'axial' && !state.bare && !date && (!['mpr', 'tmj'].includes(layout) || tool === 'arch');
 
   return (
     <ImagePane
@@ -443,6 +445,87 @@ export function AlignedPane({ paneId, pane, ...common }) {
         </>
       )}
     </ImagePane>
+  );
+}
+
+/* ---- jaw joints ---- */
+
+const JOINT_SHOWN_MM = 64; // more than fits, so no black edge comes in when it is moved
+
+/** One joint, cut over the long axis of its condyle or along it. */
+export function JointPane({ paneId, pane, scale = null, ...common }) {
+  const { state, dispatch, run, readOnly } = common;
+  const { volume, slab } = state;
+  const { side, cut } = jointPane(paneId);
+  const joint = jointAt(state, side);
+  const [shift, setShift] = useState(0);
+  useEffect(() => { setShift(state.jointShift ?? 0); }, [joint?.id, state.jointShift]);
+  // Something measured beside the middle is shown on the slice it was measured in.
+  const chosen = state.objects.find(({ id, planeId }) => id === state.selectedId && planeId === paneId);
+  useEffect(() => { if (chosen && joint) setShift(Math.round(intoFrame(planesOf(volume, joint)[cut], chosen.points[0])[2] * 4) / 4); }, [chosen?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Turned in the axial picture it follows at once; dragged in this one it stands still.
+  const heldRef = useRef(null);
+  const held = state.dragging && state.drag?.id === joint?.id && state.selectedOn === paneId;
+  if (!held || !heldRef.current) heldRef.current = joint?.points.slice(0, 2);
+  const poles = heldRef.current;
+  const key = poles?.flat().join();
+  const surface = useMemo(() => {
+    if (!poles) return null;
+    const base = planesOf(volume, { points: poles }, JOINT_SHOWN_MM)[cut];
+    const frame = { ...base, centre: move(base.centre, base.n, shift) };
+    return { ...flatSurface(volume, frame, extractFrame(volume, frame, slab)), planeId: paneId, near: 0.6, refuses: (name) => (name === 'arch' ? t.refuse.arch : null) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cut, key, paneId, shift, slab, volume]);
+  const onStep = useCallback((step) => setShift((value) => Math.max(-14, Math.min(14, value + (step * 0.25)))), []);
+
+  const name = t.joint.side(side, volume.orientationKnown);
+  if (!surface) return <EmptyPane id={paneId} title={name} text={cut === 'across' ? t.joint.missing : ''} action={cut === 'across' && !readOnly ? t.joint.mark : null} onAction={() => run('joint')} />;
+  const reading = readingOf(volume, joint);
+  // Said once: the width stands on the picture, and in a narrow one the bar has the rest.
+  const said = cut === 'across' && pane.width > 340 && reading.where && t.joint.where(reading.where, reading.share);
+  const [left, right] = cut === 'across' ? [t.joint.front, t.joint.back] : (side === 'right' ? [t.joint.outside, t.joint.inside] : [t.joint.inside, t.joint.outside]);
+  return (
+    <ImagePane
+      {...common}
+      id={paneId}
+      surface={surface}
+      scale={scale ?? fitScale([40, 40], pane, 4)}
+      view={state.frames.joint}
+      onView={(view) => dispatch({ type: 'frame', frame: 'joint', view })}
+      label={`${name}, ${t.joint.cut[cut]}`}
+      onStep={onStep}
+      onAim={(point, { again, settled }) => { if (!again) dispatch({ type: 'crosshair', index: worldToIndex(volume, point), settled }); }}
+      onEnlarge={() => dispatch({ type: 'maximize', pane: paneId })}
+      underlay={({ toScreen, size }) => { const at = toScreen(crosshairWorld(state)); return state.crosshairVisible && Math.abs(at[2]) < 0.6 && <g className="ws-crosshair"><path d={reticle(at, size)} /></g>; }}
+    >
+      {({ perMm }) => (
+        <>
+          <PaneHead name={`${name}, ${t.joint.cut[cut]}`} known={volume.orientationKnown}>{shift !== 0 ? `${shift > 0 ? '+' : '−'}${formatNumber(Math.abs(shift), 2)} mm` : said}</PaneHead>
+          <PaneTools paneId={paneId} state={state} dispatch={dispatch} />
+          <span className="ws-side is-left">{left}</span><span className="ws-side is-right">{right}</span>
+          {(!scale || paneId === 'jointRight') && <ScaleBar perMm={perMm} />}
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
+/** What stands in the place of the joints until there is one. */
+export function JointsStart({ state, dispatch, run, readOnly }) {
+  const looking = Boolean(state.seeking);
+  return (
+    <section className="ws-pane is-empty" data-surface="joints">
+      <div className="ws-pane-head"><h2>{t.joint.title}</h2></div>
+      <div className="ws-empty" role="status">
+        <p>{(looking && t.joint.looking) || (readOnly ? t.joint.none : t.joint.start)}</p>
+        {!readOnly && (
+          <span className="ws-empty-acts">
+            <button type="button" className="ws-btn is-primary" disabled={looking} onClick={() => dispatch({ type: 'jointSeek', id: newId() })}>{t.joint.find}</button>
+            <button type="button" className="ws-btn is-plate" disabled={looking} onClick={() => run('joint')}>{t.joint.mark}</button>
+          </span>
+        )}
+      </div>
+    </section>
   );
 }
 

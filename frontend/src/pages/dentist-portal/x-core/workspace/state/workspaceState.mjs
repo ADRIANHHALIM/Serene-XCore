@@ -9,6 +9,7 @@ import {
 } from './plan.mjs';
 import { clampCopilot, COPILOT_WIDTH, panelFromPrefs, resizePanel } from '../panelRegistry.mjs';
 import { familyOf } from '../toolRegistry.mjs';
+import { centreOfJoint, halfOf, JOINT_PANES, jointAt, jointPane } from './joints.mjs';
 
 /**
  * One reducer for the whole workspace. There is one active tool, one position in the
@@ -21,6 +22,7 @@ export const LAYOUTS = Object.freeze({
   arch: ['axial', 'pano', 'volume', 'sections'],
   implant: ['axial', 'pano', 'across', 'along'],
   volume: ['volume'],
+  tmj: ['axial', 'volume', 'jointRight', 'jointLeft', 'poleRight', 'poleLeft'],
   image: ['image'],
 });
 
@@ -34,7 +36,7 @@ const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
 const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
-const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST });
+const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: REST });
 
 const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
 
@@ -53,8 +55,9 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     maximized: null,
     tool: RESTING_TOOL,
     keepTool: false,
-    variants: { distance: 'straight', angle: 'corner', segment: 'click' },
+    variants: { distance: 'straight', angle: 'corner', segment: 'click', joint: 'click' },
     brushMm: 2, // radius of the ball that corrects a segment
+    seeking: null, // jaw joints being looked for: { id, point }, or { id } for both
     seeding: null, // what the segmenter is asked: { id, point } or { id, level }
     tunable: null, // the segment of the last click, whose tolerance can still be changed
     tuning: false,
@@ -105,7 +108,7 @@ export function applyLook(state, look) {
     pano: good(look.pano, ({ thicknessMm }) => thicknessMm > 0) || state.pano,
     sections: good(look.sections, ({ gapMm, thicknessMm }) => gapMm > 0 && thicknessMm > 0) || state.sections,
     view: good(look.view, ({ zoom, centre }) => zoom > 0 && isTriple(centre)) || state.view,
-    frames: good(look.frames, ({ pano, sections, aligned }) => [pano, sections, aligned].every(frame)) || state.frames,
+    frames: good(look.frames && { joint: REST, ...look.frames }, ({ pano, sections, aligned, joint }) => [pano, sections, aligned, joint].every(frame)) || state.frames,
     jaw: look.jaw === 'upper' ? 'upper' : 'lower',
     orientation: good(look.orientation, ({ rotation, mirrored }) => [0, 90, 180, 270].includes(rotation) && typeof mirrored === 'boolean') || state.orientation,
     filter: FILTERS.includes(look.filter) ? look.filter : state.filter,
@@ -210,6 +213,11 @@ function dragged(state, object, { pointIndex, delta, checked }) {
     return next ? { ...object, points: next.points } : object;
   }
   if (object.kind === 'ellipse' && pointIndex !== null) return { ...object, points: reshapeEllipse(points, pointIndex, delta) };
+  if (object.kind === 'joint') {
+    const moved = points.map((point, i) => (i === pointIndex ? plus(point, delta) : point));
+    // Another axis is another slice: what was measured in the old one is read again.
+    return pointIndex < 2 ? { ...object, points: moved.slice(0, 2), spaces: [], pending: true, checked: false } : { ...object, points: moved, checked: false };
+  }
   const next = { ...object, points: points.map((point, i) => (pointIndex === null || i === pointIndex ? plus(point, delta) : point)) };
   return object.kind === 'nerve' && checked ? { ...next, unchecked: object.unchecked.filter((n) => n !== pointIndex) } : next;
 }
@@ -250,6 +258,35 @@ function outlineSegment(state, { planeId, points, id }) {
   return { ...reshape(state, held?.id || id, { mask: next.mask, keys: { axis, at: next.keys } }), draft: null, tunable: null };
 }
 
+/** Joints that were found or marked. Each side has one; a new one takes the place of the old. */
+function withJoints(state, joints) {
+  const { volume } = state;
+  const free = joints.filter(({ points }) => !jointAt(state, halfOf(volume, centreOfJoint({ points })))?.locked);
+  if (!free.length) return state;
+  const made = free.map(({ id, points, spaces, pending = false }) => {
+    const centre = centreOfJoint({ points });
+    const old = jointAt(state, halfOf(volume, centre));
+    return { id: old?.id ?? id, kind: 'joint', planeId: null, label: old?.label ?? '', locked: false, side: sideOf(volume, centre), points, spaces, checked: false, ...(pending ? { pending } : {}) };
+  });
+  const ids = made.map(({ id }) => id);
+  const next = withObjects(state, [...state.objects.filter(({ id }) => !ids.includes(id)), ...made]);
+  const [first] = made;
+  const one = made.length === 1;
+  return {
+    ...lookAt(next, centreOfJoint(first)), layout: 'tmj', maximized: null, draft: null, tool: afterDrawing(state),
+    selectedId: one ? first.id : null, selectedOn: one ? JOINT_PANES[halfOf(volume, centreOfJoint(first))][0] : null,
+  };
+}
+
+/** The joint layout starts at a joint, if there is one and the pictures are somewhere else. */
+function intoJoint(state) {
+  if (state.layout !== 'tmj') return state;
+  const joints = state.objects.filter((o) => o.kind === 'joint').map(centreOfJoint);
+  const here = crosshairWorld(state);
+  const near = joints.some((centre) => Math.hypot(...centre.map((mm, axis) => mm - here[axis])) < 20);
+  return joints.length && !near ? lookAt(state, joints[0]) : state;
+}
+
 /** The rail keeps showing the member of a family that was used last. */
 function remember(state, tool = state.tool) {
   const kind = kindDrawn({ ...state, tool });
@@ -276,7 +313,7 @@ export function workspaceReducer(state, action) {
       return state.maximized ? { ...state, maximized: null } : state;
     }
     case 'layout':
-      return intoJaw({ ...state, layout: action.layout, maximized: null });
+      return intoJoint(intoJaw({ ...state, layout: action.layout, maximized: null }));
     case 'split':
       return { ...state, splits: { ...state.splits, [state.layout]: action.split } };
     case 'maximize':
@@ -371,6 +408,7 @@ export function workspaceReducer(state, action) {
       const points = [...base.points, action.point];
       if (points.length < POINTS_NEEDED[kind]) return { ...state, draft: { ...base, points } };
       const object = { id: action.id, kind: base.kind, planeId: base.planeId, points, label: '', locked: false };
+      if (base.kind === 'jointPoles') return withJoints(state, [{ id: action.id, points, spaces: [], pending: true }]);
       if (base.kind === 'calibrate') return { ...state, draft: null, tool: RESTING_TOOL, calibrating: points };
       if (base.kind === 'implant') {
         const placed = implantFrom(points[0], points[1], { ...state.nextImplant, mm: mmPerUnit(state.volume) ?? 1 });
@@ -393,6 +431,14 @@ export function workspaceReducer(state, action) {
     case 'drawn':
       // Finished in one go: a stroke, or an ellipse between two corners.
       return drawn(state, action, action);
+    case 'jointSeek':
+      return { ...state, seeking: { id: action.id, point: action.point ?? null } };
+    case 'jointsFound':
+      if (state.seeking?.id !== action.id) return state;
+      return action.joints.length ? withJoints({ ...state, seeking: null }, action.joints) : { ...state, seeking: null };
+    case 'jointSpaces':
+      // The answer to a moved axis; it belongs to that step and is not one of its own.
+      return { ...state, objects: state.objects.map((o) => { if (o !== action.of) return o; return { ...o, pending: false, points: action.points, spaces: action.spaces }; }) };
     case 'segmentSeed':
       return { ...state, seeding: { id: action.id, point: action.point, on: action.on, to: (action.add && heldSegment(state)?.id) || null } };
     case 'segmentFound':
@@ -426,7 +472,7 @@ export function workspaceReducer(state, action) {
     case 'brushSize':
       return { ...state, brushMm: Math.max(0.5, Math.min(12, Math.round((state.brushMm + (action.by * (state.brushMm < 3 ? 0.5 : 1))) * 2) / 2)) };
     case 'stopDrawing':
-      return { ...state, draft: null, calibrating: null, seeding: null, tool: RESTING_TOOL };
+      return { ...state, draft: null, calibrating: null, seeding: null, seeking: null, tool: RESTING_TOOL };
     case 'nervePoint': {
       const next = addNervePoint(state, action);
       return next === state ? state : lookAt(next, action.point);
@@ -547,10 +593,15 @@ function focusOn(state, object, pointIndex = null) {
     const at = pointIndex ?? object.unchecked[0] ?? Math.floor(object.points.length / 2);
     return { ...lookAt(chosen, object.points[at]), ...within('arch') };
   }
+  if (object.kind === 'joint') return { ...lookAt(chosen, centreOfJoint(object)), ...within('tmj') };
   if (object.kind === 'segment') return { ...lookAt(chosen, object.points[0]), ...within('mpr', 'arch', 'implant', 'volume') };
-  const home = { sections: ['arch'], across: ['implant'], along: ['implant'], axial: ['mpr', 'arch', 'implant'] }[object.planeId] || ['mpr'];
-  return { ...lookAt(chosen, object.planeId === 'sections' ? middleOf(object.points) : object.points[0]), ...within(...home) };
+  const home = { jointRight: ['tmj'], jointLeft: ['tmj'], poleRight: ['tmj'], poleLeft: ['tmj'], sections: ['arch'], across: ['implant'], along: ['implant'], axial: ['mpr', 'arch', 'implant'] }[object.planeId] || ['mpr'];
+  return { ...lookAt(chosen, object.planeId === 'sections' || jointPane(object.planeId) ? middleOf(object.points) : object.points[0]), ...within(...home) };
 }
 
-export const visiblePanes = (state) => (state.maximized ? [state.maximized] : LAYOUTS[state.layout]);
+/** Without a joint there is one place that says how to get them, instead of four empty pictures. */
+export const visiblePanes = (state) => {
+  if (state.maximized) return [state.maximized];
+  return state.layout === 'tmj' && !state.objects.some((o) => o.kind === 'joint') ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
+};
 export const hiddenCount = (state) => state.objects.filter((o) => state.hiddenIds.includes(o.id)).length;

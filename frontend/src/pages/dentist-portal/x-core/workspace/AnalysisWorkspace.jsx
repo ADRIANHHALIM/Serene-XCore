@@ -290,13 +290,16 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         },
       });
       if (!readOnly && volumeImage && study?.id && seriesUid) {
-        http.post('/x-core/captures', {
-          study_id: Number(study.id),
-          series_uid: seriesUid,
-          modality: study.modality || 'CBCT',
-          label: `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`,
-          image_data_url: volumeImage,
-        }).catch(() => {});
+        fetch(volumeImage)
+          .then((r) => r.blob())
+          .then((blob) => {
+            const form = new FormData();
+            form.append('image', blob, 'capture.png');
+            form.append('series_uid', seriesUid);
+            form.append('label', `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`);
+            return http.post(`/x-core/studies/${study.id}/captures`, form);
+          })
+          .catch(() => {});
       }
       setMessage(t.status.captured);
     } else setDialog(command.id);

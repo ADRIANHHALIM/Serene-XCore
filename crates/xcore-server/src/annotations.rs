@@ -444,6 +444,28 @@ pub async fn save_study_annotations(
         }
         let incoming_ids: Vec<String> = validated_items.iter().map(|i| i.0.clone()).collect();
         if !incoming_ids.is_empty() {
+            fn json_eq_tolerant(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+                match (a, b) {
+                    (serde_json::Value::Number(na), serde_json::Value::Number(nb)) => {
+                        na == nb
+                            || match (na.as_f64(), nb.as_f64()) {
+                                (Some(fa), Some(fb)) => (fa - fb).abs() <= 1e-9,
+                                _ => false,
+                            }
+                    }
+                    (serde_json::Value::Array(aa), serde_json::Value::Array(ab)) => {
+                        aa.len() == ab.len()
+                            && aa.iter().zip(ab.iter()).all(|(x, y)| json_eq_tolerant(x, y))
+                    }
+                    (serde_json::Value::Object(oa), serde_json::Value::Object(ob)) => {
+                        oa.len() == ob.len()
+                            && oa
+                                .iter()
+                                .all(|(k, va)| ob.get(k).is_some_and(|vb| json_eq_tolerant(va, vb)))
+                    }
+                    _ => a == b,
+                }
+            }
             let existing_other_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
                 r#"
                 SELECT id, coordinates::text, label
@@ -471,8 +493,13 @@ pub async fn save_study_annotations(
                 let mut unchanged_ids = std::collections::HashSet::new();
                 for item in &validated_items {
                     if let Some((existing_coords, existing_label)) = existing_map.get(&item.0) {
-                        if existing_coords.as_ref() != Some(&item.11) || existing_label != &item.12
-                        {
+                        let coords_changed = existing_coords
+                            .as_ref()
+                            .map(|c| !json_eq_tolerant(c, &item.11))
+                            .unwrap_or(true);
+                        let label_changed = existing_label.as_deref().unwrap_or("")
+                            != item.12.as_deref().unwrap_or("");
+                        if coords_changed || label_changed {
                             return Err(ApiError::forbidden(
                                 "cannot_modify_owner_annotations",
                                 "Shared study peers cannot overwrite annotations created by another user",

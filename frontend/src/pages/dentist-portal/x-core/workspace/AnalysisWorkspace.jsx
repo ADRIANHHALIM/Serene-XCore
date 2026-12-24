@@ -458,6 +458,41 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             } catch { /* ignore tainted canvas */ }
           }
 
+          const now = stateRef.current;
+          const snap3d = now?.layout === '3d' ? snapshotRef.current?.() : null;
+          if (snap3d) {
+            const snapImg = await new Promise((resolve) => {
+              const im = new Image();
+              im.onload = () => resolve(im);
+              im.onerror = () => resolve(null);
+              im.src = snap3d;
+            });
+            const c3d = canvases[0];
+            const cr = c3d?.getBoundingClientRect();
+            if (snapImg && cr && cr.width > 0 && cr.height > 0) {
+              const ix1 = Math.max(selLeft, cr.left);
+              const iy1 = Math.max(selTop, cr.top);
+              const ix2 = Math.min(selRight, cr.right);
+              const iy2 = Math.min(selBottom, cr.bottom);
+              if (ix2 > ix1 && iy2 > iy1) {
+                const scaleX = snapImg.naturalWidth / cr.width;
+                const scaleY = snapImg.naturalHeight / cr.height;
+                ctx.drawImage(
+                  snapImg,
+                  (ix1 - cr.left) * scaleX,
+                  (iy1 - cr.top) * scaleY,
+                  (ix2 - ix1) * scaleX,
+                  (iy2 - iy1) * scaleY,
+                  (ix1 - selLeft) * dpr,
+                  (iy1 - selTop) * dpr,
+                  (ix2 - ix1) * dpr,
+                  (iy2 - iy1) * dpr,
+                );
+                drewAny = true;
+              }
+            }
+          }
+
           if (!drewAny) {
             setCaptureError('Tidak ada citra di area yang dipilih.');
             return;
@@ -465,7 +500,6 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
 
           const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
           const previewUrl = out.toDataURL('image/png');
-          const now = stateRef.current;
           const spacing = Number(now?.volume?.spacing?.[0]);
           const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
           const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
@@ -475,8 +509,12 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
           setCaptureDraft({
             blob,
             previewUrl,
+            width: outW,
+            height: outH,
             widthPx: outW,
             heightPx: outH,
+            physicalWidthMm: outW * pixelSpacingMm,
+            physicalHeightMm: outH * pixelSpacingMm,
             pixelSpacingMm,
             captureMode,
             radiographType: (preset?.id || 'OTHER').toUpperCase(),

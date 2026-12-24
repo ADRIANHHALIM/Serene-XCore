@@ -81,11 +81,13 @@ const RadiographImplant2DOverlay = ({
       viewBox={`0 0 ${imageWidth} ${imageHeight}`}
       preserveAspectRatio="none"
     >
-      {nerveLines2d.map((line) => (
+      {nerveLines2d.map((line) => {
+        const pts = Array.isArray(line?.pointsPx) ? line.pointsPx : [];
+        return (
         <g key={line.id}>
-          {line.pointsPx.length >= 2 && (
+          {pts.length >= 2 && (
             <polyline
-              points={toPts(line.pointsPx)}
+              points={toPts(pts)}
               fill="none"
               stroke="#FF4D6D"
               strokeWidth={Math.max(2, imageWidth * 0.0025)}
@@ -94,7 +96,7 @@ const RadiographImplant2DOverlay = ({
               opacity={0.9}
             />
           )}
-          {line.pointsPx.map((pt, idx) => (
+          {pts.map((pt, idx) => (
             <circle
               key={`${line.id}-${idx}`}
               cx={pt[0]}
@@ -106,7 +108,8 @@ const RadiographImplant2DOverlay = ({
             />
           ))}
         </g>
-      ))}
+        );
+      })}
 
       {implants2d.map((imp, idx) => {
         const geom = computeImplant2DOverlayGeometry(imp, calibration);

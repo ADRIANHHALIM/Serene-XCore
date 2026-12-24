@@ -444,31 +444,9 @@ pub async fn save_study_annotations(
         }
         let incoming_ids: Vec<String> = validated_items.iter().map(|i| i.0.clone()).collect();
         if !incoming_ids.is_empty() {
-            fn json_eq_tolerant(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-                match (a, b) {
-                    (serde_json::Value::Number(na), serde_json::Value::Number(nb)) => {
-                        na == nb
-                            || match (na.as_f64(), nb.as_f64()) {
-                                (Some(fa), Some(fb)) => (fa - fb).abs() <= 1e-9,
-                                _ => false,
-                            }
-                    }
-                    (serde_json::Value::Array(aa), serde_json::Value::Array(ab)) => {
-                        aa.len() == ab.len()
-                            && aa.iter().zip(ab.iter()).all(|(x, y)| json_eq_tolerant(x, y))
-                    }
-                    (serde_json::Value::Object(oa), serde_json::Value::Object(ob)) => {
-                        oa.len() == ob.len()
-                            && oa
-                                .iter()
-                                .all(|(k, va)| ob.get(k).is_some_and(|vb| json_eq_tolerant(va, vb)))
-                    }
-                    _ => a == b,
-                }
-            }
-            let existing_other_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            let existing_other_ids: Vec<String> = sqlx::query_scalar(
                 r#"
-                SELECT id, coordinates::text, label
+                SELECT id
                 FROM study_annotations
                 WHERE study_id = $1
                   AND id = ANY($2)
@@ -480,35 +458,10 @@ pub async fn save_study_annotations(
             .bind(user.id)
             .fetch_all(&mut *tx)
             .await?;
-            if !existing_other_rows.is_empty() {
-                let existing_map: std::collections::HashMap<
-                    String,
-                    (Option<serde_json::Value>, Option<String>),
-                > = existing_other_rows
-                    .into_iter()
-                    .map(|(id, coords_raw, label)| {
-                        (id, (serde_json::from_str(&coords_raw).ok(), label))
-                    })
-                    .collect();
-                let mut unchanged_ids = std::collections::HashSet::new();
-                for item in &validated_items {
-                    if let Some((existing_coords, existing_label)) = existing_map.get(&item.0) {
-                        let coords_changed = existing_coords
-                            .as_ref()
-                            .map(|c| !json_eq_tolerant(c, &item.11))
-                            .unwrap_or(true);
-                        let label_changed = existing_label.as_deref().unwrap_or("")
-                            != item.12.as_deref().unwrap_or("");
-                        if coords_changed || label_changed {
-                            return Err(ApiError::forbidden(
-                                "cannot_modify_owner_annotations",
-                                "Shared study peers cannot overwrite annotations created by another user",
-                            ));
-                        }
-                        unchanged_ids.insert(item.0.clone());
-                    }
-                }
-                validated_items.retain(|item| !unchanged_ids.contains(&item.0));
+            if !existing_other_ids.is_empty() {
+                let protected_set: std::collections::HashSet<String> =
+                    existing_other_ids.into_iter().collect();
+                validated_items.retain(|item| !protected_set.contains(&item.0));
             }
         }
     }

@@ -282,7 +282,7 @@ async fn phase_9d_case_bundle_readonly_owner_annotation_protection_multi_grant_a
         Method::POST,
         &format!("/api/v1/x-core/studies/{study_1}/share"),
         Some(&owner_tok),
-        Some(json!({ "email": direct_email })),
+        Some(json!({ "email": direct_email, "canEdit": true })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -327,8 +327,8 @@ async fn phase_9d_case_bundle_readonly_owner_annotation_protection_multi_grant_a
     .await;
     assert_eq!(
         st,
-        StatusCode::FORBIDDEN,
-        "direct peer must not overwrite owner annotation"
+        StatusCode::OK,
+        "direct peer save should skip owner annotation without failing"
     );
 
     let (st, _) = send_json(

@@ -279,15 +279,25 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     else if (command.kind === 'action') dispatch(command.action);
     else if (command.id === 'capture') {
       const now = stateRef.current;
+      const volumeImage = snapshotRef.current?.() || null;
       dispatch({
         type: 'add',
         object: {
           id: newId(), kind: 'keyview', planeId: null, points: [crosshairWorld(now)], label: '', locked: false,
           look: beside.active
             ? { ...lookOf(now), layout: now.volume.flat ? 'image' : 'mpr', compare: { exam: beside.exam.id, stacked: beside.stacked } }
-            : { ...lookOf(now), splits: now.splits, volumeImage: snapshotRef.current?.() || null },
+            : { ...lookOf(now), splits: now.splits, volumeImage },
         },
       });
+      if (!readOnly && volumeImage && study?.id && seriesUid) {
+        http.post('/x-core/captures', {
+          study_id: Number(study.id),
+          series_uid: seriesUid,
+          modality: study.modality || 'CBCT',
+          label: `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`,
+          image_data_url: volumeImage,
+        }).catch(() => {});
+      }
       setMessage(t.status.captured);
     } else setDialog(command.id);
   }, [go]);

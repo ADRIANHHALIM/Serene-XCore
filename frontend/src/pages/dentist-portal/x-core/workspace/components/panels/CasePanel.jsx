@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import Glyph from '../Glyph';
 import { matterShown, nameOf, settle, valueOf } from '../../describe.mjs';
 import { mainAction, openMatters } from '../../state/guidance.mjs';
@@ -13,21 +13,17 @@ const ORDER = ['implant', 'nerve', 'arch', 'joint', 'segment', 'distance', 'path
 /** What the case holds, one line each. How a thing is set lives beside the thing itself. */
 export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
   const { objects, hiddenIds, selectedId, volume } = state;
-  const [authorFilter, setAuthorFilter] = useState('all');
   const listed = useMemo(() => [...objects].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), [objects]);
-  const authors = useMemo(() => {
+  const groups = useMemo(() => {
     const map = new Map();
     for (const obj of listed) {
-      const name = obj.collaboration?.createdByName;
-      if (!name) continue;
-      map.set(name, (map.get(name) || 0) + 1);
+      const key = obj.collaboration?.createdByName || '';
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(obj);
     }
     return [...map.entries()];
   }, [listed]);
-  const visibleListed = useMemo(
-    () => (authorFilter === 'all' ? listed : listed.filter((obj) => obj.collaboration?.createdByName === authorFilter)),
-    [listed, authorFilter],
-  );
+  const hasMultipleAuthors = groups.filter(([name]) => Boolean(name)).length > 1;
   const matters = useMemo(() => openMatters(state), [state]);
   const general = readOnly ? [] : matters.filter(({ about }) => !about);
   // In the panoramic layout this is where a plan begins; the implant layout has the key in its own empty picture.
@@ -52,47 +48,58 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
           {starts.map(([id]) => <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}><Glyph of={id} size={18} />{copy.start[id]}</button>)}
         </div>
       )}
-      {authors.length > 1 && (
-        <div className="ws-author-filters" style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 12px 8px' }}>
-          <button
-            type="button"
-            className={`ws-btn is-small${authorFilter === 'all' ? ' is-plate' : ''}`}
-            onClick={() => setAuthorFilter('all')}
-          >
-            Semua ({listed.length})
-          </button>
-          {authors.map(([name, count]) => (
-            <button
-              key={name}
-              type="button"
-              className={`ws-btn is-small${authorFilter === name ? ' is-plate' : ''}`}
-              onClick={() => setAuthorFilter(name)}
-            >
-              {name} ({count})
-            </button>
-          ))}
-        </div>
+      {hasMultipleAuthors ? (
+        groups.map(([authorName, items]) => (
+          <div key={authorName || '__unattributed__'} style={{ marginBottom: 8 }}>
+            {authorName && (
+              <div style={{ padding: '6px 12px 2px', fontSize: 11, fontWeight: 600, opacity: 0.72, letterSpacing: '0.02em' }}>
+                {authorName}
+              </div>
+            )}
+            <ul className="ws-list">
+              {items.map((object) => {
+                const own = matters.filter(({ about }) => about === object.id);
+                return (
+                  <Row
+                    key={object.id}
+                    object={object}
+                    name={nameOf(object, objects)}
+                    value={valueOf(object, volume)}
+                    matter={own[0]}
+                    about={isAbout(volume)}
+                    meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
+                    hidden={hiddenIds.includes(object.id)}
+                    selected={object.id === selectedId}
+                    fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
+                    dispatch={dispatch}
+                  />
+                );
+              })}
+            </ul>
+          </div>
+        ))
+      ) : (
+        <ul className="ws-list">
+          {listed.map((object) => {
+            const own = matters.filter(({ about }) => about === object.id);
+            return (
+              <Row
+                key={object.id}
+                object={object}
+                name={nameOf(object, objects)}
+                value={valueOf(object, volume)}
+                matter={own[0]}
+                about={isAbout(volume)}
+                meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
+                hidden={hiddenIds.includes(object.id)}
+                selected={object.id === selectedId}
+                fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
+                dispatch={dispatch}
+              />
+            );
+          })}
+        </ul>
       )}
-      <ul className="ws-list">
-        {visibleListed.map((object) => {
-          const own = matters.filter(({ about }) => about === object.id);
-          return (
-            <Row
-              key={object.id}
-              object={object}
-              name={nameOf(object, objects)}
-              value={valueOf(object, volume)}
-              matter={own[0]}
-              about={isAbout(volume)}
-              meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
-              hidden={hiddenIds.includes(object.id)}
-              selected={object.id === selectedId}
-              fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
-              dispatch={dispatch}
-            />
-          );
-        })}
-      </ul>
     </>
   );
 }

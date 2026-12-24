@@ -27,7 +27,8 @@ import { formatNumber, t } from './strings.id.mjs';
 import Glyph from './components/Glyph';
 import { newId } from './ids.mjs';
 import Report from './components/Report';
-import RegionCaptureModal from './components/RegionCaptureModal';
+import RegionCaptureOverlay from '../components/RegionCaptureOverlay';
+import CaptureCaseModal from '../components/CaptureCaseModal';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
 import SideRail from './components/SideRail';
@@ -120,7 +121,10 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     proposals: talk.draftsOf(image.key),
   }));
   const [dialog, setDialog] = useState(null);
-  const [regionCaptureDraft, setRegionCaptureDraft] = useState(null);
+  const [regionCaptureActive, setRegionCaptureActive] = useState(false);
+  const [captureDraft, setCaptureDraft] = useState(null);
+  const [captureSaving, setCaptureSaving] = useState(false);
+  const [captureError, setCaptureError] = useState('');
   const [menu, setMenu] = useState(null);
   const [message, setMessage] = useState(resume ? t.status.resumed : null);
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -293,14 +297,11 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       });
       setMessage(t.status.captured);
     } else if (command.id === 'regionCapture') {
-      const targetSeriesUid = image?.seriesUid || study?.selectedSeriesUid || '';
-      const volumeImage = snapshotRef.current?.() || document.querySelector('.ws canvas')?.toDataURL('image/png') || null;
       if (readOnly) {
         setMessage('Mode hanya lihat: tidak dapat menyimpan capture');
-      } else if (!volumeImage || !study?.id || !targetSeriesUid) {
-        setMessage('Gagal mengambil gambar capture');
       } else {
-        setRegionCaptureDraft(volumeImage);
+        setCaptureError('');
+        setRegionCaptureActive((prev) => !prev);
       }
     } else setDialog(command.id);
   }, [go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
@@ -403,39 +404,124 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
       {dialog === 'report' && <Report study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
-      {regionCaptureDraft && (
-        <RegionCaptureModal
-          imageDataUrl={regionCaptureDraft}
-          onClose={() => setRegionCaptureDraft(null)}
-          onSave={async ({ blob, title, radiographType, toothNumbers }) => {
-            const now = stateRef.current;
+      <RegionCaptureOverlay
+        active={regionCaptureActive}
+        capturing={captureSaving}
+        error={captureError}
+        onCancel={() => { setRegionCaptureActive(false); setCaptureError(''); }}
+        onCapture={async (rect, preset) => {
+          const wsEl = document.querySelector('.ws');
+          const wsRect = wsEl?.getBoundingClientRect();
+          const canvases = [...document.querySelectorAll('.ws canvas')];
+          if (!wsRect || !canvases.length || !rect || rect.width < 8 || rect.height < 8) {
+            setCaptureError('Area capture tidak valid.');
+            return;
+          }
+          const selLeft = wsRect.left + rect.x;
+          const selTop = wsRect.top + rect.y;
+          const selRight = selLeft + rect.width;
+          const selBottom = selTop + rect.height;
+
+          // Composite all intersecting canvases at full native device-pixel resolution
+          const dpr = window.devicePixelRatio || 1;
+          const outW = Math.max(16, Math.round(rect.width * dpr));
+          const outH = Math.max(16, Math.round(rect.height * dpr));
+          const out = document.createElement('canvas');
+          out.width = outW;
+          out.height = outH;
+          const ctx = out.getContext('2d');
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, outW, outH);
+
+          let drewAny = false;
+          for (const c of canvases) {
+            const cr = c.getBoundingClientRect();
+            if (cr.width <= 0 || cr.height <= 0 || c.width <= 0 || c.height <= 0) continue;
+            const ix1 = Math.max(selLeft, cr.left);
+            const iy1 = Math.max(selTop, cr.top);
+            const ix2 = Math.min(selRight, cr.right);
+            const iy2 = Math.min(selBottom, cr.bottom);
+            if (ix2 <= ix1 || iy2 <= iy1) continue;
+            const scaleX = c.width / cr.width;
+            const scaleY = c.height / cr.height;
+            const sx = (ix1 - cr.left) * scaleX;
+            const sy = (iy1 - cr.top) * scaleY;
+            const sw = (ix2 - ix1) * scaleX;
+            const sh = (iy2 - iy1) * scaleY;
+            const dx = (ix1 - selLeft) * dpr;
+            const dy = (iy1 - selTop) * dpr;
+            const dw = (ix2 - ix1) * dpr;
+            const dh = (iy2 - iy1) * dpr;
+            try {
+              ctx.drawImage(c, sx, sy, sw, sh, dx, dy, dw, dh);
+              drewAny = true;
+            } catch { /* ignore tainted canvas */ }
+          }
+
+          if (!drewAny) {
+            setCaptureError('Tidak ada citra di area yang dipilih.');
+            return;
+          }
+
+          const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
+          const previewUrl = out.toDataURL('image/png');
+          const now = stateRef.current;
+          const spacing = Number(now?.volume?.spacing?.[0]);
+          const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
+          const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
+          const presetLabel = preset?.label ? `${preset.label} ` : '';
+          setRegionCaptureActive(false);
+          setCaptureError('');
+          setCaptureDraft({
+            blob,
+            previewUrl,
+            widthPx: outW,
+            heightPx: outH,
+            pixelSpacingMm,
+            captureMode,
+            radiographType: (preset?.id || 'OTHER').toUpperCase(),
+            defaultTitle: `${presetLabel}Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`.trim(),
+          });
+        }}
+      />
+      <CaptureCaseModal
+        open={Boolean(captureDraft)}
+        captureDraft={captureDraft}
+        saving={captureSaving}
+        error={captureError}
+        onClose={() => { if (!captureSaving) { setCaptureDraft(null); setCaptureError(''); } }}
+        onConfirm={async ({ title, createCase, caseId }) => {
+          if (!captureDraft?.blob || !study?.id) return;
+          setCaptureSaving(true);
+          setCaptureError('');
+          try {
             const targetSeriesUid = image?.seriesUid || study?.selectedSeriesUid || '';
-            const spacing = Number(now?.volume?.spacing?.[0]);
-            const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
-            const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
             const form = new FormData();
-            form.append('image', blob, 'capture.png');
+            form.append('image', captureDraft.blob, 'capture.png');
             form.append('payload', JSON.stringify({
               series_uid: targetSeriesUid,
-              title,
-              capture_mode: captureMode,
-              pixel_spacing_mm: pixelSpacingMm,
-              radiograph_type: radiographType,
-              tooth_numbers: toothNumbers,
+              title: title || captureDraft.defaultTitle,
+              capture_mode: captureDraft.captureMode,
+              pixel_spacing_mm: captureDraft.pixelSpacingMm,
+              radiograph_type: ['BITEWING', 'PERIAPICAL', 'PANORAMIC', 'OCCLUSAL', 'CEPHALOMETRIC', 'OTHER'].includes(captureDraft.radiographType)
+                ? captureDraft.radiographType
+                : 'OTHER',
               provenance: {},
-              create_case: false,
+              create_case: Boolean(createCase),
+              case_id: caseId || null,
             }));
-            try {
-              await http.post(`/x-core/studies/${study.id}/captures`, form, {
-                headers: { 'Content-Type': 'multipart/form-data' },
-              });
-              setMessage('2D Region Capture tersimpan di Gallery');
-            } catch (err) {
-              setMessage(`Gagal menyimpan capture${err?.response?.data?.error ? `: ${err.response.data.error}` : ''}`);
-            }
-          }}
-        />
-      )}
+            await http.post(`/x-core/studies/${study.id}/captures`, form, {
+              headers: { 'Content-Type': 'multipart/form-data' },
+            });
+            setCaptureDraft(null);
+            setMessage('2D Region Capture tersimpan di Gallery');
+          } catch (err) {
+            setCaptureError(err?.response?.data?.error || 'Gagal menyimpan capture');
+          } finally {
+            setCaptureSaving(false);
+          }
+        }}
+      />
     </div>
   );
 }

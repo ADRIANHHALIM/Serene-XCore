@@ -291,7 +291,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       });
       setMessage(t.status.captured);
     } else if (command.id === 'regionCapture') {
-      const volumeImage = snapshotRef.current?.() || null;
+      const volumeImage = snapshotRef.current?.() || document.querySelector('.ws canvas')?.toDataURL('image/png') || null;
       if (!readOnly && volumeImage && study?.id && seriesUid) {
         fetch(volumeImage)
           .then((r) => r.blob())

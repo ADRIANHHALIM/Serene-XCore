@@ -94,7 +94,17 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         )}
         <Line />
         {icon('palette')}
-        {!readOnly && icon('capture')}
+        {!readOnly && (
+          <button
+            type="button"
+            className="ws-btn is-icon"
+            title={t.commands.capture[1]}
+            aria-label={t.commands.capture[0]}
+            onClick={() => run('capture')}
+          >
+            <Glyph of="keyview" size={18} />
+          </button>
+        )}
         {!readOnly && (
           <button
             type="button"

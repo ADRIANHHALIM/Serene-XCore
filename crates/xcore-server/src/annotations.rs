@@ -231,7 +231,14 @@ pub async fn get_study_annotations(
         SELECT id, study_id, series_uid, viewer_type, slice_axis, slice_index,
                sop_instance_uid, instance_number, frame_index, image_index,
                source_instance_key, type AS annotation_type, coordinates, label, color,
-               COALESCE(metadata, '{}'::jsonb) AS metadata, review_status,
+               COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+                 'collaboration', jsonb_build_object(
+                   'createdByName', (SELECT full_name FROM xcore_users WHERE id = study_annotations.created_by),
+                   'updatedByName', (SELECT full_name FROM xcore_users WHERE id = study_annotations.updated_by),
+                   'createdById', study_annotations.created_by,
+                   'updatedById', study_annotations.updated_by
+                 )
+               )AS metadata, review_status,
                reviewed_by, reviewed_at, reviewer_comment, confidence_score,
                created_by, created_at, updated_at
         FROM study_annotations
@@ -437,9 +444,9 @@ pub async fn save_study_annotations(
         }
         let incoming_ids: Vec<String> = validated_items.iter().map(|i| i.0.clone()).collect();
         if !incoming_ids.is_empty() {
-            let protected_overwrite: i64 = sqlx::query_scalar(
+            let existing_other_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
                 r#"
-                SELECT COUNT(*)::BIGINT
+                SELECT id, coordinates::text, label
                 FROM study_annotations
                 WHERE study_id = $1
                   AND id = ANY($2)
@@ -449,13 +456,32 @@ pub async fn save_study_annotations(
             .bind(study_id)
             .bind(&incoming_ids)
             .bind(user.id)
-            .fetch_one(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
-            if protected_overwrite > 0 {
-                return Err(ApiError::forbidden(
-                    "cannot_modify_owner_annotations",
-                    "Shared study peers cannot overwrite annotations created by another user",
-                ));
+            if !existing_other_rows.is_empty() {
+                let existing_map: std::collections::HashMap<
+                    String,
+                    (Option<serde_json::Value>, Option<String>),
+                > = existing_other_rows
+                    .into_iter()
+                    .map(|(id, coords_raw, label)| {
+                        (id, (serde_json::from_str(&coords_raw).ok(), label))
+                    })
+                    .collect();
+                let mut unchanged_ids = std::collections::HashSet::new();
+                for item in &validated_items {
+                    if let Some((existing_coords, existing_label)) = existing_map.get(&item.0) {
+                        if existing_coords.as_ref() != Some(&item.11) || existing_label != &item.12
+                        {
+                            return Err(ApiError::forbidden(
+                                "cannot_modify_owner_annotations",
+                                "Shared study peers cannot overwrite annotations created by another user",
+                            ));
+                        }
+                        unchanged_ids.insert(item.0.clone());
+                    }
+                }
+                validated_items.retain(|item| !unchanged_ids.contains(&item.0));
             }
         }
     }
@@ -504,9 +530,9 @@ pub async fn save_study_annotations(
                 id, study_id, series_uid, viewer_type, slice_axis, slice_index,
                 sop_instance_uid, instance_number, frame_index, image_index,
                 source_instance_key, type, coordinates, label, color, metadata,
-                review_status, confidence_score, created_by
+                review_status, confidence_score, created_by, updated_by
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19)
             ON CONFLICT (id) DO UPDATE SET
                 slice_axis = EXCLUDED.slice_axis,
                 slice_index = EXCLUDED.slice_index,
@@ -521,7 +547,8 @@ pub async fn save_study_annotations(
                 color = EXCLUDED.color,
                 metadata = EXCLUDED.metadata,
                 review_status = EXCLUDED.review_status,
-                confidence_score = EXCLUDED.confidence_score
+                confidence_score = EXCLUDED.confidence_score,
+                updated_by = EXCLUDED.updated_by
             WHERE study_annotations.study_id = $2
               AND study_annotations.series_uid = $3
               AND study_annotations.viewer_type = $4
@@ -585,7 +612,14 @@ async fn load_scoped_annotations(
         SELECT id, study_id, series_uid, viewer_type, slice_axis, slice_index,
                sop_instance_uid, instance_number, frame_index, image_index,
                source_instance_key, type AS annotation_type, coordinates, label, color,
-               COALESCE(metadata, '{}'::jsonb) AS metadata, review_status,
+               COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+                 'collaboration', jsonb_build_object(
+                   'createdByName', (SELECT full_name FROM xcore_users WHERE id = study_annotations.created_by),
+                   'updatedByName', (SELECT full_name FROM xcore_users WHERE id = study_annotations.updated_by),
+                   'createdById', study_annotations.created_by,
+                   'updatedById', study_annotations.updated_by
+                 )
+               ) AS metadata, review_status,
                reviewed_by, reviewed_at, reviewer_comment, confidence_score,
                created_by, created_at, updated_at
         FROM study_annotations

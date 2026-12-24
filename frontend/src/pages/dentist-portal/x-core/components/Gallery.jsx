@@ -11,7 +11,7 @@ import { isStudentUser } from '../../../../utils/clinicRoles';
 import AssignStudyPatientModal from './AssignStudyPatientModal';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
-import { formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
+import { galleryStudyDetails, formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
 import { listAllCaptures } from '../utils/capturesApi';
@@ -285,6 +285,7 @@ const Gallery = ({
     const [selectedRecipientDentistId, setSelectedRecipientDentistId] = useState('');
     const [shareType, setShareType] = useState('clinic'); // 'clinic' | 'email'
     const [shareEmail, setShareEmail] = useState('');
+    const [recentShareDentists, setRecentShareDentists] = useState([]);
     const [compareMode, setCompareMode] = useState(false);
     const [selectedCompareIds, setSelectedCompareIds] = useState([]);
     const [selectedStudyDetails, setSelectedStudyDetails] = useState(null);
@@ -294,6 +295,7 @@ const Gallery = ({
         if (!selectedStudyDetails) return null;
         return studiesWithSeries.find(s => s.id === selectedStudyDetails.id) || selectedStudyDetails;
     }, [selectedStudyDetails, studiesWithSeries]);
+    const details = selectedStudy ? galleryStudyDetails(selectedStudy) : null;
     const selectedStudyCaptures = useMemo(() => {
         if (!selectedStudy?.id) return [];
         return allCaptures.filter((cap) => Number(cap.study_id) === Number(selectedStudy.id));
@@ -1072,6 +1074,23 @@ const Gallery = ({
         }
     };
 
+    const shareTargetId = shareTarget?.id;
+    useEffect(() => {
+        setRecentShareDentists([]);
+        if (!shareTargetId) return undefined;
+        const controller = new AbortController();
+        fetch(`/api/v1/x-core/studies/${shareTargetId}/share/recent-dentists`, {
+            signal: controller.signal,
+            headers: { Authorization: `Bearer ${getAccessToken()}` },
+        })
+            .then(response => response.ok ? response.json() : null)
+            .then(data => {
+                if (!controller.signal.aborted && Array.isArray(data?.dentists)) setRecentShareDentists(data.dentists);
+            })
+            .catch(() => {}); // Manual email entry remains available.
+        return () => controller.abort();
+    }, [shareTargetId]);
+
     const openShareModal = (study) => {
         setShareTarget(study);
         setShareError(null);
@@ -1095,15 +1114,7 @@ const Gallery = ({
         const targetStudyId = String(assignedStudy.id);
         const applyAssignment = (study) => {
             if (String(study.id) !== targetStudyId) return study;
-            return {
-                ...study,
-                patientId: assignedStudy.patientId,
-                realPatientId: assignedStudy.patientId,
-                patient: assignedStudy.patient,
-                patientAssigned: true,
-                patientName: assignedStudy.patient?.name || 'Unknown patient',
-                patientIdDisplay: `P-${assignedStudy.patientId}`,
-            };
+            return formatGalleryStudy({ ...study, patientId: assignedStudy.patientId, patient: assignedStudy.patient });
         };
 
         setStudies((current) => current.map(applyAssignment));
@@ -1238,7 +1249,6 @@ const Gallery = ({
                                 )}
 
                                 {/* Extended DICOM & Acquisition Metadata Panel */}
-                                {selectedStudy.metadata && (
                                     <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-primary/5 rounded-2xl border border-primary/10 p-4 animate-fade-in max-w-4xl">
                                         {/* Patient Clinical Info */}
                                         <div className="space-y-1">
@@ -1246,11 +1256,11 @@ const Gallery = ({
                                             <div className="text-xs text-secondary space-y-1">
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Tgl Lahir:</span>
-                                                    <span>{selectedStudy.metadata.PatientBirthDate ? selectedStudy.metadata.PatientBirthDate.replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3') : '—'}</span>
+                                                    <span>{details.birthDate}</span>
                                                 </p>
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Jenis Kelamin:</span>
-                                                    <span>{selectedStudy.metadata.PatientSex === 'M' ? 'Laki-laki (M)' : selectedStudy.metadata.PatientSex === 'F' ? 'Perempuan (F)' : selectedStudy.metadata.PatientSex || '—'}</span>
+                                                    <span>{details.gender}</span>
                                                 </p>
                                             </div>
                                         </div>
@@ -1261,11 +1271,11 @@ const Gallery = ({
                                             <div className="text-xs text-secondary space-y-1">
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Deskripsi:</span>
-                                                    <span className="truncate" title={selectedStudy.metadata.StudyDescription}>{selectedStudy.metadata.StudyDescription || '—'}</span>
+                                                    <span className="truncate" title={details.description}>{details.description}</span>
                                                 </p>
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Total Seri:</span>
-                                                    <span>{selectedStudy.series?.length || 0} scans</span>
+                                                    <span>{selectedStudy.series?.length || 0} seri</span>
                                                 </p>
                                             </div>
                                         </div>
@@ -1276,16 +1286,15 @@ const Gallery = ({
                                             <div className="text-xs text-secondary space-y-1">
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Produsen:</span>
-                                                    <span className="truncate text-accent font-medium" title={selectedStudy.metadata.Manufacturer}>{selectedStudy.metadata.Manufacturer || '—'}</span>
+                                                    <span className="truncate text-accent font-medium" title={details.manufacturer}>{details.manufacturer}</span>
                                                 </p>
                                                 <p className="flex items-center gap-1.5">
                                                     <span className="font-semibold text-primary">Model Alat:</span>
-                                                    <span className="truncate" title={selectedStudy.metadata.ManufacturerModelName}>{selectedStudy.metadata.ManufacturerModelName || '—'}</span>
+                                                    <span className="truncate" title={details.model}>{details.model}</span>
                                                 </p>
                                             </div>
                                         </div>
                                     </div>
-                                )}
                             </div>
 
                         </div>
@@ -2481,6 +2490,22 @@ const Gallery = ({
                                     </div>
                                 ) : (
                                     <div>
+                                        {recentShareDentists.length > 0 && (
+                                            <label className="mb-3 block text-xs font-semibold text-gray-700">
+                                                Pilih dokter yang pernah menerima share
+                                                <select
+                                                    className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800"
+                                                    value={recentShareDentists.some(dentist => dentist.email === shareEmail) ? shareEmail : ''}
+                                                    onChange={event => setShareEmail(event.target.value)}
+                                                    disabled={shareLoading}
+                                                >
+                                                    <option value="">Pilih dokter atau masukkan email</option>
+                                                    {recentShareDentists.map(dentist => (
+                                                        <option key={dentist.id} value={dentist.email}>{dentist.name} · {dentist.email}</option>
+                                                    ))}
+                                                </select>
+                                            </label>
+                                        )}
                                         <label className="mb-2 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">
                                             Dentist's Registered Email
                                         </label>

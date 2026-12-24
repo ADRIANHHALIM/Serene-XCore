@@ -78,10 +78,9 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   await dpjpPage.getByRole('button', { name: /Inspect Read-Only/i }).first().click();
   await expect(dpjpPage.getByText(/Read-Only · Student Submission/i)).toBeVisible();
   const link = dpjpPage.getByRole('link', { name: /Open Viewer/ });
-  await expect(link).toHaveAttribute('href', '/?studyId=' + studyId + '&readOnly=1');
-  const opened = dpjpPage.waitForEvent('popup');
+  await expect(link).toHaveAttribute('href', new RegExp(`^/\\?studyId=${studyId}&readOnly=1(&approvalId=\\d+)?$`));
   await link.click();
-  const viewer = await opened;
+  const viewer = dpjpPage;
   await expect(viewer).toHaveURL(new RegExp('studyId=' + studyId + '&readOnly=1'));
   await expect(viewer.getByText(patientName, { exact: true }).first()).toBeVisible();
   // The workspace reads the original data (/volume-source/), the older viewer a rendered copy (/volume/).
@@ -90,7 +89,9 @@ test('Academic Workflow: Student -> DPJP Review -> Revision -> Resubmit -> Appro
   expect((await volume).ok()).toBeTruthy();
   await expect(viewer.locator('canvas').first()).toBeVisible();
   await expect(viewer.getByRole('button', { name: 'New Scan' })).toHaveCount(0);
-  await viewer.close();
+  await dpjpPage.goto('/student-approvals');
+  await dpjpPage.getByRole('button', { name: /Inspect Read-Only/i }).first().click();
+  await expect(dpjpPage.getByText(/Read-Only · Student Submission/i)).toBeVisible();
   await dpjpPage.getByPlaceholder(/Optional note for the student/i).fill('Please refine nerve tracing');
   await dpjpPage.getByRole('button', { name: /Request Revision/i }).click();
   await expect(dpjpPage.getByText(/Decision Locked \(revision_requested\)/i)).toBeVisible();

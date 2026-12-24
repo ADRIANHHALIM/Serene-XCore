@@ -95,26 +95,30 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         <Line />
         {icon('palette')}
         {!readOnly && (
-          <button
-            type="button"
-            className="ws-btn is-icon is-quiet"
-            title={t.commands.capture[1]}
-            aria-label={t.commands.capture[0]}
-            onClick={() => run('capture')}
-          >
-            <Glyph of="keyview" size={18} />
-          </button>
+          <div className="ws-tool">
+            <button
+              type="button"
+              className="ws-cell"
+              aria-label={nameOf('capture')}
+              onClick={() => run('capture')}
+            >
+              <Glyph of="keyview" size={20} />
+            </button>
+            <Tip keys={getCommand('capture').key}>{nameOf('capture')}</Tip>
+          </div>
         )}
         {!readOnly && (
-          <button
-            type="button"
-            className="ws-btn is-icon is-quiet"
-            title="Capture 2D Region"
-            aria-label="Capture 2D Region"
-            onClick={() => run('regionCapture')}
-          >
-            <Glyph of="capture" size={18} />
-          </button>
+          <div className="ws-tool">
+            <button
+              type="button"
+              className="ws-cell"
+              aria-label="Capture 2D Region"
+              onClick={() => run('regionCapture')}
+            >
+              <Glyph of="capture" size={20} />
+            </button>
+            <Tip>Capture 2D Region</Tip>
+          </div>
         )}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>

@@ -291,15 +291,26 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       });
       setMessage(t.status.captured);
     } else if (command.id === 'regionCapture') {
+      const now = stateRef.current;
       const volumeImage = snapshotRef.current?.() || document.querySelector('.ws canvas')?.toDataURL('image/png') || null;
       if (!readOnly && volumeImage && study?.id && seriesUid) {
+        const spacing = Number(now?.volume?.spacing?.[0]);
+        const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
+        const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
+        const title = `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
         fetch(volumeImage)
           .then((r) => r.blob())
           .then((blob) => {
             const form = new FormData();
             form.append('image', blob, 'capture.png');
-            form.append('series_uid', seriesUid);
-            form.append('label', `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`);
+            form.append('payload', JSON.stringify({
+              series_uid: seriesUid,
+              title,
+              capture_mode: captureMode,
+              pixel_spacing_mm: pixelSpacingMm,
+              provenance: {},
+              create_case: false,
+            }));
             return http.post(`/x-core/studies/${study.id}/captures`, form);
           })
           .then(() => setMessage('2D Region Capture tersimpan'))

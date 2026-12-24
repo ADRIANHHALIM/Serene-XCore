@@ -292,8 +292,14 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       setMessage(t.status.captured);
     } else if (command.id === 'regionCapture') {
       const now = stateRef.current;
+      const targetSeriesUid = image?.seriesUid || study?.selectedSeriesUid || '';
       const volumeImage = snapshotRef.current?.() || document.querySelector('.ws canvas')?.toDataURL('image/png') || null;
-      if (!readOnly && volumeImage && study?.id && seriesUid) {
+      if (readOnly) {
+        setMessage('Mode hanya lihat: tidak dapat menyimpan capture');
+      } else if (!volumeImage || !study?.id || !targetSeriesUid) {
+        setMessage('Gagal mengambil gambar capture');
+      } else {
+        setMessage('Menyimpan 2D Region Capture...');
         const spacing = Number(now?.volume?.spacing?.[0]);
         const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
         const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
@@ -304,20 +310,22 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             const form = new FormData();
             form.append('image', blob, 'capture.png');
             form.append('payload', JSON.stringify({
-              series_uid: seriesUid,
+              series_uid: targetSeriesUid,
               title,
               capture_mode: captureMode,
               pixel_spacing_mm: pixelSpacingMm,
               provenance: {},
               create_case: false,
             }));
-            return http.post(`/x-core/studies/${study.id}/captures`, form);
+            return http.post(`/x-core/studies/${study.id}/captures`, form, {
+              headers: { 'Content-Type': 'multipart/form-data' },
+            });
           })
-          .then(() => setMessage('2D Region Capture tersimpan'))
-          .catch(() => setMessage('Gagal menyimpan capture'));
+          .then(() => setMessage('2D Region Capture tersimpan di Gallery'))
+          .catch((err) => setMessage(`Gagal menyimpan capture${err?.response?.data?.error ? `: ${err.response.data.error}` : ''}`));
       }
     } else setDialog(command.id);
-  }, [go]);
+  }, [go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
 
   useEffect(() => {
     const onKeyDown = (event) => {

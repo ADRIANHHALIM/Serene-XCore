@@ -97,7 +97,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         {!readOnly && (
           <button
             type="button"
-            className="ws-btn is-icon"
+            className="ws-btn is-icon is-quiet"
             title={t.commands.capture[1]}
             aria-label={t.commands.capture[0]}
             onClick={() => run('capture')}
@@ -108,7 +108,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         {!readOnly && (
           <button
             type="button"
-            className="ws-btn is-icon"
+            className="ws-btn is-icon is-quiet"
             title="Capture 2D Region"
             aria-label="Capture 2D Region"
             onClick={() => run('regionCapture')}

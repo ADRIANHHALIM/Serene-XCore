@@ -47,6 +47,7 @@ export const COMMANDS = Object.freeze([
   { id: 'implant', kind: 'tool', key: 'm', writes: true },
 
   { id: 'capture', kind: 'ui', key: 's', writes: true },
+  { id: 'regionCapture', kind: 'ui', writes: true },
   { id: 'layoutMpr', kind: 'action', key: '1', only: 'scan', action: { type: 'layout', layout: 'mpr' } },
   { id: 'layoutArch', kind: 'action', key: '2', only: 'scan', action: { type: 'layout', layout: 'arch' } },
   { id: 'layoutImplant', kind: 'action', key: '3', only: 'scan', action: { type: 'layout', layout: 'implant' } },

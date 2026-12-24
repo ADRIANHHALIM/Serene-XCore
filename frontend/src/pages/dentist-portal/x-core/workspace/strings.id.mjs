@@ -60,6 +60,7 @@ export const t = Object.freeze({
     nerve: ['Lacak saraf', 'Klik kanal di potongan melintang atau panoramik, urutannya bebas.'],
     implant: ['Tempatkan implan', 'Klik lehernya, lalu klik arah ujungnya. Panjang mengikuti ukuran yang tersedia.'],
     capture: ['Simpan tampilan ini', 'Masuk ke ringkasan dan bisa dibuka lagi persis seperti sekarang.'],
+    regionCapture: ['Capture 2D Region', 'Simpan tangkapan 2D ke Gallery.'],
     archBack: ['Mundur 1 mm di sepanjang rahang', ''],
     archNext: ['Maju 1 mm di sepanjang rahang', ''],
     seeThrough: ['Tulang tembus pandang di 3D', ''],

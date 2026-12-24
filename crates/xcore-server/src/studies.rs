@@ -805,7 +805,7 @@ pub async fn list_studies(
     Query(query): Query<ListStudiesQuery>,
 ) -> Result<Json<Vec<StudyResponse>>, ApiError> {
     let pool = state.require_db()?;
-    let clinic_id = user.active_clinic_id();
+    user.forbid_embed()?;
     let q_pattern = query
         .q
         .as_deref()
@@ -834,42 +834,37 @@ pub async fn list_studies(
         LEFT JOIN xcore_patients p ON p.id = s.patient_id
         LEFT JOIN xcore_users u ON u.id = s.dentist_id
         WHERE (
-            ($3 = 'mine' AND s.dentist_id = $1)
-            OR ($3 = 'shared' AND $2::BIGINT IS NOT NULL AND EXISTS (
-                SELECT 1 FROM study_dentist_shares ds
-                WHERE ds.study_id = s.id
-                  AND ds.recipient_dentist_id = $1
-                  AND ds.revoked_at IS NULL
-            ) AND (s.clinic_id = $2 OR EXISTS (
-                SELECT 1 FROM xcore_clinic_members m
-                WHERE m.user_id = s.dentist_id AND m.clinic_id = $2 AND m.is_active = TRUE
-            )))
-            OR ($3 NOT IN ('mine', 'shared') AND (
-                s.dentist_id = $1
-                OR ($2::BIGINT IS NOT NULL AND EXISTS (
+            ($2 <> 'shared' AND s.dentist_id = $1)
+            OR ($2 <> 'mine' AND s.dentist_id IS DISTINCT FROM $1 AND (
+                EXISTS (
                     SELECT 1 FROM study_dentist_shares ds
                     WHERE ds.study_id = s.id
                       AND ds.recipient_dentist_id = $1
                       AND ds.revoked_at IS NULL
-                ) AND (s.clinic_id = $2 OR EXISTS (
-                    SELECT 1 FROM xcore_clinic_members m
-                    WHERE m.user_id = s.dentist_id AND m.clinic_id = $2 AND m.is_active = TRUE
-                )))
+                      AND ds.source IN ('direct', 'case_bundle')
+                )
+                OR EXISTS (
+                    SELECT 1 FROM analysis_case_shares acs
+                    JOIN xcore_analysis_case_items ci ON ci.case_id = acs.case_id
+                    WHERE ci.study_id = s.id
+                      AND acs.owner_dentist_id = s.dentist_id
+                      AND acs.recipient_dentist_id = $1
+                      AND acs.revoked_at IS NULL
+                )
             ))
         )
         AND (
-            $4::TEXT IS NULL
-            OR COALESCE(s.original_name, '') ILIKE $4
-            OR COALESCE(s.description, '') ILIKE $4
-            OR s.modality ILIKE $4
-            OR COALESCE(p.full_name, '') ILIKE $4
-            OR COALESCE(p.mrn, '') ILIKE $4
+            $3::TEXT IS NULL
+            OR COALESCE(s.original_name, '') ILIKE $3
+            OR COALESCE(s.description, '') ILIKE $3
+            OR s.modality ILIKE $3
+            OR COALESCE(p.full_name, '') ILIKE $3
+            OR COALESCE(p.mrn, '') ILIKE $3
         )
         ORDER BY s.created_at DESC, s.id DESC
         "#,
     )
     .bind(user.id)
-    .bind(clinic_id)
     .bind(&scope_filter)
     .bind(&q_pattern)
     .fetch_all(pool)

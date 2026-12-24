@@ -261,7 +261,6 @@ const Gallery = ({
     const toast = useToast();
     const { user } = useAuth();
     const isStudent = isStudentUser(user);
-    const isIndependentDentist = !user?.clinicStaff?.clinicProfileId;
     const [viewMode, setViewMode] = useState('grid');
     const [scopeFilter, setScopeFilter] = useState('all'); // 'all' | 'mine' | 'shared_with_me'
     const [searchQuery, setSearchQuery] = useState('');
@@ -281,9 +280,6 @@ const Gallery = ({
     const [shareLoading, setShareLoading] = useState(false);
     const [shareError, setShareError] = useState(null);
     const [shareResult, setShareResult] = useState(null);
-    const [shareDentists, setShareDentists] = useState([]);
-    const [selectedRecipientDentistId, setSelectedRecipientDentistId] = useState('');
-    const [shareType, setShareType] = useState('clinic'); // 'clinic' | 'email'
     const [shareEmail, setShareEmail] = useState('');
     const [recentShareDentists, setRecentShareDentists] = useState([]);
     const [compareMode, setCompareMode] = useState(false);
@@ -1095,13 +1091,7 @@ const Gallery = ({
         setShareTarget(study);
         setShareError(null);
         setShareResult(null);
-        setShareDentists([]);
-        setSelectedRecipientDentistId('');
-        setShareType(isIndependentDentist ? 'email' : 'clinic');
         setShareEmail('');
-        if (!isIndependentDentist) {
-            fetchEligibleShareDentists(study);
-        }
     };
 
     const canManageStudy = (study) => (
@@ -1128,30 +1118,6 @@ const Gallery = ({
         toast.success('X-Core study assigned to the selected patient.');
     };
 
-    const fetchEligibleShareDentists = async (study) => {
-        try {
-            setShareLoading(true);
-            const token = getAccessToken();
-            const response = await fetch(`/api/v1/x-core/studies/${study.id}/share/eligible-dentists`, {
-                headers: {
-                    'Authorization': `Bearer ${token}`,
-                },
-            });
-            const payload = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                throw new Error(payload.error || `Dentist lookup failed (${response.status})`);
-            }
-            const dentists = payload.dentists || [];
-            setShareDentists(dentists);
-            setSelectedRecipientDentistId(dentists[0]?.id || '');
-        } catch (nextError) {
-            console.error('[Gallery] Eligible dentist lookup failed:', nextError);
-            setShareError(nextError.message || 'Failed to load clinic dentists');
-        } finally {
-            setShareLoading(false);
-        }
-    };
-
     const handleCreateShare = async () => {
         if (!shareTarget) return;
 
@@ -1159,18 +1125,8 @@ const Gallery = ({
             setShareLoading(true);
             setShareError(null);
 
-            let bodyData = {};
-            if (shareType === 'clinic') {
-                if (!selectedRecipientDentistId) {
-                    throw new Error('Select an active dentist in your clinic.');
-                }
-                bodyData = { recipientDentistId: selectedRecipientDentistId };
-            } else {
-                if (!shareEmail.trim()) {
-                    throw new Error('Enter a valid dentist email address.');
-                }
-                bodyData = { email: shareEmail.trim() };
-            }
+            const email = shareEmail.trim();
+            if (!email) throw new Error('Enter a registered dentist email address.');
 
             const token = getAccessToken();
             const response = await fetch(`/api/v1/x-core/studies/${shareTarget.id}/share`, {
@@ -1179,7 +1135,7 @@ const Gallery = ({
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify(bodyData),
+                body: JSON.stringify({ email }),
             });
 
             const payload = await response.json().catch(() => ({}));
@@ -2433,62 +2389,7 @@ const Gallery = ({
                                 </button>
                             </div>
 
-                            {!isIndependentDentist && (
-                                <div className="flex rounded-xl bg-gray-100 p-1 mb-5">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setShareType('clinic');
-                                            setShareError(null);
-                                            setShareResult(null);
-                                        }}
-                                        className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition ${shareType === 'clinic'
-                                            ? 'bg-white text-gray-900 shadow-sm'
-                                            : 'text-gray-500 hover:text-gray-900'
-                                            }`}
-                                    >
-                                        Clinic Dentist
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setShareType('email');
-                                            setShareError(null);
-                                            setShareResult(null);
-                                        }}
-                                        className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition ${shareType === 'email'
-                                            ? 'bg-white text-gray-900 shadow-sm'
-                                            : 'text-gray-500 hover:text-gray-900'
-                                            }`}
-                                    >
-                                        Independent Dentist (by Email)
-                                    </button>
-                                </div>
-                            )}
-
                             <div className="space-y-4">
-                                {shareType === 'clinic' ? (
-                                    <div>
-                                        <label className="mb-2 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-                                            Recipient Dentist
-                                        </label>
-                                        <select
-                                            value={selectedRecipientDentistId}
-                                            onChange={(event) => setSelectedRecipientDentistId(event.target.value)}
-                                            disabled={shareLoading || shareDentists.length === 0}
-                                            className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
-                                        >
-                                            {shareDentists.length === 0 ? (
-                                                <option value="">No eligible active dentists</option>
-                                            ) : shareDentists.map((dentist) => (
-                                                <option key={dentist.id} value={dentist.id}>
-                                                    {dentist.title ? `${dentist.title} ` : ''}{dentist.name}{dentist.specialization ? ` - ${dentist.specialization}` : ''}
-                                                </option>
-                                            ))}
-                                        </select>
-                                        <p className="mt-2 text-xs text-gray-500">Only active dentists in the same clinic are eligible.</p>
-                                    </div>
-                                ) : (
                                     <div>
                                         {recentShareDentists.length > 0 && (
                                             <label className="mb-3 block text-xs font-semibold text-gray-700">
@@ -2518,12 +2419,9 @@ const Gallery = ({
                                             className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                                         />
                                         <p className="mt-2 text-xs text-gray-500">
-                                            {isIndependentDentist
-                                                ? "Enter the registered email of the dentist you want to share with (can be a clinic or independent dentist)."
-                                                : "Enter the registered email of the independent dentist."}
+                                            Pilih penerima sebelumnya atau masukkan email dokter yang terdaftar.
                                         </p>
                                     </div>
-                                )}
 
                                 {shareError && (
                                     <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
@@ -2550,7 +2448,7 @@ const Gallery = ({
                                 </button>
                                 <button
                                     onClick={handleCreateShare}
-                                    disabled={shareLoading || (shareType === 'clinic' ? !selectedRecipientDentistId : !shareEmail.trim())}
+                                    disabled={shareLoading || !shareEmail.trim()}
                                     className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                     <AppIcon name={shareLoading ? 'Loader2' : 'Share2'} size={16} className={shareLoading ? 'animate-spin' : ''} />

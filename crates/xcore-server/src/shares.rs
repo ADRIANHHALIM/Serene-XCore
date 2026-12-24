@@ -482,6 +482,36 @@ pub async fn revoke_case_share(
     ))
 }
 
+pub async fn list_recent_share_recipients(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    AxumPath(study_id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let pool = state.require_db()?;
+    require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
+
+    let recipients = sqlx::query_as::<_, (i64, String, String)>(
+        r#"
+        SELECT u.id, u.full_name, u.email
+        FROM study_dentist_shares s
+        JOIN xcore_users u ON u.id = s.recipient_dentist_id
+        WHERE s.owner_dentist_id = $1 AND s.source = 'direct'
+          AND u.is_active AND 'dentist' = ANY(u.roles) AND u.id <> $1
+        GROUP BY u.id, u.full_name, u.email
+        ORDER BY MAX(s.created_at) DESC, u.id
+        LIMIT 30
+        "#,
+    )
+    .bind(user.id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(
+        json!({ "dentists": recipients.into_iter().map(|(id, name, email)|
+        json!({ "id": id, "name": name, "email": email })).collect::<Vec<_>>() }),
+    ))
+}
+
 pub async fn list_dentist_shares(
     State(state): State<AppState>,
     user: AuthenticatedUser,

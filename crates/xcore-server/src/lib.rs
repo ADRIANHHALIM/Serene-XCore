@@ -170,6 +170,10 @@ pub fn build_router(state: AppState) -> Router {
             get(captures::get_capture_image),
         )
         .route(
+            "/api/v1/x-core/studies/{id}/share/recent-dentists",
+            get(shares::list_recent_share_recipients),
+        )
+        .route(
             "/api/v1/x-core/studies/{id}/share/eligible-dentists",
             get(shares::get_eligible_dentists),
         )

@@ -523,6 +523,36 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
     );
     assert_eq!(email_share["share"]["recipientEmail"], rec_email);
 
+    for (scope, visible) in [("all", true), ("shared", true), ("mine", false)] {
+        let (status, list) = send_json(
+            &app,
+            Method::GET,
+            &format!("/api/v1/x-core/studies?scope={scope}"),
+            Some(&rec_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(
+            list.as_array()
+                .unwrap()
+                .iter()
+                .any(|study| study["id"] == study_id),
+            visible,
+            "{scope}: {list}"
+        );
+    }
+    let recent_path = format!("/api/v1/x-core/studies/{study_id}/share/recent-dentists");
+    let (status, recent) = send_json(&app, Method::GET, &recent_path, Some(&rad_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{recent}");
+    assert!(recent["dentists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["email"] == rec_email));
+    let (status, _) = send_json(&app, Method::GET, &recent_path, Some(&rec_token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     // Phase 8E: Overlapping share revocation safety
     // Recipient already has an independent direct study share. Now share the case too, then revoke the case share.
     // The direct study share MUST remain intact!

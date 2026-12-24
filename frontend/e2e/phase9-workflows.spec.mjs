@@ -178,6 +178,12 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   const radPage = await radCtx.newPage();
   await loginViaUi(radPage, rad);
   await expect(radPage.getByRole('heading', { name: patName, exact: true })).toBeVisible();
+  const historicalRecipient = radPage.getByRole('combobox', { name: /Pilih dokter yang pernah menerima share/ });
+  await radPage.getByRole('button', { name: 'Share Study', exact: true }).first().click();
+  await historicalRecipient.selectOption(directPeer.email);
+  await expect(radPage.getByRole('textbox', { name: /Dentist's Registered Email/ }).or(radPage.getByPlaceholder('dentist@example.com'))).toHaveValue(directPeer.email);
+  await radPage.getByRole('button', { name: 'Close', exact: true }).click();
+
   await radPage.getByRole('button', { name: /Analysis Cases/i }).click();
   await radPage.getByLabel('Studi / series').selectOption({ index: 1 });
   const createdPromise = radPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/analysis-cases'));
@@ -202,6 +208,16 @@ test('Phase 9E Clinical Share -> Shared With Me -> AnalysisWorkspace Read-Only, 
   await radPage.getByPlaceholder(/Email dokter penerima/i).fill(rec.email);
   await radPage.getByRole('button', { name: /^Bagikan$/i }).click();
   await expect(radPage.getByText(rec.email, { exact: true })).toBeVisible();
+
+  const directContext = await browser.newContext();
+  try {
+    const directPage = await directContext.newPage();
+    await loginViaUi(directPage, directPeer);
+    await directPage.getByRole('button', { name: /Shared With Me/i }).click();
+    await expect(directPage.getByRole('heading', { name: patName, exact: true })).toBeVisible();
+  } finally {
+    await directContext.close();
+  }
 
   // Account D (Recipient) opens Shared With Me in Gallery -> opens actual latest AnalysisWorkspace Read-Only
   const recCtx = await browser.newContext();

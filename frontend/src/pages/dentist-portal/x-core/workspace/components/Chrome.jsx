@@ -95,6 +95,17 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         <Line />
         {icon('palette')}
         {!readOnly && icon('capture')}
+        {!readOnly && (
+          <button
+            type="button"
+            className="ws-btn is-icon"
+            title="Capture 2D Region"
+            aria-label="Capture 2D Region"
+            onClick={() => run('regionCapture')}
+          >
+            <Glyph of="capture" size={18} />
+          </button>
+        )}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>

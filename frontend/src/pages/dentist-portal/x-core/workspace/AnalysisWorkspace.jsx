@@ -289,6 +289,9 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             : { ...lookOf(now), splits: now.splits, volumeImage },
         },
       });
+      setMessage(t.status.captured);
+    } else if (command.id === 'regionCapture') {
+      const volumeImage = snapshotRef.current?.() || null;
       if (!readOnly && volumeImage && study?.id && seriesUid) {
         fetch(volumeImage)
           .then((r) => r.blob())
@@ -299,9 +302,9 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             form.append('label', `Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`);
             return http.post(`/x-core/studies/${study.id}/captures`, form);
           })
-          .catch(() => {});
+          .then(() => setMessage('2D Region Capture tersimpan'))
+          .catch(() => setMessage('Gagal menyimpan capture'));
       }
-      setMessage(t.status.captured);
     } else setDialog(command.id);
   }, [go]);
 

@@ -1,0 +1,88 @@
+.landing {
+  --accent: #04ddc4;
+  --rule: #c6ccc9;
+  background: #f6f7f4;
+  color: #101512;
+  color-scheme: light;
+  font: 17px/1.55 "Helvetica Neue", Arial, sans-serif;
+}
+.landing :is(section,header,nav) { background: transparent; color: inherit }
+.lp-wrap { width: min(88%, 1312px); margin-inline: auto }
+.lp-dark { background: black; color: #fafaf7 }
+.landing header, .lp-brand, .landing nav, .film span {
+  display: flex;
+  align-items: center;
+}
+.landing header { height: 86px; justify-content: space-between; border-bottom: 1px solid #303332 }
+.lp-brand { gap: 10px; font-size: 23px; letter-spacing: -.055em; font-weight: 600 }
+.landing nav { gap: 36px; color: #c7ccc9; font-size: 15px }
+.lp-login { padding: 9px 19px; border: 1px solid #808784; border-radius: 4px; font-size: 15px }
+.landing :is(button,a) { cursor: pointer }
+.landing :is(button,a):active { opacity: .78 }
+.landing :focus-visible { outline: 3px solid #00877a; outline-offset: 4px }
+.lp-dark :focus-visible { outline-color: var(--accent) }
+.landing nav a:hover,.lp-login:hover,.film button:hover span { color: var(--accent) }
+.lp-login:hover { border-color: currentColor }
+.lp-hero,#radiografi,#implant,#kolaborasi,#demo {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6%;
+  padding-block: clamp(62px,7vw,112px);
+}
+.lp-hero { align-items: center; padding-block: clamp(48px,5vw,84px) }
+.landing h1,.landing h2,.landing h3 { color: inherit; font-weight: 500; line-height: 1.02; letter-spacing: -.055em; text-wrap: balance }
+.landing h1 { color: #fafaf7; font-size: clamp(50px,6.05vw,90px); line-height: 1; text-wrap: initial }
+.landing p { color: #434f4b; max-width: 47ch }
+.lp-hero p { color: #bec5c2; max-width: 39ch; margin: 28px 0 34px; font-size: clamp(18px,1.44vw,22px) }
+.lp-action {
+  display: inline-block;
+  background: var(--accent);
+  color: #001b16;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 4px;
+  padding: 14px 25px;
+}
+.lp-action:hover { background: #52f1dd }
+.lp-action:disabled { opacity: .6; cursor: progress }
+.film { color: white; background: black; min-width: 0 }
+.film > button { display: block; width: 100%; text-align: left }
+.film img { width: 100%; height: auto }
+.volume { width: min(100%, 510px); justify-self: center }
+.volume img { width: 90%; margin: auto }
+.film span { margin-top: 14px; gap: 14px; padding: 16px 0 0; border-top: 1px solid #434845; font-size: 16px }
+.film time { font-size: 14px; color: #bbc5c2; margin-left: auto; font-variant-numeric: tabular-nums }
+.film dialog { margin: auto; width: min(95vw,147vh); background: black; color: white }
+.film dialog::backdrop { background: #000e }
+.film dialog button { display: block; padding: 12px; margin-left:auto }
+.film dialog button:hover { color: var(--accent) }
+.film video { display: block; width: 100%; height: auto; aspect-ratio: 16/9 }
+.film dialog p { color: white; padding: 12px }
+.film dialog a { text-decoration: underline }
+#radiografi { grid-template-columns: 54% 1fr; align-items: center }
+.panoramic span { margin: 0; padding: 16px 20px }
+.landing h2 { font-size: clamp(36px,4vw,64px); max-width: 15ch; margin-bottom: 24px }
+.landing h3 { font-size: 25px; letter-spacing: -.035em; margin-bottom: 12px }
+.landing p + h3 { margin-top: 38px }
+#implant,#kolaborasi,#demo { border-top: 1px solid var(--rule) }
+#demo form { display: grid; gap: 18px; font-size: 16px }
+#demo input { display: block; width: 100%; margin-top: 6px; padding: 11px; border: 1px solid #858e88; background: white; color: #101512; border-radius: 3px }
+#demo small { font-size: 14px; color: #434f4b }
+#demo button { background: #101512; color: white }
+#demo button:hover { background: #155e55 }
+@media(max-width: 860px) {
+  .landing nav { display: none }
+  .landing header { height: 70px }
+  .lp-brand { font-size: 19px; gap: 6px }
+  .lp-brand img { width: 28px }
+  .lp-login { padding: 7px 10px; font-size: 14px }
+  .lp-hero,#radiografi,#implant,#kolaborasi,#demo { grid-template-columns: 1fr; gap: 32px; padding-block: 46px }
+  .landing h1 { font-size: clamp(41px,11.5vw,76px) }
+  .lp-hero p { margin: 20px 0 24px }
+  .volume { width: min(95%,430px) }
+  .film span { font-size: 14px; gap: 8px }
+  .panoramic span { padding: 12px }
+  #radiografi .film { order: 1 }
+  .landing h2 { margin-bottom: 0 }
+  .landing h2 + p { margin-top: 18px }
+}

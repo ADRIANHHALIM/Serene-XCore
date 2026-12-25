@@ -7,6 +7,7 @@ pub mod auth;
 pub mod captures;
 pub mod config;
 pub mod conversion;
+mod demo_requests;
 pub mod device_scales;
 pub mod error;
 pub mod imaging;
@@ -80,6 +81,10 @@ pub fn build_router(state: AppState) -> Router {
 
     let mut router = Router::new()
         .route("/api/v1/health", get(health_check))
+        .route(
+            "/api/v1/demo-requests",
+            post(demo_requests::create).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/auth/register", post(auth::register))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))

@@ -211,3 +211,56 @@
   .lp-tree li div:last-child { padding-top: 8px }
   .lp-tree p { font-size: 13px }
 }
+
+.landing .lp-experiences {
+  background: linear-gradient(160deg,#102543 18%,#214c72 70%,#3d7998);
+  color: white;
+  padding: clamp(64px,9vw,140px) 0;
+  text-align: center;
+}
+.lp-experiences h2 { margin-inline: auto; max-width: 19ch }
+.lp-experiences .lp-wrap > p { color: #e5eff6; margin-inline: auto; max-width: 60ch }
+.lp-story-actions,.lp-story-controls { display: flex; gap: 10px }
+.lp-story-actions { justify-content: center; flex-wrap: wrap; margin: 30px 0 42px }
+.lp-experiences button { padding: 10px 16px; border: 1px solid #aec9db; border-radius: 7px; background: #f5f8fa; color: #12293a }
+.lp-experiences button:hover { background: #d3eaf7 }
+.lp-experiences button:disabled { opacity: .65 }
+.lp-story-track { display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 32px)/3); gap: 16px; overflow-x: auto; scroll-snap-type: x mandatory }
+.lp-story-track li { scroll-snap-align: start; display: flex; flex-direction: column; justify-content: space-between; gap: 32px; text-align: left; padding: clamp(20px,3vw,38px); background: #f5f8fa; color: #12293a; border-radius: 12px; overflow-wrap: anywhere }
+.lp-story-track footer { background: transparent; color: inherit }
+.lp-story-track footer span { display: block; color: #495e6c }
+.lp-story-controls { justify-content: flex-end; margin-top: 16px }
+.lp-story-empty { padding-block: 26px; border-top: 1px solid #aacadd }
+.lp-experiences dialog { margin: auto; width: min(92vw,490px); max-height: 90dvh; padding: 24px; border-radius: 12px; background: #f5f8fa; color: #12293a; text-align: left }
+.lp-experiences dialog::backdrop { background: #071c26c9 }
+.lp-story-close { float: right }
+.lp-experiences form { display: grid; gap: 14px; clear: both }
+.lp-experiences :is(textarea,input:not([type=checkbox])) { display: block; width: 100%; margin-top: 4px; padding: 8px; border: 1px solid #708896; border-radius: 4px; background: white }
+@media(max-width:900px){ .lp-story-track { grid-auto-columns: calc((100% - 16px)/2) } }
+@media(max-width:600px){
+  .landing .lp-experiences { padding-bottom: 110px }
+  .lp-story-track { grid-auto-columns: 100% }
+}
+
+.lp-end { background: linear-gradient(160deg,#102543 22%,#356a89 78%,#6fa7c2); color: #fff; padding-top: clamp(56px,8vw,120px) }
+.lp-faq { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(24px,6vw,88px); padding-bottom: clamp(56px,8vw,120px) }
+.lp-faq h2 { max-width: 12ch }
+.lp-faq details { background: #f5f8fa; color: #12293a; border-radius: 11px; margin-bottom: 11px }
+.lp-faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 17px 20px; cursor: pointer; list-style: none }
+.lp-faq summary::-webkit-details-marker { display: none }
+.lp-faq summary svg { flex: none }
+.lp-faq details[open] svg { transform: rotate(45deg) }
+.lp-faq details p { margin: 0; padding: 0 20px 18px }
+.landing .lp-footer { width: 100vw; margin-left: calc(50% - 50vw); background: linear-gradient(#24516a,#081b2a 82%); color: white; border-radius: 0; padding: clamp(26px,5vw,72px) }
+.lp-footer-wordmark { display: flex; align-items: center; justify-content: center; gap: .16em; white-space: nowrap; font-size: clamp(32px,10vw,152px); line-height: 1.06; letter-spacing: -.065em; font-weight: 550 }
+.lp-footer-wordmark img { width: .68em; height: .68em; object-fit: contain }
+.lp-footer-row { margin-top: clamp(28px,6vw,88px); border-top: 1px solid #a2bdcc66; padding-top: 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 22px }
+.lp-footer-row nav { display: flex; flex-wrap: wrap; gap: 10px 24px; font-size: 15px }
+.lp-footer-row nav a:hover { text-decoration: underline }
+.lp-footer-login { background: #cdf6f0; color: #062728; padding: 10px 16px; border-radius: 7px }
+.lp-footer-login:hover { background: white }
+@media(max-width:760px){
+  .lp-faq { grid-template-columns: 1fr; gap: 8px }
+  .lp-faq h2 { max-width: none }
+  .landing .lp-footer { padding-bottom: 100px }
+}

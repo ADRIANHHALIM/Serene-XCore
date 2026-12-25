@@ -1,88 +1,213 @@
 .landing {
-  --accent: #04ddc4;
-  --rule: #c6ccc9;
-  background: #f6f7f4;
-  color: #101512;
   color-scheme: light;
-  font: 17px/1.55 "Helvetica Neue", Arial, sans-serif;
+  color: #14201f;
+  background: #fafbf8;
+  font: 17px/1.58 'Helvetica Neue',Arial,sans-serif;
+  --rule: #ccd4cf;
 }
-.landing :is(section,header,nav) { background: transparent; color: inherit }
-.lp-wrap { width: min(88%, 1312px); margin-inline: auto }
-.lp-dark { background: black; color: #fafaf7 }
-.landing header, .lp-brand, .landing nav, .film span {
-  display: flex;
-  align-items: center;
+.landing :is(section,header,nav,h1,h2,h3) { background: transparent; color: inherit }
+.landing section { scroll-margin-top: 88px }
+.landing :is(a,button) { cursor: pointer }
+.landing :focus-visible { outline: 3px solid #0068c2; outline-offset: 3px }
+.landing :is(h1,h2,h3) {
+  font-family: Georgia,'Times New Roman',serif;
+  letter-spacing: -.05em;
+  font-weight: 400;
+  line-height: 1.04;
+  text-wrap: balance;
 }
-.landing header { height: 86px; justify-content: space-between; border-bottom: 1px solid #303332 }
-.lp-brand { gap: 10px; font-size: 23px; letter-spacing: -.055em; font-weight: 600 }
-.landing nav { gap: 36px; color: #c7ccc9; font-size: 15px }
-.lp-login { padding: 9px 19px; border: 1px solid #808784; border-radius: 4px; font-size: 15px }
-.landing :is(button,a) { cursor: pointer }
-.landing :is(button,a):active { opacity: .78 }
-.landing :focus-visible { outline: 3px solid #00877a; outline-offset: 4px }
-.lp-dark :focus-visible { outline-color: var(--accent) }
-.landing nav a:hover,.lp-login:hover,.film button:hover span { color: var(--accent) }
-.lp-login:hover { border-color: currentColor }
-.lp-hero,#radiografi,#implant,#kolaborasi,#demo {
+.landing h1 { font-size: clamp(50px,5.2vw,88px); margin: 40px auto 14px; width: 94% }
+.landing h2 { font-size: clamp(42px,4.7vw,74px); margin-bottom: 28px }
+.landing h3 { font-size: clamp(31px,3vw,48px); margin: 14px 0 20px }
+.lp-wrap { width: min(88%,1250px); margin-inline: auto }
+.lp-wrap p { color: #43524d; max-width: 46ch }
+.lp-wrap p+p { margin-top: 16px }
+.lp-head,.lp-brand,.lp-head nav,.lp-head nav > :is(a,button),.lp-film button { display: flex; align-items: center }
+.lp-head { justify-content: space-between; width: 95%; height: 60px; margin: auto }
+.lp-caps { letter-spacing: .02em }
+.lp-brand { font-weight: 600; font-size: 22px; letter-spacing: -.05em; gap: 8px }
+.lp-login,.lp-film button { background: white; padding: 13px 22px; border-radius: 11px; font-size: 15px; font-weight: 500 }
+.lp-head nav {
+  position: fixed;
+  z-index: 20;
+  top: max(14px,env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px;
+  gap: 3px;
+  background: white;
+  border: 1px solid #17201f12;
+  border-radius: 20px;
+  box-shadow: 0 4px 18px #14201f12;
+}
+.lp-head nav > :is(a,button) { width: 50px; height: 50px; justify-content: center; border-radius: 14px }
+.lp-head svg { width: 20px; height: 20px; stroke-width: 2.1 }
+.lp-head nav > button svg { fill: currentColor }
+.lp-head nav > a:hover,.lp-login:hover,.lp-film button:hover { background: #e7f2f3 }
+.lp-head nav > button,.lp-head nav > a[aria-current],#lp-menu a:last-child { background: #19201f; color: white }
+.lp-head nav:has(a[aria-current]) > button:not([aria-expanded=true]) { background: white; color: inherit }
+#lp-menu {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 10px);
+  background: white;
+  border-radius: 20px;
+  box-shadow: 0 8px 32px #152a3124;
+  width: min(360px,94vw);
+  max-height: calc(100dvh - 100px);
+  overflow: auto;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6%;
-  padding-block: clamp(62px,7vw,112px);
+  gap: 6px;
+  padding: 8px;
 }
-.lp-hero { align-items: center; padding-block: clamp(48px,5vw,84px) }
-.landing h1,.landing h2,.landing h3 { color: inherit; font-weight: 500; line-height: 1.02; letter-spacing: -.055em; text-wrap: balance }
-.landing h1 { color: #fafaf7; font-size: clamp(50px,6.05vw,90px); line-height: 1; text-wrap: initial }
-.landing p { color: #434f4b; max-width: 47ch }
-.lp-hero p { color: #bec5c2; max-width: 39ch; margin: 28px 0 34px; font-size: clamp(18px,1.44vw,22px) }
-.lp-action {
-  display: inline-block;
-  background: var(--accent);
-  color: #001b16;
-  font-size: 16px;
-  font-weight: 600;
-  border-radius: 4px;
-  padding: 14px 25px;
+#lp-menu a { display: grid; gap: 18px; text-align: left; font-size: 15px; padding: 16px 12px; background: #eef4f5; border-radius: 13px }
+#lp-menu a:last-child { grid-column: span 2; text-align: center }
+#lp-menu a:hover { background: #215957; color: white }
+.lp-film { position: relative; overflow: hidden; border-radius: 18px; background: black; color: white }
+.lp-film video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; object-fit: contain }
+.lp-film button { position: absolute; top: 14px; right: 14px; gap: 8px; color: #14201f; padding: 10px 16px }
+.lp-film a { display: block; text-decoration: underline; padding: 12px }
+#implant { display: grid; grid-template-columns: 40% 54%; gap: 6%; align-items: center; padding-block: clamp(70px,9vw,150px) }
+#implant video { object-fit: contain }
+
+#radiografi {
+  position: relative;
+  isolation: isolate;
+  z-index: 5;
+  background: #d6e8f1;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0,1fr);
+  text-align: center;
+  padding: 12px 0 2.5dvh;
 }
-.lp-action:hover { background: #52f1dd }
-.lp-action:disabled { opacity: .6; cursor: progress }
-.film { color: white; background: black; min-width: 0 }
-.film > button { display: block; width: 100%; text-align: left }
-.film img { width: 100%; height: auto }
-.volume { width: min(100%, 510px); justify-self: center }
-.volume img { width: 90%; margin: auto }
-.film span { margin-top: 14px; gap: 14px; padding: 16px 0 0; border-top: 1px solid #434845; font-size: 16px }
-.film time { font-size: 14px; color: #bbc5c2; margin-left: auto; font-variant-numeric: tabular-nums }
-.film dialog { margin: auto; width: min(95vw,147vh); background: black; color: white }
-.film dialog::backdrop { background: #000e }
-.film dialog button { display: block; padding: 12px; margin-left:auto }
-.film dialog button:hover { color: var(--accent) }
-.film video { display: block; width: 100%; height: auto; aspect-ratio: 16/9 }
-.film dialog p { color: white; padding: 12px }
-.film dialog a { text-decoration: underline }
-#radiografi { grid-template-columns: 54% 1fr; align-items: center }
-.panoramic span { margin: 0; padding: 16px 20px }
-.landing h2 { font-size: clamp(36px,4vw,64px); max-width: 15ch; margin-bottom: 24px }
-.landing h3 { font-size: 25px; letter-spacing: -.035em; margin-bottom: 12px }
-.landing p + h3 { margin-top: 38px }
-#implant,#kolaborasi,#demo { border-top: 1px solid var(--rule) }
-#demo form { display: grid; gap: 18px; font-size: 16px }
-#demo input { display: block; width: 100%; margin-top: 6px; padding: 11px; border: 1px solid #858e88; background: white; color: #101512; border-radius: 3px }
-#demo small { font-size: 14px; color: #434f4b }
-#demo button { background: #101512; color: white }
-#demo button:hover { background: #155e55 }
-@media(max-width: 860px) {
-  .landing nav { display: none }
-  .landing header { height: 70px }
-  .lp-brand { font-size: 19px; gap: 6px }
-  .lp-brand img { width: 28px }
-  .lp-login { padding: 7px 10px; font-size: 14px }
-  .lp-hero,#radiografi,#implant,#kolaborasi,#demo { grid-template-columns: 1fr; gap: 32px; padding-block: 46px }
-  .landing h1 { font-size: clamp(41px,11.5vw,76px) }
-  .lp-hero p { margin: 20px 0 24px }
-  .volume { width: min(95%,430px) }
-  .film span { font-size: 14px; gap: 8px }
-  .panoramic span { padding: 12px }
-  #radiografi .film { order: 1 }
-  .landing h2 { margin-bottom: 0 }
-  .landing h2 + p { margin-top: 18px }
+#radiografi::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url('/films/jaw.jpg') center 43% / cover no-repeat;
+  filter: grayscale(1) invert(1);
+  mix-blend-mode: multiply;
+  opacity: .29;
+  mask-image: linear-gradient(transparent,black 45%);
+}
+#radiografi h1 { font-size: min(5vw,6.8dvh); margin: 2dvh auto 1dvh }
+#radiografi p { font-size: clamp(14px,1.85dvh,20px); margin: 0 auto 2dvh; width: 92% }
+.lp-screen { container-type: size; display: grid; place-items: center }
+.lp-screen .lp-film { width: min(94cqw,177.77cqh); box-shadow: 0 12px 40px #132e4729 }
+.lp-film a { position: absolute; inset: 40% 0 auto; background: black }
+.lp-flow { height: 300svh; position: relative; background: #071c26 !important; color: white !important }
+.lp-anchor { position: absolute; top: 0; left: 0 }
+#mahasiswa { top: 34% }
+.lp-stage {
+  height: 100svh;
+  position: sticky;
+  top: 0;
+  padding: max(94px,11svh) 3vw 4svh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.lp-stage h2 { font-size: min(5vw,6svh); margin: 0 0 3svh }
+.lp-tree {
+  display: grid;
+  width: min(1080px,100%);
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto 1fr;
+  flex: 1;
+  min-height: 0;
+}
+.lp-source {
+  grid-column: span 2;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-self: center;
+  background: #cdf6f0;
+  color: #062728;
+  padding: 10px 18px;
+  border-radius: 10px;
+  font-weight: 500;
+}
+.lp-tree ol { display: grid; grid-template-rows: repeat(3,1fr) }
+.lp-tree li { display: flex; flex-direction: column; align-items: center }
+.lp-branch { width: 100%; flex: 1; position: relative; min-height: 16px }
+.lp-branch svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible }
+.lp-tree ol:last-child svg { transform: scaleX(-1) }
+.lp-tree ol path { fill: none; stroke: #395360; stroke-width: 1.5px; vector-effect: non-scaling-stroke }
+.lp-tree ol path:last-child { stroke: #60e9d2; stroke-width: 3px; stroke-linecap: round }
+.lp-tree li div:last-child { max-width: min(91%,380px); padding-top: 6px }
+.lp-tree strong { font: 400 clamp(22px,3.4svh,38px)/1.12 Georgia,serif; letter-spacing: -.03em }
+.lp-tree p { font-size: clamp(14px,1.8svh,17px); color: #c1d3dc; margin: 6px auto 0; line-height: 1.35 }
+.lp-tree li[aria-current] strong { color: #60e9d2 }
+@media(max-width:760px){
+  .landing { font-size: 16px }
+  .lp-head { height: 40px; width: 92% }
+  .lp-brand { font-size: 17px; gap: 4px }
+  .lp-brand img { width: 26px }
+  .lp-login { padding: 9px 11px; font-size: 13px }
+  .lp-head nav { top: auto; bottom: max(12px,env(safe-area-inset-bottom)); padding: 5px }
+  .lp-head nav > :is(a,button) { width: 45px; height: 45px }
+  #lp-menu { top: auto; bottom: calc(100% + 10px) }
+  #radiografi { padding-bottom: 84px }
+  #radiografi h1 { font-size: min(11vw,7svh); margin: 9svh auto 2svh }
+  #radiografi p { max-width: 34ch; font-size: 16px; margin-bottom: 0 }
+  .lp-screen .lp-film { width: min(97cqw,177.77cqh) }
+  .lp-film { border-radius: 10px }
+  .lp-film button { font-size: 13px; padding: 6px 10px; top: 8px; right: 8px }
+  .landing section { scroll-margin-top: 0 }
+  #implant { grid-template-columns: 100%; gap: 28px; padding-block: 50px }
+  .lp-stage { padding: 3svh 1vw 88px }
+  .lp-stage h2 { font-size: min(8vw,4.6svh); margin-bottom: 2svh }
+  .lp-tree strong { font-size: clamp(18px,4.8vw,26px) }
+  .lp-tree p { font-size: 14px }
+}
+@media(max-height:720px) and (min-width:761px){
+  #radiografi h1 { margin: 1.4dvh auto .5dvh }
+  .lp-head nav { top: 8px; padding: 4px }
+  .lp-head nav > :is(a,button) { width: 40px; height: 40px }
+  .lp-head { height: 46px }
+}
+@media(max-height:620px) and (orientation:landscape) {
+  .lp-head nav { top: 4px; bottom: auto; padding: 3px }
+  .lp-head nav > :is(a,button) { width: 35px; height: 35px }
+  #lp-menu { top: 100%; bottom: auto }
+  .lp-brand { font-size: 0 }
+  #radiografi { padding: 5px 0 8px }
+  #radiografi h1 { margin: 8px auto; font-size: 6svh }
+  #radiografi p { display: none }
+  #radiografi { grid-template-rows: auto auto minmax(0,1fr) }
+}
+@media(max-height:700px), (prefers-reduced-motion:reduce) {
+  .lp-flow { height: auto }
+  .lp-stage { position: static; height: auto }
+  .lp-branch { min-height: 36px }
+
+  .lp-tree li[aria-current] strong { color: white }
+}
+@media(prefers-reduced-motion:reduce) {
+  .lp-tree ol path:last-child { clip-path: none !important }
+}
+.lp-branch::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translate(-50%,50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6b8996;
+}
+.lp-tree li[data-reached] .lp-branch::after { background: #60e9d2 }
+.lp-tree li[aria-current] .lp-branch::after { outline: 1px solid #60e9d2; outline-offset: 3px }
+.lp-tree li div:last-child { padding-top: 12px }
+@media(max-height:760px) {
+  .lp-tree li div:last-child { padding-top: 8px }
+  .lp-tree p { font-size: 13px }
 }

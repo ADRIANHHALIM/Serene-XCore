@@ -1,110 +1,189 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, X } from 'lucide-react';
-import { http } from '../utils/httpClient';
+import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X } from 'lucide-react';
 import './landing.css';
 
-function Film({ name, title, duration }) {
-  const dialog = useRef(null);
-  const video = useRef(null);
-  const [failed, setFailed] = useState(false);
-  const volume = name === 'volume';
+const chapters = [
+  ['radiografi', 'Radiografi 2D', ScanLine],
+  ['implant', 'CBCT & implan', Box],
+  ['dokter', 'Antar dokter', Users],
+  ['mahasiswa', 'Mahasiswa & DPJP', GraduationCap],
+];
 
-  function open() {
-    dialog.current.showModal();
-    setFailed(false);
-    video.current.src = `/films/${name}.mp4`;
-    video.current.play().catch(() => {
-      if (video.current.error) setFailed(true);
-    });
-  }
+function Navigation() {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState('radiografi');
+  const menu = useRef(null);
+  const toggle = useRef(null);
+  useEffect(() => {
+    function update() {
+      const current = chapters.filter(([id]) => document.getElementById(id).getBoundingClientRect().top <= window.innerHeight * .4);
+      setActive(current.at(-1)?.[0] || 'radiografi');
+    }
+    function dismiss(event) {
+      if (!menu.current.contains(event.target)) setOpen(false);
+    }
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      window.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, []);
 
-  return <figure className={`film ${name}`}>
-    <button type="button" onClick={open} aria-label={`Putar video ${title}`}>
-      <img src={`/films/${name}.jpg`} alt="" width={volume ? 770 : 848} height={volume ? 790 : 478}
-        loading={volume ? 'eager' : 'lazy'} fetchpriority={volume ? 'high' : 'auto'} />
-      <span><Play size={16} fill="currentColor" />{title}<time>{duration}</time></span>
-    </button>
-    <dialog ref={dialog} aria-label={title} onClose={() => video.current.pause()}
-      onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
-      <button type="button" aria-label="Tutup video" onClick={() => dialog.current.close()}><X/></button>
-      <video controls playsInline ref={video} width="1280" height="720" aria-label={title} onError={() => setFailed(true)}/>
-      {failed && <p role="alert">Video gagal dimuat. <a href={`/films/${name}.mp4`}>Buka file video</a></p>}
-    </dialog>
-  </figure>;
+  return <header className="lp-head">
+    <a className="lp-brand" href="#radiografi"><img width="36" height="36" src="/serene-logo.png" alt=""/>Serene X-Core</a>
+    <nav ref={menu} aria-label="Navigasi utama" onKeyDown={e => {
+      if (e.key === 'Escape') { setOpen(false); toggle.current.focus(); }
+    }}>
+      <button ref={toggle} aria-label="Daftar bagian" aria-expanded={open} aria-controls="lp-menu"
+        onClick={() => setOpen(!open)}>{open ? <X/> : <LayoutGrid/>}</button>
+      {open && <div id="lp-menu">
+        {chapters.map(([id, label, Icon]) => <a key={id} href={'#'+id} onClick={() => setOpen(false)}>
+          {Icon && <Icon/>}{label}
+        </a>)}
+        <Link to="/login">Masuk Portal</Link>
+      </div>}
+      {chapters.slice(1,4).map(([id,label,Icon]) => <a key={id} href={'#'+id} title={label} aria-label={label}
+        aria-current={active === id ? 'location' : undefined} onClick={() => setOpen(false)}><Icon/></a>)}
+      <Link to="/login" aria-label="Masuk Portal" title="Masuk Portal"><UserRound/></Link>
+    </nav>
+    <Link className="lp-login" to="/login">Masuk Portal</Link>
+  </header>;
 }
 
-function Demo() {
-  const [status, setStatus] = useState('');
-  async function submit(event) {
-    event.preventDefault();
-    const contact = Object.fromEntries(new FormData(event.currentTarget));
-    setStatus('pending');
-    try {
-      const response = await http.post('/demo-requests', contact, { timeout: 12000 });
-      setStatus(response.status === 204 ? 'saved' : 'error');
-    } catch {
-      setStatus('error');
+function Film({ primary = false }) {
+  const ref = useRef(null);
+  const [muted, setMuted] = useState(false);
+  const [error, setError] = useState(false);
+  const file = primary ? 'panoramic' : 'volume';
+  useEffect(() => {
+    const video = ref.current;
+    let disposed = false;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting && !document.fullscreenElement) video.pause();
+    });
+    observer.observe(video);
+    if (primary && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      video.play().catch(err => {
+        if (disposed || err.name !== 'NotAllowedError') return;
+        video.muted = true;
+        video.play().catch(() => setError(Boolean(video.error)));
+      });
     }
-  }
-  return <section id="demo">
-    <div><h2>Jadwalkan demo</h2><p>Lihat cara kerja Serene X-Core untuk klinik, RSGM, atau FKG Anda. Masukkan email kerja untuk menyepakati waktu demo.</p></div>
-    {status === 'saved' ? <p role="status">Permintaan demo sudah tersimpan. Terima kasih.</p> :
-      <form onSubmit={submit}>
-        <label>Nama lengkap<input required pattern=".*\S.*" name="name" autoComplete="name" maxLength={120}/></label>
-        <label>Klinik atau institusi<input required pattern=".*\S.*" name="institution" autoComplete="organization" maxLength={160}/></label>
-        <label>Email kerja<input required type="email" pattern=".+@.+\..+" name="email" autoComplete="email" maxLength={254}/></label>
-        <small>Kontak ini digunakan untuk penjadwalan demo. Jangan sertakan data pasien.</small>
-        <button className="lp-action primary" disabled={status === 'pending'}>{status === 'pending' ? 'Mengirim…' : 'Kirim permintaan demo'}</button>
-        {status === 'error' && <p role="alert">Permintaan belum tersimpan. Periksa isian dan koneksi, lalu coba lagi.</p>}
-      </form>}
+    return () => { disposed = true; observer.disconnect(); video.pause(); };
+  }, [primary]);
+
+  return <div className="lp-film">
+    <video ref={ref} controls playsInline preload={primary ? 'auto' : 'none'}
+      aria-label={primary ? 'Analisis radiografi panoramik' : 'Perencanaan implan dengan CBCT'}
+      width={primary ? 848 : 1920} height={primary ? 478 : 1080}
+      src={`/films/${file}.mp4`} poster={`/films/${file}.jpg`}
+      onVolumeChange={e => setMuted(e.currentTarget.muted)} onError={() => setError(true)}/>
+    {primary && muted && !error && <button onClick={() => {
+      ref.current.muted = false;
+      ref.current.play().catch(() => setError(Boolean(ref.current.error)));
+    }}><Volume2 size={17}/>Aktifkan suara</button>}
+    {error && <a href={`/films/${file}.mp4`}>Video gagal dimuat. Buka file video</a>}
+  </div>;
+}
+
+const branches = [
+  [
+    ['Radiolog', 'Baca citra pasien dan tandai temuan pada irisan MPR.'],
+    ['Bagikan kasus', 'Kirim kasus lengkap ke dokter perujuk dengan izin baca atau edit per kasus dan klinik.'],
+    ['Dokter perujuk', 'Tinjau anotasi dan laporan bersama pasien untuk membahas rencana perawatan.'],
+  ],
+  [
+    ['Mahasiswa', 'Ajukan analisis kasus kepada supervisor atau DPJP di RSGM atau FKG.'],
+    ['Supervisor / DPJP', 'Tinjau hasil analisis. Kirim catatan kepada mahasiswa jika perlu revisi.'],
+    ['Persetujuan', 'Mahasiswa mengirim ulang hasil revisi untuk disetujui DPJP.'],
+  ],
+];
+
+function Workflow() {
+  const root = useRef(null);
+  const [progress, setProgress] = useState(0);
+  useEffect(() => {
+    const section = root.current;
+    let frame;
+    function update() {
+      const { top, height } = section.getBoundingClientRect();
+      const distance = height - section.firstElementChild.offsetHeight;
+      if (distance < 2) {
+        setProgress(Math.min(6, Math.max(0, 6 * (window.innerHeight - top) / height)));
+        return;
+      }
+      setProgress(Math.min(6, Math.max(0, 0.65 - 5.65 * top / Math.max(1, distance))));
+    }
+    function schedule() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    }
+    update();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, []);
+
+  const current = Math.min(5, Math.floor(progress));
+  return <section className="lp-flow" ref={root} aria-label="Alur kolaborasi">
+    <div className="lp-stage">
+      <h2>Satu pemeriksaan, dua alur klinis</h2>
+      <div className="lp-tree">
+        <div className="lp-source"><ScanLine/>Pemeriksaan pasien</div>
+        {branches.map((steps, side) => <ol key={side} aria-label={side ? 'Akademik' : 'Antar dokter'}>
+          {steps.map(([title, caption], row) => {
+            const index = side * 3 + row;
+            const drawn = Math.min(1, Math.max(0, progress - index));
+            const path = row === 0
+              ? 'M100 0 C100 55 50 25 50 100'
+              : 'M50 0 C50 42 35 54 50 100';
+            return <li key={title} data-reached={index <= current || undefined} aria-current={index === current ? 'step' : undefined}>
+              <div className="lp-branch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <path d={path}/>
+                <path d={path} style={{ clipPath: `inset(-4px -4px ${(1-drawn)*100}% -4px)` }}/>
+              </svg></div>
+              <div><strong>{title}</strong><p>{caption}</p></div>
+            </li>;
+          })}
+        </ol>)}
+      </div>
+    </div>
+    <span className="lp-anchor" id="dokter"/>
+    <span className="lp-anchor" id="mahasiswa"/>
   </section>;
 }
 
 export default function Landing() {
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (chapters.some(([id]) => id === target)) document.getElementById(target)?.scrollIntoView();
+  }, []);
   return <main className="landing" lang="id">
-    <div className="lp-dark">
-      <header className="lp-wrap">
-        <a className="lp-brand" href="/"><img width="36" height="36" src="/serene-logo.png" alt=""/>Serene X-Core</a>
-        <nav><a href="#radiografi">Radiografi 2D</a><a href="#implant">Implan</a><a href="#kolaborasi">Kolaborasi</a></nav>
-        <Link className="lp-login" to="/login">Masuk Portal</Link>
-      </header>
-      <section className="lp-wrap lp-hero">
-        <div>
-          <h1>Radiografi gigi<br/> dalam satu<br/> browser.</h1>
-          <p>Baca CBCT 3D dan radiografi 2D, rencanakan implan, lalu tinjau kasus bersama dokter lain.</p>
-          <a className="lp-action" href="#demo">Jadwalkan Demo</a>
-        </div>
-        <Film name="volume" title="Tonton alur CBCT 3D" duration="01:27"/>
-      </section>
-    </div>
-    <div className="lp-wrap">
-      <section id="radiografi">
-        <Film name="panoramic" title="Tonton analisis panoramik" duration="01:28"/>
-        <div>
-          <h2>Dari panoramik ke satu gigi.</h2>
-          <p>Buka citra DICOM, perbesar area yang perlu diperiksa, lalu tandai dan ukur temuan. Simpan potongan radiografi 2D untuk dibahas bersama tim klinik.</p>
-        </div>
-      </section>
-      <section id="implant">
-        <h2>Perencanaan implan</h2>
-        <div>
-          <h3>Bandingkan irisan MPR</h3>
-          <p>Periksa titik yang sama pada irisan aksial, koronal, dan sagital sambil melihat posisinya di render volume 3D.</p>
-          <h3>Telusuri kanal saraf</h3>
-          <p>Tandai jalur saraf alveolar inferior (IAN). Pilih implan dari katalog parametrik, sesuaikan diameter dan panjangnya, lalu ekspor rencana klinis ke PDF.</p>
-        </div>
-      </section>
-      <section id="kolaborasi">
-        <h2>Siapa yang meninjau kasus?</h2>
-        <div>
-          <h3>Dokter di klinik lain</h3>
-          <p>Gunakan Share Complete Case untuk membagikan kasus lengkap. Atur akses per klinik dan per kasus, termasuk siapa yang boleh melihat atau ikut mengedit.</p>
-          <h3>Supervisor atau DPJP</h3>
-          <p>Di RSGM dan FKG, mahasiswa dapat mengirim hasil analisis ke dokter pembimbing. DPJP dapat menyetujui kasus atau meminta revisi langsung di browser tanpa instalasi aplikasi desktop.</p>
-        </div>
-      </section>
-      <Demo/>
-    </div>
+    <section id="radiografi">
+      <Navigation/>
+      <h1>Radiografi gigi dalam satu browser</h1>
+      <p>Baca citra panoramik, rencanakan implan 3D, dan tinjau kasus bersama.</p>
+      <div className="lp-screen"><Film primary/></div>
+    </section>
+    <section id="implant" className="lp-wrap">
+      <div>
+        <h2>Dari irisan <span className="lp-caps">CBCT</span> ke rencana implan</h2>
+        <p>Buka DICOM tanpa instalasi aplikasi desktop. Bandingkan irisan MPR dan render 3D, lalu simpan area pilihan sebagai citra 2D.</p>
+        <p>Telusuri kanal saraf alveolar inferior (IAN), pilih ukuran implan dari katalog parametrik, dan ekspor laporan klinis ke PDF.</p>
+      </div>
+      <Film/>
+    </section>
+    <Workflow/>
   </main>;
 }

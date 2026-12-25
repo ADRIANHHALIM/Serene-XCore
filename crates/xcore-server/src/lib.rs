@@ -10,9 +10,11 @@ pub mod conversion;
 mod demo_requests;
 pub mod device_scales;
 pub mod error;
+mod experiences;
 pub mod imaging;
 pub mod implant_plans;
 pub mod patients;
+mod public_stats;
 pub mod shares;
 pub mod storage_quota;
 pub mod student_approvals;
@@ -81,6 +83,13 @@ pub fn build_router(state: AppState) -> Router {
 
     let mut router = Router::new()
         .route("/api/v1/health", get(health_check))
+        .route("/api/v1/public/stats", get(public_stats::get))
+        .route(
+            "/api/v1/experiences",
+            get(experiences::list)
+                .post(experiences::create)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/api/v1/demo-requests",
             post(demo_requests::create).layer(axum::extract::DefaultBodyLimit::max(4096)),

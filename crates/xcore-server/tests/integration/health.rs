@@ -74,3 +74,32 @@ async fn cors_does_not_allow_unlisted_origin() {
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         .is_none());
 }
+
+#[tokio::test]
+async fn public_stats_returns_live_dentist_student_and_analyzed_patient_counts() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&database_url).await.unwrap();
+    let app = build_router(AppState::new(test_config(), Some(pool)));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/public/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body_bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let payload: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert!(payload["dentists"].as_i64().is_some_and(|n| n >= 0));
+    assert!(payload["students"].as_i64().is_some_and(|n| n >= 0));
+    assert!(payload["analyzed_patients"]
+        .as_i64()
+        .is_some_and(|n| n >= 0));
+    assert!(payload["total_studies"].as_i64().is_some_and(|n| n >= 0));
+}

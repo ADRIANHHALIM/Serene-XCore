@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X } from 'lucide-react';
+import Experiences from './Experiences';
+import LandingFooter from './LandingFooter';
+import LandingMetrics from './LandingMetrics';
+import LandingWorkflow3D from './LandingWorkflow3D';
 import './landing.css';
 
 const chapters = [
@@ -93,77 +97,6 @@ function Film({ primary = false }) {
   </div>;
 }
 
-const branches = [
-  [
-    ['Radiolog', 'Baca citra pasien dan tandai temuan pada irisan MPR.'],
-    ['Bagikan kasus', 'Kirim kasus lengkap ke dokter perujuk dengan izin baca atau edit per kasus dan klinik.'],
-    ['Dokter perujuk', 'Tinjau anotasi dan laporan bersama pasien untuk membahas rencana perawatan.'],
-  ],
-  [
-    ['Mahasiswa', 'Ajukan analisis kasus kepada supervisor atau DPJP di RSGM atau FKG.'],
-    ['Supervisor / DPJP', 'Tinjau hasil analisis. Kirim catatan kepada mahasiswa jika perlu revisi.'],
-    ['Persetujuan', 'Mahasiswa mengirim ulang hasil revisi untuk disetujui DPJP.'],
-  ],
-];
-
-function Workflow() {
-  const root = useRef(null);
-  const [progress, setProgress] = useState(0);
-  useEffect(() => {
-    const section = root.current;
-    let frame;
-    function update() {
-      const { top, height } = section.getBoundingClientRect();
-      const distance = height - section.firstElementChild.offsetHeight;
-      if (distance < 2) {
-        setProgress(Math.min(6, Math.max(0, 6 * (window.innerHeight - top) / height)));
-        return;
-      }
-      setProgress(Math.min(6, Math.max(0, 0.65 - 5.65 * top / Math.max(1, distance))));
-    }
-    function schedule() {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(update);
-    }
-    update();
-    window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-    };
-  }, []);
-
-  const current = Math.min(5, Math.floor(progress));
-  return <section className="lp-flow" ref={root} aria-label="Alur kolaborasi">
-    <div className="lp-stage">
-      <h2>Satu pemeriksaan, dua alur klinis</h2>
-      <div className="lp-tree">
-        <div className="lp-source"><ScanLine/>Pemeriksaan pasien</div>
-        {branches.map((steps, side) => <ol key={side} aria-label={side ? 'Akademik' : 'Antar dokter'}>
-          {steps.map(([title, caption], row) => {
-            const index = side * 3 + row;
-            const drawn = Math.min(1, Math.max(0, progress - index));
-            const path = row === 0
-              ? 'M100 0 C100 55 50 25 50 100'
-              : 'M50 0 C50 42 35 54 50 100';
-            return <li key={title} data-reached={index <= current || undefined} aria-current={index === current ? 'step' : undefined}>
-              <div className="lp-branch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <path d={path}/>
-                <path d={path} style={{ clipPath: `inset(-4px -4px ${(1-drawn)*100}% -4px)` }}/>
-              </svg></div>
-              <div><strong>{title}</strong><p>{caption}</p></div>
-            </li>;
-          })}
-        </ol>)}
-      </div>
-    </div>
-    <span className="lp-anchor" id="dokter"/>
-    <span className="lp-anchor" id="mahasiswa"/>
-  </section>;
-}
-
 export default function Landing() {
   useEffect(() => {
     const target = window.location.hash.slice(1);
@@ -184,6 +117,9 @@ export default function Landing() {
       </div>
       <Film/>
     </section>
-    <Workflow/>
+    <LandingWorkflow3D/>
+    <LandingMetrics/>
+    <Experiences/>
+    <LandingFooter/>
   </main>;
 }

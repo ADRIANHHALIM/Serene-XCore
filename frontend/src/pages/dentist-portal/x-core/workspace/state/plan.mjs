@@ -432,6 +432,7 @@ export function fromStoredPlan({ implants = [], nerveCanals = [] } = {}, volume 
       const diameter = Number(picture ? item.diameterMm ?? item.diameter : item.diameter) || DEFAULT_DIAMETER;
       return {
         ...base(item), id: implantId(item, i), kind: 'implant', points,
+        ...(item.collaboration !== undefined ? { collaboration: item.collaboration } : {}),
         diameter, length: picture ? Number(item.lengthMm ?? item.length) : size(minus(points[1], points[0])),
         tooth: String(item.toothNumber ?? item.tooth ?? ''), boneChecked: Boolean(item.boneChecked),
         ...partsIn(item, diameter),
@@ -444,7 +445,9 @@ export function fromStoredPlan({ implants = [], nerveCanals = [] } = {}, volume 
       // Traces from the older 3D viewer were never checked section by section. A picture has no sections.
       const unread = isPicture(item) ? [] : points.map((_, n) => n);
       return {
-        ...base(item), id: nerveId(item, i), kind: 'nerve', points, side: SIDES.includes(item.side) ? item.side : place(),
+        ...base(item), id: nerveId(item, i), kind: 'nerve', points,
+        ...(item.collaboration !== undefined ? { collaboration: item.collaboration } : {}),
+        side: SIDES.includes(item.side) ? item.side : place(),
         diameter: Number(item.diameterMm) || NERVE_DIAMETER,
         unchecked: Array.isArray(item.unchecked) ? item.unchecked.filter((n) => n < points.length) : unread,
       };

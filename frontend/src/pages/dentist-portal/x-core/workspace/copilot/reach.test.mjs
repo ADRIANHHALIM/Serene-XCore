@@ -26,7 +26,7 @@ const TOOLS = {
 };
 const DRAWN = ['distance', 'path', 'angle', 'axes', 'ellipse', 'region', 'brush', 'arrow', 'text', 'probe', 'implant', 'nerve', 'arch', 'joint', 'perio', 'calibrate'];
 /** Someone's own word or own steps: the assistant proposes, and says what is left to do. */
-const PERSON = ['undo', 'redo'];
+const PERSON = ['undo', 'redo', 'regionCapture'];
 
 test('setiap perintah workspace punya jalan untuk agent, atau memang milik orang', () => {
   const missing = COMMANDS.filter(({ id, action }) => !(action?.type === 'layout' ? canBe.layout.includes(action.layout) : canBe[SCREEN[id]] || TOOLS[id] || DRAWN.includes(id) || canBe.page.includes(id) || PERSON.includes(id))).map(({ id }) => id);

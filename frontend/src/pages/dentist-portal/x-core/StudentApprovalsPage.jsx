@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { approvalNotes } from './utils/approvalNotes.mjs';
 import SideBar from '../ui/SideBar';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -10,6 +12,7 @@ import {
   listStudentSupervisors,
   resubmitStudentApproval,
 } from './utils/studentApprovalsApi';
+import SubmittedRadiographPreview from './components/SubmittedRadiographPreview';
 import SubmitToDpjpModal from './components/SubmitToDpjpModal';
 import { buildImagingUrl } from './utils/imagingUrl';
 import { aiHttp } from '../../../utils/httpClient';
@@ -39,6 +42,8 @@ const statusBadgeClass = (status) => {
 
 const StudentApprovalsPage = () => {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const approvalIdParam = searchParams.get('approvalId');
   const isDentist = isDentistUser(user);
   const isStudent = isStudentUser(user);
   const canAccessPage = isDentist || isStudent;
@@ -111,20 +116,28 @@ const StudentApprovalsPage = () => {
     loadApprovals();
   }, [loadApprovals]);
 
-  const handleOpenDetail = async (approvalId) => {
+  useEffect(() => {
+    setSelectedDetail(null);
+    setDecisionNote('');
+    setResubmitNote('');
+    if (!canAccessPage || !/^[1-9][0-9]*$/.test(approvalIdParam || '')) {
+      setDetailLoading(false);
+      return undefined;
+    }
+    let current = true;
     setDetailLoading(true);
     setError(null);
-    try {
-      const detail = await getStudentApprovalDetail(approvalId);
-      setSelectedDetail(detail);
-      setDecisionNote(detail?.approval?.note || '');
-      setResubmitNote('');
-    } catch (err) {
-      setError(err?.response?.data?.message || err?.message || 'Failed to load student submission detail');
-    } finally {
-      setDetailLoading(false);
-    }
-  };
+    getStudentApprovalDetail(approvalIdParam).then((detail) => {
+      if (current) setSelectedDetail(detail);
+    }).catch((err) => {
+      if (current) setError(err?.response?.data?.message || err?.message || 'Failed to load student submission detail');
+    }).finally(() => {
+      if (current) setDetailLoading(false);
+    });
+    return () => { current = false; };
+  }, [approvalIdParam, canAccessPage]);
+
+  const returnParam = approvalIdParam ? `&approvalId=${encodeURIComponent(approvalIdParam)}` : '';
 
   const handleDecision = async (approvalId, decision) => {
     setSubmittingId(approvalId);
@@ -134,7 +147,7 @@ const StudentApprovalsPage = () => {
       await loadApprovals();
       if (selectedDetail?.approval?.id === approvalId) {
         const refreshed = await getStudentApprovalDetail(approvalId);
-        setSelectedDetail(refreshed);
+        setSelectedDetail(current => current?.approval?.id === approvalId ? refreshed : current);
       }
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || 'Failed to submit decision');
@@ -154,7 +167,7 @@ const StudentApprovalsPage = () => {
       await loadApprovals();
       if (selectedDetail?.approval?.id === approvalId) {
         const refreshed = await getStudentApprovalDetail(approvalId);
-        setSelectedDetail(refreshed);
+        setSelectedDetail(current => current?.approval?.id === approvalId ? refreshed : current);
       }
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || 'Failed to resubmit revision');
@@ -165,8 +178,11 @@ const StudentApprovalsPage = () => {
 
   return (
     <div className="flex min-h-screen bg-canvas text-primary">
-      <SideBar />
-      <main className="flex-1 min-w-0 p-4 md:p-6">
+      <div className="hidden md:block"><SideBar /></div>
+      <main className="flex-1 min-w-0 p-3 md:p-6">
+        <Link to="/" className="mb-3 inline-flex min-h-11 items-center gap-2 px-2 text-sm font-semibold md:hidden">
+          <Icon name="ArrowLeft" size={16} /> X-Core
+        </Link>
         <div className="w-full space-y-5">
           <header className="relative overflow-hidden rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 p-6 text-white shadow-theme-lg">
             <div className="flex flex-wrap items-center justify-between gap-4">
@@ -200,7 +216,7 @@ const StudentApprovalsPage = () => {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setStatusFilter(tab.id)}
+                    onClick={() => { setStatusFilter(tab.id); setSearchParams({}, { replace: true }); }}
                     className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
                       statusFilter === tab.id
                         ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
@@ -228,8 +244,8 @@ const StudentApprovalsPage = () => {
           )}
 
           {canAccessPage && (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <section className="space-y-3 lg:col-span-5">
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+              <section className={approvalIdParam ? "hidden min-w-0 space-y-3 xl:block" : "min-w-0 space-y-3"}>
                 {loading ? (
                   <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
                     Loading submissions...
@@ -280,37 +296,17 @@ const StudentApprovalsPage = () => {
                           {item.patientName && <div>Patient: <span className="text-primary">{item.patientName}</span></div>}
                           {item.studyDescription && <div>Study: <span className="text-primary">{item.studyDescription}</span></div>}
                           {item.analysisCaseTitle && <div>Case: <span className="text-primary">{item.analysisCaseTitle}</span></div>}
-                          {item.note && <div className="italic text-slate-400">“{item.note}”</div>}
+                          {approvalNotes(item).student && <div className="break-words text-secondary">Student note · {approvalNotes(item).student}</div>}
                         </div>
 
                         <div className="mt-3 flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => handleOpenDetail(item.id)}
+                            onClick={() => setSearchParams({ approvalId: String(item.id) })}
                             className="rounded-lg border border-primary bg-canvas px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-slate-800"
                           >
                             {isDentist ? 'Inspect Read-Only' : 'View Details'}
                           </button>
-                          {isDentist && item.status === 'pending' && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={submittingId === item.id}
-                                onClick={() => handleDecision(item.id, 'approve')}
-                                className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={submittingId === item.id}
-                                onClick={() => handleDecision(item.id, 'reject')}
-                                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
                         </div>
                       </div>
                     );
@@ -318,7 +314,11 @@ const StudentApprovalsPage = () => {
                 )}
               </section>
 
-              <section className="lg:col-span-7">
+              <section className={approvalIdParam ? "min-w-0" : "hidden min-w-0 xl:block"}>
+                <button type="button" onClick={() => setSearchParams({})}
+                  className="mb-3 inline-flex min-h-11 items-center gap-2 text-sm font-semibold xl:hidden">
+                  <Icon name="ArrowLeft" size={16} /> Back to submissions
+                </button>
                 {detailLoading ? (
                   <div className="rounded-xl border border-primary bg-surface-elevated p-6 text-center text-xs text-secondary">
                     Loading detail...
@@ -341,7 +341,7 @@ const StudentApprovalsPage = () => {
                       </div>
                     )}
 
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
                       <div className="rounded-lg border border-primary bg-canvas p-3">
                         <div className="text-[10px] uppercase text-secondary">
                           {isDentist ? 'Student' : 'DPJP Supervisor'}
@@ -368,9 +368,9 @@ const StudentApprovalsPage = () => {
                             v{selectedDetail.approval.submissionVersion || 1}
                           </span>
                         </div>
-                        {selectedDetail.approval.createdAt && (
+                        {approvalNotes(selectedDetail.approval).submittedAt && (
                           <div className="mt-1 font-mono text-[10px] text-secondary">
-                            Submitted: {String(selectedDetail.approval.createdAt).slice(0, 19).replace('T', ' ')}
+                            Submitted: {String(approvalNotes(selectedDetail.approval).submittedAt).slice(0, 19).replace('T', ' ')}
                           </div>
                         )}
                       </div>
@@ -391,9 +391,7 @@ const StudentApprovalsPage = () => {
                               return (
                                 <a
                                   key={st.id}
-                                  href={viewerHref}
-                                  target="_blank"
-                                  rel="noreferrer"
+                                  href={viewerHref + returnParam}
                                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500"
                                 >
                                   <Icon name="FolderOpen" size={13} />
@@ -410,11 +408,11 @@ const StudentApprovalsPage = () => {
                       </div>
 
                       {(selectedDetail.series || []).length > 0 ? (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                           {selectedDetail.series.map((ser) => {
-                            const parentStudy = (selectedDetail.studies || []).find((s) => Number(s.id) === Number(ser.studyId)) || selectedDetail.studies?.[0];
-                            const studyId = ser.studyId || parentStudy?.id;
-                            const studyFolder = ser.studyFolder || parentStudy?.studyUid || '';
+                            const parentStudy = (selectedDetail.studies || []).find((s) => Number(s.id) === Number(ser.studyId));
+                            const studyId = parentStudy?.id;
+                            const studyFolder = parentStudy?.studyUid || '';
                             const is3DSeries = Number(ser.instanceCount || 0) > 1
                               || String(ser.modality || '').toUpperCase().includes('CBCT')
                               || String(ser.modality || '').toUpperCase() === 'CT';
@@ -423,10 +421,10 @@ const StudentApprovalsPage = () => {
                               : `/image/${studyFolder}/${ser.seriesUid}`;
                             const thumbUrl = studyFolder ? buildImagingUrl(thumbPath) : '';
                             const seriesAnnotations = (selectedDetail.annotations || []).filter(
-                              (a) => a.seriesUid === ser.seriesUid
+                              (a) => Number(a.studyId) === Number(studyId) && a.seriesUid === ser.seriesUid
                             );
                             const seriesPlan = (selectedDetail.implantPlans || []).find(
-                              (p) => p.seriesUid === ser.seriesUid
+                              (p) => Number(p.studyId) === Number(studyId) && p.seriesUid === ser.seriesUid
                             );
                             const seriesImplantCount = Array.isArray(seriesPlan?.implants) ? seriesPlan.implants.length : 0;
                             const seriesNerveCount = Array.isArray(seriesPlan?.nerveCanals)
@@ -441,7 +439,17 @@ const StudentApprovalsPage = () => {
                                 className="overflow-hidden rounded-xl border border-primary bg-canvas flex flex-col justify-between"
                               >
                                 <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
-                                  {thumbUrl ? (
+                                  {thumbUrl && !is3DSeries && Number(ser.instanceCount) === 1 ? (
+                                    <SubmittedRadiographPreview
+                                      key={thumbUrl}
+                                      src={thumbUrl}
+                                      alt={ser.seriesDescription || ser.seriesUid}
+                                      studyFolder={studyFolder}
+                                      seriesUid={ser.seriesUid}
+                                      plan={seriesPlan}
+                                      annotations={seriesAnnotations}
+                                    />
+                                  ) : thumbUrl ? (
                                     <img
                                       src={thumbUrl}
                                       alt={ser.seriesDescription || ser.seriesUid}
@@ -488,27 +496,21 @@ const StudentApprovalsPage = () => {
                                       {is3DSeries ? (
                                         <>
                                           <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=3d${roParam}`}
-                                            target="_blank"
-                                            rel="noreferrer"
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=3d${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
                                           >
                                             <Icon name="Box" size={12} />
                                             <span>3D</span>
                                           </a>
                                           <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=slice${roParam}`}
-                                            target="_blank"
-                                            rel="noreferrer"
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=slice${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
                                           >
                                             <Icon name="SlidersHorizontal" size={12} />
                                             <span>MPR</span>
                                           </a>
                                           <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=linked${roParam}`}
-                                            target="_blank"
-                                            rel="noreferrer"
+                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=linked${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
                                           >
                                             <Icon name="LayoutGrid" size={12} />
@@ -517,9 +519,7 @@ const StudentApprovalsPage = () => {
                                         </>
                                       ) : (
                                         <a
-                                          href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=2d${roParam}`}
-                                          target="_blank"
-                                          rel="noreferrer"
+                                          href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=2d${roParam}${returnParam}`}
                                           className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
                                         >
                                           <Icon name="Eye" size={12} />
@@ -651,8 +651,8 @@ const StudentApprovalsPage = () => {
                             const nerves = Array.isArray(plan.nerveCanals) ? plan.nerveCanals : [];
                             return (
                               <div key={`${plan.studyId}-${plan.seriesUid}-${idx}`} className="rounded-lg border border-primary bg-canvas p-3 text-xs space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold text-primary">Series {plan.seriesUid}</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-primary">Series {(selectedDetail.series || []).find((series) => Number(series.studyId) === Number(plan.studyId) && series.seriesUid === plan.seriesUid)?.seriesDescription || plan.seriesUid}</span>
                                   <span className="font-mono text-[11px] text-secondary">
                                     v{plan.version} · {implants.length} implants · {nerves.length} nerve canals
                                   </span>
@@ -674,7 +674,9 @@ const StudentApprovalsPage = () => {
                                               {spaceBadge}
                                             </span>
                                             <span className="font-semibold text-primary">
-                                              #{impIdx + 1} {imp.brand || 'Implant'} · {imp.geometryType || 'tapered'}
+                                              {imp.coordinateSpace === 'image-2d'
+                                                ? (imp.label || `Implan ${imp.toothNumber || impIdx + 1}`)
+                                                : `#${impIdx + 1} ${imp.brand || 'Implant'} · ${imp.geometryType || 'tapered'}`}
                                             </span>
                                           </div>
                                           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-secondary">
@@ -709,7 +711,7 @@ const StudentApprovalsPage = () => {
                             <div key={idx} className="rounded-lg border border-primary bg-canvas px-3 py-2 text-xs">
                               <div className="flex items-center justify-between">
                                 <span className="font-semibold uppercase text-primary">
-                                  v{ev.version || 1} · {ev.status || ev.action}
+                                  v{ev.version || 1} · {ev.action === 'decided' ? 'DPJP' : 'Student'} · {ev.status || ev.action}
                                 </span>
                                 {ev.at && (
                                   <span className="font-mono text-[10px] text-secondary">
@@ -724,6 +726,11 @@ const StudentApprovalsPage = () => {
                       </div>
                     )}
 
+                    {isDentist && approvalNotes(selectedDetail.approval).student && (
+                      <div className="break-words text-xs text-secondary">
+                        Student note · {approvalNotes(selectedDetail.approval).student}
+                      </div>
+                    )}
                     {isDentist ? (
                       <div className="border-t border-primary pt-3">
                         <div className="mb-2 flex items-center justify-between">
@@ -739,7 +746,7 @@ const StudentApprovalsPage = () => {
                         <textarea
                           rows={2}
                           disabled={selectedDetail.approval.status !== 'pending'}
-                          value={decisionNote}
+                          value={selectedDetail.approval.status === 'pending' ? decisionNote : approvalNotes(selectedDetail.approval).review}
                           onChange={(e) => setDecisionNote(e.target.value)}
                           placeholder="Optional note for the student..."
                           className="mt-1 w-full rounded-lg border border-primary bg-canvas px-3 py-2 text-xs text-primary focus:outline-none focus:ring-1 focus:ring-sky-500 disabled:opacity-50"
@@ -778,10 +785,10 @@ const StudentApprovalsPage = () => {
                             <div className="text-xs font-semibold text-sky-300">
                               Revision Requested by DPJP — perbaiki kasus/anotasi di viewer, lalu klik Resubmit Revision di bawah.
                             </div>
-                            {selectedDetail.approval.note && (
+                            {approvalNotes(selectedDetail.approval).review && (
                               <div className="rounded-lg border border-sky-500/25 bg-canvas px-3 py-2 text-xs text-primary">
                                 <span className="font-semibold text-sky-300">Catatan DPJP: </span>
-                                <span>“{selectedDetail.approval.note}”</span>
+                                <span>“{approvalNotes(selectedDetail.approval).review}”</span>
                               </div>
                             )}
                             <textarea

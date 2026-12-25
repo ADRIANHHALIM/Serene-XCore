@@ -31,10 +31,14 @@ export default function useStoredPlan({ study, seriesUid, volume, objects, dragg
   const sync = useMemo(() => createImplantSyncController({
     saveFn: async ({ plan, expectedVersion }) => {
       const { data } = await http.put(url, { series_uid: seriesUid, ...plan, expected_version: expectedVersion });
+      const byId = new Map([...data.implants, ...data.nerveCanals]
+        .filter(item => item.id != null && item.collaboration)
+        .map(item => [String(item.id), item.collaboration]));
+      if (byId.size) dispatch({ type: 'collaboration', byId });
       return data;
     },
     onStateChange: ({ state }) => setPhase((now) => (now === 'loading' && state === 'idle' ? now : state)),
-  }), [seriesUid, url]);
+  }), [dispatch, seriesUid, url]);
 
   useEffect(() => {
     let cancelled = false;

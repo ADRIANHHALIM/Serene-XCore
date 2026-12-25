@@ -41,6 +41,7 @@ struct StudyAccessRow {
     clinic_id: Option<i64>,
     owner_clinic_id: Option<i64>,
     has_active_direct_share: bool,
+    has_editable_direct_share: bool,
     has_active_case_share: bool,
     has_dpjp_assignment: bool,
 }
@@ -92,6 +93,11 @@ pub async fn require_study_access(
                    AND ds.revoked_at IS NULL
                    AND ds.source = 'direct'
                ) AS has_active_direct_share,
+               EXISTS (
+                 SELECT 1 FROM study_dentist_shares ds
+                 WHERE ds.study_id = s.id AND ds.recipient_dentist_id = $2
+                   AND ds.revoked_at IS NULL AND ds.source = 'direct' AND ds.can_edit
+               ) AS has_editable_direct_share,
                (
                  EXISTS (
                    SELECT 1
@@ -160,17 +166,17 @@ pub async fn require_study_access(
     // independent direct study share may invoke StudyAction::Annotate.
     if action == StudyAction::Annotate
         && row.dentist_id != Some(user.id)
-        && !row.has_active_direct_share
-        && row.has_active_case_share
+        && !row.has_editable_direct_share
+        && (row.has_active_direct_share || row.has_active_case_share)
     {
         return Err(ApiError::forbidden(
             "case_share_read_only",
-            "Shared analysis cases grant read-only study access",
+            "This share grants read-only study access",
         ));
     }
 
     let has_active_dentist_share = if action == StudyAction::Annotate {
-        row.has_active_direct_share
+        row.has_editable_direct_share
     } else {
         row.has_active_direct_share || row.has_active_case_share
     };

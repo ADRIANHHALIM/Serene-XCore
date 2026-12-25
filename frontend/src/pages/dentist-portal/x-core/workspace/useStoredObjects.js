@@ -19,7 +19,7 @@ export default function useStoredObjects({ study, volume, instance, objects, dis
 
   const onHydrate = useCallback((records) => {
     const pairs = records.map((record) => [record, (flat && fromPictureRecord(record, volume)) || fromRecord(record, volume)]);
-    const restored = pairs.map(([, object]) => object).filter(Boolean);
+    const restored = pairs.flatMap(([record, object]) => object ? [{ ...object, collaboration: record.metadata?.collaboration }] : []);
     const restoredIds = new Set(restored.map((object) => object.id));
     setCarried(pairs.filter(([, object]) => !object || !restoredIds.has(object.id)).map(([record]) => record));
     hydratedObjects.current = restored;
@@ -27,6 +27,14 @@ export default function useStoredObjects({ study, volume, instance, objects, dis
     // The scale of a picture may change later; what is read here does not depend on it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dispatch, flat, volume.data]);
+
+  const onSaved = useCallback((records) => {
+    const entries = records.flatMap((record) => {
+      const object = (flat && fromPictureRecord(record, volume)) || fromRecord(record, volume);
+      return object && record.metadata?.collaboration ? [[object.id, record.metadata.collaboration]] : [];
+    });
+    if (entries.length) dispatch({ type: 'collaboration', byId: new Map(entries) });
+  }, [dispatch, flat, volume]);
 
   const clinicalRecords = useMemo(
     () => [...carried, ...objects.filter(({ kind }) => NOTE_KINDS.includes(kind)).map((object) => {
@@ -54,6 +62,7 @@ export default function useStoredObjects({ study, volume, instance, objects, dis
     setAnnotations,
     clinicalRecords,
     onHydrateClinicalRecords: onHydrate,
+    onSavedClinicalRecords: onSaved,
     isClinicalRecord: everyRecord,
     enabled: true,
   });

@@ -533,6 +533,10 @@ p.ws-draft-main svg { margin-top: 8px; }
 .ws-approval-state { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
 .ws-approval-state span, .ws-approval time { color: var(--ws-dim); font-size: 13px; }
 .ws-approval-state[data-status='revision_requested'] strong { color: var(--ws-warn); }
+html .ws .ws-approval-dpjp { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #8a532f; border-radius: 8px; background: #30221c; }
+.ws-approval-dpjp > strong { color: var(--ws-warn); }
+.ws-approval-dpjp p { color: var(--ws-dim); font-size: 13px; }
+.ws-approval-dpjp blockquote { margin-top: 6px; }
 .ws-approval blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--ws-line-strong); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ws-decision { display: grid; gap: 8px; width: 100%; }
 .ws-decision label { color: var(--ws-dim); }
@@ -857,3 +861,5 @@ html .ws-report :is(header, section, footer, article) { background: none; color:
   @page { size: A4; margin: 20mm 20mm 25mm 30mm; }
   .ws-report * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+.ws-result-author { display: block; color: var(--ws-dim); font-size: 11px; overflow-wrap: anywhere; }

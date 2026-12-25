@@ -46,6 +46,7 @@ export default function usePersistentAnnotations({
   setAnnotations,
   clinicalRecords = EMPTY_CLINICAL_RECORDS,
   onHydrateClinicalRecords = null,
+  onSavedClinicalRecords = null,
   isClinicalRecord = defaultIsClinicalRecord,
   enabled,
   scope = {},
@@ -449,6 +450,7 @@ export default function usePersistentAnnotations({
         // not on this screen: taken as known, it would count as deleted or changed here.
         const answered = new Map((payload?.annotations || []).map((row) => [row.id, row]));
         const isSent = new Set(outgoing.annotations.map(({ id }) => id));
+        onSavedClinicalRecords?.([...answered.values()].filter(row => isSent.has(row.id) && isClinicalRecord?.(row)));
         outgoing.annotations.filter(({ id }) => id).forEach((annotation) => {
           knownIdsRef.current.add(annotation.id);
           settledRef.current.set(annotation.id, [annotation, answered.get(annotation.id)].filter(Boolean));
@@ -491,7 +493,7 @@ export default function usePersistentAnnotations({
     const sent = () => { if (!saveTimerRef.current) setWaiting(false); };
     queuedSave.then(sent, sent);
     return queuedSave;
-  }, [adoptState, buildSaveSnapshot, canSaveToApi, cancelScheduledLocalWrite, clearDraftBackup, enabled, isClinicalRecord, loadKey, seriesUid, setAnnotations, studyId, takeServerRows, viewerType, writeDraftBackup, writeLocalCache]);
+  }, [adoptState, buildSaveSnapshot, canSaveToApi, cancelScheduledLocalWrite, clearDraftBackup, enabled, isClinicalRecord, loadKey, onSavedClinicalRecords, seriesUid, setAnnotations, studyId, takeServerRows, viewerType, writeDraftBackup, writeLocalCache]);
 
   useEffect(() => {
     scopeRef.current = scope || {};

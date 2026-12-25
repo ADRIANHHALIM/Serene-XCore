@@ -141,6 +141,7 @@ pub struct ReadOnlyAnnotationItem {
     pub series_uid: String,
     pub viewer_type: String,
     pub annotation_type: String,
+    pub coordinates: Value,
     pub label: Option<String>,
     pub color: Option<String>,
     pub metadata: Value,
@@ -1019,7 +1020,7 @@ pub async fn get_student_approval_detail(
             WHERE c.created_by = $1
               AND (
                 (cardinality($2::BIGINT[]) > 0 AND ci.study_id = ANY($2::BIGINT[]))
-                OR ($3::BIGINT IS NOT NULL AND c.patient_id = $3)
+                OR ($4::BOOLEAN AND $3::BIGINT IS NOT NULL AND c.patient_id = $3)
               )
             ORDER BY c.updated_at DESC
             "#,
@@ -1027,6 +1028,7 @@ pub async fn get_student_approval_detail(
         .bind(approval.student_user_id)
         .bind(&study_ids)
         .bind(approval.patient_id)
+        .bind(approval.study_id.is_none())
         .fetch_all(pool)
         .await?
     } else {
@@ -1059,6 +1061,7 @@ pub async fn get_student_approval_detail(
                    series_uid,
                    viewer_type,
                    type AS annotation_type,
+                   coordinates,
                    label,
                    color,
                    metadata,

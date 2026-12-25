@@ -281,6 +281,7 @@ const Gallery = ({
     const [shareError, setShareError] = useState(null);
     const [shareResult, setShareResult] = useState(null);
     const [shareEmail, setShareEmail] = useState('');
+    const [shareCanEdit, setShareCanEdit] = useState(false);
     const [recentShareDentists, setRecentShareDentists] = useState([]);
     const [compareMode, setCompareMode] = useState(false);
     const [selectedCompareIds, setSelectedCompareIds] = useState([]);
@@ -1092,6 +1093,7 @@ const Gallery = ({
         setShareError(null);
         setShareResult(null);
         setShareEmail('');
+        setShareCanEdit(false);
     };
 
     const canManageStudy = (study) => (
@@ -1124,6 +1126,7 @@ const Gallery = ({
         try {
             setShareLoading(true);
             setShareError(null);
+            setShareResult(null);
 
             const email = shareEmail.trim();
             if (!email) throw new Error('Enter a registered dentist email address.');
@@ -1135,7 +1138,7 @@ const Gallery = ({
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ email }),
+                body: JSON.stringify({ email, canEdit: shareCanEdit }),
             });
 
             const payload = await response.json().catch(() => ({}));
@@ -1143,6 +1146,12 @@ const Gallery = ({
                 throw new Error(payload.error || `Share request failed (${response.status})`);
             }
 
+            if (typeof payload.share?.canEdit !== 'boolean') {
+                throw new Error('Backend belum mengonfirmasi izin akses. Jalankan backend terbaru lalu simpan ulang izin.');
+            }
+            if (payload.share.canEdit !== shareCanEdit) {
+                throw new Error('Izin yang tersimpan berbeda dari pilihan. Perubahan izin belum terkonfirmasi.');
+            }
             setShareResult(payload);
         } catch (nextError) {
             console.error('[Gallery] Share failed:', nextError);
@@ -2378,7 +2387,7 @@ const Gallery = ({
                                 <div>
                                     <h3 className="text-xl font-bold text-gray-900">Share Study</h3>
                                     <p className="mt-1 text-sm text-gray-600">
-                                        Grant read-only X-Core access for {shareTarget.patientName || 'this patient'} to another registered dentist.
+                                        Bagikan {shareTarget.patientName || 'studi ini'} kepada dokter terdaftar dan pilih izin aksesnya.
                                     </p>
                                 </div>
                                 <button
@@ -2397,7 +2406,7 @@ const Gallery = ({
                                                 <select
                                                     className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800"
                                                     value={recentShareDentists.some(dentist => dentist.email === shareEmail) ? shareEmail : ''}
-                                                    onChange={event => setShareEmail(event.target.value)}
+                                                    onChange={event => { setShareEmail(event.target.value); setShareResult(null); }}
                                                     disabled={shareLoading}
                                                 >
                                                     <option value="">Pilih dokter atau masukkan email</option>
@@ -2414,7 +2423,7 @@ const Gallery = ({
                                             type="email"
                                             placeholder="dentist@example.com"
                                             value={shareEmail}
-                                            onChange={(event) => setShareEmail(event.target.value)}
+                                            onChange={event => { setShareEmail(event.target.value); setShareResult(null); }}
                                             disabled={shareLoading}
                                             className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                                         />
@@ -2423,6 +2432,25 @@ const Gallery = ({
                                         </p>
                                     </div>
 
+                                <label className="block text-xs font-semibold text-gray-700">
+                                    Akses penerima
+                                    <select
+                                        value={shareCanEdit ? 'edit' : 'view'}
+                                        onChange={event => {
+                                            setShareCanEdit(event.target.value === 'edit');
+                                            setShareResult(null);
+                                            setShareError(null);
+                                        }}
+                                        disabled={shareLoading}
+                                        className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
+                                    >
+                                        <option value="view">Hanya lihat</option>
+                                        <option value="edit">Boleh edit hasil</option>
+                                    </select>
+                                </label>
+                                <p className="text-xs text-gray-500">
+                                    Bagikan lagi ke dokter yang sama untuk memperbarui izinnya.
+                                </p>
                                 {shareError && (
                                     <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
                                         {extractErrorMessage(shareError, 'Failed to share study')}
@@ -2433,7 +2461,7 @@ const Gallery = ({
                                     <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4">
                                         <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Shared</div>
                                         <p className="text-sm text-emerald-800">
-                                            {shareResult.share.recipient?.name || 'The selected dentist'} ({shareResult.share.recipient?.email || shareEmail}) can now open this study from their X-Core gallery.
+                                            {shareResult.share.recipientName || 'Dokter penerima'} ({shareResult.share.recipientEmail || shareEmail}) · {shareResult.share.canEdit ? 'Boleh edit hasil' : 'Hanya lihat'}
                                         </p>
                                     </div>
                                 )}

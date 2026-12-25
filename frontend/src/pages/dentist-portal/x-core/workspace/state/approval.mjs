@@ -9,14 +9,24 @@ export function submissionOf(rows, studyId) {
   return own.find(({ status }) => status === 'pending') || own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0] || null;
 }
 
-/**
- * What the other person wrote last. The record's own `note` is not used: a decision made
- * without a note leaves the student's old note standing there, as if the supervisor said it.
- */
-export function lastWord(submission) {
+export function approvalAuthor(event) {
+  if (event?.action === 'decided') return 'DPJP';
+  if (['submitted', 'resubmitted'].includes(event?.action)) return 'Mahasiswa';
+  if (event?.action) return null;
+  if (event?.status === 'pending') return 'Mahasiswa';
+  if (['revision_requested', 'approved', 'rejected'].includes(event?.status)) return 'DPJP';
+  return null;
+}
+
+export function latestDpjpDecision(submission) {
   const events = Array.isArray(submission?.decisionHistory) ? submission.decisionHistory : [];
-  const last = events[events.length - 1];
-  return last?.status === submission?.status && last?.note ? last.note : '';
+  return events.findLast(event => approvalAuthor(event) === 'DPJP') ?? null;
+}
+
+/** The review note for the current decision, also used in the case brief. */
+export function lastWord(submission) {
+  const decision = latestDpjpDecision(submission);
+  return decision?.status === submission?.status ? decision?.note || '' : '';
 }
 
 /** `null` when it may be sent; otherwise the name of the sentence that says why not. */

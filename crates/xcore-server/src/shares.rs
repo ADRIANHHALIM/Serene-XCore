@@ -33,6 +33,8 @@ pub struct EligibleDentistView {
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct DentistShareView {
+    #[serde(rename = "canEdit")]
+    pub can_edit: bool,
     pub id: i64,
     #[serde(rename = "studyId")]
     pub study_id: i64,
@@ -64,6 +66,8 @@ pub struct PublicShareView {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateDentistShareRequest {
+    #[serde(default, rename = "canEdit")]
+    pub can_edit: bool,
     #[serde(default, rename = "recipientDentistId", alias = "recipient_dentist_id")]
     pub recipient_dentist_id: Option<i64>,
     #[serde(default)]
@@ -240,19 +244,20 @@ pub async fn create_dentist_share(
         r#"
         WITH upserted AS (
             INSERT INTO study_dentist_shares (
-                study_id, owner_dentist_id, recipient_dentist_id, created_by, source, revoked_at
+                study_id, owner_dentist_id, recipient_dentist_id, created_by, source, revoked_at, can_edit
             )
-            VALUES ($1, $2, $3, $2, 'direct', NULL)
+            VALUES ($1, $2, $3, $2, 'direct', NULL, $4)
             ON CONFLICT (study_id, recipient_dentist_id) DO UPDATE SET
                 owner_dentist_id = EXCLUDED.owner_dentist_id,
                 created_by = EXCLUDED.created_by,
                 source = 'direct',
+                can_edit = EXCLUDED.can_edit,
                 revoked_at = NULL
-            RETURNING id, study_id, owner_dentist_id, recipient_dentist_id, revoked_at, created_at
+            RETURNING id, study_id, owner_dentist_id, recipient_dentist_id, revoked_at, created_at, can_edit
         )
         SELECT up.id, up.study_id, up.owner_dentist_id, up.recipient_dentist_id,
                u.full_name AS recipient_name, u.email AS recipient_email,
-               up.revoked_at, up.created_at
+               up.revoked_at, up.created_at, up.can_edit
         FROM upserted up
         INNER JOIN xcore_users u ON u.id = up.recipient_dentist_id
         "#,
@@ -260,6 +265,7 @@ pub async fn create_dentist_share(
     .bind(study_id)
     .bind(user.id)
     .bind(recipient_id)
+    .bind(payload.can_edit)
     .fetch_one(pool)
     .await?;
 
@@ -524,7 +530,7 @@ pub async fn list_dentist_shares(
         r#"
         SELECT s.id, s.study_id, s.owner_dentist_id, s.recipient_dentist_id,
                u.full_name AS recipient_name, u.email AS recipient_email,
-               s.revoked_at, s.created_at
+               s.revoked_at, s.created_at, s.can_edit
         FROM study_dentist_shares s
         INNER JOIN xcore_users u ON u.id = s.recipient_dentist_id
         WHERE s.study_id = $1 AND s.revoked_at IS NULL

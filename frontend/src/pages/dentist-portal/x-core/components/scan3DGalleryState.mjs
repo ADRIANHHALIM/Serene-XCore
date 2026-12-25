@@ -46,7 +46,8 @@ export function formatGalleryStudy(study) {
     return {
         ...study,
         patientAssigned,
-        patientName,
+        patientName: study.patient?.name || patientName,
+        dateDisplay: study.dateDisplay || study.studyDate || 'Tidak tersedia',
         realPatientId: study.patientId,
         patientIdDisplay: patientAssigned
             ? (study.metadata?.PatientID || `P-${study.patientId}`)

@@ -604,6 +604,14 @@ export function workspaceReducer(state, action) {
       if (!proposal?.points) return state; // words for the report are in no place
       return focusOn(state, proposal.kind === 'implant' ? { ...proposal, kind: 'distance' } : proposal);
     }
+    case 'collaboration': {
+      return {
+        ...state,
+        objects: state.objects.map(object => action.byId.has(object.id)
+          ? { ...object, collaboration: action.byId.get(object.id) }
+          : object),
+      };
+    }
     case 'hydrate': {
       const kept = state.objects.filter((o) => !action.kinds.includes(o.kind));
       return { ...state, objects: refitImplants(state.volume, [...kept, ...action.objects]), past: [], future: [], selectedId: null, draft: null };

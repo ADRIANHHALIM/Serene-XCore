@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canDecide, holdBack, lastWord, needsAttention, submissionOf } from './approval.mjs';
+import { approvalAuthor, latestDpjpDecision, canDecide, holdBack, lastWord, needsAttention, submissionOf } from './approval.mjs';
 
 const row = (id, status, updatedAt, studyId = 7) => ({ id, status, updatedAt, studyId });
 
@@ -23,4 +23,15 @@ test('tidak ada yang terkirim sebelum tersimpan, dan permintaan perbaikan perlu 
   assert.deepEqual(['idle', 'saved', 'saving', 'failed', 'conflict'].map(holdBack), [null, null, 'saving', 'failed', 'failed']);
   assert.deepEqual([canDecide('request_revision', '  '), canDecide('request_revision', 'geser'), canDecide('approve', '')], [false, true, true]);
   assert.deepEqual([needsAttention('supervisor', row(1, 'pending')), needsAttention('student', row(1, 'pending')), needsAttention('student', row(1, 'revision_requested'))], [true, false, true]);
+});
+
+test('pengajuan ulang tetap melabeli catatan revisi sebelumnya sebagai catatan DPJP', () => {
+  const revision = { action: 'decided', status: 'revision_requested', note: 'Perbaiki', version: 1 };
+  const resubmission = { action: 'resubmitted', status: 'pending', note: 'Sudah dikalibrasi', version: 2 };
+  const pending = { status: 'pending', decisionHistory: [revision, resubmission] };
+  assert.equal(approvalAuthor(resubmission), 'Mahasiswa');
+  assert.equal(latestDpjpDecision(pending), revision);
+  assert.equal(lastWord(pending), '');
+  assert.equal(latestDpjpDecision({ decisionHistory: [...pending.decisionHistory,
+    { action: 'decided', status: 'approved', note: null, version: 2 }] }).note, null);
 });

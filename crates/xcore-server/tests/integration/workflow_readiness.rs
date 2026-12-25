@@ -636,6 +636,85 @@ async fn radiologist_implant_plan_email_share_and_full_case_share_lifecycle() {
         StatusCode::CONFLICT,
         "expected 409 conflict on stale expectedVersion: {conflict}"
     );
+
+    let plan_path = format!("/api/v1/x-core/studies/{study_id}/implant-plan");
+    let share_path = format!("/api/v1/x-core/studies/{study_id}/share");
+    let edit = json!({
+        "seriesUid": "series_1", "expectedVersion": 2,
+        "implants": [v2["implants"][0].clone(), {
+            "id": "peer-implant", "toothNumber": "46",
+            "collaboration": { "createdByName": "Untrusted payload" }
+        }],
+        "nerveCanals": [{ "id": "peer-nerve", "points": [[1,2,3],[3,4,5]] }]
+    });
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        &plan_path,
+        Some(&rec_token),
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, share) = send_json(
+        &app,
+        Method::POST,
+        &share_path,
+        Some(&rad_token),
+        Some(json!({"email": rec_email, "canEdit": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(share["share"]["canEdit"], true);
+    let (status, listed) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/x-core/studies?scope=shared",
+        Some(&rec_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == study_id && row["canEditSharedStudy"] == true));
+
+    let (status, saved) =
+        send_json(&app, Method::PUT, &plan_path, Some(&rec_token), Some(edit)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["implants"][0], v2["implants"][0]);
+    assert_eq!(saved["implants"][0]["collaboration"]["createdById"], rad_id);
+    assert_eq!(saved["implants"][1]["collaboration"]["createdById"], rec_id);
+    assert_eq!(
+        saved["implants"][1]["collaboration"]["createdByName"],
+        "Dr. Specialist"
+    );
+    assert_eq!(
+        saved["nerveCanals"][0]["collaboration"]["createdById"],
+        rec_id
+    );
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &share_path,
+        Some(&rad_token),
+        Some(json!({"email": rec_email, "canEdit": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        &plan_path,
+        Some(&rec_token),
+        Some(json!({"seriesUid": "series_1", "expectedVersion": 3, "implants": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -2030,7 +2109,7 @@ async fn phase_9c_clinical_sharing_consistency_permission_update_and_cross_clini
     let implants =
         json!([{ "id": "imp-9c", "diameterMm": 4.1, "lengthMm": 10.0, "position": [1, 2, 3] }]);
     let nerves = json!([{ "id": "ian-left", "points": [[1, 2, 3], [4, 5, 6]] }]);
-    let (st, _) = send_json(
+    let (st, owner_plan) = send_json(
         &app,
         Method::PUT,
         &format!("/api/v1/x-core/studies/{study_id}/implant-plan"),
@@ -2092,8 +2171,8 @@ async fn phase_9c_clinical_sharing_consistency_permission_update_and_cross_clini
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(rec_plan["implants"], implants);
-    assert_eq!(rec_plan["nerveCanals"], nerves);
+    assert_eq!(rec_plan["implants"], owner_plan["implants"]);
+    assert_eq!(rec_plan["nerveCanals"], owner_plan["nerveCanals"]);
     assert_eq!(rec_plan["readOnly"], true);
 
     // Owner updates permission ON/ON -> ON/OFF: report_count becomes 0 and reports denied (403)

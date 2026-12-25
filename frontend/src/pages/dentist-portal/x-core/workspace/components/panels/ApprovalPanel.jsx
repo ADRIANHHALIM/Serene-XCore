@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import Glyph from '../Glyph';
-import { canDecide, holdBack, lastWord } from '../../state/approval.mjs';
+import { approvalAuthor, canDecide, holdBack, latestDpjpDecision } from '../../state/approval.mjs';
 import { formatWhen, t } from '../../strings.id.mjs';
 
 const copy = t.approval;
@@ -10,13 +10,19 @@ export default function ApprovalPanel({ approval, save }) {
   const { role, submission, submit } = approval;
   if (!submission) return <Send label={copy.send} submit={submit} save={save} />;
   const { status, submissionVersion, supervisorName, studentName } = submission;
-  const word = lastWord(submission);
-  const events = [...(submission.decisionHistory || [])].reverse();
+  const review = latestDpjpDecision(submission);
+  const events = Array.isArray(submission.decisionHistory) ? [...submission.decisionHistory].reverse() : [];
   return (
     <div className="ws-approval">
       <p className="ws-approval-state" data-status={status}><strong>{copy.status[status]}</strong><span>{copy.version(submissionVersion)}</span></p>
       <p className="ws-note">{role === 'supervisor' ? copy.from(studentName) : copy.to(supervisorName)}</p>
-      {word && <blockquote>{word}</blockquote>}
+      {review?.note && (
+        <section className="ws-approval-dpjp" aria-label="Catatan DPJP">
+          <strong>Catatan DPJP</strong>
+          <p>{[copy.status[review.status], review.version && copy.version(review.version)].filter(Boolean).join(' · ')}</p>
+          <blockquote>{review.note}</blockquote>
+        </section>
+      )}
       {role === 'student' && status === 'revision_requested' && <Send label={copy.resend} submit={submit} save={save} />}
       {role === 'supervisor' && status === 'pending' && <Decision decide={approval.decide} />}
       {events.length > 1 && (
@@ -24,7 +30,7 @@ export default function ApprovalPanel({ approval, save }) {
           <h3>{copy.history}</h3>
           <ol>
             {events.map((event) => (
-              <li key={`${event.at}-${event.status}`}><span>{copy.status[event.status] || event.status}</span><time>{formatWhen(event.at)}</time>{event.note && <p>{event.note}</p>}</li>
+              <li key={`${event.at}-${event.status}`}><span>{copy.status[event.status] || event.status}</span><time>{formatWhen(event.at)}</time>{event.note && <p><strong>{approvalAuthor(event) || 'Catatan'}</strong> · {event.note}</p>}</li>
             ))}
           </ol>
         </>

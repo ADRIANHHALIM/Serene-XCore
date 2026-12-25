@@ -108,7 +108,7 @@ async fn db_policy_resolver_enforces_owner_share_clinic_and_public_tokens() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO study_dentist_shares (study_id, owner_dentist_id, recipient_dentist_id, created_by) VALUES ($1, $2, $3, $2)",
+        "INSERT INTO study_dentist_shares (study_id, owner_dentist_id, recipient_dentist_id, created_by, can_edit) VALUES ($1, $2, $3, $2, TRUE)",
     )
     .bind(study_id)
     .bind(owner_id)

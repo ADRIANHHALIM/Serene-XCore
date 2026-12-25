@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import SideBar from '../ui/SideBar';
 import Gallery from './components/Gallery';
@@ -25,6 +25,8 @@ const XCore = ({
     const { isEmbedMode, embedScope } = useAuth();
     const embedPermissions = resolveEmbedPermissions(isEmbedMode, embedScope);
     const [searchParams] = useSearchParams();
+    const navigate = useNavigate();
+    const returnApprovalId = searchParams.get('approvalId');
     const reviewStudyId = !isEmbedMode && portal === 'dentist' && searchParams.get('readOnly') === '1'
         && /^[1-9][0-9]*$/.test(searchParams.get('studyId')) ? searchParams.get('studyId') : null;
     const effectiveReadOnly = Boolean(readOnly || embedPermissions.isReadOnly || reviewStudyId);
@@ -48,7 +50,7 @@ const XCore = ({
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
     const isStudyReadOnly = (study) => Boolean(
-        effectiveReadOnly || study?.readOnly || study?.xcoreAccessScope === 'shared_with_me'
+        effectiveReadOnly || study?.readOnly || (study?.xcoreAccessScope === 'shared_with_me' && !study?.canEditSharedStudy)
     );
 
     const handleStudySelect = (study) => {
@@ -248,6 +250,10 @@ const XCore = ({
                                     initialDerivedCapture={activeDerivedCapture}
                                     openedFromGallery={Boolean(galleryReturnTarget)}
                                     onBack={() => {
+                                        if (portal === 'dentist' && !isEmbedMode && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
+                                            navigate(`/student-approvals?approvalId=${returnApprovalId}`, { replace: true });
+                                            return;
+                                        }
                                         setActiveStudy(null);
                                         setActiveDerivedCapture(null);
                                         if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {

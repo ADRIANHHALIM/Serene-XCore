@@ -57,11 +57,10 @@ pub async fn get_implant_plan(
     Query(query): Query<ImplantPlanQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    let access = require_implant_plan_read_access(pool, &user, study_id).await?;
-    let read_only = access.owner_dentist_id != Some(user.id)
-        || require_study_access(pool, &user, study_id, StudyAction::Annotate)
-            .await
-            .is_err();
+    require_implant_plan_read_access(pool, &user, study_id).await?;
+    let read_only = require_study_access(pool, &user, study_id, StudyAction::Annotate)
+        .await
+        .is_err();
 
     let series_uid = normalize_series_uid(query.series_uid.as_deref());
 
@@ -104,6 +103,62 @@ pub async fn get_implant_plan(
     }
 }
 
+// Stamps come from the authenticated user and previous server state.
+fn attributed_objects(
+    incoming: Option<Value>,
+    previous: Option<&Value>,
+    user: &AuthenticatedUser,
+) -> Option<Value> {
+    let mut incoming = incoming?;
+    let existing: std::collections::HashMap<_, _> = previous
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("id").map(|id| (id.to_string(), item)))
+        .collect();
+    for item in incoming.as_array_mut().into_iter().flatten() {
+        let old = item
+            .get("id")
+            .and_then(|id| existing.get(&id.to_string()))
+            .copied();
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        fields.remove("collaboration");
+        if let Some(old) = old {
+            let attribution = old
+                .get("collaboration")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let unchanged = old.as_object().is_some_and(|previous| {
+                previous
+                    .iter()
+                    .filter(|(key, _)| *key != "collaboration")
+                    .eq(fields.iter())
+            });
+            if unchanged {
+                if old.get("collaboration").is_some() {
+                    fields.insert("collaboration".into(), attribution);
+                }
+                continue;
+            }
+            let mut attribution = attribution.as_object().cloned().unwrap_or_default();
+            attribution.insert("updatedById".into(), json!(user.id));
+            attribution.insert("updatedByName".into(), json!(user.full_name));
+            fields.insert("collaboration".into(), json!(attribution));
+        } else {
+            fields.insert(
+                "collaboration".into(),
+                json!({
+                    "createdById": user.id, "createdByName": user.full_name,
+                    "updatedById": user.id, "updatedByName": user.full_name,
+                }),
+            );
+        }
+    }
+    Some(incoming)
+}
+
 pub async fn save_implant_plan(
     State(state): State<AppState>,
     user: AuthenticatedUser,
@@ -111,13 +166,7 @@ pub async fn save_implant_plan(
     Json(payload): Json<SaveImplantPlanRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
-    let access = require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
-    if access.owner_dentist_id != Some(user.id) {
-        return Err(ApiError::forbidden(
-            "implant_plan_readonly",
-            "Only the study owner can modify the implant plan",
-        ));
-    }
+    require_study_access(pool, &user, study_id, StudyAction::Annotate).await?;
 
     let expected_version = payload.expected_version.ok_or_else(|| ApiError {
         status: StatusCode::PRECONDITION_REQUIRED,
@@ -152,9 +201,29 @@ pub async fn save_implant_plan(
 
     let series_uid = normalize_series_uid(payload.series_uid.as_deref());
 
+    let previous = sqlx::query_as::<_, ImplantPlanRow>(
+        "SELECT study_id, series_uid, implants, nerve_canals, version, updated_by, updated_at
+         FROM study_implant_plans WHERE study_id = $1 AND series_uid = $2 AND version = $3",
+    )
+    .bind(study_id)
+    .bind(&series_uid)
+    .bind(expected_version)
+    .fetch_optional(pool)
+    .await?;
+    let implants = attributed_objects(
+        payload.implants,
+        previous.as_ref().map(|row| &row.implants),
+        &user,
+    );
+    let nerve_canals = attributed_objects(
+        payload.nerve_canals,
+        previous.as_ref().map(|row| &row.nerve_canals),
+        &user,
+    );
+
     let saved: Option<ImplantPlanRow> = if expected_version == 0 {
-        let implants = payload.implants.unwrap_or_else(|| json!([]));
-        let nerve_canals = payload.nerve_canals.unwrap_or_else(|| json!([]));
+        let implants = implants.unwrap_or_else(|| json!([]));
+        let nerve_canals = nerve_canals.unwrap_or_else(|| json!([]));
         sqlx::query_as::<_, ImplantPlanRow>(
             r#"
             INSERT INTO study_implant_plans (
@@ -188,8 +257,8 @@ pub async fn save_implant_plan(
         )
         .bind(study_id)
         .bind(&series_uid)
-        .bind(&payload.implants)
-        .bind(&payload.nerve_canals)
+        .bind(&implants)
+        .bind(&nerve_canals)
         .bind(user.id)
         .bind(expected_version)
         .fetch_optional(pool)

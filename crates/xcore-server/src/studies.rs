@@ -32,6 +32,8 @@ pub struct StudyPatientSummary {
     pub full_name: String,
     pub mrn: Option<String>,
     pub phone_number: Option<String>,
+    pub date_of_birth: Option<NaiveDate>,
+    pub gender: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,6 +97,8 @@ pub struct StudyResponse {
     #[serde(rename = "ownerDentist")]
     pub owner_dentist: Option<StudyOwnerSummary>,
     pub series: Vec<SeriesRowView>,
+    #[serde(rename = "canEditSharedStudy")]
+    pub can_edit_shared_study: bool,
     #[serde(rename = "xcoreAccessScope")]
     pub xcore_access_scope: String,
     #[serde(rename = "sharedWithMe")]
@@ -158,6 +162,8 @@ struct StudyJoinedRow {
     patient_full_name: Option<String>,
     patient_mrn: Option<String>,
     patient_phone: Option<String>,
+    patient_date_of_birth: Option<NaiveDate>,
+    patient_gender: Option<String>,
     owner_name: Option<String>,
     owner_email: Option<String>,
 }
@@ -319,6 +325,17 @@ async fn hydrate_study_responses(
     .fetch_all(pool)
     .await?;
 
+    let editable_shares: std::collections::HashSet<i64> = sqlx::query_scalar::<_, i64>(
+        "SELECT study_id FROM study_dentist_shares WHERE study_id = ANY($1)
+         AND recipient_dentist_id = $2 AND source = 'direct' AND revoked_at IS NULL AND can_edit",
+    )
+    .bind(&study_ids)
+    .bind(viewer_user_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+
     let mut series_by_study: std::collections::HashMap<i64, Vec<SeriesRowView>> =
         std::collections::HashMap::new();
     for s in series_rows {
@@ -340,6 +357,8 @@ async fn hydrate_study_responses(
                     name,
                     mrn: row.patient_mrn,
                     phone_number: row.patient_phone,
+                    date_of_birth: row.patient_date_of_birth,
+                    gender: row.patient_gender,
                 })
             });
             let owner_dentist = row.dentist_id.and_then(|did| {
@@ -373,6 +392,8 @@ async fn hydrate_study_responses(
                 series,
                 xcore_access_scope: scope.to_string(),
                 shared_with_me: scope == "shared_with_me",
+                can_edit_shared_study: scope == "shared_with_me"
+                    && editable_shares.contains(&row.id),
             }
         })
         .collect())
@@ -598,10 +619,21 @@ pub async fn upload_study(
     let study_date = parse_dicom_date(scanned.metadata.study_date.as_deref())
         .unwrap_or_else(|| Utc::now().date_naive());
     let initial_status = if has_3d { "processing" } else { "ready" };
+    let mut devices = scanned
+        .series
+        .iter()
+        .flat_map(|series| &series.instances)
+        .filter_map(|instance| instance.device.as_ref());
+    let model_name = devices.next().and_then(|first| {
+        devices
+            .all(|device| device.manufacturer == first.manufacturer && device.model == first.model)
+            .then_some(first.model.as_str())
+    });
     let study_meta = json!({
         "studyInstanceUid": scanned.metadata.study_instance_uid,
         "institutionName": scanned.metadata.institution_name,
         "manufacturer": scanned.metadata.manufacturer,
+        "manufacturerModelName": model_name,
         "fileCount": file_count,
         "ignoredJunkCount": ignored_junk_count,
         "compressedFileCount": compressed_file_count,
@@ -781,6 +813,8 @@ async fn fetch_single_study(
                p.full_name AS patient_full_name,
                p.mrn AS patient_mrn,
                p.phone AS patient_phone,
+               p.date_of_birth AS patient_date_of_birth,
+               p.gender AS patient_gender,
                u.full_name AS owner_name,
                u.email AS owner_email
         FROM imaging_studies s
@@ -828,6 +862,8 @@ pub async fn list_studies(
                p.full_name AS patient_full_name,
                p.mrn AS patient_mrn,
                p.phone AS patient_phone,
+               p.date_of_birth AS patient_date_of_birth,
+               p.gender AS patient_gender,
                u.full_name AS owner_name,
                u.email AS owner_email
         FROM imaging_studies s
@@ -1064,6 +1100,8 @@ pub async fn list_clinic_studies_rows(
                p.full_name AS patient_full_name,
                p.mrn AS patient_mrn,
                p.phone AS patient_phone,
+               p.date_of_birth AS patient_date_of_birth,
+               p.gender AS patient_gender,
                u.full_name AS owner_name,
                u.email AS owner_email
         FROM imaging_studies s

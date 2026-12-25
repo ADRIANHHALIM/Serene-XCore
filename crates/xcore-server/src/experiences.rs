@@ -70,8 +70,10 @@ pub async fn create(
         ));
     }
     sqlx::query(
-        "INSERT INTO xcore_experiences (role, name, story, email) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (role, name, story) DO NOTHING",
+        "INSERT INTO xcore_experiences (role, name, story, email, published_at)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (role, name, story) DO UPDATE
+         SET published_at = COALESCE(xcore_experiences.published_at, now())",
     )
     .bind(input.role)
     .bind(name)

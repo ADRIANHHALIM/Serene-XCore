@@ -10,17 +10,27 @@ const questions = [
 ];
 
 export default function LandingFooter() {
-  return <div className="lp-end">
-    <section id="faq" className="lp-wrap lp-faq" aria-labelledby="faq-title">
-      <h2 id="faq-title">Pertanyaan tentang XCore</h2>
-      <div>
+  return <div className="lp-end" id="faq">
+    <section className="lp-wrap lp-faq" aria-labelledby="faq-title">
+      <div className="lp-faq-intro">
+        <p className="lp-faq-kicker">
+          <span aria-hidden="true" />
+          Pertanyaan umum
+        </p>
+        <h2 id="faq-title">Pertanyaan tentang XCore</h2>
+        <p className="lp-faq-lead">
+          Jawaban singkat seputar akses browser, dukungan radiografi 2D &amp; CBCT,
+          kolaborasi antar dokter, serta alur persetujuan DPJP.
+        </p>
+      </div>
+      <div className="lp-faq-list">
         {questions.map(([question, answer]) => <details key={question} name="xcore-faq">
-          <summary>{question}<Plus size={21} aria-hidden="true"/></summary>
+          <summary>{question}<Plus size={20} aria-hidden="true"/></summary>
           <p>{answer}</p>
         </details>)}
       </div>
     </section>
-    <footer className="lp-wrap lp-footer">
+    <footer className="lp-footer">
       <div className="lp-footer-wordmark">
         <img src="/serene-logo.png" width="96" height="96" alt="" loading="lazy"/>
         XCore Series
@@ -28,8 +38,9 @@ export default function LandingFooter() {
       <div className="lp-footer-row">
         <Link className="lp-footer-login" to="/login">Masuk Portal</Link>
         <nav aria-label="Tautan footer">
-          <a href="#implant">CBCT & implan</a>
+          <a href="#implant">CBCT &amp; implan</a>
           <a href="#dokter">Alur kolaborasi</a>
+          <a href="#tim">Tim dokter</a>
           <a href="#pengalaman">Pengalaman pengguna</a>
           <a href="#faq">FAQ</a>
         </nav>

@@ -4,6 +4,7 @@ import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X 
 import Experiences from './Experiences';
 import LandingFooter from './LandingFooter';
 import LandingMetrics from './LandingMetrics';
+import LandingTeam from './LandingTeam';
 import LandingWorkflow3D from './LandingWorkflow3D';
 import './landing.css';
 
@@ -119,6 +120,7 @@ export default function Landing() {
     </section>
     <LandingWorkflow3D/>
     <LandingMetrics/>
+    <LandingTeam/>
     <Experiences/>
     <LandingFooter/>
   </main>;

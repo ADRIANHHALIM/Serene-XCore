@@ -103,3 +103,65 @@ async fn public_stats_returns_live_dentist_student_and_analyzed_patient_counts()
         .is_some_and(|n| n >= 0));
     assert!(payload["total_studies"].as_i64().is_some_and(|n| n >= 0));
 }
+
+#[tokio::test]
+async fn experience_submission_with_valid_email_publishes_immediately() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&database_url).await.unwrap();
+    let app = build_router(AppState::new(test_config(), Some(pool.clone())));
+    let unique_story = format!("Auto-publish test {}", uuid::Uuid::new_v4());
+
+    let create_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/experiences")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "role": "dentist",
+                        "name": "drg. Test Auto",
+                        "email": "test-auto@serene.example",
+                        "story": unique_story
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::NO_CONTENT);
+
+    let list_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/experiences")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let body_bytes = list_res.into_body().collect().await.unwrap().to_bytes();
+    let items: Vec<Value> = serde_json::from_slice(&body_bytes).unwrap();
+    let found = items
+        .iter()
+        .find(|item| item["story"].as_str() == Some(unique_story.as_str()));
+    assert!(
+        found.is_some(),
+        "submitted story with valid email should appear immediately"
+    );
+    assert!(
+        found.unwrap().get("email").is_none(),
+        "email must remain private in public listing"
+    );
+
+    sqlx::query("DELETE FROM xcore_experiences WHERE story = $1")
+        .bind(&unique_story)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

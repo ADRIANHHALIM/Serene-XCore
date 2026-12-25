@@ -57,3 +57,20 @@ export function formatGalleryStudy(study) {
             : ((study.status || 'Unknown').charAt(0).toUpperCase() + (study.status || 'unknown').slice(1)),
     };
 }
+
+
+export function galleryStudyDetails(study) {
+    const metadata = study.metadata ?? {};
+    const text = (...values) => values.find(value => typeof value === 'string' && value.trim())?.trim();
+    const linked = study.patientId != null;
+    const birthDate = linked ? text(study.patient?.date_of_birth) : text(metadata.PatientBirthDate);
+    const gender = (linked ? text(study.patient?.gender) : text(metadata.PatientSex))?.toLowerCase();
+    const genderNames = { m: 'Laki-laki', male: 'Laki-laki', f: 'Perempuan', female: 'Perempuan', o: 'Lainnya', other: 'Lainnya' };
+    return {
+        birthDate: birthDate?.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') ?? 'Belum diisi',
+        gender: Object.hasOwn(genderNames, gender) ? genderNames[gender] : 'Belum diisi',
+        description: text(study.description, metadata.StudyDescription, metadata.studyDescription) ?? 'Tidak tersedia',
+        manufacturer: text(metadata.manufacturer, metadata.Manufacturer) ?? 'Tidak tercatat pada sumber',
+        model: text(metadata.manufacturerModelName, metadata.ManufacturerModelName) ?? 'Tidak tercatat pada sumber',
+    };
+}

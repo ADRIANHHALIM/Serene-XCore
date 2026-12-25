@@ -243,7 +243,7 @@
 }
 
 .lp-end { background: linear-gradient(160deg,#102543 22%,#356a89 78%,#6fa7c2); color: #fff; padding-top: clamp(56px,8vw,120px) }
-.lp-faq { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(24px,6vw,88px); min-height: 100svh; align-content: center; padding-bottom: clamp(56px,8vw,120px) }
+.lp-faq { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(24px,6vw,88px); min-height: 100svh; align-content: center; box-sizing: border-box; padding-block: 48px }
 .lp-faq h2 { max-width: 12ch }
 .lp-faq details { background: #f5f8fa; color: #12293a; border-radius: 11px; margin-bottom: 11px }
 .lp-faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 17px 20px; cursor: pointer; list-style: none }

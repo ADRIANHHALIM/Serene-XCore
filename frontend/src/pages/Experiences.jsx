@@ -4,17 +4,6 @@ import { http } from '../utils/httpClient';
 
 const roles = { dentist: 'Dokter gigi', student: 'Mahasiswa' };
 
-function getInitials(name = '') {
-  const parts = String(name)
-    .replace(/^(drg\.?|dr\.?)\s+/i, '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (!parts.length) return 'XC';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 export default function Experiences() {
   const [stories, setStories] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -31,7 +20,7 @@ export default function Experiences() {
 
   const offsetRef = useRef(0);
   const velocityRef = useRef(0);
-  const dragRef = useRef({ active: false, pointerId: null, startX: 0, lastX: 0, moved: false });
+  const dragRef = useRef({ active: false, pointerId: null, startX: 0, lastX: 0 });
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -71,9 +60,8 @@ export default function Experiences() {
     };
   }, []);
 
-  // Build enough seamless repetitions so even 1-2 real stories fill wide viewports cleanly
-  const { setItems, loopItems } = useMemo(() => {
-    if (!stories?.length) return { setItems: [], loopItems: [] };
+  const loopItems = useMemo(() => {
+    if (!stories?.length) return [];
     const indexed = stories.map((item, idx) => ({ ...item, idx }));
     const repeatsPerHalf = Math.max(1, Math.ceil(6 / indexed.length));
     const singleHalf = [];
@@ -82,16 +70,12 @@ export default function Experiences() {
         singleHalf.push({ ...item, copy: r });
       }
     }
-    return {
-      setItems: singleHalf,
-      loopItems: [
-        ...singleHalf.map((it) => ({ ...it, half: 0 })),
-        ...singleHalf.map((it) => ({ ...it, half: 1 })),
-      ],
-    };
+    return [
+      ...singleHalf.map((it) => ({ ...it, half: 0 })),
+      ...singleHalf.map((it) => ({ ...it, half: 1 })),
+    ];
   }, [stories]);
 
-  // Smooth rAF continuous kinetic glide + drag inertia + directional step nudges
   useEffect(() => {
     if (!loopItems.length) return;
     let rafId = 0;
@@ -105,12 +89,11 @@ export default function Experiences() {
         const halfWidth = track.scrollWidth / 2;
         if (halfWidth > 0) {
           if (!dragRef.current.active) {
-            const autoSpeed = paused || hovered || reducedMotion ? 0 : 34;
+            const autoSpeed = paused || hovered || reducedMotion ? 0 : 30;
             offsetRef.current += (autoSpeed + velocityRef.current) * dt;
             velocityRef.current *= Math.pow(0.04, dt);
             if (Math.abs(velocityRef.current) < 0.5) velocityRef.current = 0;
           }
-          // Wrap smoothly within [0, halfWidth)
           offsetRef.current = ((offsetRef.current % halfWidth) + halfWidth) % halfWidth;
           track.style.transform = `translate3d(${-offsetRef.current.toFixed(2)}px, 0, 0)`;
         }
@@ -131,7 +114,6 @@ export default function Experiences() {
       pointerId: event.pointerId,
       startX: event.clientX,
       lastX: event.clientX,
-      moved: false,
     };
     velocityRef.current = 0;
     viewport.setPointerCapture?.(event.pointerId);
@@ -142,9 +124,6 @@ export default function Experiences() {
     if (!dragRef.current.active) return;
     const dx = event.clientX - dragRef.current.lastX;
     dragRef.current.lastX = event.clientX;
-    if (Math.abs(event.clientX - dragRef.current.startX) > 4) {
-      dragRef.current.moved = true;
-    }
     offsetRef.current -= dx;
     velocityRef.current = Math.max(-900, Math.min(900, -dx * 22));
   }
@@ -157,7 +136,6 @@ export default function Experiences() {
   }
 
   function stepRibbon(direction) {
-    // Smooth impulse of ~1 card width in chosen direction
     velocityRef.current = direction * 760;
   }
 
@@ -189,11 +167,11 @@ export default function Experiences() {
         <div className="lp-exp-copy">
           <p className="lp-exp-kicker">
             <span aria-hidden="true" />
-            Suara klinisi &amp; mahasiswa
+            Pengalaman pengguna
           </p>
           <h2 id="experience-heading">Pengalaman dokter gigi dan mahasiswa</h2>
           <p className="lp-exp-lead">
-            Cerita nyata dari pengguna Serene X-Core saat membaca radiografi, merencanakan implan,
+            Cerita dari pengguna Serene X-Core saat membaca radiografi, merencanakan perawatan,
             dan meninjau kasus bersama DPJP.
           </p>
         </div>
@@ -202,11 +180,11 @@ export default function Experiences() {
           <div className="lp-story-actions">
             <button type="button" className="lp-exp-btn-primary" onClick={() => open('dentist')}>
               <Plus size={16} strokeWidth={2} aria-hidden="true" />
-              Cerita dokter gigi
+              Isi form dokter gigi
             </button>
             <button type="button" className="lp-exp-btn-secondary" onClick={() => open('student')}>
               <Plus size={16} strokeWidth={2} aria-hidden="true" />
-              Cerita mahasiswa
+              Isi form mahasiswa
             </button>
           </div>
 
@@ -276,42 +254,27 @@ export default function Experiences() {
             {loopItems.map((item) => {
               const isOriginal = item.half === 0 && item.copy === 0;
               const isDentist = item.role === 'dentist';
-              const num = String(item.idx + 1).padStart(2, '0');
               return (
                 <li
                   key={`${item.half}-${item.copy}-${item.idx}-${item.name}`}
-                  className="lp-story-card"
+                  className={`lp-story-card ${isDentist ? 'is-dentist' : 'is-student'}`}
                   aria-hidden={isOriginal ? undefined : 'true'}
                 >
-                  <div className="lp-story-card-top">
-                    <span className="lp-story-index">{num}</span>
-                    <span className={`lp-story-role ${isDentist ? 'is-dentist' : 'is-student'}`}>
-                      <i aria-hidden="true" />
+                  <div className="lp-story-body">
+                    <span className={`lp-story-pill ${isDentist ? 'is-dentist' : 'is-student'}`}>
                       {roles[item.role] || item.role}
                     </span>
+                    <blockquote className="lp-story-quote">{item.story}</blockquote>
                   </div>
 
-                  <blockquote className="lp-story-quote">
-                    <span className="lp-story-mark" aria-hidden="true">“</span>
-                    {item.story}
-                  </blockquote>
-
                   <footer className="lp-story-author">
-                    <span className={`lp-story-avatar ${isDentist ? 'is-dentist' : 'is-student'}`} aria-hidden="true">
-                      {getInitials(item.name)}
-                    </span>
-                    <div>
-                      <strong>{item.name}</strong>
-                      <span>{roles[item.role] || item.role}</span>
-                    </div>
+                    <strong>{item.name}</strong>
+                    <span>Serene X-Core · {roles[item.role] || item.role}</span>
                   </footer>
                 </li>
               );
             })}
           </ul>
-          <p className="lp-marquee-hint">
-            Arahkan kursor untuk membaca atau seret kartu untuk menelusuri · {setItems.length > 0 ? `${stories.length} cerita terbit` : ''}
-          </p>
         </div>
       )}
 

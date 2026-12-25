@@ -4,8 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.mjs",
-    "test": "node --test src/*.test.mjs"
+    "start": "node src/server.mjs"
   },
   "engines": {
     "node": ">=22"

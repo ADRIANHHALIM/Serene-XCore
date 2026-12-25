@@ -1138,27 +1138,29 @@
   .lp-team-card:hover img { transform: none }
 }
 
-/* Kinetic Editorial Experiences Section */
+/* Serene Design-System Kinetic Experiences Section */
 .landing .lp-experiences {
-  min-height: 86svh;
+  min-height: 82svh;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: clamp(32px, 4.8svh, 56px);
-  background: var(--lp-navy-deep);
-  color: #ffffff;
-  padding: max(96px, 11svh) 0 clamp(68px, 8svh, 112px);
+  gap: clamp(32px, 4.6svh, 52px);
+  background: #eceaf7;
+  color: var(--lp-navy);
+  border-top: 1px solid rgba(72, 58, 160, 0.1);
+  border-bottom: 1px solid rgba(72, 58, 160, 0.1);
+  padding: max(92px, 10.5svh) 0 clamp(64px, 7.5svh, 104px);
   overflow: hidden;
 }
 .lp-exp-header {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 28px 40px;
+  gap: 24px 40px;
   flex-wrap: wrap;
 }
 .lp-exp-copy {
-  max-width: 640px;
+  max-width: 620px;
   text-align: left;
 }
 .landing .lp-exp-kicker {
@@ -1167,35 +1169,35 @@
   gap: 8px;
   font-size: 13.5px;
   font-weight: 500;
-  color: #cbd5e1;
+  color: #334155;
   margin: 0 0 14px;
 }
 .landing .lp-exp-kicker span {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--lp-gold-soft);
+  background: var(--lp-primary);
 }
 .landing .lp-exp-copy h2 {
   font-size: clamp(34px, 4vw, 56px);
   line-height: 1.07;
   letter-spacing: -0.04em;
   margin: 0 0 14px;
-  color: #ffffff;
+  color: var(--lp-navy);
   max-width: 17ch;
 }
 .landing .lp-exp-lead {
-  color: #cbd5e1;
+  color: var(--lp-ink-muted);
   font-size: 15.5px;
   line-height: 1.56;
-  max-width: 50ch;
+  max-width: 48ch;
   margin: 0;
 }
 .lp-exp-toolbar {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 14px;
+  gap: 12px;
 }
 .lp-story-actions,
 .lp-story-controls {
@@ -1211,37 +1213,36 @@
   gap: 7px;
   min-height: 44px;
   padding: 0 18px;
-  border-radius: 10px;
+  border-radius: 11px;
   font-size: 14px;
   font-weight: 500;
   transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
 .lp-exp-btn-primary {
   background: var(--lp-primary);
-  border: 1px solid rgba(165, 153, 245, 0.48);
+  border: 1px solid var(--lp-primary);
   color: #ffffff;
 }
 .lp-exp-btn-primary:hover {
-  background: #5a4bb8;
-  border-color: #a599f5;
+  background: var(--lp-primary-hover);
+  border-color: var(--lp-primary-hover);
 }
 .lp-exp-btn-secondary {
-  background: var(--lp-navy-card);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  color: #f1f5f9;
+  background: #ffffff;
+  border: 1px solid rgba(72, 58, 160, 0.16);
+  color: var(--lp-navy);
 }
 .lp-exp-btn-secondary:hover {
-  background: var(--lp-navy-active);
-  border-color: var(--lp-primary-soft);
-  color: #ffffff;
+  border-color: var(--lp-primary);
+  color: var(--lp-primary);
 }
 .lp-exp-icon-btn {
   width: 44px;
   height: 44px;
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  background: var(--lp-navy-card);
-  color: #cbd5e1;
+  border-radius: 11px;
+  border: 1px solid rgba(72, 58, 160, 0.14);
+  background: #ffffff;
+  color: var(--lp-navy);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1249,22 +1250,22 @@
 }
 .lp-exp-icon-btn:hover,
 .lp-exp-icon-btn[aria-pressed='true'] {
-  background: var(--lp-navy-active);
-  border-color: var(--lp-primary-soft);
+  background: var(--lp-primary);
+  border-color: var(--lp-primary);
   color: #ffffff;
 }
 
-/* Full-Bleed Kinetic Moving-Card Ribbon */
+/* Full-Bleed Moving-Card Ribbon (Serene Light Card Grammar) */
 .lp-marquee-viewport {
   position: relative;
   width: 100%;
   overflow: hidden;
-  padding: 12px 0 8px;
+  padding: 12px 0 16px;
   cursor: grab;
   user-select: none;
   touch-action: pan-y;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
 }
 .lp-marquee-viewport.is-dragging {
   cursor: grabbing;
@@ -1280,131 +1281,96 @@
   will-change: transform;
 }
 .landing .lp-experiences .lp-story-card {
+  position: relative;
   flex: none;
-  width: clamp(300px, 27vw, 396px);
-  min-height: 248px;
-  padding: 24px 26px;
-  border-radius: 16px;
-  background: var(--lp-navy-card);
-  color: #f8fafc;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  width: clamp(304px, 27vw, 392px);
+  min-height: 224px;
+  padding: 26px 26px 22px;
+  border-radius: 18px;
+  background: #ffffff;
+  color: var(--lp-navy);
+  border: 1px solid rgba(72, 58, 160, 0.12);
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 24px;
   text-align: left;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 240ms ease, background-color 240ms ease;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 240ms ease;
+}
+.landing .lp-experiences .lp-story-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--lp-primary);
+}
+.landing .lp-experiences .lp-story-card.is-student::before {
+  background: var(--lp-gold);
 }
 .landing .lp-experiences .lp-story-card:hover {
-  transform: translateY(-6px);
-  background: var(--lp-navy-active);
-  border-color: rgba(139, 124, 232, 0.56);
+  transform: translateY(-4px);
+  border-color: rgba(72, 58, 160, 0.3);
+  box-shadow: 0 12px 28px rgba(72, 58, 160, 0.1);
 }
 .landing .lp-experiences .lp-story-card > * {
   background: transparent;
 }
-.lp-story-card-top {
+.lp-story-body {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  background: transparent;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
 }
-.lp-story-index {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: #64748b;
-}
-.lp-story-role {
+.lp-story-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 8px;
   font-size: 12px;
-  font-weight: 500;
-  color: #cbd5e1;
+  font-weight: 600;
+  line-height: 1.2;
 }
-.lp-story-role i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.lp-story-pill.is-dentist {
+  background: #eceaf7;
+  color: var(--lp-primary);
 }
-.lp-story-role.is-dentist i {
-  background: var(--lp-gold-soft);
-}
-.lp-story-role.is-student i {
-  background: #a599f5;
+.lp-story-pill.is-student {
+  background: #f6f1e3;
+  color: #7d6931;
 }
 .lp-story-quote {
   margin: 0;
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: clamp(18px, 1.4vw, 21px);
-  line-height: 1.48;
-  letter-spacing: -0.015em;
-  color: #f8fafc;
+  font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.62;
+  color: var(--lp-navy);
   overflow-wrap: anywhere;
 }
-.lp-story-mark {
-  display: inline-block;
-  margin-right: 4px;
-  color: var(--lp-primary-soft);
-  font-size: 1.25em;
-  line-height: 1;
-}
 .lp-story-author {
-  display: flex;
-  align-items: center;
-  gap: 12px;
   padding-top: 16px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  border-top: 1px solid rgba(72, 58, 160, 0.1);
 }
-.lp-story-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: #1b2540;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  font-weight: 600;
-  color: #f8fafc;
-  flex: none;
-}
-.lp-story-avatar.is-dentist {
-  border-color: rgba(228, 211, 162, 0.36);
-  color: var(--lp-gold-soft);
-}
-.lp-story-avatar.is-student {
-  border-color: rgba(165, 153, 245, 0.38);
-  color: #c7befa;
-}
-.lp-story-author > div strong {
+.lp-story-author strong {
   display: block;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--lp-navy);
   line-height: 1.25;
 }
-.lp-story-author > div span {
+.lp-story-author span {
   display: block;
-  font-size: 12.5px;
-  color: #94a3b8;
-  margin-top: 2px;
-}
-.landing .lp-marquee-hint {
-  text-align: center;
-  margin: 22px auto 0;
-  font-size: 12.5px;
-  color: #94a3b8;
+  font-size: 13px;
+  color: var(--lp-ink-subtle);
+  margin-top: 3px;
 }
 .lp-story-empty {
   padding-block: 28px;
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
-  color: #94a3b8;
+  border-top: 1px solid rgba(72, 58, 160, 0.14);
+  color: var(--lp-ink-muted);
   text-align: left;
 }
 

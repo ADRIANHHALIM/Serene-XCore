@@ -243,7 +243,7 @@
 }
 
 .lp-end { background: linear-gradient(160deg,#102543 22%,#356a89 78%,#6fa7c2); color: #fff; padding-top: clamp(56px,8vw,120px) }
-.lp-faq { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(24px,6vw,88px); padding-bottom: clamp(56px,8vw,120px) }
+.lp-faq { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(24px,6vw,88px); min-height: 100svh; align-content: center; padding-bottom: clamp(56px,8vw,120px) }
 .lp-faq h2 { max-width: 12ch }
 .lp-faq details { background: #f5f8fa; color: #12293a; border-radius: 11px; margin-bottom: 11px }
 .lp-faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 17px 20px; cursor: pointer; list-style: none }
@@ -251,7 +251,7 @@
 .lp-faq summary svg { flex: none }
 .lp-faq details[open] svg { transform: rotate(45deg) }
 .lp-faq details p { margin: 0; padding: 0 20px 18px }
-.landing .lp-footer { width: 100vw; margin-left: calc(50% - 50vw); background: linear-gradient(#24516a,#081b2a 82%); color: white; border-radius: 0; padding: clamp(26px,5vw,72px) }
+.landing .lp-footer { background: linear-gradient(#24516a,#081b2a 82%); color: white; border-radius: clamp(18px,3vw,38px) clamp(18px,3vw,38px) 0 0; padding: clamp(26px,5vw,72px) }
 .lp-footer-wordmark { display: flex; align-items: center; justify-content: center; gap: .16em; white-space: nowrap; font-size: clamp(32px,10vw,152px); line-height: 1.06; letter-spacing: -.065em; font-weight: 550 }
 .lp-footer-wordmark img { width: .68em; height: .68em; object-fit: contain }
 .lp-footer-row { margin-top: clamp(28px,6vw,88px); border-top: 1px solid #a2bdcc66; padding-top: 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 22px }

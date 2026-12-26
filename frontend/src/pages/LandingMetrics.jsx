@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { http } from '../utils/httpClient';
@@ -7,6 +7,121 @@ function formatMetric(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   if (value >= 0 && value < 10) return String(value).padStart(2, '0');
   return new Intl.NumberFormat('id-ID').format(value);
+}
+
+/**
+ * SpeedingNumber: kinetic counter that accelerates through blurred intermediate frames
+ * and decelerates razor-sharp onto the exact real value (on viewport entry and live updates).
+ */
+function SpeedingNumber({ value, visible, delayMs = 0 }) {
+  const [display, setDisplay] = useState(() => (typeof value === 'number' ? formatMetric(value) : '—'));
+  const spanRef = useRef(null);
+  const prevTargetRef = useRef(null);
+
+  useEffect(() => {
+    const el = spanRef.current;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      setDisplay('—');
+      if (el) {
+        el.style.filter = 'none';
+        el.style.transform = 'none';
+      }
+      return undefined;
+    }
+
+    if (!visible) return undefined;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      prevTargetRef.current = value;
+      setDisplay(formatMetric(value));
+      if (el) {
+        el.style.filter = 'none';
+        el.style.transform = 'none';
+      }
+      return undefined;
+    }
+
+    const from = prevTargetRef.current;
+    const isInitial = from === null;
+    if (from === value) {
+      setDisplay(formatMetric(value));
+      return undefined;
+    }
+    prevTargetRef.current = value;
+
+    const duration = isInitial ? 760 : 480;
+    // Build a crisp sequence of values so even small real counts (e.g. 03, 05, 06) get a true speed-blur rush
+    const stepCount = isInitial ? 14 : 8;
+    const startVal = isInitial ? 0 : from;
+    const seq = [];
+    for (let i = 0; i < stepCount; i += 1) {
+      const frac = i / stepCount;
+      if (Math.abs(value - startVal) >= stepCount) {
+        seq.push(Math.round(startVal + (value - startVal) * frac));
+      } else {
+        // Rapid rolling reel burst that lands cleanly on the true value
+        const baseOffset = isInitial ? stepCount - i : stepCount - i;
+        seq.push(Math.max(0, (value + baseOffset) % Math.max(10, value + 6)));
+      }
+    }
+    seq.push(value);
+
+    let rafId = 0;
+    let timerId = 0;
+    let lastShown = '';
+
+    const run = () => {
+      const startTime = performance.now();
+      const tick = (now) => {
+        const t = Math.min(1, (now - startTime) / duration);
+        // Smooth cubic ease-out so velocity starts high (speed blur) and settles crisp
+        const eased = 1 - Math.pow(1 - t, 3);
+        const speed = 3 * Math.pow(1 - t, 2); // derivative of eased in [0..3], peaks at start -> 0 at end
+        const idx = Math.min(seq.length - 1, Math.floor(eased * (seq.length - 1)));
+        const nextText = formatMetric(t >= 1 ? value : seq[idx]);
+        if (nextText !== lastShown) {
+          lastShown = nextText;
+          setDisplay(nextText);
+        }
+
+        if (el) {
+          const blurPx = t >= 1 ? 0 : Math.min(4.2, speed * 1.45);
+          const stretchY = t >= 1 ? 1 : 1 + Math.min(0.14, speed * 0.045);
+          const shiftY = t >= 1 ? 0 : (1 - eased) * 10;
+          el.style.filter = blurPx > 0.08 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
+          el.style.transform =
+            t >= 1 ? 'none' : `translate3d(0, ${shiftY.toFixed(2)}px, 0) scaleY(${stretchY.toFixed(3)})`;
+        }
+
+        if (t < 1) {
+          rafId = requestAnimationFrame(tick);
+        }
+      };
+      rafId = requestAnimationFrame(tick);
+    };
+
+    if (delayMs > 0 && isInitial) {
+      timerId = window.setTimeout(run, delayMs);
+    } else {
+      run();
+    }
+
+    return () => {
+      window.clearTimeout(timerId);
+      cancelAnimationFrame(rafId);
+      if (el) {
+        el.style.filter = 'none';
+        el.style.transform = 'none';
+      }
+    };
+  }, [value, visible, delayMs]);
+
+  return (
+    <span className="lp-speed-num" ref={spanRef}>
+      {display}
+    </span>
+  );
 }
 
 async function fetchPublicStats(signal) {
@@ -30,6 +145,23 @@ async function fetchPublicStats(signal) {
 export default function LandingMetrics() {
   const { isAuthenticated } = useAuth();
   const [stats, setStats] = useState(null);
+  const [inView, setInView] = useState(false);
+  const sectionRef = useRef(null);
+
+  useEffect(() => {
+    const node = sectionRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setInView(true);
+        }
+      },
+      { threshold: 0.25 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,12 +205,13 @@ export default function LandingMetrics() {
     { value: stats?.dentists, label: 'Dokter gigi aktif' },
     { value: stats?.students, label: 'Mahasiswa terdaftar' },
     { value: stats?.analyzed_patients, label: 'Pasien telah dianalisis' },
-    { value: stats?.total_studies, label: 'Studi radiografi tersimpan' },
+    { value: stats?.total_studies, label: 'Studi radiografi diunggah' },
   ];
 
   return (
     <section
       id="dampak"
+      ref={sectionRef}
       className="lp-metrics"
       aria-labelledby="lp-metrics-heading"
     >
@@ -105,18 +238,20 @@ export default function LandingMetrics() {
           </h2>
           <p className="lp-metrics-lead">
             Angka berikut diambil langsung dari pengguna aktif dokter gigi,
-            mahasiswa kedokteran gigi, dan jumlah pasien yang studinya telah
-            dianalisis di Serene&nbsp;X&#8209;Core.
+            mahasiswa kedokteran gigi, serta jumlah studi radiografi nyata yang
+            diunggah dan dianalisis di Serene&nbsp;X&#8209;Core.
           </p>
           <Link className="lp-metrics-cta" to={isAuthenticated ? '/x-core' : '/login'}>
             {isAuthenticated ? 'Buka Portal' : 'Masuk Portal'}
           </Link>
 
           <dl className="lp-metrics-grid" aria-live="polite">
-            {items.map((item) => (
+            {items.map((item, idx) => (
               <div key={item.label} className="lp-metric-cell">
                 <dt>{item.label}</dt>
-                <dd>{formatMetric(item.value)}</dd>
+                <dd>
+                  <SpeedingNumber value={item.value} visible={inView} delayMs={idx * 85} />
+                </dd>
               </div>
             ))}
           </dl>

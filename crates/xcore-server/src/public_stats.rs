@@ -20,18 +20,30 @@ pub async fn get(
            FROM xcore_users
            WHERE is_active = TRUE
              AND 'dentist' = ANY(roles)
-             AND lower(email) NOT LIKE '%@xcore.test') AS dentists,
+             AND lower(email) NOT LIKE '%@xcore.test'
+             AND lower(email) NOT LIKE '%@example.%') AS dentists,
           (SELECT COUNT(*)::BIGINT
            FROM xcore_users
            WHERE is_active = TRUE
              AND 'student' = ANY(roles)
-             AND lower(email) NOT LIKE '%@xcore.test') AS students,
-          (SELECT COUNT(DISTINCT COALESCE('p:' || patient_id::text, 's:' || id::text))::BIGINT
-           FROM imaging_studies
-           WHERE status <> 'failed') AS analyzed_patients,
+             AND lower(email) NOT LIKE '%@xcore.test'
+             AND lower(email) NOT LIKE '%@example.%') AS students,
+          (SELECT COUNT(DISTINCT COALESCE('p:' || s.patient_id::text, 's:' || s.id::text))::BIGINT
+           FROM imaging_studies s
+           JOIN xcore_users u ON u.id = s.dentist_id
+           WHERE u.is_active = TRUE
+             AND lower(u.email) NOT LIKE '%@xcore.test'
+             AND lower(u.email) NOT LIKE '%@example.%'
+             AND s.status = 'ready'
+             AND s.size_in_bytes > 0) AS analyzed_patients,
           (SELECT COUNT(*)::BIGINT
-           FROM imaging_studies
-           WHERE status <> 'failed') AS total_studies
+           FROM imaging_studies s
+           JOIN xcore_users u ON u.id = s.dentist_id
+           WHERE u.is_active = TRUE
+             AND lower(u.email) NOT LIKE '%@xcore.test'
+             AND lower(u.email) NOT LIKE '%@example.%'
+             AND s.status = 'ready'
+             AND s.size_in_bytes > 0) AS total_studies
         "#,
     )
     .fetch_one(state.require_db()?)

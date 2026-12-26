@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight } from 'lucide-react';
 import './auth.css';
 
 const SLIDES = [
@@ -18,13 +17,21 @@ const SLIDES = [
   },
 ];
 
+const SLIDE_INTERVAL_MS = 4500;
+
 export default function AuthShell({ title, subtitle, children, footer }) {
   const [slideIndex, setSlideIndex] = useState(0);
   const current = SLIDES[slideIndex];
 
-  const stepSlide = (delta) => {
-    setSlideIndex((prev) => (prev + delta + SLIDES.length) % SLIDES.length);
-  };
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        setSlideIndex((prev) => (prev + 1) % SLIDES.length);
+      }
+    }, SLIDE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, []);
 
   return (
     <div className="xc-auth" lang="id">
@@ -61,24 +68,18 @@ export default function AuthShell({ title, subtitle, children, footer }) {
           />
           <div className="xc-auth-scrim" aria-hidden="true" />
 
-          <div className="xc-auth-caption-bar">
-            <p className="xc-auth-meta">{current.meta}</p>
-            <p className="xc-auth-quote">{current.caption}</p>
-            <div className="xc-auth-controls">
-              <button
-                type="button"
-                onClick={() => stepSlide(-1)}
-                aria-label="Sorotan sebelumnya"
-              >
-                <ArrowLeft size={16} strokeWidth={1.8} />
-              </button>
-              <button
-                type="button"
-                onClick={() => stepSlide(1)}
-                aria-label="Sorotan berikutnya"
-              >
-                <ArrowRight size={16} strokeWidth={1.8} />
-              </button>
+          <div className="xc-auth-caption-bar" aria-live="polite">
+            <div key={slideIndex} className="xc-auth-slide">
+              <p className="xc-auth-meta">{current.meta}</p>
+              <p className="xc-auth-quote">{current.caption}</p>
+            </div>
+            <div className="xc-auth-indicators" aria-hidden="true">
+              {SLIDES.map((slide, idx) => (
+                <span
+                  key={slide.meta}
+                  className={idx === slideIndex ? 'is-active' : undefined}
+                />
+              ))}
             </div>
           </div>
         </div>

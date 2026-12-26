@@ -13,6 +13,7 @@ const SideBar = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const isApprovalsRoute = location.pathname.startsWith('/student-approvals');
+  const isWorkspaceRoute = location.pathname.startsWith('/x-core');
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
   const isDentist = isDentistUser(user);
   const isStudent = isStudentUser(user);
@@ -153,7 +154,7 @@ const SideBar = () => {
                 {!isCollapsed && (
                   <div>
                     <h1 className="text-lg font-semibold text-primary">X-Core</h1>
-                    <p className="text-xs text-secondary">Dentist Workspace</p>
+                    <p className="text-xs text-secondary">{isStudent ? 'Student Workspace' : 'Dentist Workspace'}</p>
                   </div>
                 )}
               </div>
@@ -176,11 +177,11 @@ const SideBar = () => {
             <div className="relative group">
               <button
                 type="button"
-                onClick={() => navigate('/')}
-                className={`w-full flex items-center rounded-lg transition ${!isApprovalsRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
+                onClick={() => navigate('/x-core')}
+                className={`w-full flex items-center rounded-lg transition ${isWorkspaceRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                   isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
                 }`}
-                title={isCollapsed ? 'X-Core Workspace' : undefined}
+                title={isCollapsed ? 'X-Core Gallery' : undefined}
               >
                 <div className="w-5 h-5 flex items-center justify-center">
                   <Icon name="Cpu" size={20} />
@@ -188,7 +189,7 @@ const SideBar = () => {
                 {!isCollapsed && (
                   <div className="flex-1 text-left">
                     <div className="font-medium text-sm">X-Core</div>
-                    <div className={`text-xs ${!isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>Clinical Imaging Workspace</div>
+                    <div className={`text-xs ${isWorkspaceRoute ? 'opacity-75' : 'text-secondary'}`}>Gallery &amp; Workstation</div>
                   </div>
                 )}
               </button>
@@ -290,7 +291,7 @@ const SideBar = () => {
                       {user?.name || user?.email || 'Loading...'}
                     </p>
                     <p className={`text-xs truncate ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
-                      Dentist
+                      {isStudent ? 'Student' : 'Dentist'}
                     </p>
                   </div>
                 )}

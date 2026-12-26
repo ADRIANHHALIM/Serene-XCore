@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import { http } from '../utils/httpClient';
 
 function formatMetric(value) {
@@ -27,6 +28,7 @@ async function fetchPublicStats(signal) {
 }
 
 export default function LandingMetrics() {
+  const { isAuthenticated } = useAuth();
   const [stats, setStats] = useState(null);
 
   useEffect(() => {
@@ -106,8 +108,8 @@ export default function LandingMetrics() {
             mahasiswa kedokteran gigi, dan jumlah pasien yang studinya telah
             dianalisis di Serene&nbsp;X&#8209;Core.
           </p>
-          <Link className="lp-metrics-cta" to="/login">
-            Masuk Portal
+          <Link className="lp-metrics-cta" to={isAuthenticated ? '/x-core' : '/login'}>
+            {isAuthenticated ? 'Buka Portal' : 'Masuk Portal'}
           </Link>
 
           <dl className="lp-metrics-grid" aria-live="polite">

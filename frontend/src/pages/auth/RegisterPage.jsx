@@ -24,7 +24,7 @@ export default function RegisterPage() {
         email: email.trim(),
         password,
       });
-      navigate('/', { replace: true });
+      navigate('/x-core', { replace: true });
     } catch (err) {
       setError(err.message || 'Registrasi gagal.');
     } finally {

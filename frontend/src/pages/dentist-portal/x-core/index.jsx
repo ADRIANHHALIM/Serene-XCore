@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import SideBar from '../ui/SideBar';
 import Gallery from './components/Gallery';
@@ -16,6 +16,7 @@ import { getCaptureDetail } from './utils/capturesApi';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
 
 const XCore = ({
+    section = 'gallery',
     portal = 'dentist',
     SidebarComponent = SideBar,
     readOnly = false,
@@ -24,24 +25,26 @@ const XCore = ({
 }) => {
     const { isEmbedMode, embedScope } = useAuth();
     const embedPermissions = resolveEmbedPermissions(isEmbedMode, embedScope);
+    const { studyId: routeStudyId } = useParams();
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
     const returnApprovalId = searchParams.get('approvalId');
+    const requestedStudyId = routeStudyId || searchParams.get('studyId') || embedPermissions.scopedStudyId;
     const reviewStudyId = !isEmbedMode && portal === 'dentist' && searchParams.get('readOnly') === '1'
-        && /^[1-9][0-9]*$/.test(searchParams.get('studyId')) ? searchParams.get('studyId') : null;
+        && /^[1-9][0-9]*$/.test(requestedStudyId || '') ? requestedStudyId : null;
     const effectiveReadOnly = Boolean(readOnly || embedPermissions.isReadOnly || reviewStudyId);
     const effectiveAllowUpload = Boolean(allowUpload && !effectiveReadOnly);
 
-    const requestedStudyId = searchParams.get('studyId') || embedPermissions.scopedStudyId;
     const requestedSeriesUid = searchParams.get('seriesUid') || null;
     const requestedViewMode = searchParams.get('viewMode') || null;
+    const requestedCaseId = searchParams.get('caseId') || null;
     const [consumedInitialSeries, setConsumedInitialSeries] = useState(false);
     const [showUploader, setShowUploader] = useState(false);
     const [activeStudy, setActiveStudy] = useState(null);
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const [studiesCache, setStudiesCache] = useState(null);
-    const [showAnalysisCases, setShowAnalysisCases] = useState(false);
-    const [initialCaseId, setInitialCaseId] = useState(null);
+    const [showAnalysisCases, setShowAnalysisCases] = useState(section === 'cases');
+    const [initialCaseId, setInitialCaseId] = useState(requestedCaseId);
     const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
     const [analysisContext, setAnalysisContext] = useState(null);
@@ -53,12 +56,65 @@ const XCore = ({
         effectiveReadOnly || study?.readOnly || (study?.xcoreAccessScope === 'shared_with_me' && !study?.canEditSharedStudy)
     );
 
+    const buildWorkstationUrl = (study, opts = {}) => {
+        const params = new URLSearchParams();
+        const seriesUid = opts.seriesUid ?? study?.selectedSeriesUid;
+        const viewMode = opts.viewMode ?? study?.preferredViewerType;
+        if (seriesUid) params.set('seriesUid', seriesUid);
+        if (viewMode) params.set('viewMode', viewMode);
+        if (effectiveReadOnly || searchParams.get('readOnly') === '1') params.set('readOnly', '1');
+        if (returnApprovalId) params.set('approvalId', returnApprovalId);
+        const qs = params.toString();
+        return `/x-core/workstation/${encodeURIComponent(study.id)}${qs ? `?${qs}` : ''}`;
+    };
+
+    // Keep internal view state synchronized with URL route transitions (Back/Forward/Sidebar clicks)
+    useEffect(() => {
+        if (isEmbedMode) return;
+        if (section === 'gallery') {
+            setActiveStudy(null);
+            setActiveDerivedCapture(null);
+            setComparisonStudies(null);
+            setShowAnalysisCases(false);
+            setGalleryReturnTarget(null);
+            setConsumedInitialSeries(false);
+        } else if (section === 'study' || section === 'captures') {
+            setActiveStudy(null);
+            setActiveDerivedCapture(null);
+            setComparisonStudies(null);
+            setShowAnalysisCases(false);
+            setConsumedInitialSeries(false);
+            if (routeStudyId) {
+                setGalleryReturnTarget({ studyId: routeStudyId, openCaptures: section === 'captures' });
+            }
+        } else if (section === 'cases') {
+            setActiveStudy(null);
+            setActiveDerivedCapture(null);
+            setComparisonStudies(null);
+            setInitialCaseId(requestedCaseId);
+            setShowAnalysisCases(true);
+        } else if (section === 'workstation') {
+            setShowAnalysisCases(false);
+            setConsumedInitialSeries(false);
+            if (activeStudy && routeStudyId && String(activeStudy.id) !== String(routeStudyId)) {
+                setActiveStudy(null);
+                setActiveDerivedCapture(null);
+            }
+        }
+    }, [section, routeStudyId, requestedCaseId, isEmbedMode]);
+
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
         setReturnToCaseId(null);
         setConsumedInitialSeries(true);
         setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
         setActiveStudy(study ? { ...study, readOnly: isStudyReadOnly(study) } : null);
+        if (!isEmbedMode && study?.id) {
+            const targetUrl = buildWorkstationUrl(study);
+            if (section !== 'workstation' || String(routeStudyId) !== String(study.id)) {
+                navigate(targetUrl);
+            }
+        }
     };
 
     const [storageStats, setStorageStats] = useState({ usage: 0, limit: 10 * 1024 * 1024 * 1024, percent: 0 });
@@ -154,7 +210,10 @@ const XCore = ({
                                     {!effectiveReadOnly && (
                                         <button
                                             type="button"
-                                            onClick={() => setShowAnalysisCases(true)}
+                                            onClick={() => {
+                                                if (!isEmbedMode) navigate('/x-core/cases');
+                                                else setShowAnalysisCases(true);
+                                            }}
                                             className="flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
                                         >
                                             <AppIcon name="Files" size={16} />
@@ -204,8 +263,34 @@ const XCore = ({
                                 initialStudyId={requestedStudyId || galleryReturnTarget?.studyId || null}
                                 initialSeriesUid={consumedInitialSeries ? null : requestedSeriesUid}
                                 initialViewMode={consumedInitialSeries ? null : requestedViewMode}
-                                initialStudyCapturesId={galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null}
-                                onExitStudyDetails={() => setGalleryReturnTarget(null)}
+                                autoOpenWorkstation={section === 'workstation' && !consumedInitialSeries}
+                                initialStudyCapturesId={section === 'captures' ? requestedStudyId : (galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null)}
+                                onOpenStudyDetails={(study) => {
+                                    if (!isEmbedMode && study?.id) {
+                                        const params = new URLSearchParams();
+                                        if (effectiveReadOnly || searchParams.get('readOnly') === '1') params.set('readOnly', '1');
+                                        if (returnApprovalId) params.set('approvalId', returnApprovalId);
+                                        const qs = params.toString();
+                                        navigate(`/x-core/studies/${encodeURIComponent(study.id)}${qs ? `?${qs}` : ''}`);
+                                    }
+                                }}
+                                onToggleCaptures={(study, open) => {
+                                    if (!isEmbedMode && study?.id) {
+                                        navigate(open
+                                            ? `/x-core/studies/${encodeURIComponent(study.id)}/captures`
+                                            : `/x-core/studies/${encodeURIComponent(study.id)}`);
+                                    }
+                                }}
+                                onExitStudyDetails={() => {
+                                    setGalleryReturnTarget(null);
+                                    if (!isEmbedMode) {
+                                        if (portal === 'dentist' && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
+                                            navigate(`/student-approvals?approvalId=${returnApprovalId}`);
+                                        } else {
+                                            navigate('/x-core');
+                                        }
+                                    }
+                                }}
                                 reviewStudyId={reviewStudyId}
                                 studiesEndpoint={studiesEndpoint}
                                 readOnly={effectiveReadOnly}
@@ -220,22 +305,31 @@ const XCore = ({
                                     setComparisonStudies(null);
                                     setGalleryReturnTarget(sourceContext || { studyId: capture.study_id, openCaptures: true });
                                     setActiveDerivedCapture(capture);
-                                    setActiveStudy(study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: isStudyReadOnly(study) } : null);
+                                    const nextStudy = study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: isStudyReadOnly(study) } : null;
+                                    setActiveStudy(nextStudy);
+                                    if (!isEmbedMode && nextStudy?.id) {
+                                        navigate(buildWorkstationUrl(nextStudy));
+                                    }
                                 }}
                                 onOpenSourceView={(capture, study) => {
                                     setComparisonStudies(null);
                                     setGalleryReturnTarget({ studyId: capture.study_id, openCaptures: true });
                                     setActiveDerivedCapture(null);
-                                    setActiveStudy(study ? {
+                                    const nextStudy = study ? {
                                         ...study,
                                         selectedSeriesUid: capture.series_uid,
                                         preferredViewerType: capture.capture_mode === 'mpr_native' ? 'slice' : '3d',
                                         readOnly: isStudyReadOnly(study),
-                                    } : null);
+                                    } : null;
+                                    setActiveStudy(nextStudy);
+                                    if (!isEmbedMode && nextStudy?.id) {
+                                        navigate(buildWorkstationUrl(nextStudy));
+                                    }
                                 }}
                                 onOpenAnalysisCase={(caseId) => {
                                     setInitialCaseId(caseId);
-                                    setShowAnalysisCases(true);
+                                    if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
+                                    else setShowAnalysisCases(true);
                                 }}
                                 onCaptureDeleted={() => {
                                     fetchStorage();
@@ -254,16 +348,33 @@ const XCore = ({
                                             navigate(`/student-approvals?approvalId=${returnApprovalId}`, { replace: true });
                                             return;
                                         }
+                                        const returnStudyId = activeStudy?.id || galleryReturnTarget?.studyId;
+                                        const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
                                         setActiveStudy(null);
                                         setActiveDerivedCapture(null);
                                         if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
                                             if (returnToCaseId) setInitialCaseId(returnToCaseId);
-                                            setShowAnalysisCases(true);
+                                            if (!isEmbedMode) {
+                                                navigate(`/x-core/cases${returnToCaseId ? `?caseId=${encodeURIComponent(returnToCaseId)}` : ''}`);
+                                            } else {
+                                                setShowAnalysisCases(true);
+                                            }
+                                            return;
+                                        }
+                                        if (!isEmbedMode) {
+                                            if (returnStudyId) {
+                                                navigate(openedCaptures
+                                                    ? `/x-core/studies/${encodeURIComponent(returnStudyId)}/captures`
+                                                    : `/x-core/studies/${encodeURIComponent(returnStudyId)}`);
+                                            } else {
+                                                navigate('/x-core');
+                                            }
                                         }
                                     }}
                                     onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
                                         setInitialCaseId(caseId);
-                                        setShowAnalysisCases(true);
+                                        if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
+                                        else setShowAnalysisCases(true);
                                     } : null}
                                     analysisCaseContext={effectiveReadOnly || isStudyReadOnly(activeStudy) ? null : analysisContext}
                                     onCaptureForCase={!effectiveReadOnly && !isStudyReadOnly(activeStudy) && analysisContext ? async (renders) => {
@@ -299,6 +410,9 @@ const XCore = ({
                         setShowAnalysisCases(false);
                         setInitialCaseId(null);
                         setReturnToCaseId(null);
+                        if (!isEmbedMode && section === 'cases') {
+                            navigate('/x-core');
+                        }
                     }}
                     onOpenItem={async (analysisCase, item, study, options = {}) => {
                         if (!study) return;
@@ -326,12 +440,19 @@ const XCore = ({
                         });
                         setShowAnalysisCases(false);
                         setInitialCaseId(null);
-                        setActiveStudy({
+                        const nextStudy = {
                             ...study,
                             readOnly: itemReadOnly,
                             selectedSeriesUid: item.series_uid,
                             selectedSeriesType: item.viewer_type === '2d' ? '2D Image' : '3D Volume',
-                        });
+                        };
+                        setActiveStudy(nextStudy);
+                        if (!isEmbedMode && study?.id) {
+                            navigate(buildWorkstationUrl(nextStudy, {
+                                seriesUid: item.series_uid,
+                                viewMode: item.viewer_type === '2d' ? '2d' : '3d',
+                            }));
+                        }
                     }}
                 />
             )}

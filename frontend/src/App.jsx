@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { ToastProvider } from './contexts/ToastContext';
@@ -16,6 +16,7 @@ const StudentApprovalsPage = React.lazy(() => import('./pages/dentist-portal/x-c
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isEmbedMode, embedAuthError, loading } = useAuth();
+  const location = useLocation();
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
@@ -41,30 +42,59 @@ function ProtectedRoute({ children }) {
         </div>
       );
     }
-    return <Navigate to="/login" replace />;
+    const from = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to="/login" state={{ from }} replace />;
   }
   return children;
 }
 
 function GuestOnlyRoute({ children }) {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
   if (loading) return null;
   if (isAuthenticated) {
-    return <Navigate to="/" replace />;
+    const dest = location.state?.from && location.state.from !== '/login' && location.state.from !== '/register'
+      ? location.state.from
+      : '/x-core';
+    return <Navigate to={dest} replace />;
   }
   return children;
 }
 
 function Home() {
-  const { loading, isAuthenticated, isEmbedMode } = useAuth();
-  if (!loading && !isAuthenticated && !isEmbedMode) return <Landing />;
-  return <ProtectedRoute><WorkspaceEntry /></ProtectedRoute>;
+  const { isAuthenticated, isEmbedMode } = useAuth();
+  const [searchParams] = useSearchParams();
+
+  // Preserve SereneApps iframe embed entry on root `/`
+  if (isEmbedMode) {
+    return <ProtectedRoute><WorkspaceEntry /></ProtectedRoute>;
+  }
+
+  // Backward-compatibility redirect for legacy `/?studyId=...` deep links
+  const legacyStudyId = searchParams.get('studyId');
+  if (legacyStudyId && isAuthenticated) {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('studyId');
+    const qs = nextParams.toString();
+    const targetBase = searchParams.get('seriesUid')
+      ? `/x-core/workstation/${encodeURIComponent(legacyStudyId)}`
+      : `/x-core/studies/${encodeURIComponent(legacyStudyId)}`;
+    return <Navigate to={qs ? `${targetBase}?${qs}` : targetBase} replace />;
+  }
+
+  return <Landing />;
 }
 
-function WorkspaceEntry() {
+function WorkspaceEntry({ section = 'gallery' }) {
   const { isEmbedMode, embedScope } = useAuth();
   const permissions = resolveEmbedPermissions(isEmbedMode, embedScope);
-  return <XCore readOnly={permissions.isReadOnly} allowUpload={permissions.canUpload} />;
+  return <XCore section={section} readOnly={permissions.isReadOnly} allowUpload={permissions.canUpload} />;
+}
+
+function FallbackRoute() {
+  const { isAuthenticated, loading } = useAuth();
+  if (loading) return null;
+  return <Navigate to={isAuthenticated ? '/x-core' : '/'} replace />;
 }
 
 export default function App() {
@@ -75,6 +105,7 @@ export default function App() {
           <BrowserRouter>
             <React.Suspense fallback={<p>Memuat X-Core…</p>}>
             <Routes>
+              <Route path="/" element={<Home />} />
               <Route
                 path="/login"
                 element={
@@ -92,16 +123,55 @@ export default function App() {
                 }
               />
               <Route path="/share/:token" element={<SharedStudyView />} />
-              <Route path="/" element={<Home />} />
               <Route
-              path="/student-approvals"
-              element={
-                <ProtectedRoute>
-                  <StudentApprovalsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
+                path="/x-core"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceEntry section="gallery" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/x-core/studies/:studyId"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceEntry section="study" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/x-core/studies/:studyId/captures"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceEntry section="captures" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/x-core/workstation/:studyId"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceEntry section="workstation" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/x-core/cases"
+                element={
+                  <ProtectedRoute>
+                    <WorkspaceEntry section="cases" />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/student-approvals"
+                element={
+                  <ProtectedRoute>
+                    <StudentApprovalsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="*" element={<FallbackRoute />} />
             </Routes>
             </React.Suspense>
           </BrowserRouter>

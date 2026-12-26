@@ -180,7 +180,7 @@ const StudentApprovalsPage = () => {
     <div className="flex min-h-screen bg-canvas text-primary">
       <div className="hidden md:block"><SideBar /></div>
       <main className="flex-1 min-w-0 p-3 md:p-6">
-        <Link to="/" className="mb-3 inline-flex min-h-11 items-center gap-2 px-2 text-sm font-semibold md:hidden">
+        <Link to="/x-core" className="mb-3 inline-flex min-h-11 items-center gap-2 px-2 text-sm font-semibold md:hidden">
           <Icon name="ArrowLeft" size={16} /> X-Core
         </Link>
         <div className="w-full space-y-5">
@@ -385,13 +385,15 @@ const StudentApprovalsPage = () => {
                           <div className="flex flex-wrap gap-2">
                             {selectedDetail.studies.map((st) => {
                               const openReadOnly = isDentist;
-                              const viewerHref = openReadOnly
-                                ? `/?studyId=${st.id}&readOnly=1`
-                                : `/?studyId=${st.id}`;
+                              const viewerParams = new URLSearchParams();
+                              if (openReadOnly) viewerParams.set('readOnly', '1');
+                              if (approvalIdParam) viewerParams.set('approvalId', approvalIdParam);
+                              const viewerQs = viewerParams.toString();
+                              const viewerTo = `/x-core/studies/${encodeURIComponent(st.id)}${viewerQs ? `?${viewerQs}` : ''}`;
                               return (
-                                <a
+                                <Link
                                   key={st.id}
-                                  href={viewerHref + returnParam}
+                                  to={viewerTo}
                                   className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500"
                                 >
                                   <Icon name="FolderOpen" size={13} />
@@ -400,7 +402,7 @@ const StudentApprovalsPage = () => {
                                     : selectedDetail.approval.status === 'revision_requested'
                                       ? `Perbaiki di Viewer: ${st.studyDescription || st.studyUid}`
                                       : `Open Viewer: ${st.studyDescription || st.studyUid}`}
-                                </a>
+                                </Link>
                               );
                             })}
                           </div>
@@ -495,36 +497,36 @@ const StudentApprovalsPage = () => {
                                     <div className="flex flex-wrap gap-1.5">
                                       {is3DSeries ? (
                                         <>
-                                          <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=3d${roParam}${returnParam}`}
+                                          <Link
+                                            to={`/x-core/workstation/${encodeURIComponent(studyId)}?seriesUid=${encodedSeries}&viewMode=3d${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
                                           >
                                             <Icon name="Box" size={12} />
                                             <span>3D</span>
-                                          </a>
-                                          <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=slice${roParam}${returnParam}`}
+                                          </Link>
+                                          <Link
+                                            to={`/x-core/workstation/${encodeURIComponent(studyId)}?seriesUid=${encodedSeries}&viewMode=slice${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
                                           >
                                             <Icon name="SlidersHorizontal" size={12} />
                                             <span>MPR</span>
-                                          </a>
-                                          <a
-                                            href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=linked${roParam}${returnParam}`}
+                                          </Link>
+                                          <Link
+                                            to={`/x-core/workstation/${encodeURIComponent(studyId)}?seriesUid=${encodedSeries}&viewMode=linked${roParam}${returnParam}`}
                                             className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-primary bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-primary hover:bg-primary/5"
                                           >
                                             <Icon name="LayoutGrid" size={12} />
                                             <span>Quad</span>
-                                          </a>
+                                          </Link>
                                         </>
                                       ) : (
-                                        <a
-                                          href={`/?studyId=${studyId}&seriesUid=${encodedSeries}&viewMode=2d${roParam}${returnParam}`}
+                                        <Link
+                                          to={`/x-core/workstation/${encodeURIComponent(studyId)}?seriesUid=${encodedSeries}&viewMode=2d${roParam}${returnParam}`}
                                           className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500"
                                         >
                                           <Icon name="Eye" size={12} />
                                           <span>{isDentist ? 'Review 2D (Read-Only)' : 'Buka 2D Viewer'}</span>
-                                        </a>
+                                        </Link>
                                       )}
                                     </div>
                                   )}

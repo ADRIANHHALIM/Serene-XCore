@@ -246,11 +246,14 @@ const Gallery = ({
     onOpenSourceView = null,
     onOpenAnalysisCase = null,
     onCaptureDeleted = null,
+    onOpenStudyDetails = null,
+    onToggleCaptures = null,
     onExitStudyDetails = null,
     reviewStudyId = null,
     initialStudyId = null,
     initialSeriesUid = null,
     initialViewMode = null,
+    autoOpenWorkstation = false,
     initialStudyCapturesId = null,
     studiesEndpoint = '/api/v1/x-core/studies',
     readOnly = false,
@@ -340,7 +343,13 @@ const Gallery = ({
     }, [onStudiesLoaded]);
 
     useEffect(() => {
-        if (!initialStudyId) return;
+        if (!initialStudyId) {
+            openedInitialStudyIdRef.current = null;
+            openedInitialSeriesKeyRef.current = null;
+            setSelectedStudyDetails(null);
+            setStudyCapturesOpen(false);
+            return;
+        }
         const matchingStudy = studiesWithSeries.find(
             (study) => String(study.id) === String(initialStudyId) || String(getStudyKey(study)) === String(initialStudyId),
         );
@@ -351,25 +360,25 @@ const Gallery = ({
             openedInitialStudyIdRef.current = String(initialStudyId);
         }
 
-        if (initialSeriesUid && Array.isArray(matchingStudy.series) && matchingStudy.series.length > 0) {
-            const seriesKey = `${initialStudyId}:${initialSeriesUid}:${initialViewMode || ''}`;
-            if (openedInitialSeriesKeyRef.current !== seriesKey) {
-                const matchedSeries = matchingStudy.series.find(
-                    (s) => String(s.series_uid) === String(initialSeriesUid)
-                );
-                if (matchedSeries && typeof onSelectStudy === 'function') {
-                    openedInitialSeriesKeyRef.current = seriesKey;
-                    onSelectStudy({
-                        ...matchingStudy,
-                        selectedSeriesUid: matchedSeries.series_uid,
-                        selectedSeriesType: matchedSeries.type,
-                        classification: matchedSeries.classification || matchingStudy.classification,
-                        ...(initialViewMode ? { preferredViewerType: initialViewMode } : {}),
-                    });
-                }
+        const shouldAutoOpenSeries = Boolean(initialSeriesUid || autoOpenWorkstation);
+        if (shouldAutoOpenSeries && Array.isArray(matchingStudy.series) && matchingStudy.series.length > 0) {
+            const matchedSeries = initialSeriesUid
+                ? matchingStudy.series.find((s) => String(s.series_uid) === String(initialSeriesUid))
+                : (matchingStudy.series.find((s) => s.status === 'ready') || matchingStudy.series[0]);
+            const resolvedSeriesUid = matchedSeries?.series_uid || initialSeriesUid || '';
+            const seriesKey = `${initialStudyId}:${resolvedSeriesUid}:${initialViewMode || ''}`;
+            if (matchedSeries && openedInitialSeriesKeyRef.current !== seriesKey && typeof onSelectStudy === 'function') {
+                openedInitialSeriesKeyRef.current = seriesKey;
+                onSelectStudy({
+                    ...matchingStudy,
+                    selectedSeriesUid: matchedSeries.series_uid,
+                    selectedSeriesType: matchedSeries.type,
+                    classification: matchedSeries.classification || matchingStudy.classification,
+                    ...(initialViewMode ? { preferredViewerType: initialViewMode } : {}),
+                });
             }
         }
-    }, [initialStudyId, initialSeriesUid, initialViewMode, onSelectStudy, studiesWithSeries]);
+    }, [initialStudyId, initialSeriesUid, initialViewMode, autoOpenWorkstation, onSelectStudy, studiesWithSeries]);
 
     useEffect(() => {
         return () => {
@@ -1323,7 +1332,10 @@ const Gallery = ({
                             <div className="flex items-center justify-between">
                                 <button
                                     type="button"
-                                    onClick={() => setStudyCapturesOpen(false)}
+                                    onClick={() => {
+                                        setStudyCapturesOpen(false);
+                                        onToggleCaptures?.(selectedStudy, false);
+                                    }}
                                     className="inline-flex items-center gap-2 text-xs font-semibold text-accent hover:underline"
                                 >
                                     <AppIcon name="ArrowLeft" size={14} />
@@ -1509,7 +1521,10 @@ const Gallery = ({
 
                             {/* Single Captures Folder Card — expands all captures in this study */}
                             <div
-                                onClick={() => setStudyCapturesOpen(true)}
+                                onClick={() => {
+                                    setStudyCapturesOpen(true);
+                                    onToggleCaptures?.(selectedStudy, true);
+                                }}
                                 className="group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-accent/40 cursor-pointer"
                             >
                                 <div className="space-y-4">
@@ -1548,6 +1563,7 @@ const Gallery = ({
                                         onClick={(e) => {
                                             e.stopPropagation();
                                             setStudyCapturesOpen(true);
+                                            onToggleCaptures?.(selectedStudy, true);
                                         }}
                                         className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm"
                                     >
@@ -2026,6 +2042,7 @@ const Gallery = ({
                                                     key={study.id}
                                                     onClick={() => {
                                                         setSelectedStudyDetails(study);
+                                                        onOpenStudyDetails?.(study);
                                                     }}
                                                     className="group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden transition hover:shadow-theme-lg cursor-pointer"
                                                 >
@@ -2247,7 +2264,10 @@ const Gallery = ({
                                                         <tr
                                                             key={study.id}
                                                             className="hover:bg-primary/5 transition cursor-pointer"
-                                                            onClick={() => setSelectedStudyDetails(study)}
+                                                            onClick={() => {
+                                                                setSelectedStudyDetails(study);
+                                                                onOpenStudyDetails?.(study);
+                                                            }}
                                                         >
                                                             <td className="px-6 py-4">
                                                                 <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${study.statusDisplay === 'Analyzed' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'
@@ -2287,7 +2307,10 @@ const Gallery = ({
                                                             <td className="px-6 py-4 text-secondary">{study.dateDisplay}</td>
                                                             <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
                                                                 <button
-                                                                    onClick={() => setSelectedStudyDetails(study)}
+                                                                    onClick={() => {
+                                                                setSelectedStudyDetails(study);
+                                                                onOpenStudyDetails?.(study);
+                                                            }}
                                                                     className="p-1.5 hover:bg-accent/10 rounded text-accent transition"
                                                                     title="Open Folder Details"
                                                                 >

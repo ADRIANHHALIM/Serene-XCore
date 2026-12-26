@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import Experiences from './Experiences';
 import LandingFooter from './LandingFooter';
 import LandingMetrics from './LandingMetrics';
@@ -16,17 +17,20 @@ const chapters = [
 ];
 
 function Navigation() {
+  const { isAuthenticated } = useAuth();
+  const portalHref = isAuthenticated ? '/x-core' : '/login';
+  const portalLabel = isAuthenticated ? 'Buka Portal' : 'Masuk Portal';
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState('radiografi');
   const menu = useRef(null);
   const toggle = useRef(null);
   useEffect(() => {
     function update() {
-      const current = chapters.filter(([id]) => document.getElementById(id).getBoundingClientRect().top <= window.innerHeight * .4);
+      const current = chapters.filter(([id]) => document.getElementById(id)?.getBoundingClientRect().top <= window.innerHeight * .4);
       setActive(current.at(-1)?.[0] || 'radiografi');
     }
     function dismiss(event) {
-      if (!menu.current.contains(event.target)) setOpen(false);
+      if (!menu.current?.contains(event.target)) setOpen(false);
     }
     update();
     window.addEventListener('scroll', update, { passive: true });
@@ -52,13 +56,13 @@ function Navigation() {
         {chapters.map(([id, label, Icon]) => <a key={id} href={'#'+id} onClick={() => setOpen(false)}>
           {Icon && <Icon/>}{label}
         </a>)}
-        <Link to="/login">Masuk Portal</Link>
+        <Link to={portalHref} onClick={() => setOpen(false)}>{portalLabel}</Link>
       </div>}
       {chapters.slice(1,4).map(([id,label,Icon]) => <a key={id} href={'#'+id} title={label} aria-label={label}
         aria-current={active === id ? 'location' : undefined} onClick={() => setOpen(false)}><Icon/></a>)}
-      <Link to="/login" aria-label="Masuk Portal" title="Masuk Portal"><UserRound/></Link>
+      <Link to={portalHref} aria-label={portalLabel} title={portalLabel}><UserRound/></Link>
     </nav>
-    <Link className="lp-login" to="/login">Masuk Portal</Link>
+    <Link className="lp-login" to={portalHref}>{portalLabel}</Link>
   </header>;
 }
 

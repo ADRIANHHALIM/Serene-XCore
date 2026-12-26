@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 
 const questions = [
   ['Apakah saya perlu menginstal aplikasi?', 'Workstation XCore dibuka langsung di browser. Masuk melalui portal untuk membuka ruang kerja.'],
@@ -10,6 +11,7 @@ const questions = [
 ];
 
 export default function LandingFooter() {
+  const { isAuthenticated } = useAuth();
   return <div className="lp-end" id="faq">
     <section className="lp-wrap lp-faq" aria-labelledby="faq-title">
       <div className="lp-faq-intro">
@@ -36,7 +38,9 @@ export default function LandingFooter() {
         XCore Series
       </div>
       <div className="lp-footer-row">
-        <Link className="lp-footer-login" to="/login">Masuk Portal</Link>
+        <Link className="lp-footer-login" to={isAuthenticated ? '/x-core' : '/login'}>
+          {isAuthenticated ? 'Buka Portal' : 'Masuk Portal'}
+        </Link>
         <nav aria-label="Tautan footer">
           <a href="#implant">CBCT &amp; implan</a>
           <a href="#dokter">Alur kolaborasi</a>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import AuthShell from './AuthShell';
@@ -7,6 +7,7 @@ import AuthShell from './AuthShell';
 export default function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -19,7 +20,10 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await login({ email: email.trim(), password });
-      navigate('/', { replace: true });
+      const dest = location.state?.from && location.state.from !== '/login' && location.state.from !== '/register'
+        ? location.state.from
+        : '/x-core';
+      navigate(dest, { replace: true });
     } catch (err) {
       setError(err.message || 'Gagal masuk ke X-Core.');
     } finally {

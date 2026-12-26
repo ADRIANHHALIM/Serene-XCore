@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import Viewer3D from './components/Viewer3D';
+import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import { buildSharedStudy } from './utils/sharedStudy.mjs';
 import { buildImagingUrl } from './utils/imagingUrl';
 
 const SharedStudyView = () => {
   const { token = '' } = useParams();
+  const isSmartphone = useIsSmartphone();
   const [study, setStudy] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -117,6 +119,18 @@ const SharedStudyView = () => {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (isSmartphone) {
+    return (
+      <WorkstationMobileNotice
+        variant="shared"
+        studyLabel={study.patientName || study.folderName}
+        modeLabel="Shared Read-Only Radiographic Workstation"
+        backLabel="Kembali ke Beranda"
+        onBack={() => { window.location.assign('/'); }}
+      />
     );
   }
 

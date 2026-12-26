@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { getDefaultPortalPath } from '../utils/clinicRoles';
 
 const questions = [
   ['Apakah saya perlu menginstal aplikasi?', 'Workstation XCore dibuka langsung di browser. Masuk melalui portal untuk membuka ruang kerja.'],
@@ -11,7 +12,8 @@ const questions = [
 ];
 
 export default function LandingFooter() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const portalHref = isAuthenticated ? getDefaultPortalPath(user) : '/login';
   return <div className="lp-end" id="faq">
     <section className="lp-wrap lp-faq" aria-labelledby="faq-title">
       <div className="lp-faq-intro">
@@ -38,7 +40,7 @@ export default function LandingFooter() {
         XCore Series
       </div>
       <div className="lp-footer-row">
-        <Link className="lp-footer-login" to={isAuthenticated ? '/x-core' : '/login'}>
+        <Link className="lp-footer-login" to={portalHref}>
           {isAuthenticated ? 'Buka Portal' : 'Masuk Portal'}
         </Link>
         <nav aria-label="Tautan footer">

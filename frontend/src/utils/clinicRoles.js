@@ -4,6 +4,7 @@ export const CLINIC_ROLES = {
   STAFF: 'clinic_staff',
   DENTIST: 'dentist',
   STUDENT: 'student',
+  PLATFORM_ADMIN: 'platform_admin',
 };
 
 const OWNER_ALIASES = new Set(['clinic_owner', 'owner']);
@@ -48,3 +49,9 @@ export const canViewAppointments = (role) => Object.values(CLINIC_ROLES).include
 export const isStudentUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.STUDENT);
 
 export const isDentistUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.DENTIST);
+
+export const isPlatformAdminUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.PLATFORM_ADMIN);
+
+export const getDefaultPortalPath = (user) => (
+  isPlatformAdminUser(user) ? '/admin/registrations' : '/x-core'
+);

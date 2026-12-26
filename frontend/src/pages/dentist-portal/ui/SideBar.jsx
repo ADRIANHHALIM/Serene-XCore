@@ -1,9 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
 import { isDentistUser, isStudentUser } from '../../../utils/clinicRoles';
-import { listDpjpApprovals, listStudentSupervisors } from '../x-core/utils/studentApprovalsApi';
+import {
+  APPROVALS_UPDATED_EVENT,
+  countStudentAttentionItems,
+  listDpjpApprovals,
+  listStudentSupervisors,
+} from '../x-core/utils/studentApprovalsApi';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
@@ -19,27 +24,45 @@ const SideBar = () => {
   const isStudent = isStudentUser(user);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
+  const refreshApprovalsCount = useCallback(async () => {
+    if (isEmbedMode || (!isDentist && !isStudent)) return;
+    try {
+      if (isDentist) {
+        const res = await listDpjpApprovals('pending');
+        setPendingApprovalsCount(Number(res.pendingCount || 0));
+      } else if (isStudent) {
+        const items = await listStudentSupervisors();
+        setPendingApprovalsCount(countStudentAttentionItems(items, user?.id));
+      }
+    } catch {
+      // Ignore transient network errors in background badge refresh
+    }
+  }, [isDentist, isStudent, isEmbedMode, user?.id]);
+
   useEffect(() => {
     if (isEmbedMode || (!isDentist && !isStudent)) return undefined;
-    let active = true;
-    if (isDentist) {
-      listDpjpApprovals('pending')
-        .then((res) => {
-          if (active) setPendingApprovalsCount(res.pendingCount || 0);
-        })
-        .catch(() => {});
-    } else if (isStudent) {
-      listStudentSupervisors()
-        .then((items) => {
-          if (active) {
-            const revCount = (items || []).filter((a) => a.status === 'revision_requested').length;
-            setPendingApprovalsCount(revCount);
-          }
-        })
-        .catch(() => {});
-    }
-    return () => { active = false; };
-  }, [isDentist, isStudent, isEmbedMode]);
+    refreshApprovalsCount();
+
+    const onUpdated = () => refreshApprovalsCount();
+    const onFocus = () => refreshApprovalsCount();
+    const onVisible = () => {
+      if (!document.hidden) refreshApprovalsCount();
+    };
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) refreshApprovalsCount();
+    }, 30000);
+
+    window.addEventListener(APPROVALS_UPDATED_EVENT, onUpdated);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener(APPROVALS_UPDATED_EVENT, onUpdated);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isDentist, isStudent, isEmbedMode, location.pathname, refreshApprovalsCount]);
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -144,7 +167,7 @@ const SideBar = () => {
                     <button
                       type="button"
                       onClick={() => setIsCollapsed(false)}
-                      className="mt-2 p-1 rounded text-muted hover:bg-accent hover:bg-opacity-15"
+                      className="mt-2 p-1 rounded text-secondary hover:bg-surface-hover hover:text-primary"
                       title="Expand sidebar"
                     >
                       <Icon name="ChevronRight" size={16} />
@@ -163,7 +186,7 @@ const SideBar = () => {
                 <button
                   type="button"
                   onClick={() => setIsCollapsed(true)}
-                  className="p-2 rounded-lg text-muted hover:bg-accent hover:bg-opacity-15 ml-1"
+                  className="p-2 rounded-lg text-secondary hover:bg-surface-hover hover:text-primary ml-1"
                   title="Collapse sidebar"
                 >
                   <Icon name="ChevronLeft" size={18} />
@@ -205,8 +228,14 @@ const SideBar = () => {
             {(isDentist || isStudent) && (
               <div className="relative group">
                 <button
+                  type="button"
                   onClick={() => navigate('/student-approvals')}
-                  className={`w-full flex items-center rounded-lg transition ${isApprovalsRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
+                  aria-label={
+                    pendingApprovalsCount > 0
+                      ? `${isDentist ? 'Student Approval' : 'My Submissions'} (${pendingApprovalsCount} perlu dicek)`
+                      : (isDentist ? 'Student Approval' : 'My Submissions')
+                  }
+                  className={`relative w-full flex items-center rounded-lg transition ${isApprovalsRoute ? 'bg-accent text-white shadow-lg' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                     isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
                   }`}
                   title={isCollapsed ? (isDentist ? 'Student Approval' : 'My DPJP Submissions') : undefined}
@@ -214,24 +243,45 @@ const SideBar = () => {
                   <div className="w-5 h-5 flex items-center justify-center">
                     <Icon name="ClipboardCheck" size={20} />
                   </div>
+                  {isCollapsed && pendingApprovalsCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-red-500 text-[11px] font-bold text-white border-2 border-surface-elevated flex items-center justify-center shadow-sm"
+                    >
+                      {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                    </span>
+                  )}
                   {!isCollapsed && (
-                    <div className="flex-1 flex items-center justify-between text-left">
-                      <div>
-                        <div className="font-medium text-sm">
+                    <div className="flex-1 flex items-center justify-between gap-2 text-left min-w-0">
+                      <div className="min-w-0">
+                        <div className="font-medium text-sm truncate">
                           {isDentist ? 'Student Approval' : 'My Submissions'}
                         </div>
-                        <div className={`text-xs ${isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>
+                        <div className={`text-xs truncate ${isApprovalsRoute ? 'opacity-75' : 'text-secondary'}`}>
                           {isDentist ? 'DPJP Read-Only Review' : 'DPJP Approval & Revisions'}
                         </div>
                       </div>
                       {pendingApprovalsCount > 0 && (
-                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${isApprovalsRoute ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'}`}>
-                          {pendingApprovalsCount}
+                        <span className="shrink-0 min-w-[22px] rounded-full bg-red-500 px-2 py-0.5 text-center text-xs font-bold text-white shadow-sm">
+                          {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
                         </span>
                       )}
                     </div>
                   )}
                 </button>
+
+                {isCollapsed && (
+                  <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 px-2.5 py-1.5 text-xs rounded-md shadow-theme-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-50 bg-surface-elevated border border-primary text-primary">
+                    <div className="font-medium">
+                      {isDentist ? 'Student Approval' : 'My Submissions'}
+                    </div>
+                    <div className="text-xs opacity-70 mt-0.5">
+                      {pendingApprovalsCount > 0
+                        ? `${pendingApprovalsCount} perlu dicek`
+                        : (isDentist ? 'DPJP Read-Only Review' : 'DPJP Approval & Revisions')}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </nav>
@@ -253,7 +303,7 @@ const SideBar = () => {
             <button
               type="button"
               onClick={() => setIsDark((prev) => !prev)}
-              className={`w-full flex items-center justify-start rounded-lg text-muted hover:bg-accent hover:bg-opacity-15 hover:text-primary ${
+              className={`w-full flex items-center justify-start rounded-lg text-secondary hover:bg-surface-hover hover:text-primary transition ${
                 isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2.5 space-x-3'
               }`}
               title={isCollapsed ? (isDark ? 'Light Mode' : 'Dark Mode') : undefined}
@@ -272,8 +322,8 @@ const SideBar = () => {
                   isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2.5 space-x-3'
                 } ${
                   isUserMenuOpen
-                    ? 'bg-accent bg-opacity-20 border-accent'
-                    : 'hover:bg-accent hover:bg-opacity-10 border-primary'
+                    ? 'bg-surface-hover border-accent'
+                    : 'hover:bg-surface-hover border-primary'
                 }`}
                 style={{
                   borderColor: isUserMenuOpen

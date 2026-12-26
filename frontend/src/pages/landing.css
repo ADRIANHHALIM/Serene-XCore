@@ -34,11 +34,11 @@
 .lp-wrap { width: min(88%,1250px); margin-inline: auto }
 .lp-wrap p { color: var(--lp-ink-muted); max-width: 46ch }
 .lp-wrap p+p { margin-top: 16px }
-.lp-head,.lp-brand,.lp-head nav,.lp-head nav > :is(a,button),.lp-film button { display: flex; align-items: center }
+.lp-head,.lp-brand,.lp-head nav,.lp-head nav > :is(a,button),.lp-film-unmute { display: flex; align-items: center }
 .lp-head { justify-content: space-between; width: 95%; height: 60px; margin: auto }
 .lp-caps { letter-spacing: .02em }
 .lp-brand { font-weight: 600; font-size: 22px; letter-spacing: -.04em; gap: 8px; color: var(--lp-navy) }
-.lp-login,.lp-film button {
+.lp-login,.lp-film-unmute {
   background: #ffffff;
   color: var(--lp-navy);
   border: 1px solid rgba(72, 58, 160, 0.14);
@@ -69,7 +69,7 @@
 .lp-head nav > :is(a,button) { width: 50px; height: 50px; justify-content: center; border-radius: 14px; color: var(--lp-navy) }
 .lp-head svg { width: 20px; height: 20px; stroke-width: 2.1 }
 .lp-head nav > button svg { fill: currentColor }
-.lp-head nav > a:hover,.lp-film button:hover { background: var(--lp-primary-tint) }
+.lp-head nav > a:hover,.lp-film-unmute:hover { background: var(--lp-primary-tint) }
 .lp-head nav > button,.lp-head nav > a[aria-current],#lp-menu a:last-child { background: var(--lp-primary); color: #ffffff }
 .lp-head nav:has(a[aria-current]) > button:not([aria-expanded=true]) { background: #ffffff; color: var(--lp-navy) }
 #lp-menu {
@@ -94,8 +94,48 @@
 #lp-menu a:hover { background: var(--lp-primary); color: #ffffff }
 .lp-film { position: relative; overflow: hidden; border-radius: 18px; background: #070b14; color: #ffffff }
 .lp-film video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; object-fit: contain }
-.lp-film button { position: absolute; top: 14px; right: 14px; gap: 8px; color: var(--lp-navy); padding: 10px 16px }
-.lp-film a { display: block; text-decoration: underline; padding: 12px }
+.lp-film-unmute { position: absolute; top: 14px; right: 14px; gap: 8px; color: var(--lp-navy); padding: 10px 16px; z-index: 2 }
+.lp-film-error {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  background: rgba(7, 11, 20, 0.88);
+  text-align: center;
+}
+.lp-film-error p { margin: 0; font-size: 14px; color: #e2e8f0 }
+.lp-film-error-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px }
+.lp-film-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(165, 153, 245, 0.5);
+  background: var(--lp-primary);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.lp-film-retry:hover { background: var(--lp-primary-hover) }
+.lp-film-error a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  font-size: 13.5px;
+  text-decoration: none;
+}
+.lp-film-error a:hover { background: rgba(255, 255, 255, 0.1) }
 #implant { display: grid; grid-template-columns: 40% 54%; gap: 6%; align-items: center; padding-block: clamp(70px,9vw,150px) }
 #implant video { object-fit: contain }
 
@@ -148,7 +188,6 @@
 #radiografi p { font-size: clamp(14px,1.85dvh,20px); margin: 0 auto 2dvh; width: 92%; color: var(--lp-ink-muted) }
 .lp-screen { container-type: size; display: grid; place-items: center }
 .lp-screen .lp-film { width: min(94cqw,177.77cqh); box-shadow: 0 14px 42px rgba(15, 23, 42, 0.2) }
-.lp-film a { position: absolute; inset: 40% 0 auto; background: #070b14 }
 .lp-flow {
   height: 260svh;
   position: relative;
@@ -760,14 +799,14 @@
 }
 
 @media(max-width:880px) {
-  .lp-flow { height: auto }
+  .lp-flow { height: auto; overflow-x: clip }
   #mahasiswa { top: 0 }
   .lp-stage3d {
     position: static;
     height: auto;
     padding: 52px 16px 116px;
     gap: 20px;
-    overflow: visible;
+    overflow-x: clip;
   }
   .lp-switcher { width: 100% }
   .lp-switcher button { padding: 8px 10px; font-size: 13px }
@@ -790,12 +829,12 @@
     pointer-events: auto;
   }
   .lp-deck3d.is-left.is-back {
-    transform: translate3d(-16%, 0, -90px) rotateY(22deg) scale(0.92);
+    transform: translate3d(0, 0, -90px) rotateY(10deg) scale(0.94);
     opacity: 0;
     pointer-events: none;
   }
   .lp-deck3d.is-right.is-back {
-    transform: translate3d(16%, 0, -90px) rotateY(-22deg) scale(0.92);
+    transform: translate3d(0, 0, -90px) rotateY(-10deg) scale(0.94);
     opacity: 0;
     pointer-events: none;
   }
@@ -832,7 +871,7 @@
   #radiografi p { max-width: 34ch; font-size: 16px; margin-bottom: 0 }
   .lp-screen .lp-film { width: min(97cqw,177.77cqh) }
   .lp-film { border-radius: 10px }
-  .lp-film button { font-size: 13px; padding: 6px 10px; top: 8px; right: 8px }
+  .lp-film-unmute { font-size: 13px; padding: 6px 10px; top: 8px; right: 8px }
   .landing section { scroll-margin-top: 0 }
   #implant { grid-template-columns: 100%; gap: 28px; padding-block: 50px }
 }

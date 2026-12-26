@@ -10,6 +10,9 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     pub embed_frame_ancestors: String,
     pub frontend_dist_dir: Option<PathBuf>,
+    pub admin_bootstrap_email: Option<String>,
+    pub admin_bootstrap_password: Option<String>,
+    pub admin_bootstrap_name: Option<String>,
 }
 
 impl ServerConfig {
@@ -65,6 +68,18 @@ impl ServerConfig {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
 
+        let admin_bootstrap_email = env::var("ADMIN_BOOTSTRAP_EMAIL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let admin_bootstrap_password = env::var("ADMIN_BOOTSTRAP_PASSWORD")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let admin_bootstrap_name = env::var("ADMIN_BOOTSTRAP_NAME")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
         Self {
             port,
             database_url,
@@ -73,6 +88,9 @@ impl ServerConfig {
             allowed_origins,
             embed_frame_ancestors,
             frontend_dist_dir,
+            admin_bootstrap_email,
+            admin_bootstrap_password,
+            admin_bootstrap_name,
         }
     }
 }

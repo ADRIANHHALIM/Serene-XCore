@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { getDefaultPortalPath, isPlatformAdminUser } from '../../utils/clinicRoles';
 import AuthShell from './AuthShell';
 
 export default function LoginPage() {
@@ -19,11 +20,14 @@ export default function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      await login({ email: email.trim(), password });
-      const dest = location.state?.from && location.state.from !== '/login' && location.state.from !== '/register'
-        ? location.state.from
-        : '/x-core';
-      navigate(dest, { replace: true });
+      const signedInUser = await login({ email: email.trim(), password });
+      const defaultPath = getDefaultPortalPath(signedInUser);
+      const from = location.state?.from;
+      const canUseFrom = from
+        && from !== '/login'
+        && from !== '/register'
+        && (!isPlatformAdminUser(signedInUser) || from.startsWith('/admin'));
+      navigate(canUseFrom ? from : defaultPath, { replace: true });
     } catch (err) {
       setError(err.message || 'Gagal masuk ke X-Core.');
     } finally {

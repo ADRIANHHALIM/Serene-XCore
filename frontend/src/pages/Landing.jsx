@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X } from 'lucide-react';
+import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X, RotateCw } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { getDefaultPortalPath } from '../utils/clinicRoles';
 import Experiences from './Experiences';
 import LandingFooter from './LandingFooter';
 import LandingMetrics from './LandingMetrics';
@@ -17,8 +18,8 @@ const chapters = [
 ];
 
 function Navigation() {
-  const { isAuthenticated } = useAuth();
-  const portalHref = isAuthenticated ? '/x-core' : '/login';
+  const { isAuthenticated, user } = useAuth();
+  const portalHref = isAuthenticated ? getDefaultPortalPath(user) : '/login';
   const portalLabel = isAuthenticated ? 'Buka Portal' : 'Masuk Portal';
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState('radiografi');
@@ -68,37 +69,128 @@ function Navigation() {
 
 function Film({ primary = false }) {
   const ref = useRef(null);
-  const [muted, setMuted] = useState(false);
+  const retryCountRef = useRef(0);
+  const [muted, setMuted] = useState(primary);
   const [error, setError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const file = primary ? 'panoramic' : 'volume';
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+  const baseSrc = `${normalizedBase}films/${file}.mp4`;
+  const posterSrc = `${normalizedBase}films/${file}.jpg`;
+  const videoSrc = reloadKey > 0 ? `${baseSrc}?v=${reloadKey}` : baseSrc;
+
   useEffect(() => {
     const video = ref.current;
+    if (!video) return undefined;
     let disposed = false;
+
+    const tryAutoplay = () => {
+      if (disposed || !primary || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        return;
+      }
+      video.muted = true;
+      setMuted(true);
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // Autoplay blocked by browser power-saving/data-saver policy is non-fatal; user can tap play.
+        });
+      }
+    };
+
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting && !document.fullscreenElement) video.pause();
+      if (!entry.isIntersecting && !document.fullscreenElement) {
+        video.pause();
+      }
     });
     observer.observe(video);
-    if (primary && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      video.play().catch(err => {
-        if (disposed || err.name !== 'NotAllowedError') return;
-        video.muted = true;
-        video.play().catch(() => setError(Boolean(video.error)));
+
+    if (video.readyState >= 2) {
+      tryAutoplay();
+    } else {
+      video.addEventListener('loadeddata', tryAutoplay, { once: true });
+    }
+
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      video.removeEventListener('loadeddata', tryAutoplay);
+      video.pause();
+    };
+  }, [primary, reloadKey]);
+
+  const handleMediaReady = () => {
+    retryCountRef.current = 0;
+    setError(false);
+  };
+
+  const handleMediaError = (event) => {
+    const video = event.currentTarget;
+    const mediaError = video?.error;
+    // MEDIA_ERR_ABORTED (1) occurs routinely when a browser cancels a partial range request; ignore it.
+    if (mediaError && mediaError.code === 1) {
+      return;
+    }
+    if (retryCountRef.current < 2) {
+      retryCountRef.current += 1;
+      setReloadKey((k) => k + 1);
+      return;
+    }
+    setError(true);
+  };
+
+  const handleManualRetry = () => {
+    retryCountRef.current = 0;
+    setError(false);
+    setReloadKey((k) => k + 1);
+  };
+
+  const handleEnableSound = () => {
+    const video = ref.current;
+    if (!video) return;
+    video.muted = false;
+    setMuted(false);
+    const p = video.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        if (video.error && video.error.code !== 1) setError(true);
       });
     }
-    return () => { disposed = true; observer.disconnect(); video.pause(); };
-  }, [primary]);
+  };
 
   return <div className="lp-film">
-    <video ref={ref} controls playsInline preload={primary ? 'auto' : 'none'}
+    <video
+      key={`${file}-${reloadKey}`}
+      ref={ref}
+      controls
+      playsInline
+      muted={muted}
+      preload={primary ? 'auto' : 'metadata'}
       aria-label={primary ? 'Analisis radiografi panoramik' : 'Perencanaan implan dengan CBCT'}
-      width={primary ? 848 : 1920} height={primary ? 478 : 1080}
-      src={`/films/${file}.mp4`} poster={`/films/${file}.jpg`}
-      onVolumeChange={e => setMuted(e.currentTarget.muted)} onError={() => setError(true)} />
-    {primary && muted && !error && <button onClick={() => {
-      ref.current.muted = false;
-      ref.current.play().catch(() => setError(Boolean(ref.current.error)));
-    }}><Volume2 size={17} />Aktifkan suara</button>}
-    {error && <a href={`/films/${file}.mp4`}>Video gagal dimuat. Buka file video</a>}
+      width={primary ? 848 : 1920}
+      height={primary ? 480 : 1080}
+      src={videoSrc}
+      poster={posterSrc}
+      onLoadedMetadata={handleMediaReady}
+      onLoadedData={handleMediaReady}
+      onCanPlay={handleMediaReady}
+      onPlaying={handleMediaReady}
+      onVolumeChange={e => setMuted(e.currentTarget.muted)}
+      onError={handleMediaError}
+    />
+    {primary && muted && !error && <button type="button" className="lp-film-unmute" onClick={handleEnableSound}>
+      <Volume2 size={17} />Aktifkan suara
+    </button>}
+    {error && <div className="lp-film-error" role="alert">
+      <p>Video gagal dimuat di browser ini.</p>
+      <div className="lp-film-error-actions">
+        <button type="button" className="lp-film-retry" onClick={handleManualRetry}>
+          <RotateCw size={15} />Coba muat ulang
+        </button>
+        <a href={baseSrc} target="_blank" rel="noopener noreferrer">Buka file video</a>
+      </div>
+    </div>}
   </div>;
 }
 

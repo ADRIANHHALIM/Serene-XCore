@@ -161,6 +161,14 @@ export const AuthProvider = ({ children }) => {
         throw new Error(data.error || 'Registrasi gagal.');
       }
       const accessToken = data.accessToken || data.token;
+      if (data.pendingApproval || !accessToken) {
+        return {
+          pendingApproval: true,
+          registrationStatus: data.registrationStatus || 'pending',
+          message: data.message || 'Pendaftaran berhasil dikirim dan menunggu persetujuan admin.',
+          user: data.user || null,
+        };
+      }
       clearClinicalClientCache({ onClearMemory: clearTyped });
       setTokens({ accessToken });
       return applySessionPayload(data);

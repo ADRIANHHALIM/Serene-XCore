@@ -7,6 +7,7 @@ import Landing from './pages/Landing';
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
 import { resolveEmbedPermissions } from './utils/auth/embedSession.mjs';
+import { getDefaultPortalPath, isPlatformAdminUser } from './utils/clinicRoles';
 
 const XCore = React.lazy(() => import('./pages/dentist-portal/x-core'));
 
@@ -14,8 +15,10 @@ const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/S
 
 const StudentApprovalsPage = React.lazy(() => import('./pages/dentist-portal/x-core/StudentApprovalsPage'));
 
+const AdminRegistrationsPage = React.lazy(() => import('./pages/admin/AdminRegistrationsPage'));
+
 function ProtectedRoute({ children }) {
-  const { isAuthenticated, isEmbedMode, embedAuthError, loading } = useAuth();
+  const { isAuthenticated, isEmbedMode, embedAuthError, loading, user } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
@@ -45,18 +48,44 @@ function ProtectedRoute({ children }) {
     const from = `${location.pathname}${location.search}${location.hash}`;
     return <Navigate to="/login" state={{ from }} replace />;
   }
+  if (!isEmbedMode && isPlatformAdminUser(user)) {
+    return <Navigate to="/admin/registrations" replace />;
+  }
+  return children;
+}
+
+function AdminRoute({ children }) {
+  const { isAuthenticated, loading, user } = useAuth();
+  const location = useLocation();
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
+        Memuat Admin Portal...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    const from = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to="/login" state={{ from }} replace />;
+  }
+  if (!isPlatformAdminUser(user)) {
+    return <Navigate to="/x-core" replace />;
+  }
   return children;
 }
 
 function GuestOnlyRoute({ children }) {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
   if (loading) return null;
   if (isAuthenticated) {
-    const dest = location.state?.from && location.state.from !== '/login' && location.state.from !== '/register'
-      ? location.state.from
-      : '/x-core';
-    return <Navigate to={dest} replace />;
+    const defaultPath = getDefaultPortalPath(user);
+    const from = location.state?.from;
+    const canUseFrom = from
+      && from !== '/login'
+      && from !== '/register'
+      && (!isPlatformAdminUser(user) || from.startsWith('/admin'));
+    return <Navigate to={canUseFrom ? from : defaultPath} replace />;
   }
   return children;
 }
@@ -92,9 +121,9 @@ function WorkspaceEntry({ section = 'gallery' }) {
 }
 
 function FallbackRoute() {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   if (loading) return null;
-  return <Navigate to={isAuthenticated ? '/x-core' : '/'} replace />;
+  return <Navigate to={isAuthenticated ? getDefaultPortalPath(user) : '/'} replace />;
 }
 
 export default function App() {
@@ -169,6 +198,15 @@ export default function App() {
                   <ProtectedRoute>
                     <StudentApprovalsPage />
                   </ProtectedRoute>
+                }
+              />
+              <Route path="/admin" element={<Navigate to="/admin/registrations" replace />} />
+              <Route
+                path="/admin/registrations"
+                element={
+                  <AdminRoute>
+                    <AdminRegistrationsPage />
+                  </AdminRoute>
                 }
               />
               <Route path="*" element={<FallbackRoute />} />

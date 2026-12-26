@@ -151,6 +151,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   const [recapturing, setRecapturing] = useState(false);
   const [recaptureProgress, setRecaptureProgress] = useState(null);
   const [recaptureSummary, setRecaptureSummary] = useState(null);
+  const [mobileCasesOpen, setMobileCasesOpen] = useState(false);
   const recaptureAbortRef = useRef(null);
   const sources = useMemo(() => sourceOptions(studies), [studies]);
 
@@ -623,11 +624,45 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
   }), [cases, caseScopeFilter, user?.id]);
 
   return (
-    <div className="dark fixed inset-0 z-[200] flex bg-background text-primary backdrop-blur theme-transition overflow-hidden">
-      <aside className="sticky top-0 h-screen p-4 w-80 shrink-0 flex flex-col theme-transition">
-        <div className="h-full flex flex-col rounded-3xl bg-surface-elevated border border-primary shadow-theme-lg overflow-hidden">
+    <div className="dark fixed inset-0 z-[200] flex flex-col md:flex-row bg-background text-primary backdrop-blur theme-transition overflow-hidden">
+      {/* Mobile Header Bar (< md) */}
+      <div className="md:hidden flex items-center justify-between gap-2 border-b border-primary bg-surface-elevated px-4 py-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileCasesOpen((prev) => !prev)}
+            aria-expanded={mobileCasesOpen}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-primary bg-surface px-3 text-xs font-semibold text-primary"
+          >
+            <AppIcon name={mobileCasesOpen ? 'X' : 'PanelLeft'} size={15} />
+            <span>Kasus ({cases.length})</span>
+          </button>
+          <span className="text-sm font-semibold text-primary truncate">Analysis Cases</span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => { setActiveCase(null); setMobileCasesOpen(false); }}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-accent px-3 text-xs font-semibold text-accent-text"
+          >
+            <AppIcon name="Plus" size={14} />
+            <span>Baru</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup Analysis Cases"
+            className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-primary bg-surface text-muted hover:text-primary"
+          >
+            <AppIcon name="X" size={18} />
+          </button>
+        </div>
+      </div>
+
+      <aside className={`${mobileCasesOpen ? 'flex' : 'hidden'} md:flex md:sticky md:top-0 md:h-screen p-3 md:p-4 w-full md:w-80 max-h-[55vh] md:max-h-none shrink-0 flex-col theme-transition border-b md:border-b-0 border-primary`}>
+        <div className="h-full flex flex-col rounded-2xl md:rounded-3xl bg-surface-elevated border border-primary shadow-theme-lg overflow-hidden">
           <div className="p-4 border-b border-primary theme-transition">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 hidden md:flex items-center justify-between">
               <div>
                 <h2 className="font-semibold text-primary">Analysis Cases</h2>
                 <p className="text-xs text-muted mt-0.5">Paket analisis multi-citra</p>
@@ -635,8 +670,8 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               <button onClick={onClose} className="rounded-lg p-2 text-muted hover:text-primary hover:bg-accent-light transition-all duration-200"><AppIcon name="X" size={18} /></button>
             </div>
             <button
-              onClick={() => setActiveCase(null)}
-              className="w-full rounded-lg bg-accent px-3 py-2.5 text-sm font-semibold text-accent-text hover:bg-accent-hover transition-all duration-200 flex items-center justify-center gap-2"
+              onClick={() => { setActiveCase(null); setMobileCasesOpen(false); }}
+              className="w-full min-h-[42px] rounded-lg bg-accent px-3 py-2.5 text-sm font-semibold text-accent-text hover:bg-accent-hover transition-all duration-200 flex items-center justify-center gap-2"
             >
               <AppIcon name="Plus" size={16} />
               Kasus baru
@@ -678,7 +713,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               return (
               <button
                 key={entry.id}
-                onClick={() => loadCase(entry.id)}
+                onClick={() => { loadCase(entry.id); setMobileCasesOpen(false); }}
                 className={`w-full rounded-lg border p-3 text-left transition-all duration-200 ${activeCase?.id === entry.id
                   ? 'border-accent bg-accent-light'
                   : 'border-primary bg-surface hover:bg-surface-hover hover:border-secondary'
@@ -730,7 +765,7 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto p-6">
+      <main className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6">
         {loading ? <div className="flex h-full items-center justify-center"><AppIcon name="Loader2" className="animate-spin text-accent" size={30} /></div> : !activeCase ? (
           <div className="flex flex-col items-center justify-center min-h-[60vh]">
             <div className="w-full max-w-2xl rounded-2xl border border-primary bg-surface-elevated p-7 shadow-theme-lg theme-transition">

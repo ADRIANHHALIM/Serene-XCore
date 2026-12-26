@@ -51,6 +51,21 @@ async fn main() {
                     tracing::error!(error = %err, "database migration failed");
                     std::process::exit(1);
                 }
+                if let (Some(email), Some(password)) = (
+                    config.admin_bootstrap_email.as_deref(),
+                    config.admin_bootstrap_password.as_deref(),
+                ) {
+                    let name = config
+                        .admin_bootstrap_name
+                        .as_deref()
+                        .unwrap_or("Admin Serene X-Core");
+                    if let Err(err) =
+                        xcore_server::auth::ensure_bootstrap_admin(&pool, email, password, name)
+                            .await
+                    {
+                        tracing::error!(error = ?err, "failed to bootstrap platform admin");
+                    }
+                }
                 Some(pool)
             }
             Err(err) => {

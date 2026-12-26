@@ -82,6 +82,23 @@ pub struct UserProfileView {
     pub specialization: Option<String>,
     pub phone: Option<String>,
     pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub str_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nidn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nim: Option<String>,
+    pub registration_status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterPendingResponse {
+    #[serde(rename = "pendingApproval")]
+    pub pending_approval: bool,
+    #[serde(rename = "registrationStatus")]
+    pub registration_status: String,
+    pub message: String,
+    pub user: UserProfileView,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +155,16 @@ pub struct RegisterRequest {
     pub password: String,
     #[serde(alias = "name")]
     pub full_name: String,
+    #[serde(default, alias = "role", alias = "accountType")]
+    pub account_type: Option<String>,
+    #[serde(default, alias = "strNumber", alias = "str")]
+    pub str_number: Option<String>,
+    #[serde(default)]
+    pub nidn: Option<String>,
+    #[serde(default)]
+    pub nim: Option<String>,
+    #[serde(default, alias = "privacyAcknowledged")]
+    pub privacy_acknowledged: Option<bool>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -289,6 +316,11 @@ struct UserRow {
     specialization: Option<String>,
     phone: Option<String>,
     avatar_url: Option<String>,
+    str_number: Option<String>,
+    nidn: Option<String>,
+    nim: Option<String>,
+    registration_status: String,
+    registration_rejection_reason: Option<String>,
     is_active: bool,
 }
 
@@ -320,8 +352,173 @@ impl From<&UserRow> for UserProfileView {
             specialization: row.specialization.clone(),
             phone: row.phone.clone(),
             avatar_url: row.avatar_url.clone(),
+            str_number: row.str_number.clone(),
+            nidn: row.nidn.clone(),
+            nim: row.nim.clone(),
+            registration_status: row.registration_status.clone(),
         }
     }
+}
+
+fn is_valid_email_format(email: &str) -> bool {
+    let mut parts = email.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || local.chars().any(char::is_whitespace)
+        || domain.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) && labels.last().map(|tld| tld.len() >= 2).unwrap_or(false)
+}
+
+/// University/academic email check for Indonesian (`*.ac.id`) and international
+/// (`*.edu`, `*.edu.<cc>`, `*.ac.<cc>`) campus domains.
+pub fn is_campus_email(email: &str) -> bool {
+    if !is_valid_email_format(email) {
+        return false;
+    }
+    let Some((_, domain)) = email.split_once('@') else {
+        return false;
+    };
+    let domain = domain.to_ascii_lowercase();
+    let labels: Vec<&str> = domain.split('.').collect();
+    let n = labels.len();
+    if n >= 2 && labels[n - 1] == "edu" {
+        return true;
+    }
+    if n >= 3
+        && (labels[n - 2] == "ac" || labels[n - 2] == "edu")
+        && labels[n - 1].len() == 2
+        && labels[n - 1].chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return true;
+    }
+    false
+}
+
+fn validate_password_policy(password: &str) -> Result<(), ApiError> {
+    let char_count = password.chars().count();
+    let has_digit = password.chars().any(|c| c.is_ascii_digit());
+    let has_special = password
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    if char_count < 8 || !has_digit || !has_special {
+        return Err(ApiError::bad_request(
+            "weak_password",
+            "Password minimal 8 karakter serta wajib mengandung angka (0-9) dan karakter spesial (mis. !@#$%).",
+        ));
+    }
+    if char_count > 128 {
+        return Err(ApiError::bad_request(
+            "password_too_long",
+            "Password maksimal 128 karakter.",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_identifier(
+    raw: Option<&str>,
+    code: &'static str,
+    label: &str,
+    min_len: usize,
+    max_len: usize,
+) -> Result<Option<String>, ApiError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let len = trimmed.chars().count();
+    if len < min_len || len > max_len {
+        return Err(ApiError::bad_request(
+            code,
+            format!("{label} harus terdiri dari {min_len} sampai {max_len} karakter."),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '/' | ' '))
+    {
+        return Err(ApiError::bad_request(
+            code,
+            format!(
+                "{label} hanya boleh berisi huruf, angka, titik, tanda hubung, atau garis miring."
+            ),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+pub async fn ensure_bootstrap_admin(
+    pool: &PgPool,
+    email: &str,
+    password: &str,
+    full_name: &str,
+) -> Result<(), ApiError> {
+    let normalized_email = email.trim().to_lowercase();
+    if !is_valid_email_format(&normalized_email) || password.trim().is_empty() {
+        return Ok(());
+    }
+    let existing: Option<(i64, String, Vec<String>)> = sqlx::query_as(
+        "SELECT id, password_hash, roles FROM xcore_users WHERE lower(email) = lower($1)",
+    )
+    .bind(&normalized_email)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some((user_id, current_hash, roles)) = existing {
+        if roles.iter().any(|r| r == "platform_admin") && !verify_password(password, &current_hash)
+        {
+            let password_hash = hash_password(password)?;
+            sqlx::query(
+                r#"
+                UPDATE xcore_users
+                SET password_hash = $2, is_active = TRUE, registration_status = 'approved'
+                WHERE id = $1
+                "#,
+            )
+            .bind(user_id)
+            .bind(&password_hash)
+            .execute(pool)
+            .await?;
+        }
+        return Ok(());
+    }
+
+    let password_hash = hash_password(password)?;
+    let display_name = if full_name.trim().is_empty() {
+        "Admin Serene X-Core"
+    } else {
+        full_name.trim()
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO xcore_users (
+            email, password_hash, full_name, roles, is_active, registration_status
+        )
+        VALUES ($1, $2, $3, ARRAY['platform_admin']::TEXT[], TRUE, 'approved')
+        "#,
+    )
+    .bind(&normalized_email)
+    .bind(&password_hash)
+    .bind(display_name)
+    .execute(pool)
+    .await?;
+
+    Ok(())
 }
 
 pub fn hash_password(password: &str) -> Result<String, ApiError> {
@@ -458,7 +655,8 @@ pub async fn authenticate_token_str(
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, email, password_hash, full_name, roles, title, specialization,
-               phone, avatar_url, is_active
+               phone, avatar_url, str_number, nidn, nim,
+               registration_status, registration_rejection_reason, is_active
         FROM xcore_users
         WHERE id = $1
         "#,
@@ -468,10 +666,10 @@ pub async fn authenticate_token_str(
     .await?
     .ok_or_else(|| ApiError::unauthorized("invalid_token", "Invalid access token"))?;
 
-    if !user.is_active {
+    if !user.is_active || user.registration_status != "approved" {
         return Err(ApiError::unauthorized(
             "account_inactive",
-            "User account is inactive",
+            "User account is inactive or pending approval",
         ));
     }
 
@@ -544,39 +742,97 @@ impl FromRequestParts<AppState> for OptionalClinicContext {
 pub async fn register(
     State(state): State<AppState>,
     Json(payload): Json<RegisterRequest>,
-) -> Result<(StatusCode, Json<AuthResponse>), ApiError> {
+) -> Result<(StatusCode, Json<RegisterPendingResponse>), ApiError> {
     let email = payload.email.trim().to_lowercase();
     let full_name = payload.full_name.trim().to_string();
-    let clinic_name = payload
-        .clinic_name
+    let account_type = match payload
+        .account_type
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        None | Some("dentist") => "dentist",
+        Some("student") => "student",
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "invalid_account_type",
+                "Jenis akun hanya dapat dipilih antara Dokter Gigi atau Mahasiswa.",
+            ));
+        }
+    };
 
-    if email.is_empty() || !email.contains('@') || email.starts_with('@') || email.ends_with('@') {
+    if !is_valid_email_format(&email) {
         return Err(ApiError::bad_request(
             "invalid_email",
-            "A valid email address is required",
-        ));
-    }
-    if payload.password.len() < 8 {
-        return Err(ApiError::bad_request(
-            "weak_password",
-            "Password must be at least 8 characters long",
+            "Format alamat email tidak valid.",
         ));
     }
     if full_name.is_empty() {
         return Err(ApiError::bad_request(
             "invalid_full_name",
-            "Full name is required",
+            "Nama lengkap wajib diisi.",
         ));
     }
+    validate_password_policy(&payload.password)?;
+
+    if payload.privacy_acknowledged != Some(true) {
+        return Err(ApiError::bad_request(
+            "privacy_disclosure_required",
+            "Anda harus menyetujui pernyataan keamanan dan privasi data sebelum mendaftar.",
+        ));
+    }
+
+    let (str_number, nidn, nim) = if account_type == "dentist" {
+        let str_val = normalize_identifier(
+            payload.str_number.as_deref(),
+            "invalid_str_number",
+            "Nomor STR",
+            5,
+            64,
+        )?
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "str_required",
+                "Nomor STR wajib diisi untuk pendaftaran dokter gigi.",
+            )
+        })?;
+        let nidn_val =
+            normalize_identifier(payload.nidn.as_deref(), "invalid_nidn", "NIDN", 4, 64)?;
+        (Some(str_val), nidn_val, None)
+    } else {
+        if !is_campus_email(&email) {
+            return Err(ApiError::bad_request(
+                "campus_email_required",
+                "Pendaftaran mahasiswa wajib menggunakan email kampus resmi (contoh: @student.univ.ac.id atau @univ.edu).",
+            ));
+        }
+        let nim_val = normalize_identifier(payload.nim.as_deref(), "invalid_nim", "NIM", 4, 64)?
+            .ok_or_else(|| {
+                ApiError::bad_request(
+                    "nim_required",
+                    "NIM wajib diisi untuk pendaftaran mahasiswa.",
+                )
+            })?;
+        (None, None, Some(nim_val))
+    };
+
+    let clinic_name = if account_type == "dentist" {
+        payload
+            .clinic_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
 
     let pool = state.require_db()?;
     let password_hash = hash_password(&payload.password)?;
 
-    let mut roles = vec!["dentist".to_string()];
+    let mut roles = vec![account_type.to_string()];
     if clinic_name.is_some() {
         roles.push("clinic_staff".to_string());
     }
@@ -592,23 +848,33 @@ pub async fn register(
     if existing.is_some() {
         return Err(ApiError::conflict(
             "email_already_registered",
-            "An account with this email already exists",
+            "Email ini sudah terdaftar. Silakan masuk atau gunakan email lain.",
         ));
     }
 
     let user = sqlx::query_as::<_, UserRow>(
         r#"
-        INSERT INTO xcore_users (email, password_hash, full_name, roles, title, specialization, phone)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO xcore_users (
+            email, password_hash, full_name, roles, title, specialization, phone,
+            str_number, nidn, nim, is_active, registration_status, privacy_acknowledged_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, 'pending', NOW())
         RETURNING id, email, password_hash, full_name, roles, title, specialization,
-                  phone, avatar_url, is_active
+                  phone, avatar_url, str_number, nidn, nim,
+                  registration_status, registration_rejection_reason, is_active
         "#,
     )
     .bind(&email)
     .bind(&password_hash)
     .bind(&full_name)
     .bind(&roles)
-    .bind(payload.title.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(
+        payload
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
     .bind(
         payload
             .specialization
@@ -616,7 +882,16 @@ pub async fn register(
             .map(str::trim)
             .filter(|s| !s.is_empty()),
     )
-    .bind(payload.phone.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(
+        payload
+            .phone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
+    .bind(&str_number)
+    .bind(&nidn)
+    .bind(&nim)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -631,9 +906,6 @@ pub async fn register(
     .bind(user.id)
     .execute(&mut *tx)
     .await?;
-
-    let mut memberships = Vec::new();
-    let mut clinic_id = None;
 
     if let Some(name) = clinic_name {
         let created_clinic_id: i64 = sqlx::query_scalar(
@@ -655,41 +927,28 @@ pub async fn register(
         .fetch_one(&mut *tx)
         .await?;
 
-        let membership_id: i64 = sqlx::query_scalar(
+        sqlx::query(
             r#"
             INSERT INTO xcore_clinic_members (clinic_id, user_id, role, is_active)
             VALUES ($1, $2, 'clinic_owner', TRUE)
-            RETURNING id
             "#,
         )
         .bind(created_clinic_id)
         .bind(user.id)
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await?;
-
-        clinic_id = Some(created_clinic_id);
-        memberships.push(ClinicMembershipView {
-            id: membership_id,
-            clinic_id: created_clinic_id,
-            clinic_name: name,
-            role: ClinicRole::ClinicOwner,
-            is_active: true,
-        });
     }
 
     tx.commit().await?;
 
-    let storage_quota = load_storage_quota_summary(pool, user.id).await?;
-    let token = sign_access_token(&state.config.jwt_secret, user.id, &user.roles, clinic_id)?;
-
     Ok((
         StatusCode::CREATED,
-        Json(AuthResponse {
-            access_token: token.clone(),
-            token,
+        Json(RegisterPendingResponse {
+            pending_approval: true,
+            registration_status: "pending".to_string(),
+            message: "Pendaftaran berhasil dikirim dan sedang menunggu persetujuan admin."
+                .to_string(),
             user: UserProfileView::from(&user),
-            memberships,
-            storage_quota,
         }),
     ))
 }
@@ -702,7 +961,7 @@ pub async fn login(
     if email.is_empty() || payload.password.is_empty() {
         return Err(ApiError::bad_request(
             "credentials_required",
-            "Email and password are required",
+            "Email dan password wajib diisi.",
         ));
     }
 
@@ -711,7 +970,8 @@ pub async fn login(
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, email, password_hash, full_name, roles, title, specialization,
-               phone, avatar_url, is_active
+               phone, avatar_url, str_number, nidn, nim,
+               registration_status, registration_rejection_reason, is_active
         FROM xcore_users
         WHERE lower(email) = lower($1)
         "#,
@@ -719,12 +979,46 @@ pub async fn login(
     .bind(&email)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| ApiError::unauthorized("invalid_credentials", "Invalid email or password"))?;
+    .ok_or_else(|| {
+        ApiError::unauthorized("invalid_credentials", "Email atau password tidak valid.")
+    })?;
 
-    if !user.is_active || !verify_password(&payload.password, &user.password_hash) {
+    // Verify password before checking registration status so unauthenticated
+    // callers cannot enumerate pending/rejected accounts without valid credentials.
+    if !verify_password(&payload.password, &user.password_hash) {
         return Err(ApiError::unauthorized(
             "invalid_credentials",
-            "Invalid email or password",
+            "Email atau password tidak valid.",
+        ));
+    }
+
+    match user.registration_status.as_str() {
+        "pending" => {
+            return Err(ApiError::forbidden(
+                "registration_pending",
+                "Akun Anda masih menunggu persetujuan admin. Silakan coba masuk kembali setelah disetujui.",
+            ));
+        }
+        "rejected" => {
+            let reason_suffix = user
+                .registration_rejection_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|r| format!(" Alasan: {r}"))
+                .unwrap_or_default();
+            return Err(ApiError::forbidden(
+                "registration_rejected",
+                format!("Pendaftaran akun Anda ditolak oleh admin.{reason_suffix}"),
+            ));
+        }
+        _ => {}
+    }
+
+    if !user.is_active {
+        return Err(ApiError::forbidden(
+            "account_inactive",
+            "Akun Anda sedang tidak aktif. Hubungi admin untuk bantuan.",
         ));
     }
 
@@ -759,7 +1053,8 @@ pub async fn me(
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, email, password_hash, full_name, roles, title, specialization,
-               phone, avatar_url, is_active
+               phone, avatar_url, str_number, nidn, nim,
+               registration_status, registration_rejection_reason, is_active
         FROM xcore_users
         WHERE id = $1
         "#,

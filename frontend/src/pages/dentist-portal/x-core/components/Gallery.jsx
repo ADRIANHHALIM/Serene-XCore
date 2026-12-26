@@ -1177,7 +1177,7 @@ const Gallery = ({
                 <div className="space-y-6 animate-fade-in">
                     {/* Sub-Gallery Header: Back button and Patient Metadata */}
                     <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-6 border-b border-primary/10">
-                        <div className="space-y-3">
+                        <div className="space-y-3 min-w-0 flex-1">
                             <button
                                 onClick={() => {
                                     setSelectedStudyDetails(null);
@@ -1273,7 +1273,7 @@ const Gallery = ({
 
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
                             {isStudent && canManageStudy(selectedStudy) && (() => {
                                 const sub = studentApprovalsByStudy[String(selectedStudy.id)];
                                 const statusText = sub?.status === 'approved'
@@ -1579,23 +1579,23 @@ const Gallery = ({
             ) : (
                 <>
                     {/* Header Actions */}
-                    <div className="flex flex-col sm:flex-row justify-between gap-4">
-                        <div className="flex flex-wrap items-center gap-3 flex-1">
-                            <div className="relative flex-1 min-w-[200px] max-w-md">
-                                <AppIcon name="Search" size={20} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+                            <div className="relative flex-1 min-w-[200px] sm:max-w-md">
+                                <AppIcon name="Search" size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
                                 <input
                                     type="text"
                                     placeholder="Search details..."
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
-                                    className="w-full pl-10 pr-4 py-2 rounded-xl border border-primary/20 bg-surface focus:ring-2 focus:ring-accent outline-none"
+                                    className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-primary/20 bg-surface text-sm focus:ring-2 focus:ring-accent outline-none"
                                 />
                             </div>
-                            <div className="inline-flex items-center rounded-xl border border-primary/15 bg-surface p-1 text-xs">
+                            <div className="flex flex-wrap items-center rounded-xl border border-primary/15 bg-surface p-1 text-xs gap-1">
                                 <button
                                     type="button"
                                     onClick={() => setScopeFilter('all')}
-                                    className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${
                                         scopeFilter === 'all'
                                             ? 'bg-accent text-white'
                                             : 'text-secondary hover:text-primary'
@@ -1606,7 +1606,7 @@ const Gallery = ({
                                 <button
                                     type="button"
                                     onClick={() => setScopeFilter('mine')}
-                                    className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${
                                         scopeFilter === 'mine'
                                             ? 'bg-accent text-white'
                                             : 'text-secondary hover:text-primary'
@@ -1618,7 +1618,7 @@ const Gallery = ({
                                     <button
                                         type="button"
                                         onClick={() => setScopeFilter('shared_with_me')}
-                                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                                        className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
                                             scopeFilter === 'shared_with_me'
                                                 ? 'bg-cyan-600 text-white'
                                                 : 'text-secondary hover:text-primary'
@@ -1630,50 +1630,52 @@ const Gallery = ({
                                 )}
                             </div>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {connectionStatus === 'connected' && (
-                                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-600">
+                                <div className="flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-600">
                                     <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.15)]" />
                                     Live
                                 </div>
                             )}
                             <button
                                 onClick={() => setViewMode('grid')}
-                                className={`p-2 rounded-lg border ${viewMode === 'grid' ? 'bg-accent/10 border-accent text-accent' : 'border-primary/20 text-muted'}`}
+                                aria-label="Grid view"
+                                className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center p-2 rounded-lg border ${viewMode === 'grid' ? 'bg-accent/10 border-accent text-accent' : 'border-primary/20 text-muted'}`}
                             >
-                                <AppIcon name="LayoutGrid" size={20} />
+                                <AppIcon name="LayoutGrid" size={18} />
                             </button>
                             <button
                                 onClick={() => setViewMode('list')}
-                                className={`p-2 rounded-lg border ${viewMode === 'list' ? 'bg-accent/10 border-accent text-accent' : 'border-primary/20 text-muted'}`}
+                                aria-label="List view"
+                                className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center p-2 rounded-lg border ${viewMode === 'list' ? 'bg-accent/10 border-accent text-accent' : 'border-primary/20 text-muted'}`}
                             >
-                                <AppIcon name="List" size={20} />
+                                <AppIcon name="List" size={18} />
                             </button>
                             <button
                                 onClick={() => {
                                     setCompareMode((current) => !current);
                                     setSelectedCompareIds([]);
                                 }}
-                                className={`flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium transition ${compareMode ? 'border-cyan-500 bg-cyan-500/10 text-cyan-600' : 'border-primary/20 text-muted hover:text-primary'}`}
+                                className={`min-h-[40px] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition ${compareMode ? 'border-cyan-500 bg-cyan-500/10 text-cyan-600' : 'border-primary/20 text-muted hover:text-primary'}`}
                             >
-                                <AppIcon name="Columns2" size={18} />
+                                <AppIcon name="Columns2" size={17} />
                                 <span>Compare</span>
                             </button>
                             {compareMode && selectedCompareCards.length === 2 && (
                                 <button
                                     onClick={handleCompareSelected}
-                                    className="flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-cyan-500"
+                                    className="min-h-[40px] flex items-center gap-2 rounded-xl bg-cyan-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-cyan-500"
                                 >
-                                    <AppIcon name="GitCompare" size={18} />
+                                    <AppIcon name="GitCompare" size={17} />
                                     <span>Compare Selected</span>
                                 </button>
                             )}
                             {allowUpload && (
                                 <button
                                     onClick={onUploadClick}
-                                    className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-xl hover:bg-accent-hover transition shadow-sm"
+                                    className="min-h-[40px] flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-xl hover:bg-accent-hover transition shadow-sm text-sm font-medium"
                                 >
-                                    <AppIcon name="UploadCloud" size={20} />
+                                    <AppIcon name="UploadCloud" size={18} />
                                     <span>New Scan</span>
                                 </button>
                             )}

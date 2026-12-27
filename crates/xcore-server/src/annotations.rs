@@ -438,7 +438,7 @@ pub async fn save_study_annotations(
             if protected_delete > 0 {
                 return Err(ApiError::forbidden(
                     "cannot_modify_owner_annotations",
-                    "Shared study peers cannot delete annotations created by another user",
+                    "Anotasi ini hanya dapat dihapus oleh pembuatnya atau pemilik studi.",
                 ));
             }
         }
@@ -459,9 +459,10 @@ pub async fn save_study_annotations(
             .fetch_all(&mut *tx)
             .await?;
             if !existing_other_ids.is_empty() {
-                let protected_set: std::collections::HashSet<String> =
-                    existing_other_ids.into_iter().collect();
-                validated_items.retain(|item| !protected_set.contains(&item.0));
+                return Err(ApiError::forbidden(
+                    "cannot_modify_owner_annotations",
+                    "Anotasi ini hanya dapat diubah oleh pembuatnya atau pemilik studi.",
+                ));
             }
         }
     }
@@ -532,6 +533,7 @@ pub async fn save_study_annotations(
             WHERE study_annotations.study_id = $2
               AND study_annotations.series_uid = $3
               AND study_annotations.viewer_type = $4
+              AND ($20 OR study_annotations.created_by = $19)
             "#,
         )
         .bind(&id)
@@ -553,6 +555,7 @@ pub async fn save_study_annotations(
         .bind(&review_status)
         .bind(confidence_score)
         .bind(user.id)
+        .bind(is_study_owner)
         .execute(&mut *tx)
         .await?
         .rows_affected();

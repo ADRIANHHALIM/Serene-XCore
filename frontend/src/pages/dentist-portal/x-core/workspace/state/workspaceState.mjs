@@ -45,8 +45,9 @@ const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.
 const isPlace = (at) => Boolean(at) && [at.x, at.y].every((share) => Number.isFinite(share) && share >= 0 && share <= 1);
 
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
-export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null, proposals = [] }) {
+export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null, proposals = [], peerEditorId = null }) {
   const state = {
+    peerEditorId,
     volume,
     presets,
     proposal,
@@ -133,7 +134,14 @@ const withObjects = (state, objects, settled = []) => ({
 });
 
 const find = (state, id) => state.objects.find((item) => item.id === id);
-const editable = (state, id) => { const object = find(state, id); return object && !object.locked ? object : null; };
+export function isPeerAnnotation(state, object) {
+  const authorId = object?.collaboration?.createdById;
+  return state.peerEditorId != null && authorId != null
+    && object.kind !== 'implant' && object.kind !== 'nerve'
+    && String(state.peerEditorId) !== String(authorId);
+}
+
+const editable = (state, id) => { const object = find(state, id); return object && !object.locked && !isPeerAnnotation(state, object) ? object : null; };
 const keepSelection = (state, objects) => (objects.some((o) => o.id === state.selectedId) ? state.selectedId : null);
 /** One use, then the hand is free: a tool that stays is drawn with by accident. */
 const afterDrawing = (state) => (state.keepTool ? state.tool : RESTING_TOOL);
@@ -312,6 +320,15 @@ function remember(state, tool = state.tool) {
 }
 
 export function workspaceReducer(state, action) {
+  const next = reduceWorkspace(state, action);
+  if (state.peerEditorId == null || next.objects === state.objects
+      || action.type === 'hydrate' || action.type === 'collaboration') return next;
+  const preserved = new Set(next.objects);
+  return state.objects.some(object => isPeerAnnotation(state, object) && !preserved.has(object))
+    ? state : next;
+}
+
+function reduceWorkspace(state, action) {
   switch (action.type) {
     case 'tool': {
       const elsewhere = !action.stay && !state.volume.flat && NEEDS_ARCH_VIEW.has(action.tool) && !['arch', 'implant'].includes(state.layout);
@@ -579,7 +596,7 @@ export function workspaceReducer(state, action) {
     case 'clear': {
       // Drawings and proposals alike, and however many: one step to undo. What is locked stays.
       const settled = state.proposals.filter(({ id }) => action.ids.includes(id)); // the lock of a proposal begins when it is taken over
-      const objects = state.objects.filter(({ id, locked }) => locked || !action.ids.includes(id));
+      const objects = state.objects.filter(object => object.locked || isPeerAnnotation(state, object) || !action.ids.includes(object.id));
       if (!settled.length && objects.length === state.objects.length) return state;
       return { ...withObjects(state, objects, settled), selectedId: action.ids.includes(state.selectedId) ? null : state.selectedId };
     }

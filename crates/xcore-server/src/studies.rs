@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
-use walkdir::WalkDir;
 use xcore_domain::access_policy::{AccessScope, StudyAction};
 use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::storage_io::compress_file_in_place_lossless;
@@ -276,19 +275,6 @@ fn sanitize_relative_filename(raw: &str, fallback_index: usize) -> PathBuf {
         clean.push(format!("file_{fallback_index:04}"));
     }
     clean
-}
-
-fn dir_size_bytes(path: &Path) -> i64 {
-    if !path.exists() {
-        return 0;
-    }
-    WalkDir::new(path)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len() as i64)
-        .sum()
 }
 
 fn parse_dicom_date(raw: Option<&str>) -> Option<NaiveDate> {
@@ -757,7 +743,6 @@ pub async fn upload_study(
                     json!({
                         "event": "study.ready",
                         "study_id": study_id,
-                        "folder_name": folder_key,
                         "patient_id": bg_patient_id,
                         "modality": bg_modality,
                         "status": "ready",
@@ -777,7 +762,6 @@ pub async fn upload_study(
             json!({
                 "event": "study.ready",
                 "study_id": study_id,
-                "folder_name": folder_name,
                 "patient_id": resolved_patient_id,
                 "modality": primary_modality,
                 "status": initial_status,
@@ -1034,50 +1018,12 @@ pub async fn assign_study_patient(
 }
 
 pub async fn delete_study(
-    State(state): State<AppState>,
+    state: State<AppState>,
     user: AuthenticatedUser,
-    AxumPath(study_id): AxumPath<i64>,
-) -> Result<Json<Value>, ApiError> {
-    let pool = state.require_db()?;
-    require_study_access(pool, &user, study_id, StudyAction::Delete).await?;
-
-    let (folder_name, size_in_bytes): (String, i64) =
-        sqlx::query_as("SELECT folder_name, size_in_bytes FROM imaging_studies WHERE id = $1")
-            .bind(study_id)
-            .fetch_one(pool)
-            .await?;
-
-    let study_dir = state.config.storage_root.join(&folder_name);
-    let disk_size = dir_size_bytes(&study_dir);
-    let release_bytes = disk_size.max(size_in_bytes);
-
-    sqlx::query("DELETE FROM imaging_studies WHERE id = $1")
-        .bind(study_id)
-        .execute(pool)
-        .await
-        .map_err(|err| {
-            if let sqlx::Error::Database(ref db_err) = err {
-                if db_err.code().as_deref() == Some("23503") {
-                    return ApiError::conflict(
-                        "study_in_use",
-                        "Study cannot be deleted while referenced by an analysis case",
-                    );
-                }
-            }
-            ApiError::from(err)
-        })?;
-
-    if study_dir.exists() {
-        let _ = fs::remove_dir_all(&study_dir);
-    }
-
-    let _ = release_quota(pool, user.id, release_bytes).await;
-
-    Ok(Json(json!({
-        "deleted": true,
-        "id": study_id,
-        "releasedBytes": release_bytes,
-    })))
+    path: AxumPath<i64>,
+    query: Query<crate::deletion::DeleteStudyQuery>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    crate::deletion::delete_study_safely(state, user, path, query).await
 }
 
 pub async fn list_clinic_studies_rows(

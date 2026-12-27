@@ -907,7 +907,6 @@ pub async fn create_case(
             "action": "created",
             "case_id": case_id,
             "patient_id": payload.patient_id,
-            "title": title,
             "status": status,
         }),
     )
@@ -1013,7 +1012,6 @@ pub async fn update_case(
             "action": "updated",
             "case_id": case_id,
             "patient_id": header.patient_id,
-            "title": title,
             "status": status,
         }),
     )
@@ -1024,26 +1022,11 @@ pub async fn update_case(
 }
 
 pub async fn delete_case(
-    State(state): State<AppState>,
+    state: State<AppState>,
     user: AuthenticatedUser,
     AxumPath(case_id): AxumPath<Uuid>,
-) -> Result<StatusCode, ApiError> {
-    let pool = state.require_db()?;
-    let header = load_case_header(pool, case_id).await?;
-    check_case_access(&user, &header, true)?;
-
-    let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM xcore_analysis_reports WHERE case_id = $1")
-        .bind(case_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM xcore_analysis_cases WHERE id = $1")
-        .bind(case_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    crate::deletion::delete_case_safely(&state, &user, case_id).await
 }
 
 pub fn parse_structured_findings_json(value: &Value) -> Vec<StructuredFinding> {

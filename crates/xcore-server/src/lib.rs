@@ -8,6 +8,7 @@ pub mod auth;
 pub mod captures;
 pub mod config;
 pub mod conversion;
+pub mod deletion;
 mod demo_requests;
 pub mod device_scales;
 pub mod error;
@@ -90,6 +91,27 @@ pub fn build_router(state: AppState) -> Router {
             get(experiences::list)
                 .post(experiences::create)
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/experiences/withdraw",
+            post(experiences::withdraw).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route("/api/v1/admin/experiences", get(experiences::admin_list))
+        .route(
+            "/api/v1/admin/experiences/{id}/decision",
+            post(experiences::admin_decide),
+        )
+        .route(
+            "/api/v1/admin/deletion-jobs",
+            get(deletion::list_deletion_jobs),
+        )
+        .route(
+            "/api/v1/admin/deletion-jobs/{id}/retry",
+            post(deletion::retry_deletion_job),
+        )
+        .route(
+            "/api/v1/admin/storage/orphans",
+            get(deletion::scan_orphaned_storage),
         )
         .route(
             "/api/v1/demo-requests",

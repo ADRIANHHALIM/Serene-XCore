@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
-const EXPERIENCES_URL = `${(API_BASE_URL || '').replace(/\/+$/, '')}/api/v1/experiences`;
+const API_ORIGIN = (API_BASE_URL || '').replace(/\/+$/, '');
+const EXPERIENCES_URL = `${API_ORIGIN}/api/v1/experiences`;
+const WITHDRAW_URL = `${API_ORIGIN}/api/v1/experiences/withdraw`;
+const CONSENT_VERSION = 'v0.9-draft';
 
 const roles = { dentist: 'Dokter gigi', student: 'Mahasiswa' };
 
@@ -17,8 +20,17 @@ const REEL_ROWS = [
 export default function Experiences() {
   const [stories, setStories] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [dialogMode, setDialogMode] = useState('submit');
   const [role, setRole] = useState('dentist');
+  const [authorName, setAuthorName] = useState('');
+  const [authorEmail, setAuthorEmail] = useState('');
+  const [storyText, setStoryText] = useState('');
+  const [publicationConsent, setPublicationConsent] = useState(false);
+  const [withdrawEmail, setWithdrawEmail] = useState('');
+  const [withdrawCode, setWithdrawCode] = useState('');
   const [status, setStatus] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [receipt, setReceipt] = useState(null);
   const [hovered, setHovered] = useState(false);
   const [inViewport, setInViewport] = useState(false);
   const [hasEntered, setHasEntered] = useState(false);
@@ -181,7 +193,13 @@ export default function Experiences() {
 
   async function submit(event) {
     event.preventDefault();
-    const fields = new FormData(event.currentTarget);
+    setErrorMessage('');
+    if (!publicationConsent) {
+      setStatus('invalid');
+      setErrorMessage('Centang persetujuan publikasi eksplisit sebelum mengirim cerita.');
+      return;
+    }
+
     setStatus('sending');
     try {
       const response = await fetch(EXPERIENCES_URL, {
@@ -189,27 +207,76 @@ export default function Experiences() {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           role,
-          name: fields.get('name'),
-          story: fields.get('story'),
-          email: fields.get('email'),
+          name: authorName,
+          story: storyText,
+          email: authorEmail,
+          publicationConsent: true,
+          consentVersion: CONSENT_VERSION,
         }),
       });
+      const data = await response.json().catch(() => ({}));
       if (response.status === 400) {
         setStatus('invalid');
+        setErrorMessage(data.error || data.message || 'Periksa kembali nama, email, dan teks cerita Anda.');
         return;
       }
-      if (response.status !== 204) throw new Error('Unexpected response');
+      if (!response.ok) throw new Error('Unexpected response');
+      setReceipt({
+        removalReference: data.removalReference || null,
+        message:
+          data.message
+          || 'Pengalaman Anda telah diterima dan akan ditinjau moderator sebelum ditampilkan di halaman publik.',
+      });
       setStatus('saved');
-      refreshRef.current?.(true);
+      setAuthorName('');
+      setAuthorEmail('');
+      setStoryText('');
+      setPublicationConsent(false);
     } catch {
       setStatus('error');
+      setErrorMessage('Layanan cerita belum tersedia. Isian Anda masih ada, silakan coba lagi nanti.');
     }
   }
 
-  function openModal() {
+  async function submitWithdrawal(event) {
+    event.preventDefault();
+    setErrorMessage('');
+    setStatus('sending');
+    try {
+      const response = await fetch(WITHDRAW_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          email: withdrawEmail,
+          removalCode: withdrawCode,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setStatus('invalid');
+        setErrorMessage(data.error || data.message || 'Cerita tidak ditemukan atau kode referensi tidak cocok.');
+        return;
+      }
+      setStatus('withdrawn');
+      setWithdrawEmail('');
+      setWithdrawCode('');
+      refreshRef.current?.(true);
+    } catch {
+      setStatus('error');
+      setErrorMessage('Permintaan penarikan belum dapat diproses. Silakan coba lagi.');
+    }
+  }
+
+  function openModal(initialMode = 'submit') {
+    setDialogMode(initialMode);
     setStatus('');
+    setErrorMessage('');
+    setReceipt(null);
     dialog.current.showModal();
   }
+
+  const previewName = authorName.trim() || 'Nama Anda';
+  const previewStory = storyText.trim() || 'Pratinjau teks pengalaman yang akan tampil di halaman publik setelah disetujui moderator.';
 
   return (
     <section
@@ -288,7 +355,7 @@ export default function Experiences() {
         </>
       )}
 
-      <button type="button" className="lp-exp-cta" onClick={openModal}>
+      <button type="button" className="lp-exp-cta" onClick={() => openModal('submit')}>
         <Plus size={16} strokeWidth={2} aria-hidden="true" />
         <span>Isi form pengalaman</span>
       </button>
@@ -303,7 +370,9 @@ export default function Experiences() {
         <div className="lp-dialog-head">
           <div>
             <p className="lp-dialog-kicker">Pengalaman pengguna</p>
-            <h3 id="story-form-heading">Bagikan pengalaman Anda</h3>
+            <h3 id="story-form-heading">
+              {dialogMode === 'withdraw' ? 'Tarik cerita yang dikirim' : 'Bagikan pengalaman Anda'}
+            </h3>
           </div>
           <button
             type="button"
@@ -315,13 +384,87 @@ export default function Experiences() {
             <X size={18} />
           </button>
         </div>
+
+        <div className="lp-dialog-tabs" role="tablist" aria-label="Mode formulir pengalaman">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dialogMode === 'submit'}
+            className={dialogMode === 'submit' ? 'is-active' : undefined}
+            onClick={() => { setDialogMode('submit'); setStatus(''); setErrorMessage(''); }}
+          >
+            Kirim pengalaman
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dialogMode === 'withdraw'}
+            className={dialogMode === 'withdraw' ? 'is-active' : undefined}
+            onClick={() => { setDialogMode('withdraw'); setStatus(''); setErrorMessage(''); }}
+          >
+            Tarik cerita
+          </button>
+        </div>
+
         {status === 'saved' ? (
           <div className="lp-dialog-done" role="status">
-            <p>Cerita Anda berhasil diterbitkan dan langsung ditampilkan di halaman ini.</p>
+            <p>{receipt?.message}</p>
+            {receipt?.removalReference && (
+              <div className="lp-dialog-ref">
+                <span>Kode penarikan cerita (simpan untuk menarik publikasi kapan saja):</span>
+                <code>{receipt.removalReference}</code>
+              </div>
+            )}
             <button type="button" onClick={() => dialog.current.close()}>
               Selesai
             </button>
           </div>
+        ) : status === 'withdrawn' ? (
+          <div className="lp-dialog-done" role="status">
+            <p>Cerita Anda telah ditarik dan tidak lagi ditampilkan di halaman publik.</p>
+            <button type="button" onClick={() => dialog.current.close()}>
+              Selesai
+            </button>
+          </div>
+        ) : dialogMode === 'withdraw' ? (
+          <form onSubmit={submitWithdrawal}>
+            <p className="lp-dialog-note">
+              Masukkan email yang Anda gunakan saat mengirim pengalaman beserta kode penarikan (contoh: <code>EXP-…</code>) untuk menghapus cerita dari tampilan publik.
+            </p>
+            <label>
+              Email pengirim
+              <input
+                name="withdrawEmail"
+                type="email"
+                required
+                maxLength={254}
+                value={withdrawEmail}
+                onChange={(e) => setWithdrawEmail(e.target.value)}
+                placeholder="nama@klinik.id"
+              />
+            </label>
+            <label>
+              Kode penarikan
+              <input
+                name="withdrawCode"
+                type="text"
+                required
+                minLength={8}
+                maxLength={64}
+                value={withdrawCode}
+                onChange={(e) => setWithdrawCode(e.target.value)}
+                placeholder="EXP-xxxxxxxxxxxx"
+              />
+            </label>
+            {errorMessage && (
+              <p className="lp-dialog-error" role="alert">
+                {errorMessage}
+              </p>
+            )}
+            <button type="submit" disabled={status === 'sending'}>
+              {status === 'sending' ? 'Memproses…' : 'Tarik cerita sekarang'}
+            </button>
+          </form>
         ) : (
           <form onSubmit={submit}>
             <fieldset className="lp-role-switch">
@@ -346,33 +489,72 @@ export default function Experiences() {
               </div>
             </fieldset>
             <label>
-              Nama yang ditampilkan
-              <input name="name" autoComplete="name" required maxLength={80} placeholder="mis. drg. Nadia Putri" />
+              Nama yang ditampilkan di halaman publik
+              <input
+                name="name"
+                autoComplete="name"
+                required
+                maxLength={80}
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                placeholder="mis. drg. Nadia Putri"
+              />
             </label>
             <label>
-              Email
-              <input name="email" type="email" autoComplete="email" maxLength={254} required placeholder="nama@klinik.id" />
+              Email (privat, tidak ditampilkan di halaman publik)
+              <input
+                name="email"
+                type="email"
+                autoComplete="email"
+                maxLength={254}
+                required
+                value={authorEmail}
+                onChange={(e) => setAuthorEmail(e.target.value)}
+                placeholder="nama@klinik.id"
+              />
             </label>
             <label>
-              Pengalaman Anda
-              <textarea name="story" rows={4} required maxLength={500} placeholder="Tulis pengalaman Anda menggunakan Serene X-Core…" />
+              Pengalaman Anda (hindari data atau identitas pasien)
+              <textarea
+                name="story"
+                rows={4}
+                required
+                maxLength={500}
+                value={storyText}
+                onChange={(e) => setStoryText(e.target.value)}
+                placeholder="Tulis pengalaman Anda menggunakan Serene X-Core…"
+              />
             </label>
-            <p className="lp-dialog-note">
-              Email bersifat privat dan tidak ditampilkan. Jangan sertakan informasi pasien.
-            </p>
+
+            <div className="lp-dialog-preview" aria-label="Pratinjau informasi yang akan menjadi publik">
+              <p className="lp-dialog-preview-label">Pratinjau publik (setelah lolos moderasi)</p>
+              <blockquote>{previewStory}</blockquote>
+              <footer>
+                <strong>{previewName}</strong>
+                <span>{roles[role] || role}</span>
+              </footer>
+            </div>
+
+            <label className="lp-dialog-consent">
+              <input
+                type="checkbox"
+                checked={publicationConsent}
+                onChange={(e) => setPublicationConsent(e.target.checked)}
+                required
+              />
+              <span>
+                Saya menyetujui <strong>nama, peran, dan teks pengalaman</strong> di atas ditinjau moderator dan ditampilkan pada halaman publik Serene X-Core, serta memastikan tidak memuat identitas pasien (nama pasien, No. RM/MRN, NIK, atau kontak pasien). Email tetap disimpan privat untuk verifikasi dan penarikan cerita.
+              </span>
+            </label>
+
+            {errorMessage && (
+              <p className="lp-dialog-error" role="alert">
+                {errorMessage}
+              </p>
+            )}
             <button type="submit" disabled={status === 'sending'}>
-              {status === 'sending' ? 'Mengirim…' : 'Terbitkan cerita'}
+              {status === 'sending' ? 'Mengirim…' : 'Kirim untuk ditinjau'}
             </button>
-            {status === 'invalid' && (
-              <p className="lp-dialog-error" role="alert">
-                Masukkan nama, email yang valid, dan cerita Anda.
-              </p>
-            )}
-            {status === 'error' && (
-              <p className="lp-dialog-error" role="alert">
-                Layanan cerita belum tersedia. Isian Anda masih ada, silakan coba lagi nanti.
-              </p>
-            )}
           </form>
         )}
       </dialog>

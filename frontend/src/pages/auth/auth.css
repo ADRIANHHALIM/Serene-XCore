@@ -433,7 +433,11 @@
 .xc-auth-foot-note {
   text-align: center;
   font-size: 12.5px;
-  color: #64748b;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 .xc-auth-foot-note a {
@@ -444,6 +448,27 @@
 .xc-auth-foot-note a:hover {
   color: #0f172a;
   text-decoration: underline;
+}
+
+.xc-auth-legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: #475569;
+}
+
+.xc-auth-disclosure a {
+  color: var(--primary, #483AA0);
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+.xc-auth-consent-optional {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(72, 58, 160, 0.18);
 }
 
 /* Right Framed Visual Showcase */

@@ -3,7 +3,7 @@ import Glyph from '../Glyph';
 import { matterShown, nameOf, settle, valueOf } from '../../describe.mjs';
 import { mainAction, openMatters } from '../../state/guidance.mjs';
 import { usePointing } from '../../state/pointed';
-import { SEGMENT_COLOURS } from '../../state/workspaceState.mjs';
+import { isPeerAnnotation, SEGMENT_COLOURS } from '../../state/workspaceState.mjs';
 import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
 
@@ -17,18 +17,41 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
   const groups = useMemo(() => {
     const map = new Map();
     for (const obj of listed) {
-      const key = obj.collaboration?.createdByName || '';
+      const key = obj.collaboration?.createdById == null ? null : String(obj.collaboration.createdById);
       if (!map.has(key)) map.set(key, []);
       map.get(key).push(obj);
     }
     return [...map.entries()];
   }, [listed]);
-  const hasMultipleAuthors = groups.filter(([name]) => Boolean(name)).length > 1;
+  const hasMultipleAuthors = groups.filter(([id]) => id !== null).length > 1;
   const matters = useMemo(() => openMatters(state), [state]);
   const general = readOnly ? [] : matters.filter(({ about }) => !about);
   // In the panoramic layout this is where a plan begins; the implant layout has the key in its own empty picture.
   const planning = state.layout === 'arch' && mainAction(state, { readOnly, canPlan }) === 'implant';
   const starts = [['distance', objects.length === 0], ['implant', canPlan && (!volume.flat || volume.scale)]].filter(([, usable]) => usable && !readOnly);
+
+  const renderList = (items) => (
+    <ul className="ws-list">
+      {items.map((object) => {
+        const own = matters.filter(({ about }) => about === object.id);
+        return (
+          <Row
+            key={object.id}
+            object={object}
+            name={nameOf(object, objects)}
+            value={valueOf(object, volume)}
+            matter={own[0]}
+            about={isAbout(volume)}
+            meaning={own.map(matter => matterShown(matter, state)).join(' ')}
+            hidden={hiddenIds.includes(object.id)}
+            selected={object.id === selectedId}
+            fixed={readOnly || isPeerAnnotation(state, object) || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
+            dispatch={dispatch}
+          />
+        );
+      })}
+    </ul>
+  );
 
   return (
     <>
@@ -48,58 +71,19 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
           {starts.map(([id]) => <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}><Glyph of={id} size={18} />{copy.start[id]}</button>)}
         </div>
       )}
-      {hasMultipleAuthors ? (
-        groups.map(([authorName, items]) => (
-          <div key={authorName || '__unattributed__'} style={{ marginBottom: 8 }}>
-            {authorName && (
+      {hasMultipleAuthors ? groups.map(([authorId, items]) => {
+        const authorName = items.find(item => item.collaboration?.createdByName)?.collaboration.createdByName;
+        return (
+          <div key={authorId ?? 'unattributed'} style={{ marginBottom: 8 }}>
+            {authorId !== null && (
               <div style={{ padding: '6px 12px 2px', fontSize: 11, fontWeight: 600, opacity: 0.72, letterSpacing: '0.02em' }}>
-                {authorName}
+                {authorName || `Dokter #${authorId}`}
               </div>
             )}
-            <ul className="ws-list">
-              {items.map((object) => {
-                const own = matters.filter(({ about }) => about === object.id);
-                return (
-                  <Row
-                    key={object.id}
-                    object={object}
-                    name={nameOf(object, objects)}
-                    value={valueOf(object, volume)}
-                    matter={own[0]}
-                    about={isAbout(volume)}
-                    meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
-                    hidden={hiddenIds.includes(object.id)}
-                    selected={object.id === selectedId}
-                    fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
-                    dispatch={dispatch}
-                  />
-                );
-              })}
-            </ul>
+            {renderList(items)}
           </div>
-        ))
-      ) : (
-        <ul className="ws-list">
-          {listed.map((object) => {
-            const own = matters.filter(({ about }) => about === object.id);
-            return (
-              <Row
-                key={object.id}
-                object={object}
-                name={nameOf(object, objects)}
-                value={valueOf(object, volume)}
-                matter={own[0]}
-                about={isAbout(volume)}
-                meaning={own.map((matter) => matterShown(matter, state)).join(' ')}
-                hidden={hiddenIds.includes(object.id)}
-                selected={object.id === selectedId}
-                fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
-                dispatch={dispatch}
-              />
-            );
-          })}
-        </ul>
-      )}
+        );
+      }) : renderList(listed)}
     </>
   );
 }

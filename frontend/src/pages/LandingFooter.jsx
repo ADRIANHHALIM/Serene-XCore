@@ -52,6 +52,17 @@ export default function LandingFooter() {
           <a href="#faq">FAQ</a>
         </nav>
       </div>
+      <div className="lp-footer-legal">
+        <span>Tata kelola &amp; privasi (draf)</span>
+        <nav aria-label="Tautan privasi dan ketentuan">
+          <Link to="/privacy">Privasi</Link>
+          <Link to="/terms">Ketentuan</Link>
+          <Link to="/clinical-disclaimer">Penafian Klinis</Link>
+          <Link to="/data-security">Keamanan Data</Link>
+          <Link to="/data-retention">Retensi Data</Link>
+          <Link to="/subprocessors">Subpemroses</Link>
+        </nav>
+      </div>
     </footer>
   </div>;
 }

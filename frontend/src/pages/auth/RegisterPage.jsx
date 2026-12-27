@@ -24,6 +24,8 @@ function isCampusEmail(raw) {
   return false;
 }
 
+const DISCLOSURE_VERSION = 'v0.9-draft';
+
 export default function RegisterPage() {
   const { register } = useAuth();
   const navigate = useNavigate();
@@ -37,6 +39,7 @@ export default function RegisterPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
+  const [marketingConsent, setMarketingConsent] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [pendingReceipt, setPendingReceipt] = useState(null);
@@ -100,6 +103,9 @@ export default function RegisterPage() {
         email: trimmedEmail,
         password,
         privacy_acknowledged: true,
+        privacy_policy_version: DISCLOSURE_VERSION,
+        terms_version: DISCLOSURE_VERSION,
+        marketing_consent: marketingConsent,
         ...(isStudent
           ? { nim: nim.trim() }
           : {
@@ -360,12 +366,17 @@ export default function RegisterPage() {
         <div className="xc-auth-disclosure">
           <div className="xc-auth-disclosure-head">
             <ShieldCheck size={16} strokeWidth={2} aria-hidden="true" />
-            <span>Jaminan Keamanan &amp; Privasi Data</span>
+            <span>Pemberitahuan Pemrosesan Data Akun ({DISCLOSURE_VERSION})</span>
           </div>
           <p>
-            Seluruh data pendaftaran Anda (termasuk {isStudent ? 'NIM dan email kampus' : 'nomor STR, NIDN, dan email'})
-            disimpan aman dengan kata sandi terenkripsi (hash Argon2) di database kami, digunakan hanya untuk
-            verifikasi akun Serene X-Core, dan <strong>tidak akan dibagikan ke pihak mana pun</strong>.
+            Data pendaftaran Anda (nama, email, peran, serta {isStudent ? 'NIM dan email kampus' : 'nomor STR dan NIDN bila diisi'})
+            disimpan di database server untuk verifikasi akun dan ditinjau oleh admin yang berwenang. Kata sandi
+            disimpan sebagai hash Argon2. Nama dan email akun dapat tampil kepada kolaborator yang sah (dokter
+            penerima berbagi kasus/studi atau DPJP dan mahasiswa terkait) guna menjalankan alur klinis dan akademik.
+            Baca rincian pada{' '}
+            <Link to="/privacy">Kebijakan Privasi</Link>,{' '}
+            <Link to="/terms">Ketentuan Layanan</Link>, dan{' '}
+            <Link to="/data-security">Keamanan Data</Link>.
           </p>
           <label className="xc-auth-consent">
             <input
@@ -374,7 +385,20 @@ export default function RegisterPage() {
               onChange={(e) => setPrivacyAccepted(e.target.checked)}
               required
             />
-            <span>Saya memahami pernyataan keamanan data dan persetujuan admin ini.</span>
+            <span>
+              <strong>Wajib:</strong> Saya memahami pemberitahuan pemrosesan data akun, tinjauan aktivasi oleh admin, serta{' '}
+              <Link to="/terms">Ketentuan Layanan</Link> dan <Link to="/privacy">Kebijakan Privasi</Link>.
+            </span>
+          </label>
+          <label className="xc-auth-consent xc-auth-consent-optional">
+            <input
+              type="checkbox"
+              checked={marketingConsent}
+              onChange={(e) => setMarketingConsent(e.target.checked)}
+            />
+            <span>
+              <strong>Opsional:</strong> Saya bersedia menerima informasi pembaruan fitur atau edukasi Serene X-Core melalui email (dapat ditarik kapan saja).
+            </span>
           </label>
         </div>
 

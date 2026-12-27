@@ -63,6 +63,16 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
     || known?.find(({ seriesUid }) => seriesUid === study.selectedSeriesUid)
     || (!flat || images ? single : null);
   const { key, volume, progress, error, retry } = useSourceVolume(study, image);
+  const [slowWait, setSlowWait] = useState(false);
+  const waitingForFirstByte = !volume && !error && !progress?.total;
+  useEffect(() => {
+    if (!waitingForFirstByte) {
+      setSlowWait(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setSlowWait(true), 10000);
+    return () => window.clearTimeout(timer);
+  }, [waitingForFirstByte, study.id, image?.key]);
   const strip = known?.length > 1 ? <StudyStrip images={known} current={image} onChoose={setChosenKey} /> : null;
   const go = useCallback((step) => {
     const at = known?.findIndex(({ key }) => key === image?.key) ?? -1;
@@ -92,8 +102,23 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
           ) : (
             <>
               <h2>{image?.flat || flat ? t.loading.picture : t.loading.title}</h2>
-              <div className="ws-progress" role="progressbar" aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100} aria-label={t.loading.title}><i style={{ width: `${share}%` }} /></div>
-              <p>{progress?.total ? t.loading.of(toMegabytes(progress.done), toMegabytes(progress.total)) : '\u00a0'}</p>
+              <div
+                className={`ws-progress${progress?.total ? '' : ' is-indeterminate'}`}
+                role="progressbar"
+                aria-valuenow={progress?.total ? Math.round(share) : undefined}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={t.loading.title}
+              >
+                <i style={progress?.total ? { width: `${share}%` } : undefined} />
+              </div>
+              <p>{progress?.total ? t.loading.of(toMegabytes(progress.done), toMegabytes(progress.total)) : t.loading.connecting}</p>
+              {slowWait && (
+                <>
+                  <p>{t.loading.slowHint}</p>
+                  <button type="button" className="ws-btn is-plate" onClick={retry}>{t.tryAgain}</button>
+                </>
+              )}
             </>
           )}
         </main>

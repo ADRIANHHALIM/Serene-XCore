@@ -34,7 +34,7 @@ export const LEGAL_DOCUMENTS = {
           'Data akun & verifikasi profesi: nama lengkap, alamat email, jenis akun (dokter gigi atau mahasiswa), nomor STR dan NIDN opsional (dokter gigi), NIM dan email kampus (mahasiswa), judul/spesialisasi/telepon opsional, status persetujuan admin, waktu dan versi pengakuan kebijakan privasi/ketentuan, serta pilihan terpisah komunikasi pembaruan opsional.',
           'Kredensial autentikasi: kata sandi disimpan hanya dalam bentuk hash Argon2 di PostgreSQL. Kata sandi teks biasa tidak disimpan dan tidak dapat dibaca kembali oleh sistem maupun admin.',
           'Data pasien & studi radiografi: profil pasien (nama, nomor rekam medis/MRN, tanggal lahir, jenis kelamin, telepon, email, catatan, dan referensi pasien eksternal bila digunakan), berkas DICOM/Morita/radiograf 2D asli (termasuk header DICOM, private tags, dan teks identitas yang tercetak di piksel gambar), serta berkas turunan (cache volume 3D/MPR, thumbnail, tangkapan 2D lossless WebP, render teranotasi, dan laporan PDF).',
-          'Data kolaborasi & akademik: anotasi, pengukuran, rencana implan, tracing kanal saraf, kasus analisis, daftar penerima berbagi studi/kasus beserta izin baca/edit, serta pengajuan mahasiswa, catatan revisi, dan riwayat keputusan DPJP.',
+          'Data kolaborasi & akademik: anotasi, pengukuran, rencana implan, tracing kanal saraf, laporan klinis beserta PDF, daftar penerima berbagi studi beserta izin baca/edit, serta pengajuan mahasiswa, catatan revisi, dan riwayat keputusan DPJP.',
           'Formulir publik: permintaan demo (nama, institusi, email) dan pengalaman pengguna (nama, peran, cerita yang baru diterbitkan setelah persetujuan eksplisit dan moderasi admin; alamat email disimpan terpisah secara privat dan tidak ditampilkan di halaman publik).',
         ],
       },
@@ -91,10 +91,10 @@ export const LEGAL_DOCUMENTS = {
       },
       {
         id: 'kolaborasi-dan-pencabutan',
-        heading: '3. Berbagi Kasus, Supervisi DPJP & Batas Pencabutan',
+        heading: '3. Berbagi Studi, Supervisi DPJP & Batas Pencabutan',
         paragraphs: [
-          'Pemilik studi dapat membagikan studi secara langsung (hanya lihat atau boleh edit hasil) maupun membagikan kasus lengkap melalui Share Complete Case dengan kontrol terpisah atas rencana implan/tracing saraf dan laporan PDF. Pada mode edit kolaboratif, penerima hanya dapat menambah dan mengubah anotasi miliknya sendiri serta tidak dapat menimpa atau menghapus anotasi milik pemilik studi maupun dokter lain.',
-          'Pencabutan akses menghentikan akses berikutnya melalui aplikasi, tetapi tidak membatalkan izin independen yang diberikan lewat jalur terpisah (misalnya berbagi studi langsung saat berbagi kasus dicabut) dan tidak dapat menarik berkas gambar, tangkapan layar, atau laporan PDF yang sebelumnya sudah diunduh penerima.',
+          'Pemilik studi dapat membagikan studi secara langsung kepada dokter lain dengan pilihan izin hanya lihat atau boleh edit hasil. Pada mode edit kolaboratif, penerima hanya dapat menambah dan mengubah anotasi miliknya sendiri serta tidak dapat menimpa atau menghapus anotasi milik pemilik studi maupun dokter lain.',
+          'Pencabutan akses menghentikan akses berikutnya melalui aplikasi, tetapi tidak membatalkan izin independen lain (misalnya supervisi DPJP yang masih aktif) dan tidak dapat menarik berkas gambar, tangkapan layar, atau laporan PDF yang sebelumnya sudah diunduh penerima.',
         ],
       },
       {
@@ -203,8 +203,8 @@ export const LEGAL_DOCUMENTS = {
         id: 'mekanisme-penghapusan',
         heading: '1. Semantik Penghapusan yang Aman & Teramati',
         bullets: [
-          'Perlindungan integritas catatan: studi yang masih dirujuk oleh kasus analisis atau terikat pada pengajuan/persetujuan DPJP (pending, revisi, atau disetujui) dilindungi dari penghapusan langsung. Studi dengan akses berbagi aktif memerlukan pencabutan berbagi atau konfirmasi eksplisit.',
-          'Konsistensi database & berkas aktif: setiap penghapusan studi atau kasus analisis mencatat pekerjaan penghapusan tanpa PII (xcore_deletion_jobs), menghapus direktori studi (berkas asli, thumbnail, cache volume) dan blob tangkapan 2D yang tidak lagi dirujuk, serta mengembalikan kuota penyimpanan sesuai byte yang dibebankan.',
+          'Perlindungan integritas catatan: studi yang masih dirujuk oleh laporan klinis tersimpan atau terikat pada pengajuan/persetujuan DPJP (pending, revisi, atau disetujui) dilindungi dari penghapusan langsung. Studi dengan akses berbagi aktif memerlukan pencabutan berbagi atau konfirmasi eksplisit.',
+          'Konsistensi database & berkas aktif: setiap penghapusan studi mencatat pekerjaan penghapusan tanpa PII (xcore_deletion_jobs), menghapus direktori studi (berkas asli, thumbnail, cache volume) dan blob tangkapan 2D yang tidak lagi dirujuk, serta mengembalikan kuota penyimpanan sesuai byte yang dibebankan.',
           'Penanganan kegagalan parsial: apabila pembersihan berkas di disk gagal (misalnya karena galat izin filesystem), sistem tidak melaporkan penghapusan tuntas (mengembalikan status parsial yang dapat diulang secara idempoten hingga tuntas).',
           'Pemindaian berkas yatim (orphan): administrator platform dapat menjalankan pemindaian baca-saja untuk mengidentifikasi berkas sisa di disk tanpa melakukan penghapusan destruktif otomatis.',
         ],

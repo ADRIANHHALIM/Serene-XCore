@@ -12,10 +12,17 @@ import {
   parseEmbedUrlParams,
 } from '../utils/auth/embedSession.mjs';
 import { clearClinicalClientCache } from '../utils/auth/clearClinicalCache.mjs';
+import { clearPortalDataCache } from '../utils/portalDataCache.mjs';
 import { clearTyped } from '../pages/dentist-portal/x-core/workspace/state/typedReportStore.mjs';
 import { API_BASE_URL } from '../config/api';
 
+const clearAllMemoryCaches = () => {
+  clearTyped();
+  clearPortalDataCache();
+};
+
 const AuthContext = createContext(null);
+const AUTH_ME_TIMEOUT_MS = 12000;
 
 function bootstrapEmbedFromUrl() {
   if (typeof window === 'undefined') {
@@ -57,6 +64,7 @@ export const AuthProvider = ({ children }) => {
   const [storageQuota, setStorageQuota] = useState(null);
   const [embedScope, setEmbedScope] = useState(null);
   const [embedAuthError, setEmbedAuthError] = useState(null);
+  const [authNetworkError, setAuthNetworkError] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const applySessionPayload = useCallback((data) => {
@@ -68,6 +76,7 @@ export const AuthProvider = ({ children }) => {
     setStorageQuota(data?.storageQuota || data?.storage_quota || null);
     setEmbedScope(data?.embed_scope || null);
     setEmbedAuthError(null);
+    setAuthNetworkError(null);
     return normalized;
   }, []);
 
@@ -79,6 +88,7 @@ export const AuthProvider = ({ children }) => {
       setActiveClinicId(null);
       setStorageQuota(null);
       setEmbedScope(null);
+      setAuthNetworkError(null);
       if (embedState.embedMode) {
         setEmbedAuthError(classifyAuthFailure({ isEmbedMode: true, status: 401 }).message);
       }
@@ -86,28 +96,45 @@ export const AuthProvider = ({ children }) => {
       return null;
     }
 
+    setLoading(true);
+    setAuthNetworkError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), AUTH_ME_TIMEOUT_MS);
+
     try {
       const response = await fetch(`${API_BASE_URL}/api/v1/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
       });
       if (!response.ok) {
-        clearTokens();
-        clearClinicalClientCache({ onClearMemory: clearTyped });
-        setUser(null);
-        setMemberships([]);
-        setActiveClinicId(null);
-        setStorageQuota(null);
-        setEmbedScope(null);
-        if (embedState.embedMode) {
-          setEmbedAuthError(classifyAuthFailure({ isEmbedMode: true, status: response.status }).message);
+        if (response.status === 401 || response.status === 403) {
+          clearTokens();
+          clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
+          setUser(null);
+          setMemberships([]);
+          setActiveClinicId(null);
+          setStorageQuota(null);
+          setEmbedScope(null);
+          if (embedState.embedMode) {
+            setEmbedAuthError(classifyAuthFailure({ isEmbedMode: true, status: response.status }).message);
+          }
+          return null;
         }
+        setAuthNetworkError(`Server belum merespons pemeriksaan sesi (kode ${response.status}). Silakan coba lagi.`);
         return null;
       }
       const data = await response.json();
       return applySessionPayload(data);
-    } catch {
+    } catch (err) {
+      const isTimeout = err?.name === 'AbortError';
+      setAuthNetworkError(
+        isTimeout
+          ? 'Pemeriksaan sesi melebihi batas waktu karena sinyal lambat. Sesi Anda tetap tersimpan—silakan coba lagi.'
+          : 'Koneksi ke server terputus saat memeriksa sesi. Periksa sinyal Anda lalu coba lagi.',
+      );
       return null;
     } finally {
+      window.clearTimeout(timeoutId);
       setLoading(false);
     }
   }, [applySessionPayload, embedState.embedMode]);
@@ -142,7 +169,7 @@ export const AuthProvider = ({ children }) => {
         throw new Error(data.error || 'Email atau password tidak valid.');
       }
       const accessToken = data.accessToken || data.token;
-      clearClinicalClientCache({ onClearMemory: clearTyped });
+      clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -169,7 +196,7 @@ export const AuthProvider = ({ children }) => {
           user: data.user || null,
         };
       }
-      clearClinicalClientCache({ onClearMemory: clearTyped });
+      clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -178,12 +205,13 @@ export const AuthProvider = ({ children }) => {
 
   const logout = useCallback(() => {
     clearTokens();
-    clearClinicalClientCache({ onClearMemory: clearTyped });
+    clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
     setUser(null);
     setMemberships([]);
     setActiveClinicId(null);
     setStorageQuota(null);
     setEmbedScope(null);
+    setAuthNetworkError(null);
   }, []);
 
   const activeClinic = useMemo(
@@ -200,6 +228,7 @@ export const AuthProvider = ({ children }) => {
       storageQuota,
       embedScope,
       embedAuthError,
+      authNetworkError,
       isEmbedMode: embedState.embedMode,
       embedPatientRef: embedState.embedPatientRef,
       embedStudyId: embedState.embedStudyId,
@@ -218,6 +247,7 @@ export const AuthProvider = ({ children }) => {
       storageQuota,
       embedScope,
       embedAuthError,
+      authNetworkError,
       embedState,
       loading,
       refreshProfile,

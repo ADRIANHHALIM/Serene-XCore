@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { approvalNotes } from './utils/approvalNotes.mjs';
-import SideBar from '../ui/SideBar';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useToast } from '../../../contexts/ToastContext';
@@ -20,7 +19,8 @@ import SubmitToDpjpModal from './components/SubmitToDpjpModal';
 import ModalPortal from '../../../components/ui/ModalPortal';
 import { buildImagingUrl } from './utils/imagingUrl';
 import { aiHttp } from '../../../utils/httpClient';
-import { openAnalysisReport } from '../../../features/x-core-analysis/api';
+import { openCaseReportPdf } from './workspace/officialReport.mjs';
+import { getCachedApprovals, setCachedApprovals } from '../../../utils/portalDataCache.mjs';
 
 const STATUS_TABS = [
   { id: 'pending', label: 'Pending Review', icon: 'Clock' },
@@ -91,10 +91,12 @@ const StudentApprovalsPage = () => {
   const isStudent = isStudentUser(user);
   const canAccessPage = isDentist || isStudent;
 
+  const approvalsCacheKey = `${user?.id || 'anon'}:${isDentist ? 'dpjp' : 'student'}`;
+  const cachedInitialApprovals = getCachedApprovals(approvalsCacheKey);
   const [statusFilter, setStatusFilter] = useState(isDentist ? 'pending' : 'all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [allApprovals, setAllApprovals] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [allApprovals, setAllApprovals] = useState(() => cachedInitialApprovals || []);
+  const [loading, setLoading] = useState(() => !cachedInitialApprovals);
   const [error, setError] = useState(null);
 
   const [selectedDetail, setSelectedDetail] = useState(null);
@@ -112,10 +114,10 @@ const StudentApprovalsPage = () => {
       const res = await aiHttp.get(`/x-core/analysis-cases/${caseId}/reports`);
       const reports = res.data?.reports || [];
       if (!reports.length) {
-        setError('Belum ada laporan PDF yang diterbitkan untuk analysis case ini.');
+        setError('Belum ada laporan PDF yang diterbitkan untuk studi ini.');
         return;
       }
-      await openAnalysisReport(caseId, reports[0].id);
+      await openCaseReportPdf(caseId, reports[0].id);
     } catch (err) {
       setError(
         err?.response?.data?.error?.message
@@ -128,31 +130,37 @@ const StudentApprovalsPage = () => {
     }
   };
 
-  const loadApprovals = useCallback(async () => {
+  const loadApprovals = useCallback(async ({ silent = false } = {}) => {
     if (!canAccessPage) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!silent && !getCachedApprovals(approvalsCacheKey)) {
+      setLoading(true);
+    }
     setError(null);
     try {
       if (isDentist) {
         const data = await listDpjpApprovals('all');
-        setAllApprovals(Array.isArray(data.approvals) ? data.approvals : []);
+        const list = Array.isArray(data.approvals) ? data.approvals : [];
+        setCachedApprovals(approvalsCacheKey, list);
+        setAllApprovals(list);
       } else {
         const items = await listStudentSupervisors();
-        setAllApprovals(Array.isArray(items) ? items : []);
+        const list = Array.isArray(items) ? items : [];
+        setCachedApprovals(approvalsCacheKey, list);
+        setAllApprovals(list);
       }
     } catch (err) {
       setError(err?.response?.data?.message || err?.message || 'Gagal memuat daftar pengajuan.');
     } finally {
       setLoading(false);
     }
-  }, [canAccessPage, isDentist]);
+  }, [approvalsCacheKey, canAccessPage, isDentist]);
 
   useEffect(() => {
-    loadApprovals();
-  }, [loadApprovals]);
+    loadApprovals({ silent: Boolean(getCachedApprovals(approvalsCacheKey)) });
+  }, [approvalsCacheKey, loadApprovals]);
 
   const counts = useMemo(() => {
     let pending = 0;
@@ -292,22 +300,8 @@ const StudentApprovalsPage = () => {
   };
 
   return (
-    <div className="flex min-h-screen bg-background theme-transition">
-      <div className="hidden md:block flex-shrink-0" style={{ width: 'var(--sidebar-width, 20rem)' }}>
-        <SideBar />
-      </div>
-
+    <>
       <main className="flex-1 min-w-0 overflow-hidden flex flex-col">
-        <div className="px-4 pt-4 md:hidden">
-          <Link
-            to="/x-core"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-primary bg-surface-elevated px-3 text-sm font-semibold text-primary"
-          >
-            <Icon name="ArrowLeft" size={16} />
-            <span>Kembali ke X-Core</span>
-          </Link>
-        </div>
-
         {/* Header Banner — SereneApps admin-page-header visual system */}
         <div className="p-4 md:p-8 pb-0">
           <section className="admin-page-header space-y-6 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20 rounded-3xl p-6 md:p-8 border border-green-100 dark:border-green-800/30">
@@ -561,10 +555,23 @@ const StudentApprovalsPage = () => {
                         const tone = avatarToneClass(item.status);
                         const studentNote = approvalNotes(item).student;
                         const dpjpReview = approvalNotes(item).review;
+                        const openApproval = () => setSearchParams({ approvalId: String(item.id) });
                         return (
                           <div
                             key={item.id}
-                            className="p-6 hover:bg-surface-elevated transition-colors"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (window.getSelection?.()?.toString()) return;
+                              openApproval();
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                openApproval();
+                              }
+                            }}
+                            className="p-6 cursor-pointer hover:bg-surface-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent transition-colors"
                           >
                             <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
                               <div className="flex items-start space-x-4 flex-1 min-w-0">
@@ -639,8 +646,11 @@ const StudentApprovalsPage = () => {
                               <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => setSearchParams({ approvalId: String(item.id) })}
-                                  className="inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 text-sm font-medium text-accent hover:bg-accent/10 rounded-lg border border-accent/25 transition-colors"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openApproval();
+                                  }}
+                                  className="inline-flex min-h-[44px] items-center gap-2 px-3.5 py-2 text-sm font-medium text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent rounded-lg border border-accent/25 transition-colors"
                                 >
                                   <Icon name="Eye" size={16} />
                                   <span>
@@ -960,10 +970,10 @@ const StudentApprovalsPage = () => {
                               )}
                             </div>
 
-                            {/* Analysis Cases */}
+                            {/* Laporan Klinis (PDF) */}
                             <div className="space-y-2.5 border-t border-border/40 pt-5">
                               <h3 className="text-sm font-semibold text-primary">
-                                Analysis Cases ({selectedDetail.analysisCases?.length || 0})
+                                Laporan Klinis ({selectedDetail.analysisCases?.length || 0})
                               </h3>
                               <div className="space-y-2">
                                 {(selectedDetail.analysisCases || []).map((ac) => (
@@ -995,7 +1005,7 @@ const StudentApprovalsPage = () => {
                                 ))}
                                 {(!selectedDetail.analysisCases || selectedDetail.analysisCases.length === 0) && (
                                   <div className="rounded-xl border border-border/40 bg-surface-elevated p-4 text-xs text-secondary">
-                                    Belum ada analysis case tersimpan.
+                                    Belum ada laporan klinis tersimpan dari workstation.
                                   </div>
                                 )}
                               </div>
@@ -1317,7 +1327,7 @@ const StudentApprovalsPage = () => {
           }}
         />
       )}
-    </div>
+    </>
   );
 };
 

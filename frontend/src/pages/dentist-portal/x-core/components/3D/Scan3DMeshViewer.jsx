@@ -80,8 +80,6 @@ const Scan3DMeshViewer = ({
   onBack,
   isFullscreen = false,
   toggleFullscreen = null,
-  analysisCaseContext = null,
-  onCaptureForCase = null,
 }) => {
   const studyId = study?.id || study?.studyId;
   const { user } = useAuth();

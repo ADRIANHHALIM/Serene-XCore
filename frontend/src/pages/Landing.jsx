@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Box, X, RotateCw, Play } from 'lucide-react';
+import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Box, X, RotateCw, Volume2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getDefaultPortalPath } from '../utils/clinicRoles';
 import { hasExternalMediaBase, localPublicMediaUrl, publicMediaUrl } from '../utils/publicMedia';
@@ -21,7 +21,7 @@ const chapters = [
   ['mahasiswa', 'Mahasiswa & DPJP', GraduationCap],
 ];
 
-function Navigation() {
+function Navigation({ onJumpChapter = null }) {
   const { isAuthenticated, user } = useAuth();
   const portalHref = isAuthenticated ? getDefaultPortalPath(user) : '/login';
   const portalLabel = isAuthenticated ? 'Buka Portal' : 'Masuk Portal';
@@ -29,6 +29,12 @@ function Navigation() {
   const [active, setActive] = useState('radiografi');
   const menu = useRef(null);
   const toggle = useRef(null);
+  const handleJump = (event, id) => {
+    setOpen(false);
+    if (onJumpChapter && onJumpChapter(id)) {
+      event.preventDefault();
+    }
+  };
   useEffect(() => {
     function update() {
       const current = chapters.filter(([id]) => document.getElementById(id)?.getBoundingClientRect().top <= window.innerHeight * .4);
@@ -61,13 +67,13 @@ function Navigation() {
       <button ref={toggle} aria-label="Daftar bagian" aria-expanded={open} aria-controls="lp-menu"
         onClick={() => setOpen(!open)}>{open ? <X /> : <LayoutGrid />}</button>
       {open && <div id="lp-menu">
-        {chapters.map(([id, label, Icon]) => <a key={id} href={'#' + id} onClick={() => setOpen(false)}>
+        {chapters.map(([id, label, Icon]) => <a key={id} href={'#' + id} onClick={(e) => handleJump(e, id)}>
           {Icon && <Icon />}{label}
         </a>)}
         <Link to={portalHref} onClick={() => setOpen(false)}>{portalLabel}</Link>
       </div>}
       {chapters.slice(1, 4).map(([id, label, Icon]) => <a key={id} href={'#' + id} title={label} aria-label={label}
-        aria-current={active === id ? 'location' : undefined} onClick={() => setOpen(false)}><Icon /></a>)}
+        aria-current={active === id ? 'location' : undefined} onClick={(e) => handleJump(e, id)}><Icon /></a>)}
       <Link to={portalHref} aria-label={portalLabel} title={portalLabel}><UserRound /></Link>
     </nav>
     <Link className="lp-login" to={portalHref}>{portalLabel}</Link>
@@ -78,8 +84,13 @@ function Film({ primary = false }) {
   const wrapRef = useRef(null);
   const videoRef = useRef(null);
   const retryCountRef = useRef(0);
-  const [nearViewport, setNearViewport] = useState(primary);
-  const [activated, setActivated] = useState(false);
+  const inViewRef = useRef(primary);
+  const manualPauseRef = useRef(false);
+  const programmaticPauseRef = useRef(false);
+  const playPendingRef = useRef(false);
+  const awaitingAudioUnlockRef = useRef(false);
+  const [activated, setActivated] = useState(primary);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [useLocalFallback, setUseLocalFallback] = useState(false);
   const [error, setError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -93,69 +104,161 @@ function Film({ primary = false }) {
   const label = primary ? 'Analisis radiografi panoramik' : 'Perencanaan implan dengan CBCT';
   const dims = primary ? { width: 848, height: 480 } : { width: 1280, height: 720 };
 
-  // Defer off-screen poster fetch for below-the-fold videos until the user approaches the section.
+  // Lazily activate the below-the-fold CBCT video once the user scrolls near #implant.
   useEffect(() => {
-    if (nearViewport) return undefined;
+    if (activated) return undefined;
     const node = wrapRef.current;
     if (!node) return undefined;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
-          setNearViewport(true);
+          setActivated(true);
           observer.disconnect();
         }
       },
-      { rootMargin: '260px 0px' },
+      { rootMargin: '240px 0px' },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [nearViewport]);
+  }, [activated]);
 
-  // Pause active video when scrolled off-screen or when another landing video starts playing.
+  // Autoplay immediately (with audio on hero; fallback to muted + auto-unmute on first gesture
+  // if browser autoplay policy blocks unmuted audio on initial load) and pause when off-screen.
   useEffect(() => {
     if (!activated) return undefined;
     const video = videoRef.current;
     if (!video) return undefined;
 
+    let cancelled = false;
+
+    const pauseProgrammatically = () => {
+      if (!video || video.paused) return;
+      programmaticPauseRef.current = true;
+      video.pause();
+    };
+
+    const tryAutoplay = async () => {
+      if (cancelled || !video || manualPauseRef.current || playPendingRef.current || !video.paused) return;
+      playPendingRef.current = true;
+      try {
+        if (!primary) {
+          video.muted = true;
+          try {
+            await video.play();
+          } catch {
+            // Ignore transient abort before media buffers.
+          }
+          return;
+        }
+
+        // First try unmuted autoplay with audio enabled.
+        video.muted = false;
+        video.volume = 1;
+        try {
+          await video.play();
+          if (!cancelled) {
+            awaitingAudioUnlockRef.current = false;
+            setAudioBlocked(false);
+          }
+        } catch (err) {
+          if (cancelled || video.error) return;
+          if (err?.name !== 'NotAllowedError') {
+            // Transient AbortError while media loads — do not mute; canplay/loadeddata will retry.
+            return;
+          }
+          // Browser policy blocked unmuted autoplay before a user gesture:
+          // keep video autoplaying muted and unmute automatically on first interaction.
+          video.muted = true;
+          awaitingAudioUnlockRef.current = true;
+          setAudioBlocked(true);
+          try {
+            await video.play();
+          } catch {
+            // Ignore if aborted during rapid scroll/reload.
+          }
+        }
+      } finally {
+        playPendingRef.current = false;
+      }
+    };
+
+    const onMediaPlayable = () => {
+      if (inViewRef.current && video.paused && !manualPauseRef.current) {
+        tryAutoplay();
+      }
+    };
+    video.addEventListener('loadeddata', onMediaPlayable);
+    video.addEventListener('canplay', onMediaPlayable);
+
+    const unlockAudioOnGesture = () => {
+      if (!primary || !awaitingAudioUnlockRef.current || !video) return;
+      awaitingAudioUnlockRef.current = false;
+      video.muted = false;
+      video.volume = 1;
+      setAudioBlocked(false);
+      if (inViewRef.current && video.paused && !manualPauseRef.current) {
+        video.play().catch(() => { });
+      }
+    };
+
+    const gestureEvents = ['pointerdown', 'touchstart', 'keydown', 'click'];
+    if (primary) {
+      gestureEvents.forEach((evt) =>
+        window.addEventListener(evt, unlockAudioOnGesture, { capture: true, passive: true }),
+      );
+    }
+
     const onOtherPlay = (event) => {
       if (event.detail?.file !== file && !video.paused) {
-        video.pause();
+        pauseProgrammatically();
       }
     };
     window.addEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (!entry.isIntersecting && !document.fullscreenElement && !video.paused) {
-          video.pause();
+        inViewRef.current = entry.isIntersecting;
+        if (!entry.isIntersecting) {
+          if (!document.fullscreenElement && !video.paused) {
+            pauseProgrammatically();
+          }
+        } else if (!manualPauseRef.current && video.paused) {
+          tryAutoplay();
         }
       },
       { threshold: 0.25 },
     );
     observer.observe(video);
 
-    window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: { file } }));
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Fallback to muted playback if browser still blocks unmuted autoplay on programmatic retry.
-        if (video.paused && !video.error) {
-          video.muted = true;
-          video.play().catch(() => {});
-        }
-      });
+    if (inViewRef.current) {
+      tryAutoplay();
     }
 
     return () => {
+      cancelled = true;
+      playPendingRef.current = false;
+      video.removeEventListener('loadeddata', onMediaPlayable);
+      video.removeEventListener('canplay', onMediaPlayable);
       window.removeEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
+      if (primary) {
+        gestureEvents.forEach((evt) =>
+          window.removeEventListener(evt, unlockAudioOnGesture, { capture: true }),
+        );
+      }
       observer.disconnect();
-      video.pause();
+      pauseProgrammatically();
     };
-  }, [activated, file, reloadKey, useLocalFallback]);
+  }, [activated, file, primary, reloadKey, useLocalFallback]);
 
-  const handleActivate = () => {
-    setError(false);
-    setActivated(true);
+  const handleUnmuteClick = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    awaitingAudioUnlockRef.current = false;
+    manualPauseRef.current = false;
+    video.muted = false;
+    video.volume = 1;
+    setAudioBlocked(false);
+    video.play().catch(() => { });
   };
 
   const handleMediaReady = () => {
@@ -184,59 +287,79 @@ function Film({ primary = false }) {
 
   const handleManualRetry = () => {
     retryCountRef.current = 0;
+    manualPauseRef.current = false;
     setError(false);
     setReloadKey((k) => k + 1);
   };
 
   return <div className="lp-film" ref={wrapRef}>
     {!activated ? (
-      <button
-        type="button"
-        className="lp-film-poster-btn"
-        onClick={handleActivate}
-        aria-label={`Putar video: ${label}`}
-      >
-        {nearViewport ? (
-          <img
-            src={posterSrc}
-            alt={label}
-            width={dims.width}
-            height={dims.height}
-            loading={primary ? 'eager' : 'lazy'}
-            decoding={primary ? 'sync' : 'async'}
-            fetchPriority={primary ? 'high' : 'auto'}
-            onError={() => {
-              if (!useLocalFallback && hasExternalMediaBase()) setUseLocalFallback(true);
-            }}
-          />
-        ) : (
-          <span className="lp-film-placeholder" aria-hidden="true" />
-        )}
-        <span className="lp-film-play-badge" aria-hidden="true">
-          <Play size={22} fill="currentColor" strokeWidth={1.6} />
-          <span>{primary ? 'Putar demo panoramik' : 'Putar demo CBCT 3D'}</span>
-        </span>
-      </button>
+      <div className="lp-film-poster-btn" aria-label={label}>
+        <img
+          src={posterSrc}
+          alt={label}
+          width={dims.width}
+          height={dims.height}
+          loading="lazy"
+          decoding="async"
+          onError={() => {
+            if (!useLocalFallback && hasExternalMediaBase()) setUseLocalFallback(true);
+          }}
+        />
+      </div>
     ) : (
-      <video
-        key={`${file}-${useLocalFallback ? 'local' : 'cdn'}-${reloadKey}`}
-        ref={videoRef}
-        controls
-        playsInline
-        autoPlay
-        preload="auto"
-        aria-label={label}
-        width={dims.width}
-        height={dims.height}
-        src={videoSrc}
-        poster={posterSrc}
-        onPlay={() => window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: { file } }))}
-        onLoadedMetadata={handleMediaReady}
-        onLoadedData={handleMediaReady}
-        onCanPlay={handleMediaReady}
-        onPlaying={handleMediaReady}
-        onError={handleMediaError}
-      />
+      <>
+        <video
+          key={`${file}-${useLocalFallback ? 'local' : 'cdn'}-${reloadKey}`}
+          ref={videoRef}
+          controls
+          playsInline
+          autoPlay={!primary}
+          loop
+          muted={!primary}
+          preload={primary ? 'auto' : 'metadata'}
+          aria-label={label}
+          width={dims.width}
+          height={dims.height}
+          src={videoSrc}
+          poster={posterSrc}
+          onPlay={() => {
+            manualPauseRef.current = false;
+            window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: { file } }));
+          }}
+          onPause={() => {
+            if (programmaticPauseRef.current) {
+              programmaticPauseRef.current = false;
+              return;
+            }
+            if (inViewRef.current && !document.hidden) {
+              manualPauseRef.current = true;
+            }
+          }}
+          onVolumeChange={(event) => {
+            if (primary && !event.currentTarget.muted) {
+              awaitingAudioUnlockRef.current = false;
+              setAudioBlocked(false);
+            }
+          }}
+          onLoadedMetadata={handleMediaReady}
+          onLoadedData={handleMediaReady}
+          onCanPlay={handleMediaReady}
+          onPlaying={handleMediaReady}
+          onError={handleMediaError}
+        />
+        {primary && audioBlocked && !error && (
+          <button
+            type="button"
+            className="lp-film-unmute"
+            onClick={handleUnmuteClick}
+            aria-label="Aktifkan suara video panoramik"
+          >
+            <Volume2 size={17} strokeWidth={2} aria-hidden="true" />
+            <span>Aktifkan suara</span>
+          </button>
+        )}
+      </>
     )}
     {error && <div className="lp-film-error" role="alert">
       <p>Video gagal dimuat di browser ini.</p>
@@ -455,23 +578,56 @@ export default function Landing() {
     };
   }, [mountBelowFold]);
 
-  useEffect(() => {
-    const target = window.location.hash.slice(1);
-    if (!target) return undefined;
-    const scrollTarget = () => document.getElementById(target)?.scrollIntoView();
-    if (chapters.some(([id]) => id === target) || BELOW_FOLD_HASHES.has(target)) {
-      scrollTarget();
-      const timer = window.setTimeout(scrollTarget, 300);
-      return () => window.clearTimeout(timer);
+  const pendingTargetRef = useRef(null);
+
+  const handleJumpChapter = (id) => {
+    const existing = document.getElementById(id);
+    if (existing) {
+      if (window.location.hash !== `#${id}`) {
+        window.history.replaceState(null, '', `#${id}`);
+      }
+      existing.scrollIntoView({ behavior: 'smooth' });
+      return true;
     }
-    return undefined;
+    if (BELOW_FOLD_HASHES.has(id)) {
+      pendingTargetRef.current = id;
+      if (window.location.hash !== `#${id}`) {
+        window.history.replaceState(null, '', `#${id}`);
+      }
+      setMountBelowFold(true);
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const target = pendingTargetRef.current || window.location.hash.slice(1);
+    if (!target || !mountBelowFold) return undefined;
+    if (!chapters.some(([id]) => id === target) && !BELOW_FOLD_HASHES.has(target)) return undefined;
+
+    let attempts = 0;
+    let rafId = 0;
+    const tryScroll = () => {
+      const el = document.getElementById(target);
+      if (el) {
+        pendingTargetRef.current = null;
+        el.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+      if (attempts < 45) {
+        attempts += 1;
+        rafId = window.requestAnimationFrame(tryScroll);
+      }
+    };
+    rafId = window.requestAnimationFrame(tryScroll);
+    return () => window.cancelAnimationFrame(rafId);
   }, [mountBelowFold]);
 
   const heroStyle = { '--lp-jaw-bg': `url('${publicMediaUrl('films/jaw.webp')}')` };
 
   return <main className="landing" lang="id">
     <section id="radiografi" style={heroStyle}>
-      <Navigation />
+      <Navigation onJumpChapter={handleJumpChapter} />
       <RisingInk text="Helping dentists for Indonesia better" />
       <p>Baca citra panoramik, rencanakan implan 3D, dan tinjau kasus bersama.</p>
       <div className="lp-screen"><Film primary /></div>
@@ -486,7 +642,18 @@ export default function Landing() {
     </section>
     <div ref={belowFoldRef}>
       {mountBelowFold ? (
-        <Suspense fallback={<div className="lp-section-skeleton" aria-hidden="true" />}>
+        <Suspense
+          fallback={
+            <div className="lp-section-skeleton" role="status" aria-live="polite" aria-busy="true">
+              <div className="lp-section-skeleton-card">
+                <p className="lp-section-skeleton-title">Memuat bagian alur kolaborasi &amp; tim dokter</p>
+                <div className="lp-section-skeleton-track" aria-hidden="true">
+                  <div className="lp-section-skeleton-bar" />
+                </div>
+              </div>
+            </div>
+          }
+        >
           <LandingWorkflow3D />
           <LandingMetrics />
           <LandingTeam />

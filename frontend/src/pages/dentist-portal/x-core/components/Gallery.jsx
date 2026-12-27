@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
@@ -15,7 +15,6 @@ import { galleryStudyDetails, formatGalleryStudy, scan3DGalleryState } from './s
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
 import { listAllCaptures } from '../utils/capturesApi';
-import { getAnalysisCase, listAnalysisCases } from '../../../../features/x-core-analysis/api';
 
 async function batchFetch(items, asyncFn, concurrency = 5) {
     const results = [];
@@ -121,19 +120,19 @@ function normalizeStudySeriesState(study) {
 function expand3DScanStudy(study) {
     const scanState = scan3DGalleryState(study);
     const series = [{
-            series_uid: `3d-mesh-${study.id}`,
-            series_description: study.metadata?.scanScope ? `3D Dental Scan (${study.metadata.scanScope.toUpperCase()})` : '3D Dental Scan',
-            title: study.metadata?.scanScope ? `3D Dental Scan (${study.metadata.scanScope.toUpperCase()})` : '3D Dental Scan',
-            modality: '3D_SCAN',
-            type: scanState.seriesType,
-            num_slices: scanState.isReady ? 1 : 0,
-            instances_count: scanState.isReady ? (study.metadata?.metrics?.vertexCount || 0) : 0,
-            thumbnail_url: scanState.previewUrl,
-            status: scanState.seriesStatus,
-            conversionStage: scanState.isProcessing ? (study.metadata?.processingJob?.currentStage || study.status) : null,
-            conversionProgress: scanState.isProcessing ? (study.metadata?.processingJob?.progressPercent ?? 0) : null,
-            confidence: study.metadata?.confidence,
-            engine: study.metadata?.metrics?.engine || study.metadata?.reconstructionEngine,
+        series_uid: `3d-mesh-${study.id}`,
+        series_description: study.metadata?.scanScope ? `3D Dental Scan (${study.metadata.scanScope.toUpperCase()})` : '3D Dental Scan',
+        title: study.metadata?.scanScope ? `3D Dental Scan (${study.metadata.scanScope.toUpperCase()})` : '3D Dental Scan',
+        modality: '3D_SCAN',
+        type: scanState.seriesType,
+        num_slices: scanState.isReady ? 1 : 0,
+        instances_count: scanState.isReady ? (study.metadata?.metrics?.vertexCount || 0) : 0,
+        thumbnail_url: scanState.previewUrl,
+        status: scanState.seriesStatus,
+        conversionStage: scanState.isProcessing ? (study.metadata?.processingJob?.currentStage || study.status) : null,
+        conversionProgress: scanState.isProcessing ? (study.metadata?.processingJob?.progressPercent ?? 0) : null,
+        confidence: study.metadata?.confidence,
+        engine: study.metadata?.metrics?.engine || study.metadata?.reconstructionEngine,
     }];
     return normalizeStudySeriesState({
         ...study,
@@ -244,7 +243,6 @@ const Gallery = ({
     onCompareSelected,
     onOpenCapture = null,
     onOpenSourceView = null,
-    onOpenAnalysisCase = null,
     onCaptureDeleted = null,
     onOpenStudyDetails = null,
     onToggleCaptures = null,
@@ -267,9 +265,16 @@ const Gallery = ({
     const [viewMode, setViewMode] = useState('grid');
     const [scopeFilter, setScopeFilter] = useState('all'); // 'all' | 'mine' | 'shared_with_me'
     const [searchQuery, setSearchQuery] = useState('');
-    const [studies, setStudies] = useState([]);
-    const [studiesWithSeries, setStudiesWithSeries] = useState([]); // Studies with expanded series cards
-    const [loading, setLoading] = useState(true);
+    const initialNormalizedCache = useMemo(() => {
+        if (!Array.isArray(cachedStudies)) return null;
+        const scan3DAllowed = isScan3DMeshEnabled();
+        return cachedStudies
+            .filter((study) => scan3DAllowed || study?.modality !== '3D_SCAN')
+            .map(normalizeStudySeriesState);
+    }, [cachedStudies]);
+    const [studies, setStudies] = useState(() => initialNormalizedCache || []);
+    const [studiesWithSeries, setStudiesWithSeries] = useState(() => initialNormalizedCache || []); // Studies with expanded series cards
+    const [loading, setLoading] = useState(() => !initialNormalizedCache);
     const [fetchingSeries, setFetchingSeries] = useState(false);
     const [error, setError] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
@@ -277,8 +282,6 @@ const Gallery = ({
     const [patientAssignTarget, setPatientAssignTarget] = useState(null);
     const [dpjpSubmitTarget, setDpjpSubmitTarget] = useState(null);
     const [studentApprovalsByStudy, setStudentApprovalsByStudy] = useState({});
-    const [sharedAnalysisCases, setSharedAnalysisCases] = useState([]);
-    const [openingSharedCaseId, setOpeningSharedCaseId] = useState(null);
     const [shareTarget, setShareTarget] = useState(null);
     const [shareLoading, setShareLoading] = useState(false);
     const [shareError, setShareError] = useState(null);
@@ -295,16 +298,29 @@ const Gallery = ({
     const [studyCapturesOpen, setStudyCapturesOpen] = useState(false);
     const [allCaptures, setAllCaptures] = useState([]);
     const selectedStudy = useMemo(() => {
+        if (initialStudyId) {
+            const byId = studiesWithSeries.find(
+                (s) => String(s.id) === String(initialStudyId) || String(getStudyKey(s)) === String(initialStudyId),
+            );
+            if (byId) return byId;
+            if (selectedStudyDetails && (String(selectedStudyDetails.id) === String(initialStudyId) || String(getStudyKey(selectedStudyDetails)) === String(initialStudyId))) {
+                return selectedStudyDetails;
+            }
+            return null;
+        }
+        if (onOpenStudyDetails && onExitStudyDetails) {
+            return null;
+        }
         if (!selectedStudyDetails) return null;
         return studiesWithSeries.find(s => s.id === selectedStudyDetails.id) || selectedStudyDetails;
-    }, [selectedStudyDetails, studiesWithSeries]);
+    }, [initialStudyId, onOpenStudyDetails, onExitStudyDetails, selectedStudyDetails, studiesWithSeries]);
     const details = selectedStudy ? galleryStudyDetails(selectedStudy) : null;
     const selectedStudyCaptures = useMemo(() => {
         if (!selectedStudy?.id) return [];
         return allCaptures.filter((cap) => Number(cap.study_id) === Number(selectedStudy.id));
     }, [allCaptures, selectedStudy?.id]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!initialStudyCapturesId || studiesWithSeries.length === 0) return;
         const matched = studiesWithSeries.find((s) => Number(s.id) === Number(initialStudyCapturesId));
         if (matched) {
@@ -345,7 +361,7 @@ const Gallery = ({
         onStudiesLoadedRef.current = onStudiesLoaded;
     }, [onStudiesLoaded]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!initialStudyId) {
             openedInitialStudyIdRef.current = null;
             openedInitialSeriesKeyRef.current = null;
@@ -451,7 +467,6 @@ const Gallery = ({
 
     React.useEffect(() => {
         const fetchStudies = async () => {
-            const start = Date.now();
             if (cachedStudies) {
                 const scan3DAllowed = isScan3DMeshEnabled();
                 const normalizedCache = cachedStudies
@@ -508,13 +523,7 @@ const Gallery = ({
                 console.error("[Gallery] Failed to fetch studies:", error.message);
                 setError(error.message);
             } finally {
-                const elapsed = Date.now() - start;
-                const remaining = 900 - elapsed;
-                if (remaining > 0) {
-                    setTimeout(() => setLoading(false), remaining);
-                } else {
-                    setLoading(false);
-                }
+                setLoading(false);
             }
         };
         fetchStudies();
@@ -771,83 +780,18 @@ const Gallery = ({
                 });
                 setStudentApprovalsByStudy(map);
             })
-            .catch(() => {});
+            .catch(() => { });
     }, [isStudent]);
 
     useEffect(() => {
         refreshStudentSubmissions();
     }, [refreshStudentSubmissions, refreshTrigger]);
 
-    useEffect(() => {
-        if (isStudent || !user?.id) {
-            setSharedAnalysisCases([]);
-            return undefined;
-        }
-        let cancelled = false;
-        listAnalysisCases()
-            .then((rows) => {
-                if (cancelled) return;
-                const shared = (Array.isArray(rows) ? rows : []).filter(
-                    (entry) => Number(entry.created_by) !== Number(user.id)
-                );
-                setSharedAnalysisCases(shared);
-            })
-            .catch(() => {
-                if (!cancelled) setSharedAnalysisCases([]);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [isStudent, user?.id, refreshTrigger]);
-
-    const handleOpenSharedCaseInWorkstation = async (caseEntry) => {
-        if (!caseEntry?.id || openingSharedCaseId) return;
-        setOpeningSharedCaseId(caseEntry.id);
-        try {
-            const detail = await getAnalysisCase(caseEntry.id);
-            const firstItem = detail?.items?.[0];
-            if (!firstItem) {
-                onOpenAnalysisCase?.(caseEntry.id);
-                return;
-            }
-            let matchedStudy = studiesWithSeries.find(
-                (s) => Number(s.id) === Number(firstItem.study_id)
-            );
-            if (!matchedStudy) {
-                const token = getAccessToken();
-                const res = await fetch(`${studiesEndpoint}/${firstItem.study_id}`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                }).catch(() => null);
-                if (res?.ok) {
-                    const payload = await res.json().catch(() => null);
-                    if (Number(payload?.study?.id) === Number(firstItem.study_id)) {
-                        matchedStudy = formatGalleryStudy(payload.study);
-                    }
-                }
-            }
-            if (!matchedStudy) {
-                onOpenAnalysisCase?.(caseEntry.id);
-                return;
-            }
-            onSelectStudy?.({
-                ...matchedStudy,
-                selectedSeriesUid: firstItem.series_uid,
-                selectedSeriesType: firstItem.viewer_type === '2d' ? '2D Image' : '3D Volume',
-                readOnly: true,
-                xcoreAccessScope: 'shared_with_me',
-            });
-        } catch (err) {
-            toast.error(err?.message || 'Gagal membuka kasus yang dibagikan.');
-        } finally {
-            setOpeningSharedCaseId(null);
-        }
-    };
-
     const sharedStudiesCount = useMemo(
         () => studiesWithSeries.filter((s) => s.xcoreAccessScope === 'shared_with_me').length,
         [studiesWithSeries]
     );
-    const sharedFilterCount = sharedStudiesCount + sharedAnalysisCases.length;
+    const sharedFilterCount = sharedStudiesCount;
     const ownedStudiesCount = useMemo(
         () => studiesWithSeries.filter((s) => s.xcoreAccessScope !== 'shared_with_me').length,
         [studiesWithSeries]
@@ -873,24 +817,24 @@ const Gallery = ({
         (study.series || [])
             .filter(series => scan3DMeshEnabled || (study.modality !== '3D_SCAN' && series.modality !== '3D_SCAN'))
             .map(series => {
-            const thumbnailPath = series.thumbnail_url || `/thumbnail/${study.folderName || study.id}/${series.series_uid}`;
-            const is3DScan = study.modality === '3D_SCAN' || series.modality === '3D_SCAN';
-            const thumbnailUrl = is3DScan
-                ? (series.thumbnail_url || `/api/v1/x-core/3d-scans/${encodeURIComponent(study.id)}/assets/preview.png`)
-                : buildImagingUrl(thumbnailPath, buildStudyAssetParams(study));
+                const thumbnailPath = series.thumbnail_url || `/thumbnail/${study.folderName || study.id}/${series.series_uid}`;
+                const is3DScan = study.modality === '3D_SCAN' || series.modality === '3D_SCAN';
+                const thumbnailUrl = is3DScan
+                    ? (series.thumbnail_url || `/api/v1/x-core/3d-scans/${encodeURIComponent(study.id)}/assets/preview.png`)
+                    : buildImagingUrl(thumbnailPath, buildStudyAssetParams(study));
 
-            return {
-                ...series,
-                study: study,
-                // Use series info to build card
-                id: `${study.id}-${series.series_uid}`,
-                patientName: study.patientName,
-                patientIdDisplay: study.patientIdDisplay,
-                dateDisplay: study.dateDisplay,
-                statusDisplay: study.statusDisplay,
-                thumbnailUrl
-            };
-        })
+                return {
+                    ...series,
+                    study: study,
+                    // Use series info to build card
+                    id: `${study.id}-${series.series_uid}`,
+                    patientName: study.patientName,
+                    patientIdDisplay: study.patientIdDisplay,
+                    dateDisplay: study.dateDisplay,
+                    statusDisplay: study.statusDisplay,
+                    thumbnailUrl
+                };
+            })
     );
 
     const formatBytes = (bytes) => {
@@ -1279,52 +1223,52 @@ const Gallery = ({
                                 )}
 
                                 {/* Extended DICOM & Acquisition Metadata Panel */}
-                                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-primary/5 rounded-2xl border border-primary/10 p-4 animate-fade-in max-w-4xl">
-                                        {/* Patient Clinical Info */}
-                                        <div className="space-y-1">
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Informasi Pasien</span>
-                                            <div className="text-xs text-secondary space-y-1">
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Tgl Lahir:</span>
-                                                    <span>{details.birthDate}</span>
-                                                </p>
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Jenis Kelamin:</span>
-                                                    <span>{details.gender}</span>
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        {/* Study details */}
-                                        <div className="space-y-1">
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Detail Pemindaian</span>
-                                            <div className="text-xs text-secondary space-y-1">
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Deskripsi:</span>
-                                                    <span className="truncate" title={details.description}>{details.description}</span>
-                                                </p>
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Total Seri:</span>
-                                                    <span>{selectedStudy.series?.length || 0} seri</span>
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        {/* Acquisition Device Details */}
-                                        <div className="space-y-1">
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Informasi Perangkat</span>
-                                            <div className="text-xs text-secondary space-y-1">
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Produsen:</span>
-                                                    <span className="truncate text-accent font-medium" title={details.manufacturer}>{details.manufacturer}</span>
-                                                </p>
-                                                <p className="flex items-center gap-1.5">
-                                                    <span className="font-semibold text-primary">Model Alat:</span>
-                                                    <span className="truncate" title={details.model}>{details.model}</span>
-                                                </p>
-                                            </div>
+                                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-4 bg-primary/5 rounded-2xl border border-primary/10 p-4 animate-fade-in max-w-4xl">
+                                    {/* Patient Clinical Info */}
+                                    <div className="space-y-1">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Informasi Pasien</span>
+                                        <div className="text-xs text-secondary space-y-1">
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Tgl Lahir:</span>
+                                                <span>{details.birthDate}</span>
+                                            </p>
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Jenis Kelamin:</span>
+                                                <span>{details.gender}</span>
+                                            </p>
                                         </div>
                                     </div>
+
+                                    {/* Study details */}
+                                    <div className="space-y-1">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Detail Pemindaian</span>
+                                        <div className="text-xs text-secondary space-y-1">
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Deskripsi:</span>
+                                                <span className="truncate" title={details.description}>{details.description}</span>
+                                            </p>
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Total Seri:</span>
+                                                <span>{selectedStudy.series?.length || 0} seri</span>
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    {/* Acquisition Device Details */}
+                                    <div className="space-y-1">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-muted">Informasi Perangkat</span>
+                                        <div className="text-xs text-secondary space-y-1">
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Produsen:</span>
+                                                <span className="truncate text-accent font-medium" title={details.manufacturer}>{details.manufacturer}</span>
+                                            </p>
+                                            <p className="flex items-center gap-1.5">
+                                                <span className="font-semibold text-primary">Model Alat:</span>
+                                                <span className="truncate" title={details.model}>{details.model}</span>
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
                         </div>
@@ -1407,7 +1351,6 @@ const Gallery = ({
                                 refreshTrigger={refreshTrigger}
                                 onOpenCapture={(cap) => onOpenCapture?.(cap, selectedStudy, { tab: 'studies', studyId: selectedStudy.id, openCaptures: true })}
                                 onOpenSourceView={(cap) => onOpenSourceView?.(cap, selectedStudy)}
-                                onOpenAnalysisCase={onOpenAnalysisCase}
                                 onDeleted={(cap) => {
                                     setAllCaptures((prev) => prev.filter((item) => item.id !== cap.id));
                                     onCaptureDeleted?.(cap);
@@ -1415,221 +1358,231 @@ const Gallery = ({
                             />
                         </div>
                     ) : (
-                    <div className="space-y-6">
-                        <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-bold uppercase tracking-wider text-muted flex items-center gap-2">
-                                <AppIcon name="FolderOpen" size={14} />
-                                <span>{selectedStudy.modality === '3D_SCAN' ? 'Status Pemindaian 3D' : (hasAssignedPatient(selectedStudy) ? 'Hasil Pemindaian Pasien' : 'Study Scans')} ({(selectedStudy.series?.length || 0) + 1})</span>
-                            </h3>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {(selectedStudy.series || []).map((series) => {
-                                const is3DScan = series.modality === '3D_SCAN' || selectedStudy.modality === '3D_SCAN';
-                                const isReady = series.status === 'ready';
-                                const isConverting = series.status === 'converting' || series.status === 'pending';
-                                const isFailed = series.status === 'failed';
-                                const isUnavailable = series.status === 'unavailable';
-                                const scanState = is3DScan ? scan3DGalleryState(selectedStudy) : null;
-                                const canOpen = isReady || is3DScan;
-                                const thumbnailPath = series.thumbnail_url || `/thumbnail/${selectedStudy.folderName || selectedStudy.id}/${series.series_uid}`;
-                                const thumbnailUrl = is3DScan
-                                    ? (series.thumbnail_url || `/api/v1/x-core/3d-scans/${encodeURIComponent(selectedStudy.id)}/assets/preview.png`)
-                                    : buildImagingUrl(thumbnailPath, buildStudyAssetParams(selectedStudy));
-                                const is3D = series.type === '3D Volume' || series.classification === '3D' || is3DScan;
-
-                                return (
-                                    <div
-                                        key={series.series_uid}
-                                        className={`group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-primary/20 ${canOpen ? 'cursor-pointer' : ''}`}
-                                        onClick={() => {
-                                            if (canOpen) {
-                                                onSelectStudy(buildStudyFromCard({ study: selectedStudy, ...series }));
-                                            }
-                                        }}
-                                    >
-                                        <div className="space-y-4">
-                                            {/* Thumbnail / Scan cover */}
-                                            <div className="aspect-video bg-gray-900 flex items-center justify-center relative overflow-hidden">
-                                                {isReady ? (
-                                                    <img
-                                                        src={thumbnailUrl}
-                                                        alt={series.title}
-                                                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-102"
-                                                        onError={(e) => {
-                                                            e.target.style.display = 'none';
-                                                        }}
-                                                    />
-                                                ) : isFailed || isUnavailable ? (
-                                                    <div className="absolute inset-0 bg-red-950/60 flex flex-col items-center justify-center gap-2 px-5 text-center text-white">
-                                                        <AppIcon name="AlertCircle" size={28} className="text-red-300" />
-                                                        <span className="text-xs font-semibold">{isUnavailable ? 'Status scan tidak tersedia' : (scanState?.isInsufficient ? 'Mesh belum memadai' : 'Rekonstruksi gagal')}</span>
-                                                    </div>
-                                                ) : (
-                                                    <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
-                                                        {scanState?.isCapturePending
-                                                            ? <span className="text-xs font-semibold text-white">Menunggu rekaman video</span>
-                                                            : <AppIcon name="Loader2" size={32} className="text-accent animate-spin" />}
-                                                    </div>
-                                                )}
-
-                                                {/* Modality Tag */}
-                                                <span className={`absolute top-3 left-3 px-2.5 py-1 text-white text-[10px] font-bold uppercase rounded-md backdrop-blur-md flex items-center gap-1 ${getModalityBadgeClass(series.modality)}`}>
-                                                    <AppIcon name={is3D ? 'Box' : 'Image'} size={12} />
-                                                    {series.modality === 'CBCT' ? '3D CBCT' : series.modality === '3D_SCAN' ? (isReady ? 'Mesh 3D Eksperimental' : 'Rekaman Scan 3D') : series.modality === 'Panoramic' ? 'Panoramik' : series.modality === 'Cephalometric' ? 'Sefalometri' : series.modality}
-                                                </span>
-
-                                                {/* Modality raw description */}
-                                                <span className="absolute top-3 right-3 px-2 py-0.5 bg-black/55 text-white text-[10px] rounded-md backdrop-blur-md font-medium">
-                                                    {series.modality === '3D_SCAN' ? (isReady ? 'STL/OBJ' : 'VIDEO') : series.modality}
-                                                </span>
-
-                                                {/* Inherited Series-level Access Badge */}
-                                                <div className="absolute bottom-3 left-3 z-10">
-                                                    {renderAccessBadge(selectedStudy.xcoreAccessScope)}
-                                                </div>
-
-                                                {series.num_slices > 1 && (
-                                                    <span className="absolute bottom-3 right-3 px-2 py-1 bg-black/55 text-white text-[10px] rounded-md backdrop-blur-md font-semibold text-cyan-400">
-                                                        {series.num_slices} slices
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            {/* Series description */}
-                                            <div className="px-5 pb-3 space-y-1.5">
-                                                <h4 className="font-bold text-primary text-sm line-clamp-1 group-hover:text-accent transition-colors">
-                                                    {series.title || (is3DScan ? 'Dental 3D Surface Mesh' : is3D ? 'Volume 3D CBCT' : `Scan 2D ${series.modality}`)}
-                                                </h4>
-                                                <p className="text-xs text-secondary leading-relaxed">
-                                                    {is3DScan ? (isReady ? 'Mesh eksperimental; cakupan gigi belum diverifikasi' : (isUnavailable ? 'Hubungan ke server perlu diperiksa' : (isFailed ? 'Belum ada mesh yang dapat dilihat' : (scanState?.isCapturePending ? 'Menunggu unggahan video' : 'Video sedang diproses')))) : is3D ? '3D CBCT Volumetric Scan' : `2D ${series.modality} Scan`}
-                                                </p>
-
-                                                {(isFailed || isUnavailable) && is3DScan && (
-                                                    <p role="alert" className="text-xs text-red-600 leading-relaxed">{scanState?.failureReason}</p>
-                                                )}
-
-                                                {/* Series Metadata row */}
-                                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-secondary font-medium pt-1 border-t border-primary/5">
-                                                    <span className="flex items-center gap-1">
-                                                        <AppIcon name="Fingerprint" size={10} className="text-muted" />
-                                                        <span>UID: {series.series_uid.substring(0, 8)}...</span>
-                                                    </span>
-                                                    {is3DScan && series.confidence && (
-                                                        <>
-                                                            <span className="text-muted">•</span>
-                                                            <span className="text-emerald-500 font-bold">
-                                                                Conf: {Math.round(series.confidence * 100)}%
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                    {series.num_slices > 0 && !is3DScan && (
-                                                        <>
-                                                            <span className="text-muted">•</span>
-                                                            <span className="flex items-center gap-1">
-                                                                <AppIcon name="Layers" size={10} className="text-muted" />
-                                                                <span>{series.num_slices} slices</span>
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                </div>
-
-                                                {isConverting && (!is3DScan || scanState?.isProcessing) && (
-                                                    <div className="pt-3 space-y-1.5">
-                                                        <div className="flex justify-between text-[10px] text-accent font-semibold uppercase tracking-wider">
-                                                            <span>{series.conversionStage?.replace('_', ' ') || 'Memproses Rekonstruksi'}</span>
-                                                            {series.conversionProgress > 0 && <span>{series.conversionProgress}%</span>}
-                                                        </div>
-                                                        <div className="h-1.5 w-full bg-primary/10 rounded-full overflow-hidden">
-                                                            <div
-                                                                className="h-full bg-accent transition-all duration-300"
-                                                                style={{ width: `${series.conversionProgress || 5}%` }}
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        {/* Action button */}
-                                        <div className="p-5 pt-0">
-                                            {canOpen ? (
-                                                <button
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        onSelectStudy(buildStudyFromCard({ study: selectedStudy, ...series }));
-                                                    }}
-                                                    className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm hover:shadow-accent/20"
-                                                >
-                                                    <AppIcon name="ExternalLink" size={14} />
-                                                    <span>{is3DScan ? (isReady ? 'Buka Viewer 3D Scan' : (isFailed ? 'Lihat Kegagalan Scan' : 'Lihat Status Scan')) : 'Buka Viewer'}</span>
-                                                </button>
-                                            ) : (
-                                                <div className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary/5 border border-primary/10 text-muted rounded-xl text-xs font-semibold italic cursor-not-allowed">
-                                                    <AppIcon name="Loader2" size={14} className="animate-spin" />
-                                                    <span>Memproses...</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-
-                            {/* Single Captures Folder Card — expands all captures in this study */}
-                            <div
-                                onClick={() => {
-                                    setStudyCapturesOpen(true);
-                                    onToggleCaptures?.(selectedStudy, true);
-                                }}
-                                className="group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-accent/40 cursor-pointer"
-                            >
-                                <div className="space-y-4">
-                                    <div className="aspect-video bg-slate-950 flex items-center justify-center relative overflow-hidden">
-                                        {selectedStudyCaptures[0]?.image_url ? (
-                                            <CaptureThumb
-                                                imageUrl={selectedStudyCaptures[0].image_url}
-                                                alt={selectedStudyCaptures[0].title}
-                                            />
-                                        ) : (
-                                            <div className="flex flex-col items-center gap-2 text-slate-500">
-                                                <AppIcon name="Camera" size={28} />
-                                                <span className="text-[11px]">Belum ada capture</span>
-                                            </div>
-                                        )}
-                                        <span className="absolute top-3 left-3 px-2.5 py-1 bg-emerald-600/90 text-white text-[10px] font-bold uppercase rounded-md backdrop-blur-md flex items-center gap-1">
-                                            <AppIcon name="Camera" size={12} />
-                                            CAPTURES
-                                        </span>
-                                        <span className="absolute bottom-3 right-3 px-2 py-0.5 bg-black/70 text-emerald-300 text-[10px] font-mono font-semibold rounded-md backdrop-blur-sm">
-                                            {selectedStudyCaptures.length} {selectedStudyCaptures.length === 1 ? 'capture' : 'captures'}
-                                        </span>
-                                    </div>
-                                    <div className="px-5">
-                                        <h4 className="font-bold text-primary text-sm truncate">2D Region Captures</h4>
-                                        <p className="text-xs text-secondary mt-0.5">
-                                            {selectedStudyCaptures.length > 0
-                                                ? `${selectedStudyCaptures.length} hasil tangkapan terkalibrasi • klik untuk kelola & rename`
-                                                : 'Buka viewer 3D/MPR dan klik Capture (S) untuk menyimpan area'}
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="p-5 pt-4">
+                        <div className="space-y-6">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <h3 className="text-xs font-bold uppercase tracking-wider text-muted flex items-center gap-2">
+                                    <AppIcon name="FolderOpen" size={14} />
+                                    <span>{selectedStudy.modality === '3D_SCAN' ? 'Status Pemindaian 3D' : (hasAssignedPatient(selectedStudy) ? 'Hasil Pemindaian Pasien' : 'Study Scans')} ({(selectedStudy.series?.length || 0) + 1})</span>
+                                </h3>
+                                {allowUpload && canManageStudy(selectedStudy) && (
                                     <button
                                         type="button"
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            setStudyCapturesOpen(true);
-                                            onToggleCaptures?.(selectedStudy, true);
-                                        }}
-                                        className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm"
+                                        onClick={() => onUploadClick?.(selectedStudy)}
+                                        className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                                     >
-                                        <AppIcon name="Images" size={14} />
-                                        <span>Buka Captures ({selectedStudyCaptures.length})</span>
+                                        <AppIcon name="UploadCloud" size={17} />
+                                        Unggah studi pasien
                                     </button>
+                                )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                {(selectedStudy.series || []).map((series) => {
+                                    const is3DScan = series.modality === '3D_SCAN' || selectedStudy.modality === '3D_SCAN';
+                                    const isReady = series.status === 'ready';
+                                    const isConverting = series.status === 'converting' || series.status === 'pending';
+                                    const isFailed = series.status === 'failed';
+                                    const isUnavailable = series.status === 'unavailable';
+                                    const scanState = is3DScan ? scan3DGalleryState(selectedStudy) : null;
+                                    const canOpen = isReady || is3DScan;
+                                    const thumbnailPath = series.thumbnail_url || `/thumbnail/${selectedStudy.folderName || selectedStudy.id}/${series.series_uid}`;
+                                    const thumbnailUrl = is3DScan
+                                        ? (series.thumbnail_url || `/api/v1/x-core/3d-scans/${encodeURIComponent(selectedStudy.id)}/assets/preview.png`)
+                                        : buildImagingUrl(thumbnailPath, buildStudyAssetParams(selectedStudy));
+                                    const is3D = series.type === '3D Volume' || series.classification === '3D' || is3DScan;
+
+                                    return (
+                                        <div
+                                            key={series.series_uid}
+                                            className={`group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-primary/20 ${canOpen ? 'cursor-pointer' : ''}`}
+                                            onClick={() => {
+                                                if (canOpen) {
+                                                    onSelectStudy(buildStudyFromCard({ study: selectedStudy, ...series }));
+                                                }
+                                            }}
+                                        >
+                                            <div className="space-y-4">
+                                                {/* Thumbnail / Scan cover */}
+                                                <div className="aspect-video bg-gray-900 flex items-center justify-center relative overflow-hidden">
+                                                    {isReady ? (
+                                                        <img
+                                                            src={thumbnailUrl}
+                                                            alt={series.title}
+                                                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-102"
+                                                            onError={(e) => {
+                                                                e.target.style.display = 'none';
+                                                            }}
+                                                        />
+                                                    ) : isFailed || isUnavailable ? (
+                                                        <div className="absolute inset-0 bg-red-950/60 flex flex-col items-center justify-center gap-2 px-5 text-center text-white">
+                                                            <AppIcon name="AlertCircle" size={28} className="text-red-300" />
+                                                            <span className="text-xs font-semibold">{isUnavailable ? 'Status scan tidak tersedia' : (scanState?.isInsufficient ? 'Mesh belum memadai' : 'Rekonstruksi gagal')}</span>
+                                                        </div>
+                                                    ) : (
+                                                        <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
+                                                            {scanState?.isCapturePending
+                                                                ? <span className="text-xs font-semibold text-white">Menunggu rekaman video</span>
+                                                                : <AppIcon name="Loader2" size={32} className="text-accent animate-spin" />}
+                                                        </div>
+                                                    )}
+
+                                                    {/* Modality Tag */}
+                                                    <span className={`absolute top-3 left-3 px-2.5 py-1 text-white text-[10px] font-bold uppercase rounded-md backdrop-blur-md flex items-center gap-1 ${getModalityBadgeClass(series.modality)}`}>
+                                                        <AppIcon name={is3D ? 'Box' : 'Image'} size={12} />
+                                                        {series.modality === 'CBCT' ? '3D CBCT' : series.modality === '3D_SCAN' ? (isReady ? 'Mesh 3D Eksperimental' : 'Rekaman Scan 3D') : series.modality === 'Panoramic' ? 'Panoramik' : series.modality === 'Cephalometric' ? 'Sefalometri' : series.modality}
+                                                    </span>
+
+                                                    {/* Modality raw description */}
+                                                    <span className="absolute top-3 right-3 px-2 py-0.5 bg-black/55 text-white text-[10px] rounded-md backdrop-blur-md font-medium">
+                                                        {series.modality === '3D_SCAN' ? (isReady ? 'STL/OBJ' : 'VIDEO') : series.modality}
+                                                    </span>
+
+                                                    {/* Inherited Series-level Access Badge */}
+                                                    <div className="absolute bottom-3 left-3 z-10">
+                                                        {renderAccessBadge(selectedStudy.xcoreAccessScope)}
+                                                    </div>
+
+                                                    {series.num_slices > 1 && (
+                                                        <span className="absolute bottom-3 right-3 px-2 py-1 bg-black/55 text-white text-[10px] rounded-md backdrop-blur-md font-semibold text-cyan-400">
+                                                            {series.num_slices} slices
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                {/* Series description */}
+                                                <div className="px-5 pb-3 space-y-1.5">
+                                                    <h4 className="font-bold text-primary text-sm line-clamp-1 group-hover:text-accent transition-colors">
+                                                        {series.title || (is3DScan ? 'Dental 3D Surface Mesh' : is3D ? 'Volume 3D CBCT' : `Scan 2D ${series.modality}`)}
+                                                    </h4>
+                                                    <p className="text-xs text-secondary leading-relaxed">
+                                                        {is3DScan ? (isReady ? 'Mesh eksperimental; cakupan gigi belum diverifikasi' : (isUnavailable ? 'Hubungan ke server perlu diperiksa' : (isFailed ? 'Belum ada mesh yang dapat dilihat' : (scanState?.isCapturePending ? 'Menunggu unggahan video' : 'Video sedang diproses')))) : is3D ? '3D CBCT Volumetric Scan' : `2D ${series.modality} Scan`}
+                                                    </p>
+
+                                                    {(isFailed || isUnavailable) && is3DScan && (
+                                                        <p role="alert" className="text-xs text-red-600 leading-relaxed">{scanState?.failureReason}</p>
+                                                    )}
+
+                                                    {/* Series Metadata row */}
+                                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-secondary font-medium pt-1 border-t border-primary/5">
+                                                        <span className="flex items-center gap-1">
+                                                            <AppIcon name="Fingerprint" size={10} className="text-muted" />
+                                                            <span>UID: {series.series_uid.substring(0, 8)}...</span>
+                                                        </span>
+                                                        {is3DScan && series.confidence && (
+                                                            <>
+                                                                <span className="text-muted">•</span>
+                                                                <span className="text-emerald-500 font-bold">
+                                                                    Conf: {Math.round(series.confidence * 100)}%
+                                                                </span>
+                                                            </>
+                                                        )}
+                                                        {series.num_slices > 0 && !is3DScan && (
+                                                            <>
+                                                                <span className="text-muted">•</span>
+                                                                <span className="flex items-center gap-1">
+                                                                    <AppIcon name="Layers" size={10} className="text-muted" />
+                                                                    <span>{series.num_slices} slices</span>
+                                                                </span>
+                                                            </>
+                                                        )}
+                                                    </div>
+
+                                                    {isConverting && (!is3DScan || scanState?.isProcessing) && (
+                                                        <div className="pt-3 space-y-1.5">
+                                                            <div className="flex justify-between text-[10px] text-accent font-semibold uppercase tracking-wider">
+                                                                <span>{series.conversionStage?.replace('_', ' ') || 'Memproses Rekonstruksi'}</span>
+                                                                {series.conversionProgress > 0 && <span>{series.conversionProgress}%</span>}
+                                                            </div>
+                                                            <div className="h-1.5 w-full bg-primary/10 rounded-full overflow-hidden">
+                                                                <div
+                                                                    className="h-full bg-accent transition-all duration-300"
+                                                                    style={{ width: `${series.conversionProgress || 5}%` }}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {/* Action button */}
+                                            <div className="p-5 pt-0">
+                                                {canOpen ? (
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            onSelectStudy(buildStudyFromCard({ study: selectedStudy, ...series }));
+                                                        }}
+                                                        className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm hover:shadow-accent/20"
+                                                    >
+                                                        <AppIcon name="ExternalLink" size={14} />
+                                                        <span>{is3DScan ? (isReady ? 'Buka Viewer 3D Scan' : (isFailed ? 'Lihat Kegagalan Scan' : 'Lihat Status Scan')) : 'Buka Viewer'}</span>
+                                                    </button>
+                                                ) : (
+                                                    <div className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary/5 border border-primary/10 text-muted rounded-xl text-xs font-semibold italic cursor-not-allowed">
+                                                        <AppIcon name="Loader2" size={14} className="animate-spin" />
+                                                        <span>Memproses...</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+
+                                {/* Single Captures Folder Card — expands all captures in this study */}
+                                <div
+                                    onClick={() => {
+                                        setStudyCapturesOpen(true);
+                                        onToggleCaptures?.(selectedStudy, true);
+                                    }}
+                                    className="group relative bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden flex flex-col justify-between transition hover:shadow-theme-lg hover:border-accent/40 cursor-pointer"
+                                >
+                                    <div className="space-y-4">
+                                        <div className="aspect-video bg-slate-950 flex items-center justify-center relative overflow-hidden">
+                                            {selectedStudyCaptures[0]?.image_url ? (
+                                                <CaptureThumb
+                                                    imageUrl={selectedStudyCaptures[0].image_url}
+                                                    alt={selectedStudyCaptures[0].title}
+                                                />
+                                            ) : (
+                                                <div className="flex flex-col items-center gap-2 text-slate-500">
+                                                    <AppIcon name="Camera" size={28} />
+                                                    <span className="text-[11px]">Belum ada capture</span>
+                                                </div>
+                                            )}
+                                            <span className="absolute top-3 left-3 px-2.5 py-1 bg-emerald-600/90 text-white text-[10px] font-bold uppercase rounded-md backdrop-blur-md flex items-center gap-1">
+                                                <AppIcon name="Camera" size={12} />
+                                                CAPTURES
+                                            </span>
+                                            <span className="absolute bottom-3 right-3 px-2 py-0.5 bg-black/70 text-emerald-300 text-[10px] font-mono font-semibold rounded-md backdrop-blur-sm">
+                                                {selectedStudyCaptures.length} {selectedStudyCaptures.length === 1 ? 'capture' : 'captures'}
+                                            </span>
+                                        </div>
+                                        <div className="px-5">
+                                            <h4 className="font-bold text-primary text-sm truncate">2D Region Captures</h4>
+                                            <p className="text-xs text-secondary mt-0.5">
+                                                {selectedStudyCaptures.length > 0
+                                                    ? `${selectedStudyCaptures.length} hasil tangkapan terkalibrasi • klik untuk kelola & rename`
+                                                    : 'Buka viewer 3D/MPR dan klik Capture (S) untuk menyimpan area'}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div className="p-5 pt-4">
+                                        <button
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setStudyCapturesOpen(true);
+                                                onToggleCaptures?.(selectedStudy, true);
+                                            }}
+                                            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-semibold transition shadow-sm"
+                                        >
+                                            <AppIcon name="Images" size={14} />
+                                            <span>Buka Captures ({selectedStudyCaptures.length})</span>
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
                     )}
                 </div>
             ) : (
@@ -1651,22 +1604,20 @@ const Gallery = ({
                                 <button
                                     type="button"
                                     onClick={() => setScopeFilter('all')}
-                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${
-                                        scopeFilter === 'all'
+                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${scopeFilter === 'all'
                                             ? 'bg-accent text-white'
                                             : 'text-secondary hover:text-primary'
-                                    }`}
+                                        }`}
                                 >
                                     Semua ({studiesWithSeries.length})
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setScopeFilter('mine')}
-                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${
-                                        scopeFilter === 'mine'
+                                    className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${scopeFilter === 'mine'
                                             ? 'bg-accent text-white'
                                             : 'text-secondary hover:text-primary'
-                                    }`}
+                                        }`}
                                 >
                                     Milik Saya ({ownedStudiesCount})
                                 </button>
@@ -1674,11 +1625,10 @@ const Gallery = ({
                                     <button
                                         type="button"
                                         onClick={() => setScopeFilter('shared_with_me')}
-                                        className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
-                                            scopeFilter === 'shared_with_me'
+                                        className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${scopeFilter === 'shared_with_me'
                                                 ? 'bg-cyan-600 text-white'
                                                 : 'text-secondary hover:text-primary'
-                                        }`}
+                                            }`}
                                     >
                                         <AppIcon name="Share2" size={12} />
                                         <span>Shared With Me ({sharedFilterCount})</span>
@@ -1728,7 +1678,7 @@ const Gallery = ({
                             )}
                             {allowUpload && (
                                 <button
-                                    onClick={onUploadClick}
+                                    onClick={() => onUploadClick?.()}
                                     className="min-h-[40px] flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-xl hover:bg-accent-hover transition shadow-sm text-sm font-medium"
                                 >
                                     <AppIcon name="UploadCloud" size={18} />
@@ -1890,65 +1840,6 @@ const Gallery = ({
                                 </div>
                             )}
 
-                            {scopeFilter === 'shared_with_me' && !isStudent && sharedAnalysisCases.length > 0 && (
-                                <div className="rounded-2xl border border-cyan-500/30 bg-surface-elevated p-4 space-y-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-2">
-                                            <AppIcon name="Files" size={14} />
-                                            <span>Shared Complete Cases — Read-Only ({sharedAnalysisCases.length})</span>
-                                        </h3>
-                                    </div>
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {sharedAnalysisCases.map((sharedCase) => (
-                                            <div key={sharedCase.id} className="rounded-xl border border-primary/15 bg-surface p-4 flex flex-col justify-between gap-3">
-                                                <div className="space-y-1.5">
-                                                    <div className="flex items-start justify-between gap-2">
-                                                        <h4 className="font-semibold text-sm text-primary line-clamp-1">{sharedCase.title}</h4>
-                                                        <span className="shrink-0 rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-cyan-400">
-                                                            Read-Only
-                                                        </span>
-                                                    </div>
-                                                    <p className="text-xs text-secondary truncate">Pasien: {sharedCase.patient_name}</p>
-                                                    {sharedCase.creator_name && (
-                                                        <p className="text-[11px] text-secondary truncate">Dari: {sharedCase.creator_name}</p>
-                                                    )}
-                                                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
-                                                        <span className="rounded bg-primary/5 px-1.5 py-0.5 text-secondary">
-                                                            {sharedCase.item_count} citra
-                                                        </span>
-                                                        <span className={`rounded px-1.5 py-0.5 font-semibold ${sharedCase.shared_include_implant_plan === false ? 'bg-slate-700/40 text-muted' : 'bg-emerald-500/10 text-emerald-500'}`}>
-                                                            Implant &amp; Nerve: {sharedCase.shared_include_implant_plan === false ? 'Tidak' : 'Ya'}
-                                                        </span>
-                                                        <span className={`rounded px-1.5 py-0.5 font-semibold ${sharedCase.shared_include_reports === false ? 'bg-slate-700/40 text-muted' : 'bg-emerald-500/10 text-emerald-500'}`}>
-                                                            PDF: {sharedCase.shared_include_reports === false ? 'Tidak' : `${sharedCase.report_count} file`}
-                                                        </span>
-                                                    </div>
-                                                </div>
-                                                <div className="flex flex-wrap gap-2">
-                                                    <button
-                                                        type="button"
-                                                        disabled={openingSharedCaseId === sharedCase.id}
-                                                        onClick={() => handleOpenSharedCaseInWorkstation(sharedCase)}
-                                                        className="flex-1 rounded-lg bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
-                                                    >
-                                                        {openingSharedCaseId === sharedCase.id ? 'Membuka…' : 'Buka Workstation (Read-Only)'}
-                                                    </button>
-                                                    {onOpenAnalysisCase && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => onOpenAnalysisCase(sharedCase.id)}
-                                                            className="rounded-lg border border-primary/20 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/5"
-                                                        >
-                                                            Detail &amp; PDF
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-
                             {viewMode === 'grid' ? (
                                 compareMode ? (
                                     // Series Grid (For Comparison Mode)
@@ -2081,7 +1972,7 @@ const Gallery = ({
                                                 </p>
                                                 {!searchQuery && allowUpload && (
                                                     <button
-                                                        onClick={onUploadClick}
+                                                        onClick={() => onUploadClick?.()}
                                                         className="flex items-center gap-2 px-6 py-3 bg-accent text-white rounded-xl hover:bg-accent-hover transition shadow-lg shadow-accent/20 hover:shadow-accent/40 hover:-translate-y-0.5"
                                                     >
                                                         <AppIcon name="UploadCloud" size={20} />
@@ -2366,9 +2257,9 @@ const Gallery = ({
                                                             <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
                                                                 <button
                                                                     onClick={() => {
-                                                                setSelectedStudyDetails(study);
-                                                                onOpenStudyDetails?.(study);
-                                                            }}
+                                                                        setSelectedStudyDetails(study);
+                                                                        onOpenStudyDetails?.(study);
+                                                                    }}
                                                                     className="p-1.5 hover:bg-accent/10 rounded text-accent transition"
                                                                     title="Open Folder Details"
                                                                 >
@@ -2480,38 +2371,38 @@ const Gallery = ({
                             </div>
 
                             <div className="space-y-4">
-                                    <div>
-                                        {recentShareDentists.length > 0 && (
-                                            <label className="mb-3 block text-xs font-semibold text-gray-700">
-                                                Pilih dokter yang pernah menerima share
-                                                <select
-                                                    className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800"
-                                                    value={recentShareDentists.some(dentist => dentist.email === shareEmail) ? shareEmail : ''}
-                                                    onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
-                                                    disabled={shareLoading}
-                                                >
-                                                    <option value="">Pilih dokter atau masukkan email</option>
-                                                    {recentShareDentists.map(dentist => (
-                                                        <option key={dentist.id} value={dentist.email}>{dentist.name} · {dentist.email}</option>
-                                                    ))}
-                                                </select>
-                                            </label>
-                                        )}
-                                        <label className="mb-2 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">
-                                            Dentist's Registered Email
+                                <div>
+                                    {recentShareDentists.length > 0 && (
+                                        <label className="mb-3 block text-xs font-semibold text-gray-700">
+                                            Pilih dokter yang pernah menerima share
+                                            <select
+                                                className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800"
+                                                value={recentShareDentists.some(dentist => dentist.email === shareEmail) ? shareEmail : ''}
+                                                onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
+                                                disabled={shareLoading}
+                                            >
+                                                <option value="">Pilih dokter atau masukkan email</option>
+                                                {recentShareDentists.map(dentist => (
+                                                    <option key={dentist.id} value={dentist.email}>{dentist.name} · {dentist.email}</option>
+                                                ))}
+                                            </select>
                                         </label>
-                                        <input
-                                            type="email"
-                                            placeholder="dentist@example.com"
-                                            value={shareEmail}
-                                            onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
-                                            disabled={shareLoading}
-                                            className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
-                                        />
-                                        <p className="mt-2 text-xs text-gray-500">
-                                            Pilih penerima sebelumnya atau masukkan email dokter yang terdaftar.
-                                        </p>
-                                    </div>
+                                    )}
+                                    <label className="mb-2 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                                        Dentist's Registered Email
+                                    </label>
+                                    <input
+                                        type="email"
+                                        placeholder="dentist@example.com"
+                                        value={shareEmail}
+                                        onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
+                                        disabled={shareLoading}
+                                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
+                                    />
+                                    <p className="mt-2 text-xs text-gray-500">
+                                        Pilih penerima sebelumnya atau masukkan email dokter yang terdaftar.
+                                    </p>
+                                </div>
 
                                 <label className="block text-xs font-semibold text-gray-700">
                                     Akses penerima
@@ -2530,12 +2421,17 @@ const Gallery = ({
                                     </select>
                                 </label>
                                 <p className="text-xs text-gray-500">
-                                    {!shareGrants && !shareError ? 'Memuat izin penerima…' : activeShare
+                                    {!shareGrants && !shareError ? (
+                                        <span className="inline-flex items-center gap-1.5">
+                                            <AppIcon name="Loader2" size={12} className="animate-spin text-[#483AA0]" />
+                                            <span>Memuat izin penerima…</span>
+                                        </span>
+                                    ) : activeShare
                                         ? `Izin tersimpan saat ini · ${activeShare.canEdit ? 'Boleh edit hasil' : 'Hanya lihat'}`
                                         : 'Izin diterapkan setelah Anda menekan Share Study.'}
                                 </p>
                                 <p className="rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs leading-relaxed text-gray-600">
-                                    Nama dan email Anda tampil bersama hasil berbagi. Pencabutan akses menghentikan akses berikutnya melalui aplikasi, tidak membatalkan berbagi lewat kasus analisis terpisah, dan tidak dapat menarik berkas atau tangkapan layar yang sudah diunduh penerima.
+                                    Nama dan email Anda tampil bersama hasil berbagi. Pencabutan akses menghentikan akses berikutnya melalui aplikasi dan tidak dapat menarik berkas atau tangkapan layar yang sudah diunduh penerima.
                                 </p>
                                 {shareError && (
                                     <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">

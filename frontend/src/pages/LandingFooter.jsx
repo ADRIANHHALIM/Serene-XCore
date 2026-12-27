@@ -8,7 +8,7 @@ import { publicMediaUrl } from '../utils/publicMedia';
 const questions = [
   ['Apakah saya perlu menginstal aplikasi?', 'Workstation XCore dibuka langsung di browser. Masuk melalui portal untuk membuka ruang kerja.'],
   ['Pemeriksaan apa yang bisa saya buka?', 'XCore mendukung radiografi 2D dan studi DICOM CBCT yang dapat ditinjau dengan irisan MPR dan render 3D.'],
-  ['Bisakah saya membagikan kasus ke dokter lain?', 'Gunakan Share Complete Case untuk membagikan kasus lengkap. Pilih izin baca atau edit sesuai kebutuhan kolaborasi.'],
+  ['Bisakah saya membagikan studi ke dokter lain?', 'Gunakan fitur Share Study di galeri untuk membagikan radiografi dan hasil analisis. Pilih izin hanya lihat atau boleh edit hasil sesuai kebutuhan kolaborasi.'],
   ['Bagaimana mahasiswa mengajukan kasus ke DPJP?', 'Pilih kasus dan pembimbing di workstation, lalu kirim hasil analisis untuk ditinjau. DPJP dapat menyetujui kasus atau meminta revisi.'],
 ];
 

@@ -86,7 +86,6 @@ const CaptureGalleryView = ({
   refreshTrigger = 0,
   onOpenCapture,
   onOpenSourceView,
-  onOpenAnalysisCase,
   onDeleted,
 }) => {
   const [captures, setCaptures] = useState([]);
@@ -247,9 +246,9 @@ const CaptureGalleryView = ({
       )}
 
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-16 gap-3 text-muted">
+        <div className="flex flex-col items-center justify-center py-16 gap-3 text-muted" role="status">
           <AppIcon name="Loader2" size={28} className="animate-spin text-accent" />
-          <span className="text-sm">Loading captures...</span>
+          <span className="text-sm">Memuat tangkapan citra…</span>
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-primary/20 bg-surface-elevated p-12 text-center">
@@ -392,16 +391,6 @@ const CaptureGalleryView = ({
                         title={cap.capture_mode === 'mpr_native' ? 'Reopen MPR slice' : 'Reopen exact 3D view'}
                       >
                         {cap.capture_mode === 'mpr_native' ? 'MPR' : '3D'}
-                      </button>
-                    )}
-                    {cap.case_id && onOpenAnalysisCase && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenAnalysisCase(cap.case_id)}
-                        className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-600 transition hover:bg-emerald-500/20"
-                        title="Open Analysis Case & PDF"
-                      >
-                        Case
                       </button>
                     )}
                     {!readOnly && (

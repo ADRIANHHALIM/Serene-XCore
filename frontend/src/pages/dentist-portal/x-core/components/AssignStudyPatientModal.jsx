@@ -21,8 +21,6 @@ const AssignStudyPatientModal = ({
     const [selectedPatient, setSelectedPatient] = useState(null);
     const [supervisors, setSupervisors] = useState([]);
     const [selectedSupervisorId, setSelectedSupervisorId] = useState('');
-    const [analysisCases, setAnalysisCases] = useState([]);
-    const [selectedAnalysisCaseId, setSelectedAnalysisCaseId] = useState('');
     const [existingAssignment, setExistingAssignment] = useState(null);
     const [saving, setSaving] = useState(false);
     const savingRef = useRef(false);
@@ -31,7 +29,6 @@ const AssignStudyPatientModal = ({
     useEffect(() => {
         setSelectedPatient(null);
         setSelectedSupervisorId('');
-        setSelectedAnalysisCaseId('');
         setExistingAssignment(null);
         setSaving(false);
         setError('');
@@ -43,19 +40,14 @@ const AssignStudyPatientModal = ({
         Promise.all([
             listSupervisorDentists(),
             listStudentSupervisors(),
-            aiHttp.get('/x-core/analysis-cases').then((r) => r.data?.cases || []).catch(() => []),
         ])
-            .then(([dentists, assignments, cases]) => {
+            .then(([dentists, assignments]) => {
                 if (!active) return;
                 setSupervisors(dentists || []);
-                setAnalysisCases(cases || []);
                 const match = (assignments || []).find((a) => a.studyId === study.id);
                 if (match) {
                     setExistingAssignment(match);
                     setSelectedSupervisorId(String(match.supervisorDentistId));
-                    if (match.analysisCaseId) {
-                        setSelectedAnalysisCaseId(String(match.analysisCaseId));
-                    }
                 }
             })
             .catch(() => {});
@@ -86,7 +78,6 @@ const AssignStudyPatientModal = ({
                     supervisorDentistId: Number(selectedSupervisorId),
                     patientId: resolvedPatientId,
                     studyId: study.id,
-                    ...(selectedAnalysisCaseId ? { analysisCaseId: selectedAnalysisCaseId } : {}),
                 });
             }
             onAssigned?.(updatedStudy);
@@ -169,27 +160,6 @@ const AssignStudyPatientModal = ({
                                     </option>
                                 ))}
                             </select>
-                            {analysisCases.length > 0 && (
-                                <div className="mt-3">
-                                    <label className="text-xs font-semibold uppercase tracking-wide text-secondary">
-                                        Analysis Case (Optional)
-                                    </label>
-                                    <select
-                                        value={selectedAnalysisCaseId}
-                                        onChange={(e) => setSelectedAnalysisCaseId(e.target.value)}
-                                        className="mt-1.5 w-full rounded-xl border border-primary/15 bg-surface px-3 py-2 text-sm text-primary focus:outline-none focus:ring-1 focus:ring-sky-500"
-                                    >
-                                        <option value="">Link specific analysis case (optional)</option>
-                                        {analysisCases
-                                            .filter((c) => !selectedPatient?.id || Number(c.patient_id) === Number(selectedPatient.id))
-                                            .map((c) => (
-                                                <option key={c.id} value={String(c.id)}>
-                                                    {c.title} ({c.status})
-                                                </option>
-                                            ))}
-                                    </select>
-                                </div>
-                            )}
                         </div>
                     )}
 

@@ -72,7 +72,7 @@ export default function AdminSideBar({ pendingCount = 0 }) {
   };
 
   return (
-    <div className="sticky top-0 h-screen p-4" style={{ animation: 'slideUp 0.3s ease-out' }}>
+    <div className="sticky top-0 h-screen p-4">
       <div
         className={`h-full flex flex-col ${isCollapsed ? 'overflow-visible' : 'overflow-hidden'} rounded-3xl bg-surface-elevated border border-primary shadow-theme-lg theme-transition ${isCollapsed ? 'w-20' : 'w-72'}`}
         style={{

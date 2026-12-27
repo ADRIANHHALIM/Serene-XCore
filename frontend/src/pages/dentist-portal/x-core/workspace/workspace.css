@@ -721,8 +721,17 @@ html .ws .ws-approval-dpjp { width: 100%; min-width: 0; padding: 10px 12px; bord
 .ws-help .ws-key { color: var(--ws-text); }
 .ws-message { flex: 1; display: grid; place-content: center; justify-items: start; gap: 10px; padding: 24px; background: var(--ws-canvas) !important; }
 .ws-message p { max-width: 46ch; color: var(--ws-dim); }
-.ws-progress { width: 300px; height: 2px; background: var(--ws-line); }
+.ws-progress { width: 300px; height: 2px; overflow: hidden; background: var(--ws-line); }
 .ws-progress i { display: block; height: 100%; background: var(--ws-accent); }
+.ws-progress.is-indeterminate i { width: 38%; animation: ws-progress-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+@keyframes ws-progress-sweep {
+  0% { transform: translateX(-110%); }
+  55% { transform: translateX(140%); }
+  100% { transform: translateX(280%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-progress.is-indeterminate i { width: 100%; animation: none; opacity: 0.6; }
+}
 
 /* Only the side of the patient is read from afar. */
 @media (min-width: 2200px) { .ws-side.is-lateral { font-size: 22px; } }

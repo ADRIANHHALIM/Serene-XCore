@@ -153,6 +153,7 @@ async function fetchPublicStats(signal) {
 export default function LandingMetrics() {
   const { isAuthenticated } = useAuth();
   const [stats, setStats] = useState(null);
+  const [failed, setFailed] = useState(false);
   const [inView, setInView] = useState(false);
   const [nearView, setNearView] = useState(false);
   const sectionRef = useRef(null);
@@ -203,9 +204,11 @@ export default function LandingMetrics() {
         const total_studies = Number(data.total_studies);
         if (Number.isFinite(dentists) && Number.isFinite(students)) {
           setStats({ dentists, students, analyzed_patients, total_studies });
+          setFailed(false);
         }
       } catch (err) {
         if (!controller.signal.aborted) {
+          setFailed(true);
           console.warn('[LandingMetrics] Failed to load public stats:', err);
         }
       } finally {
@@ -274,12 +277,16 @@ export default function LandingMetrics() {
             {isAuthenticated ? 'Buka Portal' : 'Masuk Portal'}
           </Link>
 
-          <dl className="lp-metrics-grid" aria-live="polite">
+          <dl className="lp-metrics-grid" aria-live="polite" aria-busy={!stats && !failed}>
             {items.map((item, idx) => (
               <div key={item.label} className="lp-metric-cell">
                 <dt>{item.label}</dt>
                 <dd>
-                  <SpeedingNumber value={item.value} visible={inView} delayMs={idx * 85} />
+                  {stats === null && !failed ? (
+                    <span className="lp-metric-skeleton" aria-label="Memuat angka statistik" />
+                  ) : (
+                    <SpeedingNumber value={item.value} visible={inView} delayMs={idx * 85} />
+                  )}
                 </dd>
               </div>
             ))}

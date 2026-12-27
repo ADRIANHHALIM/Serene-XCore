@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { ToastProvider } from './contexts/ToastContext';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
+import PageLoader, { RouteSuspenseFallback } from './components/PageLoader';
 import { resolveEmbedPermissions } from './utils/auth/embedSession.mjs';
 import { getDefaultPortalPath, isPlatformAdminUser } from './utils/clinicRoles';
 
@@ -20,13 +21,29 @@ const StudentApprovalsPage = React.lazy(() => import('./pages/dentist-portal/x-c
 const AdminRegistrationsPage = React.lazy(() => import('./pages/admin/AdminRegistrationsPage'));
 
 function ProtectedRoute({ children }) {
-  const { isAuthenticated, isEmbedMode, embedAuthError, loading, user } = useAuth();
+  const { isAuthenticated, isEmbedMode, embedAuthError, authNetworkError, loading, user, refreshProfile } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
-        Memuat sesi X-Core...
-      </div>
+      <PageLoader
+        title="Memverifikasi Sesi X-Core"
+        subtitle="Memeriksa hak akses akun klinis Anda…"
+        scope="Portal Klinis"
+        onRetry={refreshProfile}
+      />
+    );
+  }
+  if (!isAuthenticated && authNetworkError && !isEmbedMode) {
+    return (
+      <PageLoader
+        error
+        title="Koneksi Pemeriksaan Sesi Terputus"
+        subtitle={authNetworkError}
+        scope="Portal Klinis"
+        onRetry={refreshProfile}
+        retryLabel="Coba Lagi"
+        secondaryAction={{ label: 'Halaman Masuk', href: '/login' }}
+      />
     );
   }
   if (!isAuthenticated) {
@@ -57,13 +74,29 @@ function ProtectedRoute({ children }) {
 }
 
 function AdminRoute({ children }) {
-  const { isAuthenticated, loading, user } = useAuth();
+  const { isAuthenticated, authNetworkError, loading, user, refreshProfile } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
-        Memuat Admin Portal...
-      </div>
+      <PageLoader
+        title="Memverifikasi Sesi Admin"
+        subtitle="Memeriksa hak akses portal administrator…"
+        scope="Portal Admin"
+        onRetry={refreshProfile}
+      />
+    );
+  }
+  if (!isAuthenticated && authNetworkError) {
+    return (
+      <PageLoader
+        error
+        title="Koneksi Portal Admin Terputus"
+        subtitle={authNetworkError}
+        scope="Portal Admin"
+        onRetry={refreshProfile}
+        retryLabel="Coba Lagi"
+        secondaryAction={{ label: 'Halaman Masuk', href: '/login' }}
+      />
     );
   }
   if (!isAuthenticated) {
@@ -79,7 +112,16 @@ function AdminRoute({ children }) {
 function GuestOnlyRoute({ children }) {
   const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
-  if (loading) return null;
+  if (loading) {
+    return (
+      <PageLoader
+        surface="light"
+        title="Memeriksa Status Sesi"
+        subtitle="Menyiapkan halaman akses Serene X-Core…"
+        scope="Autentikasi"
+      />
+    );
+  }
   if (isAuthenticated) {
     const defaultPath = getDefaultPortalPath(user);
     const from = location.state?.from;
@@ -124,7 +166,15 @@ function WorkspaceEntry({ section = 'gallery' }) {
 
 function FallbackRoute() {
   const { isAuthenticated, loading, user } = useAuth();
-  if (loading) return null;
+  if (loading) {
+    return (
+      <PageLoader
+        title="Menyiapkan Serene X-Core"
+        subtitle="Mengarahkan Anda ke halaman yang sesuai…"
+        scope="Navigasi"
+      />
+    );
+  }
   return <Navigate to={isAuthenticated ? getDefaultPortalPath(user) : '/'} replace />;
 }
 
@@ -135,7 +185,7 @@ export default function App() {
         <AuthProvider>
           <BrowserRouter>
             <RouteErrorBoundary>
-            <React.Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Memuat X-Core…</div>}>
+            <React.Suspense fallback={<RouteSuspenseFallback />}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/privacy" element={<LegalDocumentPage docKey="privacy" />} />

@@ -552,7 +552,13 @@ export const t = Object.freeze({
     captured: 'Tampilan disimpan ke Hasil',
   },
 
-  loading: { picture: 'Memuat foto', title: 'Memuat data asli', of: (done, total) => `${done} dari ${total} MB` },
+  loading: {
+    picture: 'Memuat foto',
+    title: 'Memuat data asli',
+    connecting: 'Menghubungkan ke server citra…',
+    slowHint: 'Koneksi tampak lambat. Unduhan data citra masih berjalan.',
+    of: (done, total) => `${done} dari ${total} MB`,
+  },
   loadFailed: 'Citra tidak bisa dimuat',
   tryAgain: 'Coba lagi',
   problem: {

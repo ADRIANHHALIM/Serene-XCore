@@ -338,7 +338,12 @@ const SideBar = () => {
                 {!isCollapsed && (
                   <div className="flex-1 min-w-0 text-left">
                     <p className={`font-medium text-sm truncate ${isDark ? 'text-slate-100' : 'text-gray-900'}`}>
-                      {user?.name || user?.email || 'Loading...'}
+                      {user?.name || user?.email || (
+                        <span
+                          className={`inline-block h-3.5 w-24 rounded align-middle animate-pulse ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`}
+                          aria-label="Memuat akun pengguna"
+                        />
+                      )}
                     </p>
                     <p className={`text-xs truncate ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                       {isStudent ? 'Student' : 'Dentist'}

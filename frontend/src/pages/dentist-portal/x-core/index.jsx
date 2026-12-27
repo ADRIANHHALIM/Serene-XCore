@@ -1,11 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
+import PageLoader from '../../../components/PageLoader';
 import SideBar from '../ui/SideBar';
 import Gallery from './components/Gallery';
-import Uploader from './components/Uploader';
-import Viewer3D from './components/Viewer3D';
-import ComparisonViewer from './components/ComparisonViewer';
 import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import ErrorBoundary from './components/ErrorBoundary';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -18,10 +16,14 @@ import {
 } from './utils/studentApprovalsApi';
 import { getAccessToken } from '../../../utils/auth/tokenStorage';
 import { resolveEmbedPermissions } from '../../../utils/auth/embedSession.mjs';
-import AnalysisCaseWorkspace from '../../../features/x-core-analysis/AnalysisCaseWorkspace';
 import { saveAnalysisRender } from '../../../features/x-core-analysis/api';
 import { getCaptureDetail } from './utils/capturesApi';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
+
+const Uploader = lazy(() => import('./components/Uploader'));
+const Viewer3D = lazy(() => import('./components/Viewer3D'));
+const ComparisonViewer = lazy(() => import('./components/ComparisonViewer'));
+const AnalysisCaseWorkspace = lazy(() => import('../../../features/x-core-analysis/AnalysisCaseWorkspace'));
 
 const XCore = ({
     section = 'gallery',
@@ -52,7 +54,8 @@ const XCore = ({
     const requestedViewMode = searchParams.get('viewMode') || null;
     const requestedCaseId = searchParams.get('caseId') || null;
     const [consumedInitialSeries, setConsumedInitialSeries] = useState(false);
-    const [showUploader, setShowUploader] = useState(false);
+    const [uploadContext, setUploadContext] = useState(null);
+    const [uploadedStudyId, setUploadedStudyId] = useState(null);
     const [activeStudy, setActiveStudy] = useState(null);
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const [studiesCache, setStudiesCache] = useState(null);
@@ -448,18 +451,30 @@ const XCore = ({
                     ) : comparisonStudies?.length === 2 ? (
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <ComparisonViewer
-                                    studies={comparisonStudies.map((s) => ({ ...s, readOnly: isStudyReadOnly(s) }))}
-                                    onExit={() => setComparisonStudies(null)}
-                                />
+                                <Suspense
+                                    fallback={
+                                        <PageLoader
+                                            variant="inline"
+                                            surface="dark"
+                                            title="Menyiapkan Mode Perbandingan"
+                                            subtitle="Mengunduh modul tampilan komparasi studi…"
+                                            scope="Workstation"
+                                        />
+                                    }
+                                >
+                                    <ComparisonViewer
+                                        studies={comparisonStudies.map((s) => ({ ...s, readOnly: isStudyReadOnly(s) }))}
+                                        onExit={() => setComparisonStudies(null)}
+                                    />
+                                </Suspense>
                             </ErrorBoundary>
                         </div>
                     ) : !activeStudy ? (
                         <ErrorBoundary>
                             <Gallery
                                 onSelectStudy={handleStudySelect}
-                                onUploadClick={() => {
-                                    if (effectiveAllowUpload) setShowUploader(true);
+                                onUploadClick={(study = null) => {
+                                    if (effectiveAllowUpload) setUploadContext({ study });
                                 }}
                                 refreshTrigger={refreshTrigger}
                                 onStudyDeleted={() => {
@@ -469,10 +484,10 @@ const XCore = ({
                                 }}
                                 cachedStudies={studiesCache}
                                 onStudiesLoaded={setStudiesCache}
-                                initialStudyId={requestedStudyId || galleryReturnTarget?.studyId || null}
-                                initialSeriesUid={consumedInitialSeries ? null : requestedSeriesUid}
+                                initialStudyId={uploadedStudyId || requestedStudyId || galleryReturnTarget?.studyId || null}
+                                initialSeriesUid={uploadedStudyId || consumedInitialSeries ? null : requestedSeriesUid}
                                 initialViewMode={consumedInitialSeries ? null : requestedViewMode}
-                                autoOpenWorkstation={section === 'workstation' && !consumedInitialSeries && !isSmartphone}
+                                autoOpenWorkstation={!uploadedStudyId && section === 'workstation' && !consumedInitialSeries && !isSmartphone}
                                 initialStudyCapturesId={section === 'captures' ? requestedStudyId : (galleryReturnTarget?.openCaptures ? galleryReturnTarget.studyId : null)}
                                 onOpenStudyDetails={(study) => {
                                     if (!isEmbedMode && study?.id) {
@@ -491,6 +506,7 @@ const XCore = ({
                                     }
                                 }}
                                 onExitStudyDetails={() => {
+                                    setUploadedStudyId(null);
                                     setGalleryReturnTarget(null);
                                     if (!isEmbedMode) {
                                         if (portal === 'dentist' && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
@@ -548,50 +564,62 @@ const XCore = ({
                     ) : (
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <Viewer3D
-                                    study={{ ...activeStudy, readOnly: isStudyReadOnly(activeStudy) }}
-                                    initialDerivedCapture={activeDerivedCapture}
-                                    openedFromGallery={Boolean(galleryReturnTarget)}
-                                    onBack={() => {
-                                        if (portal === 'dentist' && !isEmbedMode && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
-                                            navigate(`/student-approvals?approvalId=${returnApprovalId}`, { replace: true });
-                                            return;
-                                        }
-                                        const returnStudyId = activeStudy?.id || galleryReturnTarget?.studyId;
-                                        const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
-                                        setActiveStudy(null);
-                                        setActiveDerivedCapture(null);
-                                        if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
-                                            if (returnToCaseId) setInitialCaseId(returnToCaseId);
+                                <Suspense
+                                    fallback={
+                                        <PageLoader
+                                            variant="inline"
+                                            surface="dark"
+                                            title="Menyiapkan Workstation Radiografi"
+                                            subtitle="Mengunduh modul tampilan 2D dan CBCT 3D…"
+                                            scope="Workstation"
+                                        />
+                                    }
+                                >
+                                    <Viewer3D
+                                        study={{ ...activeStudy, readOnly: isStudyReadOnly(activeStudy) }}
+                                        initialDerivedCapture={activeDerivedCapture}
+                                        openedFromGallery={Boolean(galleryReturnTarget)}
+                                        onBack={() => {
+                                            if (portal === 'dentist' && !isEmbedMode && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
+                                                navigate(`/student-approvals?approvalId=${returnApprovalId}`, { replace: true });
+                                                return;
+                                            }
+                                            const returnStudyId = activeStudy?.id || galleryReturnTarget?.studyId;
+                                            const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
+                                            setActiveStudy(null);
+                                            setActiveDerivedCapture(null);
+                                            if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
+                                                if (returnToCaseId) setInitialCaseId(returnToCaseId);
+                                                if (!isEmbedMode) {
+                                                    navigate(`/x-core/cases${returnToCaseId ? `?caseId=${encodeURIComponent(returnToCaseId)}` : ''}`);
+                                                } else {
+                                                    setShowAnalysisCases(true);
+                                                }
+                                                return;
+                                            }
                                             if (!isEmbedMode) {
-                                                navigate(`/x-core/cases${returnToCaseId ? `?caseId=${encodeURIComponent(returnToCaseId)}` : ''}`);
-                                            } else {
-                                                setShowAnalysisCases(true);
+                                                if (returnStudyId) {
+                                                    navigate(openedCaptures
+                                                        ? `/x-core/studies/${encodeURIComponent(returnStudyId)}/captures`
+                                                        : `/x-core/studies/${encodeURIComponent(returnStudyId)}`);
+                                                } else {
+                                                    navigate('/x-core');
+                                                }
                                             }
-                                            return;
-                                        }
-                                        if (!isEmbedMode) {
-                                            if (returnStudyId) {
-                                                navigate(openedCaptures
-                                                    ? `/x-core/studies/${encodeURIComponent(returnStudyId)}/captures`
-                                                    : `/x-core/studies/${encodeURIComponent(returnStudyId)}`);
-                                            } else {
-                                                navigate('/x-core');
-                                            }
-                                        }
-                                    }}
-                                    onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
-                                        setInitialCaseId(caseId);
-                                        if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
-                                        else setShowAnalysisCases(true);
-                                    } : null}
-                                    analysisCaseContext={effectiveReadOnly || isStudyReadOnly(activeStudy) ? null : analysisContext}
-                                    onCaptureForCase={!effectiveReadOnly && !isStudyReadOnly(activeStudy) && analysisContext ? async (renders) => {
-                                        const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
-                                        setAnalysisContext((current) => ({ ...current, render }));
-                                        return render;
-                                    } : null}
-                                />
+                                        }}
+                                        onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
+                                            setInitialCaseId(caseId);
+                                            if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
+                                            else setShowAnalysisCases(true);
+                                        } : null}
+                                        analysisCaseContext={effectiveReadOnly || isStudyReadOnly(activeStudy) ? null : analysisContext}
+                                        onCaptureForCase={!effectiveReadOnly && !isStudyReadOnly(activeStudy) && analysisContext ? async (renders) => {
+                                            const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
+                                            setAnalysisContext((current) => ({ ...current, render }));
+                                            return render;
+                                        } : null}
+                                    />
+                                </Suspense>
                             </ErrorBoundary>
                         </div>
                     )}
@@ -599,19 +627,45 @@ const XCore = ({
             </div>
 
             {/* Uploader Modal */}
-            {showUploader && effectiveAllowUpload && (
-                <Uploader
-                    storageQuota={storageStats}
-                    onClose={() => setShowUploader(false)}
-                    onUploadComplete={() => {
-                        setStudiesCache(null);
-                        setRefreshTrigger(prev => prev + 1);
-                        fetchStorage();
-                    }}
-                />
+            {uploadContext && effectiveAllowUpload && (
+                <Suspense
+                    fallback={
+                        <PageLoader
+                            variant="overlay"
+                            title="Menyiapkan Pengunggah Studi"
+                            subtitle="Memuat modul validasi dan unggah berkas DICOM…"
+                            scope="Unggah DICOM"
+                        />
+                    }
+                >
+                    <Uploader
+                        storageQuota={storageStats}
+                        sourceStudy={uploadContext.study}
+                        onClose={() => setUploadContext(null)}
+                        onUploadComplete={(createdStudy) => {
+                            if (uploadContext.study && createdStudy?.id) {
+                                if (isEmbedMode) setUploadedStudyId(createdStudy.id);
+                                else navigate(`/x-core/studies/${encodeURIComponent(createdStudy.id)}`);
+                            }
+                            setStudiesCache(null);
+                            setRefreshTrigger(prev => prev + 1);
+                            fetchStorage();
+                        }}
+                    />
+                </Suspense>
             )}
             {showAnalysisCases && !effectiveReadOnly && (
-                <AnalysisCaseWorkspace
+                <Suspense
+                    fallback={
+                        <PageLoader
+                            variant="overlay"
+                            title="Menyiapkan Kasus Analisis"
+                            subtitle="Memuat ruang kerja kasus dan laporan klinis…"
+                            scope="Kasus Analisis"
+                        />
+                    }
+                >
+                    <AnalysisCaseWorkspace
                     studies={studiesCache || []}
                     studiesEndpoint={studiesEndpoint}
                     initialCaseId={initialCaseId}
@@ -663,7 +717,8 @@ const XCore = ({
                             }));
                         }
                     }}
-                />
+                    />
+                </Suspense>
             )}
         </div>
     );

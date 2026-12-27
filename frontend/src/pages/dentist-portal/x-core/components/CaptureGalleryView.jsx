@@ -247,9 +247,9 @@ const CaptureGalleryView = ({
       )}
 
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-16 gap-3 text-muted">
+        <div className="flex flex-col items-center justify-center py-16 gap-3 text-muted" role="status">
           <AppIcon name="Loader2" size={28} className="animate-spin text-accent" />
-          <span className="text-sm">Loading captures...</span>
+          <span className="text-sm">Memuat tangkapan citra…</span>
         </div>
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-primary/20 bg-surface-elevated p-12 text-center">

@@ -270,8 +270,8 @@ const SubmitToDpjpModal = ({
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-xs text-secondary">
-              <AppIcon name="Loader2" size={16} className="animate-spin text-sky-400" />
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-secondary" role="status">
+              <AppIcon name="Loader2" size={16} className="animate-spin text-[#483AA0] dark:text-[#8B7CF6]" />
               <span>Memuat data studi &amp; daftar DPJP…</span>
             </div>
           ) : isAlreadyActiveOrLocked ? (

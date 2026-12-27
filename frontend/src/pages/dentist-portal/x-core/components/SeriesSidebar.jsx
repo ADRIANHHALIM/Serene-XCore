@@ -167,9 +167,9 @@ const SeriesSidebar = ({
             <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
                 {activeTab === 'series' ? (
                     loading ? (
-                        <div className="flex flex-col items-center justify-center py-8 gap-3">
-                            <AppIcon name="Loader2" size={24} className="animate-spin text-cyan-400" />
-                            <span className="text-xs text-gray-500">Loading series...</span>
+                        <div className="flex flex-col items-center justify-center py-8 gap-3" role="status">
+                            <AppIcon name="Loader2" size={24} className="animate-spin text-[#8B7CF6]" />
+                            <span className="text-xs text-slate-400">Memuat daftar seri…</span>
                         </div>
                     ) : seriesList.length === 0 ? (
                         <div className="flex flex-col items-center justify-center py-8 gap-3 text-gray-500">

@@ -191,7 +191,7 @@ function Film({ primary = false }) {
       video.volume = 1;
       setAudioBlocked(false);
       if (inViewRef.current && video.paused && !manualPauseRef.current) {
-        video.play().catch(() => {});
+        video.play().catch(() => { });
       }
     };
 
@@ -252,7 +252,7 @@ function Film({ primary = false }) {
     video.muted = false;
     video.volume = 1;
     setAudioBlocked(false);
-    video.play().catch(() => {});
+    video.play().catch(() => { });
   };
 
   const handleMediaReady = () => {
@@ -603,7 +603,18 @@ export default function Landing() {
     </section>
     <div ref={belowFoldRef}>
       {mountBelowFold ? (
-        <Suspense fallback={<div className="lp-section-skeleton" aria-hidden="true" />}>
+        <Suspense
+          fallback={
+            <div className="lp-section-skeleton" role="status" aria-live="polite" aria-busy="true">
+              <div className="lp-section-skeleton-card">
+                <p className="lp-section-skeleton-title">Memuat bagian alur kolaborasi &amp; tim dokter</p>
+                <div className="lp-section-skeleton-track" aria-hidden="true">
+                  <div className="lp-section-skeleton-bar" />
+                </div>
+              </div>
+            </div>
+          }
+        >
           <LandingWorkflow3D />
           <LandingMetrics />
           <LandingTeam />

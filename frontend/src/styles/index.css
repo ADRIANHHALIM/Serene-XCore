@@ -98,6 +98,33 @@ body {
   width: 4px;
 }
 
+/* Precision indeterminate progress sweep for PageLoader & inline loaders */
+@keyframes xcore-loader-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  55% {
+    transform: translateX(135%);
+  }
+  100% {
+    transform: translateX(270%);
+  }
+}
+
+.xcore-loader-sweep {
+  will-change: transform;
+  animation: xcore-loader-sweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xcore-loader-sweep {
+    width: 100%;
+    transform: none;
+    animation: none;
+    opacity: 0.65;
+  }
+}
+
 .overflow-y-auto::-webkit-scrollbar-track {
   background: transparent;
 }

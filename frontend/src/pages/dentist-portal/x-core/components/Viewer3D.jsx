@@ -1,13 +1,8 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
 import AppIcon from '../../../../components/AppIcon';
+import PageLoader from '../../../../components/PageLoader';
 import useSeriesList from '../hooks/useSeriesList';
-import VolumeViewer3D from './VolumeViewer3D';
-import ImageViewer2D from './ImageViewer2D';
-import SliceViewer from './SliceViewer';
 import SeriesSidebar from './SeriesSidebar';
-import LinkedViewer from './LinkedViewer';
-import AnalysisWorkspace from '../workspace/AnalysisWorkspace';
-import Scan3DMeshViewer from './3D/Scan3DMeshViewer';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
 import { submissionOf } from '../workspace/state/approval.mjs';
@@ -16,6 +11,13 @@ import { useToast } from '../../../../contexts/ToastContext';
 import { isStudentUser } from '../../../../utils/clinicRoles';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
+
+const VolumeViewer3D = lazy(() => import('./VolumeViewer3D'));
+const ImageViewer2D = lazy(() => import('./ImageViewer2D'));
+const SliceViewer = lazy(() => import('./SliceViewer'));
+const LinkedViewer = lazy(() => import('./LinkedViewer'));
+const AnalysisWorkspace = lazy(() => import('../workspace/AnalysisWorkspace'));
+const Scan3DMeshViewer = lazy(() => import('./3D/Scan3DMeshViewer'));
 
 // The older viewer stays reachable with ?ws=0 while cases and comparison still depend on it.
 const NEW_WORKSPACE = new URLSearchParams(window.location.search).get('ws') !== '0';
@@ -458,7 +460,19 @@ const Viewer3D = ({
                     : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
             }`}
         >
-            {renderWithStructuredReport(renderActiveViewer())}
+            <Suspense
+                fallback={
+                    <PageLoader
+                        surface="dark"
+                        variant="inline"
+                        title="Menyiapkan Modul Viewer"
+                        subtitle="Memuat mesin tampilan radiografi…"
+                        scope="Workstation"
+                    />
+                }
+            >
+                {renderWithStructuredReport(renderActiveViewer())}
+            </Suspense>
             {canSubmitToDpjp && (
                 <SubmitToDpjpModal
                     isOpen={dpjpModalOpen}

@@ -170,7 +170,10 @@ const CaptureCaseModal = ({
             {destination === 'existing' && (
               <div className="pt-1">
                 {loadingCases ? (
-                  <div className="text-xs text-slate-400">Loading analysis cases…</div>
+                  <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2.5 text-xs text-slate-300" role="status">
+                    <AppIcon name="Loader2" size={14} className="animate-spin text-[#8B7CF6] shrink-0" />
+                    <span>Memuat daftar kasus analisis…</span>
+                  </div>
                 ) : existingCases.length === 0 ? (
                   <div className="text-xs text-amber-300">
                     No existing analysis cases found. Choose &ldquo;New Clinical Case&rdquo;.

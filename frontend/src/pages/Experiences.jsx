@@ -294,13 +294,31 @@ export default function Experiences() {
             </p>
             <h2 id="experience-heading">Pengalaman dokter gigi dan mahasiswa</h2>
           </div>
-          <p className="lp-story-empty" role="status">
-            {failed
-              ? 'Cerita belum bisa dimuat. Halaman akan mencoba lagi.'
-              : stories
-                ? 'Belum ada cerita yang diterbitkan.'
-                : 'Memuat cerita…'}
-          </p>
+          {!failed && !stories ? (
+            <div className="lp-exp-skeleton-wrap" role="status" aria-live="polite" aria-busy="true">
+              <p className="lp-exp-skeleton-label">Memuat cerita pengguna…</p>
+              <div className="lp-exp-skeleton-grid" aria-hidden="true">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="lp-exp-skeleton-card">
+                    <div className="lp-sk-lines">
+                      <span className="lp-sk-bar lp-sk-w90" />
+                      <span className="lp-sk-bar lp-sk-w70" />
+                    </div>
+                    <div className="lp-exp-skeleton-foot">
+                      <span className="lp-sk-bar lp-sk-w40" />
+                      <span className="lp-sk-bar lp-sk-w25" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="lp-story-empty" role="status">
+              {failed
+                ? 'Cerita belum bisa dimuat. Halaman akan mencoba lagi.'
+                : 'Belum ada cerita yang diterbitkan.'}
+            </p>
+          )}
         </div>
       ) : (
         <>

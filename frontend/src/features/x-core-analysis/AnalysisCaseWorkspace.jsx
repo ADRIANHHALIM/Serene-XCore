@@ -721,7 +721,21 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
               </div>
             )}
           </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-1">
+          <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+            {loading && visibleCases.length === 0 && (
+              <div className="space-y-2 dentist-skeleton" aria-hidden="true">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="rounded-lg border border-primary bg-surface p-3 space-y-2">
+                    <div className="h-3.5 w-3/4 rounded animate-pulse" />
+                    <div className="h-2.5 w-1/2 rounded animate-pulse" />
+                    <div className="flex gap-2 pt-0.5">
+                      <div className="h-2.5 w-12 rounded animate-pulse" />
+                      <div className="h-2.5 w-12 rounded animate-pulse" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             {visibleCases.length === 0 && !loading && (
               <div className="text-center py-10 text-muted text-xs">
                 {caseScopeFilter === 'shared' ? 'Belum ada kasus yang dibagikan kepada Anda.' : 'Belum ada kasus analisis.'}
@@ -785,7 +799,38 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
       </aside>
 
       <main className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6">
-        {loading ? <div className="flex h-full items-center justify-center"><AppIcon name="Loader2" className="animate-spin text-accent" size={30} /></div> : !activeCase ? (
+        {loading ? (
+          <div className="mx-auto max-w-6xl space-y-5 dentist-skeleton" role="status" aria-live="polite" aria-busy="true">
+            <div className="flex items-center gap-2.5 text-xs font-medium text-secondary">
+              <AppIcon name="Loader2" className="animate-spin text-accent" size={16} />
+              <span>Memuat kasus analisis dan temuan klinis…</span>
+            </div>
+            <div className="rounded-2xl border border-primary bg-surface-elevated p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-2.5 flex-1 min-w-[200px]">
+                  <div className="h-6 w-64 max-w-full rounded-lg animate-pulse" />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-lg pt-1">
+                    <div className="h-3.5 w-40 rounded animate-pulse" />
+                    <div className="h-3.5 w-36 rounded animate-pulse" />
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <div className="h-9 w-28 rounded-lg animate-pulse" />
+                  <div className="h-9 w-24 rounded-lg animate-pulse" />
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="rounded-2xl border border-primary bg-surface-elevated p-5 space-y-3">
+                  <div className="aspect-video w-full rounded-xl animate-pulse" />
+                  <div className="h-4 w-44 rounded animate-pulse" />
+                  <div className="h-3 w-full rounded animate-pulse" />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : !activeCase ? (
           <div className="flex flex-col items-center justify-center min-h-[60vh]">
             <div className="w-full max-w-2xl rounded-2xl border border-primary bg-surface-elevated p-7 shadow-theme-lg theme-transition">
               <div className="flex items-center gap-3 mb-4">
@@ -1594,7 +1639,15 @@ function FindingEditor({ item, onChange, readOnly = false }) {
       <div><div className="text-sm font-semibold text-slate-200">Marker dan temuan</div><p className="text-[11px] text-slate-500">Setiap nomor terhubung ke satu anotasi lokasi pada radiografi ini.</p></div>
       {!readOnly && <button type="button" onClick={addFinding} disabled={loadingAnnotations} className="rounded-lg border border-cyan-500/40 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-50">+ Tambah temuan</button>}
     </div>
-    {loadingAnnotations && <p className="mt-3 text-xs text-slate-500">Memuat anotasi…</p>}
+    {loadingAnnotations && (
+      <div className="mt-3 space-y-2" role="status" aria-live="polite">
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <AppIcon name="Loader2" size={13} className="animate-spin text-[#8B7CF6]" />
+          <span>Memuat anotasi tersimpan…</span>
+        </div>
+        <div className="h-12 w-full rounded-xl bg-slate-900/90 border border-slate-800 animate-pulse" />
+      </div>
+    )}
     {error && <p className="mt-3 text-xs text-rose-300">{error}</p>}
     {!loadingAnnotations && !annotations.length && !error && !findings.length && <p className="mt-3 rounded-lg bg-slate-900 p-3 text-xs text-slate-400">Belum ada anotasi tersimpan.</p>}
     <div className="mt-3 space-y-3">
@@ -1649,7 +1702,17 @@ function SourceFields({
         <div className="md:col-span-2 space-y-1.5">
           <span className="text-xs text-muted font-medium">Instance / Frame citra:</span>
           {loadingInstances ? (
-            <div className="text-xs text-muted">Memuat daftar instance citra…</div>
+            <div className="space-y-2" role="status" aria-live="polite">
+              <div className="flex items-center gap-2 text-xs text-muted">
+                <AppIcon name="Loader2" size={13} className="animate-spin text-accent" />
+                <span>Memuat daftar instance citra…</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 dentist-skeleton">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div key={idx} className="h-14 rounded-xl border border-primary animate-pulse" />
+                ))}
+              </div>
+            </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {availableInstances.map((inst) => (

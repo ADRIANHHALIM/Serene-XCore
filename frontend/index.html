@@ -5,9 +5,86 @@
   <meta charset="utf-8" />
   <title>X-Core | Clinical Imaging Workspace</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#F2F1F8" />
   <meta name="description" content="X-Core Dental Clinical Imaging Workspace" />
   <link rel="icon" type="image/png" href="/serene-logo.png" />
+  <script>
+    (function () {
+      try {
+        var p = window.location.pathname || '/';
+        var isPortal = p.indexOf('/x-core') === 0 || p.indexOf('/student-approvals') === 0 || p.indexOf('/admin') === 0;
+        if (isPortal && window.localStorage.getItem('xcore.theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    .xcore-boot {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #F2F1F8;
+      color: #0F172A;
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+    }
+    html.dark .xcore-boot { background: #0F172A; color: #F8FAFC; }
+    .xcore-boot-card {
+      width: 100%;
+      max-width: 380px;
+      padding: 24px;
+      border-radius: 16px;
+      background: #FFFFFF;
+      border: 1px solid rgba(72, 58, 160, 0.15);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    html.dark .xcore-boot-card {
+      background: #1E293B;
+      border-color: rgba(148, 163, 184, 0.22);
+    }
+    .xcore-boot-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #F1F5F9;
+    }
+    html.dark .xcore-boot-head { border-bottom-color: rgba(148, 163, 184, 0.16); }
+    .xcore-boot-brand { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+    .xcore-boot-scope { font-size: 11px; color: #64748B; }
+    html.dark .xcore-boot-scope { color: #94A3B8; }
+    .xcore-boot-title { margin: 18px 0 0; font-size: 15px; font-weight: 600; }
+    .xcore-boot-sub { margin: 4px 0 0; font-size: 12px; color: #475569; line-height: 1.5; }
+    html.dark .xcore-boot-sub { color: #CBD5E1; }
+    .xcore-boot-track {
+      margin-top: 16px;
+      height: 3px;
+      width: 100%;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(72, 58, 160, 0.12);
+    }
+    html.dark .xcore-boot-track { background: rgba(148, 163, 184, 0.2); }
+    .xcore-boot-bar {
+      height: 100%;
+      width: 40%;
+      border-radius: 999px;
+      background: #483AA0;
+      animation: xcoreBootSweep 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    html.dark .xcore-boot-bar { background: #8B7CF6; }
+    @keyframes xcoreBootSweep {
+      0% { transform: translateX(-110%); }
+      55% { transform: translateX(135%); }
+      100% { transform: translateX(270%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .xcore-boot-bar { width: 100%; transform: none; animation: none; opacity: 0.65; }
+    }
+  </style>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -26,7 +103,22 @@
 
 <body>
   <noscript>You need to enable JavaScript to run this app.</noscript>
-  <div id="root"></div>
+  <div id="root">
+    <div class="xcore-boot" role="status" aria-live="polite" aria-busy="true">
+      <div class="xcore-boot-card">
+        <div class="xcore-boot-head">
+          <div class="xcore-boot-brand">
+            <img src="/serene-logo.webp" alt="" width="28" height="28" style="width:28px;height:28px;object-fit:contain" />
+            <span>Serene X-Core</span>
+          </div>
+          <span class="xcore-boot-scope">Memulai</span>
+        </div>
+        <p class="xcore-boot-title">Menyiapkan Serene X-Core</p>
+        <p class="xcore-boot-sub">Mengunduh antarmuka aplikasi radiografi gigi…</p>
+        <div class="xcore-boot-track" aria-hidden="true"><div class="xcore-boot-bar"></div></div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/index.jsx"></script>
 </body>
 

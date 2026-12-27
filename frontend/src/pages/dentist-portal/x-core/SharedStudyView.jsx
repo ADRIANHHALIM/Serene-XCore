@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
-import Viewer3D from './components/Viewer3D';
+import PageLoader from '../../../components/PageLoader';
 import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import { buildSharedStudy } from './utils/sharedStudy.mjs';
 import { buildImagingUrl } from './utils/imagingUrl';
+
+const Viewer3D = lazy(() => import('./components/Viewer3D'));
 
 const SharedStudyView = () => {
   const { token = '' } = useParams();
@@ -78,15 +80,12 @@ const SharedStudyView = () => {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-6 text-slate-100">
-        <div className="flex flex-col items-center gap-4 text-center">
-          <AppIcon name="Loader2" size={42} className="animate-spin text-cyan-400" />
-          <div>
-            <p className="text-lg font-semibold">Loading Shared Study</p>
-            <p className="mt-1 text-sm text-slate-400">Preparing read-only imaging view...</p>
-          </div>
-        </div>
-      </div>
+      <PageLoader
+        surface="dark"
+        title="Memuat Studi Dibagikan"
+        subtitle="Menyiapkan seri radiografi dalam mode baca-saja (Read-Only)…"
+        scope="Baca-Saja"
+      />
     );
   }
 
@@ -172,7 +171,19 @@ const SharedStudyView = () => {
       </div>
 
       <div className="h-[calc(100vh-96px)] p-4 md:p-6">
-        <Viewer3D study={study} />
+        <Suspense
+          fallback={
+            <PageLoader
+              surface="dark"
+              variant="inline"
+              title="Menyiapkan Workstation Baca-Saja"
+              subtitle="Mengunduh modul tampilan 2D dan CBCT 3D…"
+              scope="Baca-Saja"
+            />
+          }
+        >
+          <Viewer3D study={study} />
+        </Suspense>
       </div>
     </div>
   );

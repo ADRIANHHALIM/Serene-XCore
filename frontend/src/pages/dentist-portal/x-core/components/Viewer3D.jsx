@@ -31,7 +31,7 @@ const isStudySeries3D = (studyObj) => {
     return studyObj?.classification === '3D';
 };
 
-const resolveInitialViewMode = (activeStudy, analysisCaseContext, scan3DEnabled = isScan3DMeshEnabled()) => {
+const resolveInitialViewMode = (activeStudy, scan3DEnabled = isScan3DMeshEnabled()) => {
     const seriesType = activeStudy?.selectedSeriesType;
     const modality = activeStudy?.modality;
     const preferred = activeStudy?.preferredViewerType;
@@ -44,7 +44,6 @@ const resolveInitialViewMode = (activeStudy, analysisCaseContext, scan3DEnabled 
         return preferred;
     }
     if (preferred === '2d') return '2d';
-    if (analysisCaseContext && is3D) return 'slice';
     if (is3D) return '3d';
     if (is2D) return '2d';
     return '2d';
@@ -55,9 +54,6 @@ const Viewer3D = ({
     onBack,
     comparisonPaneId = null,
     comparisonSyncEnabled = false,
-    analysisCaseContext = null,
-    onCaptureForCase = null,
-    onOpenAnalysisCase = null,
     initialDerivedCapture = null,
     openedFromGallery = false,
 }) => {
@@ -66,7 +62,7 @@ const Viewer3D = ({
     const [activeStudy, setActiveStudy] = useState(study);
     const { allSeries } = useSeriesList(activeStudy);
     const [showSeriesSelector, setShowSeriesSelector] = useState(false);
-    const [viewMode, setViewMode] = useState(() => (initialDerivedCapture ? '2d' : resolveInitialViewMode(study, Boolean(analysisCaseContext))));
+    const [viewMode, setViewMode] = useState(() => (initialDerivedCapture ? '2d' : resolveInitialViewMode(study)));
     const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
     const [activeCapture, setActiveCapture] = useState(initialDerivedCapture);
     const [restoreCameraProvenance, setRestoreCameraProvenance] = useState(null);
@@ -145,12 +141,12 @@ const Viewer3D = ({
             prevStudyKeyRef.current = nextKey;
             setActiveCapture(initialDerivedCapture || null);
             setRestoreCameraProvenance(null);
-            setViewMode(initialDerivedCapture ? '2d' : resolveInitialViewMode(study, Boolean(analysisCaseContext)));
+            setViewMode(initialDerivedCapture ? '2d' : resolveInitialViewMode(study));
         } else if (initialDerivedCapture && initialDerivedCapture.id !== activeCapture?.id) {
             setActiveCapture(initialDerivedCapture);
             setViewMode('2d');
         }
-    }, [study, analysisCaseContext, initialDerivedCapture, activeCapture?.id]);
+    }, [study, initialDerivedCapture, activeCapture?.id]);
 
     useEffect(() => {
         let cancelled = false;
@@ -323,14 +319,12 @@ const Viewer3D = ({
                     onBack={onBack}
                     isFullscreen={isFullscreen}
                     toggleFullscreen={toggleFullscreen}
-                    analysisCaseContext={analysisCaseContext}
-                    onCaptureForCase={onCaptureForCase}
                 />
             );
         }
 
         const isPicture = !is3D && !['Structured Report', 'Non-image'].includes(seriesType);
-        if (NEW_WORKSPACE && (is3D || isPicture) && !activeCapture && !isComparisonPane && !analysisCaseContext && viewMode !== '3d-scan') {
+        if (NEW_WORKSPACE && (is3D || isPicture) && !activeCapture && !isComparisonPane && viewMode !== '3d-scan') {
             return <AnalysisWorkspace key={activeStudy?.id} study={activeStudy} flat={isPicture} submission={dpjpSubmission} onSubmit={openDpjpSubmitModal} onBack={onBack} />;
         }
 
@@ -355,7 +349,6 @@ const Viewer3D = ({
                         setActiveCapture(cap);
                         setViewMode('2d');
                     }}
-                    onOpenAnalysisCase={onOpenAnalysisCase}
                     onBack={(activeCapture && !openedFromGallery) ? () => {
                         setActiveCapture(null);
                         if (is3D) setViewMode('3d');
@@ -368,8 +361,6 @@ const Viewer3D = ({
                     comparisonSyncEnabled={comparisonSyncEnabled}
                     isFullscreen={isFullscreen}
                     toggleFullscreen={toggleFullscreen}
-                    analysisCaseContext={analysisCaseContext}
-                    onCaptureForCase={onCaptureForCase}
                     onSubmitToDpjp={openDpjpSubmitModal}
                     dpjpSubmission={dpjpSubmission}
                 />
@@ -400,8 +391,6 @@ const Viewer3D = ({
                     comparisonSyncEnabled={comparisonSyncEnabled}
                     isFullscreen={isFullscreen}
                     toggleFullscreen={toggleFullscreen}
-                    analysisCaseContext={analysisCaseContext}
-                    onCaptureForCase={onCaptureForCase}
                     onSubmitToDpjp={openDpjpSubmitModal}
                     dpjpSubmission={dpjpSubmission}
                 />
@@ -442,8 +431,6 @@ const Viewer3D = ({
                 comparisonSyncEnabled={comparisonSyncEnabled}
                 isFullscreen={isFullscreen}
                 toggleFullscreen={toggleFullscreen}
-                analysisCaseContext={analysisCaseContext}
-                onCaptureForCase={onCaptureForCase}
                 onSubmitToDpjp={openDpjpSubmitModal}
                 dpjpSubmission={dpjpSubmission}
             />
@@ -477,11 +464,6 @@ const Viewer3D = ({
                 <SubmitToDpjpModal
                     isOpen={dpjpModalOpen}
                     initialStudy={activeStudy}
-                    initialAnalysisCase={analysisCaseContext?.caseId ? {
-                        id: analysisCaseContext.caseId,
-                        title: analysisCaseContext.label || 'Active Analysis Case',
-                        patient_id: activeStudy?.patientId,
-                    } : null}
                     existingSubmission={dpjpSubmission}
                     onClose={() => setDpjpModalOpen(false)}
                     onSubmitted={(assignment) => {

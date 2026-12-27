@@ -244,14 +244,6 @@ export default function App() {
                 }
               />
               <Route
-                path="/x-core/cases"
-                element={
-                  <ProtectedRoute>
-                    <WorkspaceEntry section="cases" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
                 path="/student-approvals"
                 element={
                   <ProtectedRoute>

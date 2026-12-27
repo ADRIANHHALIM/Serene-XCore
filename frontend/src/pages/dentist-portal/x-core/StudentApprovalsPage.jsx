@@ -20,7 +20,7 @@ import SubmitToDpjpModal from './components/SubmitToDpjpModal';
 import ModalPortal from '../../../components/ui/ModalPortal';
 import { buildImagingUrl } from './utils/imagingUrl';
 import { aiHttp } from '../../../utils/httpClient';
-import { openAnalysisReport } from '../../../features/x-core-analysis/api';
+import { openCaseReportPdf } from './workspace/officialReport.mjs';
 
 const STATUS_TABS = [
   { id: 'pending', label: 'Pending Review', icon: 'Clock' },
@@ -112,10 +112,10 @@ const StudentApprovalsPage = () => {
       const res = await aiHttp.get(`/x-core/analysis-cases/${caseId}/reports`);
       const reports = res.data?.reports || [];
       if (!reports.length) {
-        setError('Belum ada laporan PDF yang diterbitkan untuk analysis case ini.');
+        setError('Belum ada laporan PDF yang diterbitkan untuk studi ini.');
         return;
       }
-      await openAnalysisReport(caseId, reports[0].id);
+      await openCaseReportPdf(caseId, reports[0].id);
     } catch (err) {
       setError(
         err?.response?.data?.error?.message
@@ -976,10 +976,10 @@ const StudentApprovalsPage = () => {
                               )}
                             </div>
 
-                            {/* Analysis Cases */}
+                            {/* Laporan Klinis (PDF) */}
                             <div className="space-y-2.5 border-t border-border/40 pt-5">
                               <h3 className="text-sm font-semibold text-primary">
-                                Analysis Cases ({selectedDetail.analysisCases?.length || 0})
+                                Laporan Klinis ({selectedDetail.analysisCases?.length || 0})
                               </h3>
                               <div className="space-y-2">
                                 {(selectedDetail.analysisCases || []).map((ac) => (
@@ -1011,7 +1011,7 @@ const StudentApprovalsPage = () => {
                                 ))}
                                 {(!selectedDetail.analysisCases || selectedDetail.analysisCases.length === 0) && (
                                   <div className="rounded-xl border border-border/40 bg-surface-elevated p-4 text-xs text-secondary">
-                                    Belum ada analysis case tersimpan.
+                                    Belum ada laporan klinis tersimpan dari workstation.
                                   </div>
                                 )}
                               </div>

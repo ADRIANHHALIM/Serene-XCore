@@ -44,7 +44,6 @@ import {
     reviewStudyAnnotations,
     saveAnnotationSnapshot,
 } from '../utils/annotationApi';
-import { captureAnalysisCaseItem } from '../../../../features/x-core-analysis/captureAnalysisCaseItem';
 import {
     deleteLocalAnnotationSession,
     loadLocalAnnotationSessions,
@@ -65,7 +64,6 @@ import {
 } from '../services/xCore2dAiAnalysis.mjs';
 import ShortcutHelpButton from './ShortcutHelpButton';
 import SeriesSidebar from './SeriesSidebar';
-import { buildCanonical2DReportRenders } from '../../../../features/x-core-analysis/canonicalReportRender.mjs';
 import {
     CLINICAL_2D_PRESETS,
     CLINICAL_2D_PRESET_LIST,
@@ -339,12 +337,9 @@ const ImageViewer2D = ({
     isFullscreen: passedIsFullscreen,
     toggleFullscreen: passedToggleFullscreen,
     comparisonPaneId = null,
-    analysisCaseContext = null,
-    onCaptureForCase = null,
     derivedCapture = null,
     onReopenCaptureSource = null,
     onOpenCapture = null,
-    onOpenAnalysisCase = null,
     onSubmitToDpjp = null,
     dpjpSubmission = null,
 }) => {
@@ -421,8 +416,6 @@ const ImageViewer2D = ({
     const [previewPoint, setPreviewPoint] = useState(null);
     const [reportModalOpen, setReportModalOpen] = useState(false);
     const [exportingReport, setExportingReport] = useState(false);
-    const [caseCaptureState, setCaseCaptureState] = useState('idle');
-    const [caseCaptureError, setCaseCaptureError] = useState('');
     const [historyOpen, setHistoryOpen] = useState(false);
     const [snapshots, setSnapshots] = useState([]);
     const [snapshotsLoading, setSnapshotsLoading] = useState(false);
@@ -441,8 +434,6 @@ const ImageViewer2D = ({
     const annotationsScopedHistoryRef = useRef(createScopedHistory(50));
     const measurementsRef = useRef([]);
     const measurementsScopedHistoryRef = useRef(createScopedHistory(50));
-    // Guard against concurrent capture calls (race condition fix)
-    const captureInProgressRef = useRef(false);
     const reviewMode = useMemo(() => new URLSearchParams(window.location.search).get('mode') === 'review', []);
 
     const studyKey = study?.folderName || study?.id || '';
@@ -458,13 +449,12 @@ const ImageViewer2D = ({
     const showBack = typeof onBack === 'function';
     const allowSeriesSwitch = !study?.readOnly && typeof onSwitchSeries === 'function';
 
-    const explicitSopInstanceUid = analysisCaseContext?.sopInstanceUid || analysisCaseContext?.sop_instance_uid || null;
     const activeInstance = seriesInstances[activeInstanceIndex] || null;
-    const sopInstanceUid = explicitSopInstanceUid || activeInstance?.sop_instance_uid || null;
+    const sopInstanceUid = activeInstance?.sop_instance_uid || null;
     const imageEndpoint = (() => {
         const params = new URLSearchParams();
         if (sopInstanceUid) params.set('sop_instance_uid', sopInstanceUid);
-        if (activeInstance?.frame_index != null && !explicitSopInstanceUid) {
+        if (activeInstance?.frame_index != null) {
             params.set('frame', String(activeInstance.frame_index));
         }
         const qs = params.toString();
@@ -787,12 +777,12 @@ const ImageViewer2D = ({
         sourceHeight: imageSize.height,
         source_instance_key: derivedCapture?.id
             ? `capture:${derivedCapture.id}`
-            : (analysisCaseContext?.sourceInstanceKey || analysisCaseContext?.source_instance_key || activeInstance?.source_instance_key || null),
+            : (activeInstance?.source_instance_key || null),
         sop_instance_uid: sopInstanceUid || null,
-        instance_number: analysisCaseContext?.instanceNumber ?? analysisCaseContext?.instance_number ?? activeInstance?.instance_number ?? null,
-        frame_index: analysisCaseContext?.frameIndex ?? analysisCaseContext?.frame_index ?? activeInstance?.frame_index ?? null,
-        image_index: analysisCaseContext?.imageIndex ?? analysisCaseContext?.image_index ?? activeInstance?.image_index ?? null,
-    }), [activeInstance, analysisCaseContext, imageSize.height, imageSize.width, sopInstanceUid]);
+        instance_number: activeInstance?.instance_number ?? null,
+        frame_index: activeInstance?.frame_index ?? null,
+        image_index: activeInstance?.image_index ?? null,
+    }), [activeInstance, derivedCapture?.id, imageSize.height, imageSize.width, sopInstanceUid]);
 
     useEffect(() => {
         annotationsRef.current = annotations;
@@ -1937,73 +1927,7 @@ const ImageViewer2D = ({
         document.body.removeChild(link);
     }, [captureCurrentViewDataUrl]);
 
-    const captureForAnalysisCase = useCallback(async (forcedAnnotations) => {
-        if (!onCaptureForCase) return;
-        captureInProgressRef.current = true;
-        setCaseCaptureState('saving');
-        setCaseCaptureError('');
-        try {
-            await captureAnalysisCaseItem({
-                imgRef,
-                annotations,
-                measurementClinicalRecords,
-                measurements,
-                findings: analysisCaseContext?.structuredFindings || analysisCaseContext?.structured_findings || [],
-                persistence: annotationPersistence,
-                onCaptureForCase,
-                analysisCaseContext,
-                study,
-                seriesUid,
-                // imageFilter already encodes window/level and invert exactly as displayed.
-                effectiveImageFilter: imageFilter,
-                effectivePixelSpacing,
-                windowCenter,
-                windowWidth,
-                inverted,
-                drawAnnotations,
-                drawMeasurements: drawMeasurementOverlay,
-                drawScaleBar,
-                getScaleBar,
-                forcedAnnotations,
-            });
-            setCaseCaptureState('saved');
-        } catch (error) {
-            console.error('[ImageViewer2D] Case snapshot failed:', error);
-            setCaseCaptureState('error');
-            setCaseCaptureError(error?.message || 'Gambar laporan gagal disimpan.');
-        } finally {
-            captureInProgressRef.current = false;
-        }
-    }, [
-        analysisCaseContext,
-        annotationPersistence,
-        annotations,
-        drawMeasurementOverlay,
-        drawScaleBar,
-        effectivePixelSpacing,
-        getScaleBar,
-        imageFilter,
-        inverted,
-        measurements,
-        measurementClinicalRecords,
-        onCaptureForCase,
-        seriesUid,
-        study,
-        windowCenter,
-        windowWidth,
-    ]);
- 
-    // Mark render as stale when annotations/measurements/filter change.
-    // We do NOT auto-retrigger capture here — the drg must explicitly click
-    // "Perbarui Gambar Laporan".
-    useEffect(() => {
-        if (analysisCaseContext && caseCaptureState === 'saved') {
-            setCaseCaptureState('stale');
-        }
-    }, [annotations, measurements, imageFilter, inverted, windowCenter, windowWidth]); // eslint-disable-line react-hooks/exhaustive-deps
- 
     const handleBack = useCallback(() => {
-        // Report capture is explicit: leaving a viewer must never start a competing save.
         onBack?.();
     }, [onBack]);
 
@@ -2831,17 +2755,6 @@ const ImageViewer2D = ({
                             <span className="hidden xl:inline">{derivedCapture.capture_mode === 'mpr_native' ? 'MPR Slice' : '3D View'}</span>
                         </button>
                     )}
-                    {derivedCapture?.case_id && typeof onOpenAnalysisCase === 'function' && (
-                        <button
-                            type="button"
-                            onClick={() => onOpenAnalysisCase(derivedCapture.case_id)}
-                            className="shrink-0 flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
-                            title="Open linked Clinical Analysis Case & generate A4 PDF Report"
-                        >
-                            <AppIcon name="FileText" size={13} />
-                            <span className="hidden xl:inline">Case</span>
-                        </button>
-                    )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
@@ -3166,25 +3079,6 @@ const ImageViewer2D = ({
                         <button onClick={captureScreenshot} className="rounded-lg bg-slate-800 p-1.5 text-gray-400 transition hover:bg-slate-700 hover:text-white" title="Save Screenshot">
                             <AppIcon name="Camera" size={14} />
                         </button>
-                        {analysisCaseContext && onCaptureForCase && (
-                            <div className="flex items-center gap-1.5">
-                                <button
-                                    type="button"
-                                    onClick={() => captureForAnalysisCase()}
-                                    disabled={caseCaptureState === 'saving'}
-                                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition ${caseCaptureState === 'saved' ? 'bg-emerald-500/20 text-emerald-300' : caseCaptureState === 'stale' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : caseCaptureState === 'error' ? 'bg-rose-500/20 text-rose-300' : 'bg-cyan-600 text-white hover:bg-cyan-500'}`}
-                                    title={caseCaptureError || 'Simpan canonical render bersih dan beranotasi untuk PDF kasus'}
-                                >
-                                    <AppIcon name={caseCaptureState === 'saving' ? 'Loader2' : caseCaptureState === 'saved' ? 'Check' : caseCaptureState === 'stale' ? 'RefreshCw' : 'Camera'} size={14} className={caseCaptureState === 'saving' ? 'animate-spin' : ''} />
-                                    <span>{caseCaptureState === 'saving' ? 'Menyimpan…' : caseCaptureState === 'saved' ? 'Siap untuk laporan' : caseCaptureState === 'stale' ? 'Perlu diperbarui' : caseCaptureState === 'error' ? 'Gagal — coba lagi' : 'Simpan Gambar Laporan'}</span>
-                                </button>
-                                {caseCaptureError && caseCaptureState === 'error' && (
-                                    <span className="text-[10px] text-rose-300 font-medium px-2 py-1 rounded bg-rose-500/10 border border-rose-500/30 max-w-[200px] truncate" title={caseCaptureError}>
-                                        {caseCaptureError}
-                                    </span>
-                                )}
-                            </div>
-                        )}
 
                         <Dropdown label="Export" icon="Download" labelClassName="hidden 2xl:inline">
                             <DropdownItem

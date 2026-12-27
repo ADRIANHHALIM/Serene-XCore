@@ -134,11 +134,16 @@ import SeriesSidebar from './SeriesSidebar';
 import { WorkstationSubmitButton } from './SubmitToDpjpModal';
 import { getStudyImplantPlan } from '../utils/studentApprovalsApi';
 import ShortcutHelpButton from './ShortcutHelpButton';
-import {
-    canonicalRenderDimensions,
-    drawFindingMarkers,
-    markerPlacements,
-} from '../../../../features/x-core-analysis/canonicalReportRender.mjs';
+
+const clampExportDimensions = (rawWidth, rawHeight, maxEdge = 2048) => {
+    const w = Math.max(1, Number(rawWidth) || maxEdge);
+    const h = Math.max(1, Number(rawHeight) || maxEdge);
+    const scale = Math.min(1, maxEdge / Math.max(w, h));
+    return {
+        width: Math.max(1, Math.round(w * scale)),
+        height: Math.max(1, Math.round(h * scale)),
+    };
+};
 
 const AXIS = {
     axial: {
@@ -309,8 +314,6 @@ const SliceViewer = ({
     comparisonSyncEnabled = false,
     isFullscreen: passedIsFullscreen,
     toggleFullscreen: passedToggleFullscreen,
-    analysisCaseContext = null,
-    onCaptureForCase = null,
     onSubmitToDpjp = null,
     dpjpSubmission = null,
     onOpenCapture = null,
@@ -338,8 +341,6 @@ const SliceViewer = ({
     const measurementRecordScopeRef = useRef({});
     const annotationsRef = useRef([]);
     const annotationsScopedHistoryRef = useRef(createScopedHistory(ANNOTATION_HISTORY_LIMIT));
-    // Guard against concurrent capture calls (race condition fix)
-    const captureInProgressRef = useRef(false);
     const [paneRecoveryNonce, setPaneRecoveryNonce] = useState(0);
     const comparisonLastBroadcastRef = useRef({
         axial: { slice: null, ratio: null },
@@ -545,8 +546,6 @@ const SliceViewer = ({
             setCaptureSaving(false);
         }
     }, [captureDraft, clearCaptureDraft, onOpenCapture, refreshStudyCapturesCount, study?.id, study?.readOnly, study?.selectedSeriesUid, study?.series_uid]);
-    const [caseCaptureState, setCaseCaptureState] = useState('idle');
-    const [caseCaptureError, setCaseCaptureError] = useState('');
     const [reportWarningMessage, setReportWarningMessage] = useState('');
     const [viewerSize, setViewerSize] = useState({ width: 0, height: 0 });
     const [projectionRefreshTick, setProjectionRefreshTick] = useState(0);
@@ -2574,7 +2573,7 @@ const SliceViewer = ({
                 : axis === 'coronal'
                     ? { width: (dimensions?.[0] || 1) * (spacing?.[0] || 1), height: (dimensions?.[2] || 1) * (spacing?.[2] || 1) }
                     : { width: (dimensions?.[1] || 1) * (spacing?.[1] || 1), height: (dimensions?.[2] || 1) * (spacing?.[2] || 1) };
-        const canonical = canonicalRenderDimensions(physicalDimensions.width * 512, physicalDimensions.height * 512, 2048);
+        const canonical = clampExportDimensions(physicalDimensions.width * 512, physicalDimensions.height * 512, 2048);
         const width = canonical.width;
         const height = canonical.height;
 
@@ -2724,14 +2723,9 @@ const SliceViewer = ({
         if (activeVisibleAnnotations.length > 0) {
             drawAnnotations(ctx, activeVisibleAnnotations, width, height);
         }
-        const findings = analysisCaseContext?.structuredFindings || analysisCaseContext?.structured_findings || [];
-        const markerAnnotations = [...activeVisibleAnnotations, ...measurementClinicalRecords];
-        const placements = markerPlacements(findings, markerAnnotations, width, height, 1, width, height);
-        drawFindingMarkers(ctx, placements);
         const renderedAt = new Date().toISOString();
         const commonMetadata = {
             report_render_version: 2,
-            case_item_id: analysisCaseContext?.itemId,
             study_id: String(study?.id),
             series_uid: seriesUid,
             viewer_type: 'slice',
@@ -2754,12 +2748,10 @@ const SliceViewer = ({
             CLEAN: { data_url: cleanDataUrl, metadata: { ...commonMetadata, render_type: 'CLEAN', marker_count: 0 } },
             ANNOTATED: {
                 data_url: canvas.toDataURL('image/png'),
-                metadata: { ...commonMetadata, render_type: 'ANNOTATED', marker_count: placements.length },
+                metadata: { ...commonMetadata, render_type: 'ANNOTATED', marker_count: 0 },
             },
-            marker_placements: placements,
         };
     }, [
-        analysisCaseContext,
         annotations,
         axis,
         dimensions,
@@ -2767,7 +2759,6 @@ const SliceViewer = ({
         getPaneContext,
         inverted,
         loading,
-        measurementClinicalRecords,
         measurementLabels,
         quadCrosshairPositions,
         quadView,
@@ -2811,43 +2802,7 @@ const SliceViewer = ({
         }
     }, [annotations, captureCurrentViewDataUrl, clinicName, metadata]);
 
-    const captureForAnalysisCase = useCallback(async () => {
-        if (!onCaptureForCase) return;
-        // Race-condition guard: skip if a capture is already in flight
-        if (captureInProgressRef.current) {
-            console.warn('[SliceViewer] captureForAnalysisCase skipped: capture already in progress');
-            return;
-        }
-        captureInProgressRef.current = true;
-        setCaseCaptureState('saving');
-        setCaseCaptureError('');
-        try {
-            if (annotationPersistence && typeof annotationPersistence.flushPendingSave === 'function') {
-                await annotationPersistence.flushPendingSave();
-            }
-            const renders = await captureCurrentViewDataUrl();
-            if (!renders) throw new Error('Viewer belum siap untuk dirender');
-            await onCaptureForCase(renders);
-            setCaseCaptureState('saved');
-        } catch (captureError) {
-            console.error('[SliceViewer] Case snapshot failed:', captureError);
-            setCaseCaptureState('error');
-            setCaseCaptureError(captureError?.message || 'Gambar laporan gagal disimpan.');
-        } finally {
-            captureInProgressRef.current = false;
-        }
-    }, [annotationPersistence, captureCurrentViewDataUrl, onCaptureForCase]);
- 
-    // Mark render as stale when slice/annotations/filter change.
-    // We do NOT auto-retrigger capture — the drg must explicitly update.
-    useEffect(() => {
-        if (analysisCaseContext && caseCaptureState === 'saved') {
-            setCaseCaptureState('stale');
-        }
-    }, [annotations, measurementRevision, measurementClinicalRecords, inverted, windowCenter, windowWidth, sliceIndex, axis]); // eslint-disable-line react-hooks/exhaustive-deps
- 
     const handleBack = useCallback(() => {
-        // Report capture is explicit: leaving a viewer must never start a competing save.
         onBack?.();
     }, [onBack]);
 
@@ -3993,7 +3948,7 @@ const SliceViewer = ({
             <div className="z-20 flex items-center justify-between border-b border-slate-800 bg-slate-900/95 p-3 backdrop-blur">
                 <div className="flex items-center gap-3">
                     {showBack && (
-                        <button aria-label={analysisCaseContext ? "Back to case" : "Back to gallery"} onClick={handleBack} className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white">
+                        <button aria-label="Back to gallery" onClick={handleBack} className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-800 hover:text-white">
                             <AppIcon name="ArrowLeft" size={20} />
                         </button>
                     )}
@@ -4112,26 +4067,6 @@ const SliceViewer = ({
                         <AppIcon name="FileText" size={16} />
                         <span>Export Report</span>
                     </button>
-
-                    {analysisCaseContext && onCaptureForCase && (
-                        <div className="flex items-center gap-1.5">
-                            <button
-                                type="button"
-                                onClick={() => captureForAnalysisCase()}
-                                disabled={caseCaptureState === 'saving'}
-                                className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${caseCaptureState === 'saved' ? 'bg-emerald-500/20 text-emerald-300' : caseCaptureState === 'stale' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : caseCaptureState === 'error' ? 'bg-rose-500/20 text-rose-300' : 'bg-cyan-600 text-white hover:bg-cyan-500'}`}
-                                title={caseCaptureError || 'Simpan canonical render slice untuk PDF kasus'}
-                            >
-                                <AppIcon name={caseCaptureState === 'saving' ? 'Loader2' : caseCaptureState === 'saved' ? 'Check' : caseCaptureState === 'stale' ? 'RefreshCw' : 'Camera'} size={15} className={caseCaptureState === 'saving' ? 'animate-spin' : ''} />
-                                <span>{caseCaptureState === 'saving' ? 'Menyimpan…' : caseCaptureState === 'saved' ? 'Siap untuk laporan' : caseCaptureState === 'stale' ? 'Perlu diperbarui' : caseCaptureState === 'error' ? 'Gagal — coba lagi' : 'Simpan Gambar Laporan'}</span>
-                            </button>
-                            {caseCaptureError && caseCaptureState === 'error' && (
-                                <span className="text-[10px] text-rose-300 font-medium px-2 py-1 rounded bg-rose-500/10 border border-rose-500/30 max-w-[200px] truncate" title={caseCaptureError}>
-                                    {caseCaptureError}
-                                </span>
-                            )}
-                        </div>
-                    )}
 
                     {study?.selectedSeriesType === '3D Volume' && (
                         <button

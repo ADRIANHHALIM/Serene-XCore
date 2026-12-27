@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
-import { aiHttp } from '../../../../utils/httpClient';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
 import {
   assignStudentSupervisor,
@@ -59,15 +58,12 @@ const SubmitToDpjpModal = ({
   isOpen,
   onClose,
   initialStudy = null,
-  initialAnalysisCase = null,
   existingSubmission = null,
   onSubmitted,
 }) => {
   const [supervisors, setSupervisors] = useState([]);
   const [studies, setStudies] = useState([]);
-  const [analysisCases, setAnalysisCases] = useState([]);
   const [selectedStudyId, setSelectedStudyId] = useState('');
-  const [selectedCaseId, setSelectedCaseId] = useState('');
   const [selectedSupervisorId, setSelectedSupervisorId] = useState('');
   const [note, setNote] = useState('');
   const [createNewMode, setCreateNewMode] = useState(false);
@@ -93,13 +89,6 @@ const SubmitToDpjpModal = ({
       existingSubmission?.supervisorDentistId ? String(existingSubmission.supervisorDentistId) : ''
     );
     setSelectedStudyId(initialStudy?.id ? String(initialStudy.id) : '');
-    setSelectedCaseId(
-      initialAnalysisCase?.id
-        ? String(initialAnalysisCase.id)
-        : existingSubmission?.analysisCaseId
-          ? String(existingSubmission.analysisCaseId)
-          : ''
-    );
 
     const token = getAccessToken();
     const fetchStudies = initialStudy
@@ -110,36 +99,17 @@ const SubmitToDpjpModal = ({
           .then((res) => (res.ok ? res.json() : []))
           .catch(() => []);
 
-    const fetchCases = initialAnalysisCase
-      ? Promise.resolve([initialAnalysisCase])
-      : aiHttp
-          .get('/x-core/analysis-cases')
-          .then((res) => res.data?.cases || [])
-          .catch(() => []);
-
-    Promise.all([listSupervisorDentists(), fetchStudies, fetchCases])
-      .then(([dentists, studyRows, caseRows]) => {
+    Promise.all([listSupervisorDentists(), fetchStudies])
+      .then(([dentists, studyRows]) => {
         if (!active) return;
         const ownedStudies = (Array.isArray(studyRows) ? studyRows : []).filter(
           (s) => s?.xcoreAccessScope !== 'shared_with_me' && s?.xcoreAccessScope !== 'clinic'
         );
         setSupervisors(dentists || []);
         setStudies(ownedStudies);
-        setAnalysisCases(Array.isArray(caseRows) ? caseRows : []);
 
-        if (!initialStudy?.id && !initialAnalysisCase?.id && ownedStudies.length === 1) {
+        if (!initialStudy?.id && ownedStudies.length === 1) {
           setSelectedStudyId(String(ownedStudies[0].id));
-        }
-        if (initialStudy?.id && !initialAnalysisCase?.id && !existingSubmission?.analysisCaseId) {
-          const matchedCase = (Array.isArray(caseRows) ? caseRows : []).find(
-            (c) => String(c?.clinical_data?.workspace_study) === String(initialStudy.id)
-              && c?.status !== 'FINALIZED'
-          ) || (Array.isArray(caseRows) ? caseRows : []).find(
-            (c) => String(c?.clinical_data?.workspace_study) === String(initialStudy.id)
-          );
-          if (matchedCase?.id) {
-            setSelectedCaseId(String(matchedCase.id));
-          }
         }
       })
       .catch((err) => {
@@ -153,32 +123,18 @@ const SubmitToDpjpModal = ({
     return () => {
       active = false;
     };
-  }, [isOpen, initialStudy, initialAnalysisCase, existingSubmission]);
+  }, [isOpen, initialStudy, existingSubmission]);
 
   const selectedStudy = useMemo(
     () => studies.find((s) => String(s.id) === String(selectedStudyId)) || initialStudy || null,
     [studies, selectedStudyId, initialStudy]
   );
 
-  const selectedCase = useMemo(
-    () => analysisCases.find((c) => String(c.id) === String(selectedCaseId)) || initialAnalysisCase || null,
-    [analysisCases, selectedCaseId, initialAnalysisCase]
-  );
-
-  const filteredCases = useMemo(() => {
-    if (!selectedStudy) return analysisCases;
-    const studyPatientId = selectedStudy.patientId ?? selectedStudy.realPatientId ?? selectedStudy.patient_id;
-    if (!studyPatientId) return analysisCases;
-    return analysisCases.filter(
-      (c) => !c.patient_id || Number(c.patient_id) === Number(studyPatientId)
-    );
-  }, [analysisCases, selectedStudy]);
-
   if (!isOpen) return null;
 
   const canSubmit = isResubmitFlow
     ? !submitting
-    : Boolean(selectedSupervisorId && (selectedStudyId || selectedCaseId) && !submitting);
+    : Boolean(selectedSupervisorId && selectedStudyId && !submitting);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -190,7 +146,6 @@ const SubmitToDpjpModal = ({
       let result;
       if (isResubmitFlow && activeExisting?.id) {
         result = await resubmitStudentApproval(activeExisting.id, {
-          ...(selectedCaseId ? { analysisCaseId: selectedCaseId } : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
         });
       } else {
@@ -198,14 +153,12 @@ const SubmitToDpjpModal = ({
           selectedStudy?.patientId ??
           selectedStudy?.realPatientId ??
           selectedStudy?.patient_id ??
-          selectedCase?.patient_id ??
           null;
 
         const payload = {
           supervisorDentistId: Number(selectedSupervisorId),
           ...(selectedStudyId ? { studyId: Number(selectedStudyId) } : {}),
           ...(studyPatientId ? { patientId: Number(studyPatientId) } : {}),
-          ...(selectedCaseId ? { analysisCaseId: selectedCaseId } : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
         };
         result = await assignStudentSupervisor(payload);
@@ -405,32 +358,6 @@ const SubmitToDpjpModal = ({
                   </div>
                 )}
 
-                {analysisCases.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wide text-secondary">
-                      Analysis Case {initialAnalysisCase ? '(Terpilih)' : '(Opsional)'}
-                    </label>
-                    {initialAnalysisCase ? (
-                      <div className="mt-1.5 rounded-xl border border-primary bg-canvas px-3 py-2.5 text-xs text-primary">
-                        <div className="font-semibold">{initialAnalysisCase.title}</div>
-                      </div>
-                    ) : (
-                      <select
-                        value={selectedCaseId}
-                        onChange={(e) => setSelectedCaseId(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-primary bg-canvas px-3 py-2 text-sm text-primary focus:outline-none focus:ring-1 focus:ring-sky-500"
-                      >
-                        <option value="">-- Hubungkan analysis case (opsional) --</option>
-                        {filteredCases.map((c) => (
-                          <option key={c.id} value={String(c.id)}>
-                            {c.title} ({c.status})
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                )}
-
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wide text-secondary">
                     {isResubmitFlow ? 'Catatan Perbaikan Revisi (Opsional)' : 'Catatan Pengajuan untuk DPJP (Opsional)'}
@@ -448,9 +375,9 @@ const SubmitToDpjpModal = ({
                   />
                 </div>
 
-                {!selectedStudyId && !selectedCaseId && studies.length === 0 && analysisCases.length === 0 && (
+                {!selectedStudyId && studies.length === 0 && (
                   <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-200">
-                    Anda belum memiliki studi atau kasus analisis. Upload radiografi / CBCT di X-Core Gallery terlebih dahulu sebelum mengirim ke DPJP.
+                    Anda belum memiliki studi. Upload radiografi / CBCT di X-Core Gallery terlebih dahulu sebelum mengirim ke DPJP.
                   </div>
                 )}
               </div>

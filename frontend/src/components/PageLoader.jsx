@@ -12,14 +12,6 @@ export function resolveRouteLoaderCopy(pathname = '') {
       surface: 'dark',
     };
   }
-  if (path.startsWith('/x-core/cases')) {
-    return {
-      title: 'Menyiapkan Kasus Analisis',
-      subtitle: 'Memuat ruang kerja laporan klinis dan temuan…',
-      scope: 'Portal Klinis',
-      surface: 'auto',
-    };
-  }
   if (path.startsWith('/x-core/studies')) {
     return {
       title: 'Menyiapkan Detail Studi',

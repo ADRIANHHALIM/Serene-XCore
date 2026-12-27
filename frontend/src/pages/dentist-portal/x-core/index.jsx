@@ -16,14 +16,11 @@ import {
 } from './utils/studentApprovalsApi';
 import { getAccessToken } from '../../../utils/auth/tokenStorage';
 import { resolveEmbedPermissions } from '../../../utils/auth/embedSession.mjs';
-import { saveAnalysisRender } from '../../../features/x-core-analysis/api';
-import { getCaptureDetail } from './utils/capturesApi';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
 
 const Uploader = lazy(() => import('./components/Uploader'));
 const Viewer3D = lazy(() => import('./components/Viewer3D'));
 const ComparisonViewer = lazy(() => import('./components/ComparisonViewer'));
-const AnalysisCaseWorkspace = lazy(() => import('../../../features/x-core-analysis/AnalysisCaseWorkspace'));
 
 const XCore = ({
     section = 'gallery',
@@ -52,19 +49,14 @@ const XCore = ({
 
     const requestedSeriesUid = searchParams.get('seriesUid') || null;
     const requestedViewMode = searchParams.get('viewMode') || null;
-    const requestedCaseId = searchParams.get('caseId') || null;
     const [consumedInitialSeries, setConsumedInitialSeries] = useState(false);
     const [uploadContext, setUploadContext] = useState(null);
     const [uploadedStudyId, setUploadedStudyId] = useState(null);
     const [activeStudy, setActiveStudy] = useState(null);
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const [studiesCache, setStudiesCache] = useState(null);
-    const [showAnalysisCases, setShowAnalysisCases] = useState(section === 'cases');
-    const [initialCaseId, setInitialCaseId] = useState(requestedCaseId);
     const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
-    const [analysisContext, setAnalysisContext] = useState(null);
-    const [returnToCaseId, setReturnToCaseId] = useState(null);
     const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
@@ -91,37 +83,27 @@ const XCore = ({
             setActiveStudy(null);
             setActiveDerivedCapture(null);
             setComparisonStudies(null);
-            setShowAnalysisCases(false);
             setGalleryReturnTarget(null);
             setConsumedInitialSeries(false);
         } else if (section === 'study' || section === 'captures') {
             setActiveStudy(null);
             setActiveDerivedCapture(null);
             setComparisonStudies(null);
-            setShowAnalysisCases(false);
             setConsumedInitialSeries(false);
             if (routeStudyId) {
                 setGalleryReturnTarget({ studyId: routeStudyId, openCaptures: section === 'captures' });
             }
-        } else if (section === 'cases') {
-            setActiveStudy(null);
-            setActiveDerivedCapture(null);
-            setComparisonStudies(null);
-            setInitialCaseId(requestedCaseId);
-            setShowAnalysisCases(true);
         } else if (section === 'workstation') {
-            setShowAnalysisCases(false);
             setConsumedInitialSeries(false);
             if (activeStudy && routeStudyId && String(activeStudy.id) !== String(routeStudyId)) {
                 setActiveStudy(null);
                 setActiveDerivedCapture(null);
             }
         }
-    }, [section, routeStudyId, requestedCaseId, isEmbedMode]);
+    }, [section, routeStudyId, isEmbedMode]);
 
     const handleStudySelect = (study) => {
         setComparisonStudies(null);
-        setReturnToCaseId(null);
         setConsumedInitialSeries(true);
         setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
         setActiveStudy(study ? { ...study, readOnly: isStudyReadOnly(study) } : null);
@@ -209,15 +191,6 @@ const XCore = ({
         setActiveStudy(null);
         setActiveDerivedCapture(null);
         setComparisonStudies(null);
-        if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
-            if (returnToCaseId) setInitialCaseId(returnToCaseId);
-            if (!isEmbedMode) {
-                navigate(`/x-core/cases${returnToCaseId ? `?caseId=${encodeURIComponent(returnToCaseId)}` : ''}`);
-            } else {
-                setShowAnalysisCases(true);
-            }
-            return;
-        }
         if (!isEmbedMode) {
             if (returnStudyId) {
                 navigate(openedCaptures
@@ -367,16 +340,6 @@ const XCore = ({
                                     </span>
                                 )}
                             </div>
-                            {!effectiveReadOnly && (
-                                <button
-                                    type="button"
-                                    onClick={() => setShowAnalysisCases(true)}
-                                    className="flex items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-1 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
-                                >
-                                    <AppIcon name="Files" size={13} />
-                                    Analysis Cases
-                                </button>
-                            )}
                         </div>
                     ) : !isWorkstationRequestedOnPhone && (
                         <div className="bg-gradient-to-r from-slate-900 to-slate-800 rounded-2xl md:rounded-3xl p-5 md:p-8 text-white relative overflow-hidden shadow-2xl shrink-0">
@@ -397,19 +360,6 @@ const XCore = ({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-2.5 md:gap-4 pt-2 md:pt-4">
-                                    {!effectiveReadOnly && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                if (!isEmbedMode) navigate('/x-core/cases');
-                                                else setShowAnalysisCases(true);
-                                            }}
-                                            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3.5 py-2 text-xs sm:text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
-                                        >
-                                            <AppIcon name="Files" size={16} />
-                                            Analysis Cases
-                                        </button>
-                                    )}
                                     {showStorageStats && (
                                         <div className={`inline-flex min-h-[42px] items-center gap-2 text-xs sm:text-sm px-3.5 py-2 rounded-lg border transition-colors ${storageStats.percent > 90 ? 'bg-red-500/10 border-red-500/30 text-red-200' : 'bg-white/5 border-white/10 text-slate-300'}`}>
                                             <AppIcon name="HardDrive" size={15} className={storageStats.percent > 90 ? 'text-red-400 shrink-0' : 'text-emerald-400 shrink-0'} />
@@ -551,11 +501,6 @@ const XCore = ({
                                         navigate(buildWorkstationUrl(nextStudy));
                                     }
                                 }}
-                                onOpenAnalysisCase={(caseId) => {
-                                    setInitialCaseId(caseId);
-                                    if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
-                                    else setShowAnalysisCases(true);
-                                }}
                                 onCaptureDeleted={() => {
                                     fetchStorage();
                                 }}
@@ -588,15 +533,6 @@ const XCore = ({
                                             const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
                                             setActiveStudy(null);
                                             setActiveDerivedCapture(null);
-                                            if ((analysisContext || returnToCaseId) && !effectiveReadOnly) {
-                                                if (returnToCaseId) setInitialCaseId(returnToCaseId);
-                                                if (!isEmbedMode) {
-                                                    navigate(`/x-core/cases${returnToCaseId ? `?caseId=${encodeURIComponent(returnToCaseId)}` : ''}`);
-                                                } else {
-                                                    setShowAnalysisCases(true);
-                                                }
-                                                return;
-                                            }
                                             if (!isEmbedMode) {
                                                 if (returnStudyId) {
                                                     navigate(openedCaptures
@@ -607,17 +543,6 @@ const XCore = ({
                                                 }
                                             }
                                         }}
-                                        onOpenAnalysisCase={!effectiveReadOnly ? (caseId) => {
-                                            setInitialCaseId(caseId);
-                                            if (!isEmbedMode) navigate(`/x-core/cases${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`);
-                                            else setShowAnalysisCases(true);
-                                        } : null}
-                                        analysisCaseContext={effectiveReadOnly || isStudyReadOnly(activeStudy) ? null : analysisContext}
-                                        onCaptureForCase={!effectiveReadOnly && !isStudyReadOnly(activeStudy) && analysisContext ? async (renders) => {
-                                            const render = await saveAnalysisRender(analysisContext.caseId, analysisContext.itemId, renders);
-                                            setAnalysisContext((current) => ({ ...current, render }));
-                                            return render;
-                                        } : null}
                                     />
                                 </Suspense>
                             </ErrorBoundary>
@@ -651,72 +576,6 @@ const XCore = ({
                             setRefreshTrigger(prev => prev + 1);
                             fetchStorage();
                         }}
-                    />
-                </Suspense>
-            )}
-            {showAnalysisCases && !effectiveReadOnly && (
-                <Suspense
-                    fallback={
-                        <PageLoader
-                            variant="overlay"
-                            title="Menyiapkan Kasus Analisis"
-                            subtitle="Memuat ruang kerja kasus dan laporan klinis…"
-                            scope="Kasus Analisis"
-                        />
-                    }
-                >
-                    <AnalysisCaseWorkspace
-                    studies={studiesCache || []}
-                    studiesEndpoint={studiesEndpoint}
-                    initialCaseId={initialCaseId}
-                    onClose={() => {
-                        setShowAnalysisCases(false);
-                        setInitialCaseId(null);
-                        setReturnToCaseId(null);
-                        if (!isEmbedMode && section === 'cases') {
-                            navigate('/x-core');
-                        }
-                    }}
-                    onOpenItem={async (analysisCase, item, study, options = {}) => {
-                        if (!study) return;
-                        const itemReadOnly = Boolean(effectiveReadOnly || options?.readOnly || study?.xcoreAccessScope === 'shared_with_me');
-                        let captureDetail = null;
-                        const srcKey = String(item?.source_instance_key || '');
-                        if (srcKey.startsWith('capture:') && srcKey.length > 'capture:'.length) {
-                            const capId = srcKey.slice('capture:'.length);
-                            captureDetail = await getCaptureDetail(capId).catch(() => null);
-                        }
-                        setActiveDerivedCapture(captureDetail);
-                        setReturnToCaseId(analysisCase.id);
-                        setAnalysisContext(itemReadOnly ? null : {
-                            caseId: analysisCase.id,
-                            itemId: item.id,
-                            label: item.title || item.radiograph_type,
-                            structuredFindings: item.structured_findings || [],
-                            renderStatus: item.render_status || null,
-                            viewerType: item.viewer_type,
-                            sopInstanceUid: item.sop_instance_uid,
-                            instanceNumber: item.instance_number,
-                            frameIndex: item.frame_index,
-                            imageIndex: item.image_index,
-                            sourceInstanceKey: item.source_instance_key,
-                        });
-                        setShowAnalysisCases(false);
-                        setInitialCaseId(null);
-                        const nextStudy = {
-                            ...study,
-                            readOnly: itemReadOnly,
-                            selectedSeriesUid: item.series_uid,
-                            selectedSeriesType: item.viewer_type === '2d' ? '2D Image' : '3D Volume',
-                        };
-                        setActiveStudy(nextStudy);
-                        if (!isEmbedMode && study?.id) {
-                            navigate(buildWorkstationUrl(nextStudy, {
-                                seriesUid: item.series_uid,
-                                viewMode: item.viewer_type === '2d' ? '2d' : '3d',
-                            }));
-                        }
-                    }}
                     />
                 </Suspense>
             )}

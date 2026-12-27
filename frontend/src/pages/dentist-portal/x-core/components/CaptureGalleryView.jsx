@@ -86,7 +86,6 @@ const CaptureGalleryView = ({
   refreshTrigger = 0,
   onOpenCapture,
   onOpenSourceView,
-  onOpenAnalysisCase,
   onDeleted,
 }) => {
   const [captures, setCaptures] = useState([]);
@@ -392,16 +391,6 @@ const CaptureGalleryView = ({
                         title={cap.capture_mode === 'mpr_native' ? 'Reopen MPR slice' : 'Reopen exact 3D view'}
                       >
                         {cap.capture_mode === 'mpr_native' ? 'MPR' : '3D'}
-                      </button>
-                    )}
-                    {cap.case_id && onOpenAnalysisCase && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenAnalysisCase(cap.case_id)}
-                        className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-600 transition hover:bg-emerald-500/20"
-                        title="Open Analysis Case & PDF"
-                      >
-                        Case
                       </button>
                     )}
                     {!readOnly && (

@@ -2,12 +2,18 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --no-audit --no-fund && npm cache clean --force
 COPY frontend/ ./
 # Empty base URLs make the SPA call the same origin served by xcore-server
+ARG VITE_PUBLIC_MEDIA_BASE_URL=""
+ARG BUNDLE_PUBLIC_FILMS=true
 ENV VITE_API_BASE_URL=""
 ENV VITE_WS_BASE_URL=""
-RUN npm run build
+ENV VITE_PUBLIC_MEDIA_BASE_URL=${VITE_PUBLIC_MEDIA_BASE_URL}
+RUN npm run build \
+    && if [ "${BUNDLE_PUBLIC_FILMS}" = "false" ] && [ -n "${VITE_PUBLIC_MEDIA_BASE_URL}" ]; then \
+         rm -rf dist/films/*.mp4; \
+       fi
 
 # Stage 2: Build pure Rust xcore-server binary
 FROM rust:1-bookworm AS backend-builder

@@ -129,16 +129,45 @@ function staticMediaRangePlugin() {
   };
 }
 
+function landingPreloadPlugin() {
+  const rawBase = (process.env.VITE_PUBLIC_MEDIA_BASE_URL || '').trim().replace(/\/+$/, '');
+  const posterHref = rawBase ? `${rawBase}/films/panoramic.webp` : '/films/panoramic.webp';
+  return {
+    name: 'xcore-landing-preload',
+    transformIndexHtml(html) {
+      const preloadTag = `  <link rel="preload" as="image" href="${posterHref}" type="image/webp" fetchpriority="high" />`;
+      return html.replace('</head>', `${preloadTag}\n</head>`);
+    },
+  };
+}
+
 export default defineConfig({
   ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   build: {
     outDir: 'dist',
+    target: 'es2020',
+    sourcemap: false,
+    cssCodeSplit: true,
     chunkSizeWarningLimit: 3000,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@kitware/vtk.js')) return 'vtk-vendor';
+          if (id.includes('framer-motion')) return 'motion-vendor';
+          if (id.includes('axios')) return 'http-vendor';
+          if (id.includes('react-router') || id.includes('@remix-run') || id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+            return 'react-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   optimizeDeps: {
     include: ['@kitware/vtk.js'],
   },
-  plugins: [staticMediaRangePlugin(), tsconfigPaths(), react()],
+  plugins: [staticMediaRangePlugin(), landingPreloadPlugin(), tsconfigPaths(), react()],
   server: {
     port: 5174,
     host: '0.0.0.0',

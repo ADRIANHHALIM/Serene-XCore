@@ -12,7 +12,7 @@ import {
   parseEmbedUrlParams,
 } from '../utils/auth/embedSession.mjs';
 import { clearClinicalClientCache } from '../utils/auth/clearClinicalCache.mjs';
-import { clearTyped } from '../pages/dentist-portal/x-core/workspace/state/reportWords.mjs';
+import { clearTyped } from '../pages/dentist-portal/x-core/workspace/state/typedReportStore.mjs';
 import { API_BASE_URL } from '../config/api';
 
 const AuthContext = createContext(null);

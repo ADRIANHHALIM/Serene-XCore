@@ -1,8 +1,17 @@
 /target
+**/target/
 .env
 .env.local
+frontend/.env
+frontend/.env.local
 uploads/
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
+playwright-report/
+test-results/
+scratch/
+*.log
+*.tmp
 .DS_Store
 xcore-agent/node_modules/

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getDefaultPortalPath } from '../utils/clinicRoles';
+import { publicMediaUrl } from '../utils/publicMedia';
 
 const questions = [
   ['Apakah saya perlu menginstal aplikasi?', 'Workstation XCore dibuka langsung di browser. Masuk melalui portal untuk membuka ruang kerja.'],
@@ -36,7 +37,7 @@ export default function LandingFooter() {
     </section>
     <footer className="lp-footer">
       <div className="lp-footer-wordmark">
-        <img src="/serene-logo.png" width="96" height="96" alt="" loading="lazy"/>
+        <img src={publicMediaUrl('serene-logo.webp')} width="96" height="96" alt="" loading="lazy" decoding="async" />
         XCore Series
       </div>
       <div className="lp-footer-row">

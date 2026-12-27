@@ -153,7 +153,22 @@
   min-height: 100svh;
   background: var(--lp-navy-deep);
 }
-.lp-film-unmute { position: absolute; top: 14px; right: 14px; gap: 8px; color: var(--lp-navy); padding: 10px 16px; z-index: 2 }
+.lp-film-unmute {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  min-height: 44px;
+  gap: 8px;
+  color: var(--lp-navy);
+  padding: 10px 16px;
+  cursor: pointer;
+  z-index: 2;
+  box-shadow: 0 6px 20px rgba(7, 11, 20, 0.28);
+}
+.lp-film-unmute:focus-visible {
+  outline: 2px solid var(--lp-primary);
+  outline-offset: 2px;
+}
 .lp-film-error {
   position: absolute;
   inset: 0;

@@ -22,10 +22,10 @@ Kolom **Before** adalah baseline commit `42a41e6` pada `main` (nilai saat pertam
 | **Video assets (`frontend/public/films/*.mp4`)** | `25.17 MiB` / `26.39 MB` (`53.12 MiB` / `55.70 MB` pada `603e082`) | `13.57 MiB` / `14.23 MB` | **-11.60 MiB / -12.16 MB (-46.1%)** vs `42a41e6`; **-39.54 MiB (-74.4%)** vs `603e082` |
 | **Production dist (`frontend/dist`)** | `32.43 MiB` / `34.00 MB` | `19.37 MiB` / `20.31 MB` (atau **`5.79 MiB` / `6.07 MB`** dengan `VITE_PUBLIC_MEDIA_BASE_URL` + `BUNDLE_PUBLIC_FILMS=false`) | **-13.06 MiB (-40.3%)** default; **-26.64 MiB (-82.1%)** dengan offload video eksternal |
 | **Docker image** | Not measured (`docker` CLI tidak tersedia di host) | Not measured (`docker` CLI tidak tersedia di host); payload `/app/public` turun dari `32.43 MiB` → `19.37 MiB` (atau `5.79 MiB` dengan CDN video) | Payload statis image **-13.06 MiB (-40.3%)** hingga **-26.64 MiB (-82.1%)** |
-| **Initial JavaScript (landing, transfer gzip)** | `95.3 KB` (`index` single chunk `295.5 KB` raw) | `64.6 KB` (`index` `7.7 KB` + `react-vendor` `50.1 KB` + `Landing` `4.3 KB` + helper ikon) | **-30.7 KB (-32.2%)** (Target ≤ 250 KB: **PASS**) |
+| **Initial JavaScript (landing, transfer gzip)** | `95.3 KB` (`index` single chunk `295.5 KB` raw) | `65.4 KB` (`index` `8.6 KB` incl. stale-chunk recovery + `react-vendor` `50.1 KB` + `Landing` `4.3 KB` + helper ikon) | **-29.9 KB (-31.4%)** (Target ≤ 250 KB: **PASS**) |
 | **Initial CSS (landing, transfer gzip)** | `31.0 KB` (`29.1 KB` `index.css` + `1.9 KB` 2 Google Font CSS render-blocking) | `29.8 KB` (`20.6 KB` `index.css` + `7.9 KB` `Landing.css` + `1.3 KB` non-blocking Google Font CSS) | **-1.2 KB (-3.9%)** pada landing; rute portal (`/x-core`, `/login`, `/admin`) menghemat **-7.9 KB** karena tidak lagi memuat `Landing.css` (Target ≤ 50 KB: **PASS**) |
-| **Initial network transfer (sebelum video diputar)** | Desktop: `3,751.5 KB` (`1,063.5 KB` non-video + `2,688.0 KB` video autoplay)<br>Mobile: `3,943.5 KB` (`1,063.5 KB` non-video + `2,880.0 KB` video autoplay) | Desktop: **`307.7 KB`** (`0 KB` video)<br>Mobile: **`236.3 KB`** (`0 KB` video) | Desktop: **-3,443.8 KB (-91.8%)** (-71.1% non-video)<br>Mobile: **-3,707.2 KB (-94.0%)** (-77.8% non-video)<br>(Target ≤ 1 MB: **PASS**) |
-| **LCP (Lighthouse)** | Desktop: `1,205 ms`<br>Mobile: `6,383 ms` | Desktop: **`529 ms`**<br>Mobile: **`2,259 ms`** | Desktop: **-676 ms (-56.1%)**<br>Mobile: **-4,124 ms (-64.6%)**<br>(Target ≤ 2.5 s: **PASS**) |
+| **Initial network transfer (sebelum video diputar)** | Desktop: `3,751.5 KB` (`1,063.5 KB` non-video + `2,688.0 KB` video autoplay)<br>Mobile: `3,943.5 KB` (`1,063.5 KB` non-video + `2,880.0 KB` video autoplay) | Desktop: **`318.6 KB`** (`0 KB` video)<br>Mobile: **`237.3 KB`** (`0 KB` video) | Desktop: **-3,432.9 KB (-91.5%)**<br>Mobile: **-3,706.2 KB (-94.0%)**<br>(Target ≤ 1 MB: **PASS**) |
+| **LCP (Lighthouse)** | Desktop: `1,205 ms`<br>Mobile: `6,383 ms` | Desktop: **`529 ms`**<br>Mobile: **`2,257 ms`** | Desktop: **-676 ms (-56.1%)**<br>Mobile: **-4,126 ms (-64.6%)**<br>(Target ≤ 2.5 s: **PASS**) |
 | **Lighthouse score (Perf / A11y / BP)** | Desktop: `97 / 97 / 96` (CLS `0.0003`)<br>Mobile: `74 / 100 / 96` (CLS `0.0162`) | Desktop: **`100 / 100 / 100`** (CLS `0.0002`, TBT `0 ms`)<br>Mobile: **`98 / 100 / 100`** (CLS `0.0162`, TBT `0 ms`) | Desktop Perf **+3** (sempurna 100/100/100)<br>Mobile Perf **+24** (74 → 98)<br>(Target ≥ 90 desktop / ≥ 85 mobile: **PASS**) |
 
 ---
@@ -143,6 +143,8 @@ Komponen terbesar di disk lokal **bukan** dari landing page, melainkan dari Rust
 
 ### Ditambahkan
 - `frontend/src/utils/publicMedia.js` — resolver aset marketing publik berbasis `VITE_PUBLIC_MEDIA_BASE_URL` dengan fallback lokal otomatis.
+- `frontend/src/utils/chunkRecovery.js` — deteksi kegagalan dynamic import / stale hashed chunk + listener `vite:preloadError` dengan guard `sessionStorage` 30 detik agar tidak terjadi reload loop.
+- `frontend/src/components/RouteErrorBoundary.jsx` — React error boundary di sekitar `<React.Suspense><Routes>` untuk menampilkan recovery UI yang dapat diakses apabila modul lazy gagal dimuat.
 - `frontend/src/pages/dentist-portal/x-core/workspace/state/typedReportStore.mjs` — store in-memory bebas dependensi untuk `clearTyped` agar `AuthContext` tidak menarik `officialReport.mjs` dan `axios`.
 - `frontend/public/serene-logo.webp`, `auth-cbct-dentist.webp`, `metrics-clinic.webp`, `metrics-backdrop.webp`, `films/jaw.webp`, `films/panoramic.webp`, `films/volume.webp`, `films/ourteam/drg.{intan,novo,audrey}.webp` — aset gambar WebP teroptimasi.
 - `docs/performance/landing-storage-audit.md` — laporan audit dan validasi ini.
@@ -213,6 +215,27 @@ Komponen terbesar di disk lokal **bukan** dari landing page, melainkan dari Rust
 | Playwright Desktop (`1440×900`) & Mobile (`390×844`) | **PASS** | `overflowBefore: 0`, `videoRequestsBeforeClick: []`, klik putar `panoramic.mp4` (`848×480`, `rs: 4`, `err: null`), auto-pause saat scroll ke `#implant` (`heroPausedOnScroll: true` di desktop & mobile), klik putar `volume.mp4` (`1280×720`, `rs: 4`, `err: null`), switcher 3D Dual Workflow aktif, `brokenImages: []`, `failedMedia: []`, `/login` & `/register` `overflowPx: 0` & WebP hero tampil tajam, `pageErrors: []`, `consoleErrors: 0`. |
 | Docker image build comparison | **Not measured** | `docker` CLI tidak terpasang di host macOS ini. |
 | GitHub Actions artifact/cache API | **Not measured** | `gh` CLI tidak terpasang di host; konfigurasi `.github/workflows/ci.yml` telah diaudit dan diperbarui. |
+
+### Hasil Regresi Clinical Workstation (14 Area — Same-Origin Production SPA)
+
+Diuji terhadap build produksi same-origin (`VITE_API_BASE_URL=""`) yang dilayani langsung oleh `xcore-server` (mode tunggal identik dengan `Dockerfile`) menggunakan akun & data sintetis terisolasi yang dibersihkan penuh setelah pengujian:
+
+| # | Area Regresi | Status | Ringkasan Bukti Aktual |
+|---|--------------|--------|------------------------|
+| 1 | Login, logout, session restore, token expiry | **PASS** | UI `/login` → `/x-core`, session bertahan setelah hard reload, expired JWT (`-600s`) dibersihkan dan diarahkan ke `/login`, 0 page errors. |
+| 2 | Account approval & RBAC | **PASS** | Registrasi dentist/student pending ditolak (`403`), admin approve/reject via `/api/v1/admin/registrations`, non-admin ditolak (`403`), student rejected ditolak (`403`). |
+| 3 | DICOM & 2D upload + Study Gallery | **PASS** | Upload DICOM & 2D via `/api/v1/x-core/upload` (`200`), keduanya tampil di Gallery tanpa broken image (`brokenImgs: []`). |
+| 4 | 2D Radiography Viewer | **PASS** | Study 2D dirender di canvas (`795,168 px²`), `workspace-*.js` & `workspace-*.css` termuat on-demand, 0 page errors. |
+| 5 | CBCT 3D Volume Rendering & MPR | **PASS** | Study CBCT membuka 4 viewport aktif (MPR + 3D), `vtk-vendor` termuat lazy, endpoint `/volume-source` & `/data` `200`, 0 page errors. |
+| 6 | Implant Planning & Nerve Canal Tracing | **PASS** | `PUT`/`GET` `/implant-plan` (`200`, 1 implan + 1 kanal saraf tersimpan) dan tab Implant/Nerve pada CBCT terverifikasi secara visual. |
+| 7 | Annotation Persistence & Measurements | **PASS** | `POST`/`GET` `/annotations` (`200`), pengukuran tersimpan dan terbaca kembali konsisten. |
+| 8 | Analysis Case Workspace | **PASS** | Pembuatan case (`201`) dan render daftar case di `/x-core/cases` terverifikasi. |
+| 9 | Typed Report (`typedReportStore.mjs`) & PDF | **PASS** | Teks yang diketik bertahan saat panel laporan ditutup & dibuka ulang dalam sesi (`typedRetainedInSession: true`), terhapus bersih saat SPA `Sign Out` (`typedClearedOnLogout: true` — singleton `Map` di `index-*.js` dibagikan ke `workspace-*.js`), dan PDF resmi ter-generate valid (`129,221 B`, header `%PDF-`). |
+| 10 | Student Submission & DPJP Approval | **PASS** | Submit (`201`), tampil di UI DPJP, request revision (`200`), resubmit (`200`), approve (`200`), dan keputusan final terkunci (`409`). |
+| 11 | Share Complete Case & Collaborative Editing | **PASS** | Cross-clinic share (`canEdit: true`), peer baca case/implant/PDF (`200`), hapus anotasi owner diblokir (`403`), anotasi kolaboratif peer tersimpan (`200`) dengan atribusi kedua penulis, toggle `includeReports=false` langsung blokir PDF (`403`), revoke case blokir case (`403`) sementara direct study share independen tetap aktif (`200`). |
+| 12 | Direct URL Navigation & Browser Refresh | **PASS** | 10 rute produksi (`/`, `/login`, `/register`, `/x-core`, `/x-core/studies/:id`, `/x-core/workstation/:id`, `/x-core/cases`, `/student-approvals`, `/admin/registrations`, `/share/:token`) seluruhnya `200` pada akses langsung & hard refresh, 0 page errors. |
+| 13 | Dynamic Import Failures & Stale Chunk Handling | **PASS** | Intersepsi `404` chunk lazy memicu auto-reload 1× terjaga oleh `sessionStorage` (`xcore.chunk_reload_at`) lalu menampilkan panel recovery aksesibel (`role="alert"`) tanpa reload loop. |
+| 14 | Production Docker Build & Image Size | **NOT EXECUTED** | `docker` / Colima / OrbStack tidak tersedia pada host macOS ini; verifikasi Docker image perlu dijalankan di runner CI atau host dengan Docker Engine sebelum deploy produksi. |
 
 ---
 

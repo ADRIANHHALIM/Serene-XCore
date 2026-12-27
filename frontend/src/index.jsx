@@ -1,8 +1,11 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { installVitePreloadErrorHandler } from './utils/chunkRecovery';
 import './styles/index.css';
 import './styles/modal-fix.css';
+
+installVitePreloadErrorHandler();
 
 const container = document.getElementById('root');
 if (!container) {

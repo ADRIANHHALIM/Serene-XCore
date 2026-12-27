@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 import { getAccessToken } from '../../../../utils/auth/tokenStorage';
@@ -265,9 +265,16 @@ const Gallery = ({
     const [viewMode, setViewMode] = useState('grid');
     const [scopeFilter, setScopeFilter] = useState('all'); // 'all' | 'mine' | 'shared_with_me'
     const [searchQuery, setSearchQuery] = useState('');
-    const [studies, setStudies] = useState([]);
-    const [studiesWithSeries, setStudiesWithSeries] = useState([]); // Studies with expanded series cards
-    const [loading, setLoading] = useState(true);
+    const initialNormalizedCache = useMemo(() => {
+        if (!Array.isArray(cachedStudies)) return null;
+        const scan3DAllowed = isScan3DMeshEnabled();
+        return cachedStudies
+            .filter((study) => scan3DAllowed || study?.modality !== '3D_SCAN')
+            .map(normalizeStudySeriesState);
+    }, [cachedStudies]);
+    const [studies, setStudies] = useState(() => initialNormalizedCache || []);
+    const [studiesWithSeries, setStudiesWithSeries] = useState(() => initialNormalizedCache || []); // Studies with expanded series cards
+    const [loading, setLoading] = useState(() => !initialNormalizedCache);
     const [fetchingSeries, setFetchingSeries] = useState(false);
     const [error, setError] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
@@ -291,16 +298,29 @@ const Gallery = ({
     const [studyCapturesOpen, setStudyCapturesOpen] = useState(false);
     const [allCaptures, setAllCaptures] = useState([]);
     const selectedStudy = useMemo(() => {
+        if (initialStudyId) {
+            const byId = studiesWithSeries.find(
+                (s) => String(s.id) === String(initialStudyId) || String(getStudyKey(s)) === String(initialStudyId),
+            );
+            if (byId) return byId;
+            if (selectedStudyDetails && (String(selectedStudyDetails.id) === String(initialStudyId) || String(getStudyKey(selectedStudyDetails)) === String(initialStudyId))) {
+                return selectedStudyDetails;
+            }
+            return null;
+        }
+        if (onOpenStudyDetails && onExitStudyDetails) {
+            return null;
+        }
         if (!selectedStudyDetails) return null;
         return studiesWithSeries.find(s => s.id === selectedStudyDetails.id) || selectedStudyDetails;
-    }, [selectedStudyDetails, studiesWithSeries]);
+    }, [initialStudyId, onOpenStudyDetails, onExitStudyDetails, selectedStudyDetails, studiesWithSeries]);
     const details = selectedStudy ? galleryStudyDetails(selectedStudy) : null;
     const selectedStudyCaptures = useMemo(() => {
         if (!selectedStudy?.id) return [];
         return allCaptures.filter((cap) => Number(cap.study_id) === Number(selectedStudy.id));
     }, [allCaptures, selectedStudy?.id]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!initialStudyCapturesId || studiesWithSeries.length === 0) return;
         const matched = studiesWithSeries.find((s) => Number(s.id) === Number(initialStudyCapturesId));
         if (matched) {
@@ -341,7 +361,7 @@ const Gallery = ({
         onStudiesLoadedRef.current = onStudiesLoaded;
     }, [onStudiesLoaded]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!initialStudyId) {
             openedInitialStudyIdRef.current = null;
             openedInitialSeriesKeyRef.current = null;
@@ -447,7 +467,6 @@ const Gallery = ({
 
     React.useEffect(() => {
         const fetchStudies = async () => {
-            const start = Date.now();
             if (cachedStudies) {
                 const scan3DAllowed = isScan3DMeshEnabled();
                 const normalizedCache = cachedStudies
@@ -504,13 +523,7 @@ const Gallery = ({
                 console.error("[Gallery] Failed to fetch studies:", error.message);
                 setError(error.message);
             } finally {
-                const elapsed = Date.now() - start;
-                const remaining = 900 - elapsed;
-                if (remaining > 0) {
-                    setTimeout(() => setLoading(false), remaining);
-                } else {
-                    setLoading(false);
-                }
+                setLoading(false);
             }
         };
         fetchStudies();

@@ -12,6 +12,7 @@ const Landing = React.lazy(() => import('./pages/Landing'));
 const LoginPage = React.lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = React.lazy(() => import('./pages/auth/RegisterPage'));
 const LegalDocumentPage = React.lazy(() => import('./pages/legal/LegalDocumentPage'));
+const DentistPortalLayout = React.lazy(() => import('./pages/dentist-portal/ui/DentistPortalLayout'));
 const XCore = React.lazy(() => import('./pages/dentist-portal/x-core'));
 
 const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/SharedStudyView'));
@@ -158,10 +159,10 @@ function Home() {
   return <Landing />;
 }
 
-function WorkspaceEntry({ section = 'gallery' }) {
+function WorkspaceEntry({ section = 'gallery', withLayout = true }) {
   const { isEmbedMode, embedScope } = useAuth();
   const permissions = resolveEmbedPermissions(isEmbedMode, embedScope);
-  return <XCore section={section} readOnly={permissions.isReadOnly} allowUpload={permissions.canUpload} />;
+  return <XCore section={section} withLayout={withLayout} readOnly={permissions.isReadOnly} allowUpload={permissions.canUpload} />;
 }
 
 function FallbackRoute() {
@@ -212,45 +213,18 @@ export default function App() {
               />
               <Route path="/share/:token" element={<SharedStudyView />} />
               <Route
-                path="/x-core"
                 element={
                   <ProtectedRoute>
-                    <WorkspaceEntry section="gallery" />
+                    <DentistPortalLayout />
                   </ProtectedRoute>
                 }
-              />
-              <Route
-                path="/x-core/studies/:studyId"
-                element={
-                  <ProtectedRoute>
-                    <WorkspaceEntry section="study" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/x-core/studies/:studyId/captures"
-                element={
-                  <ProtectedRoute>
-                    <WorkspaceEntry section="captures" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/x-core/workstation/:studyId"
-                element={
-                  <ProtectedRoute>
-                    <WorkspaceEntry section="workstation" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student-approvals"
-                element={
-                  <ProtectedRoute>
-                    <StudentApprovalsPage />
-                  </ProtectedRoute>
-                }
-              />
+              >
+                <Route path="/x-core" element={<WorkspaceEntry section="gallery" withLayout={false} />} />
+                <Route path="/x-core/studies/:studyId" element={<WorkspaceEntry section="study" withLayout={false} />} />
+                <Route path="/x-core/studies/:studyId/captures" element={<WorkspaceEntry section="captures" withLayout={false} />} />
+                <Route path="/x-core/workstation/:studyId" element={<WorkspaceEntry section="workstation" withLayout={false} />} />
+                <Route path="/student-approvals" element={<StudentApprovalsPage />} />
+              </Route>
               <Route path="/admin" element={<Navigate to="/admin/registrations" replace />} />
               <Route
                 path="/admin/registrations"

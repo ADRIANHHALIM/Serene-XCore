@@ -12,8 +12,14 @@ import {
   parseEmbedUrlParams,
 } from '../utils/auth/embedSession.mjs';
 import { clearClinicalClientCache } from '../utils/auth/clearClinicalCache.mjs';
+import { clearPortalDataCache } from '../utils/portalDataCache.mjs';
 import { clearTyped } from '../pages/dentist-portal/x-core/workspace/state/typedReportStore.mjs';
 import { API_BASE_URL } from '../config/api';
+
+const clearAllMemoryCaches = () => {
+  clearTyped();
+  clearPortalDataCache();
+};
 
 const AuthContext = createContext(null);
 const AUTH_ME_TIMEOUT_MS = 12000;
@@ -103,7 +109,7 @@ export const AuthProvider = ({ children }) => {
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
           clearTokens();
-          clearClinicalClientCache({ onClearMemory: clearTyped });
+          clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
           setUser(null);
           setMemberships([]);
           setActiveClinicId(null);
@@ -163,7 +169,7 @@ export const AuthProvider = ({ children }) => {
         throw new Error(data.error || 'Email atau password tidak valid.');
       }
       const accessToken = data.accessToken || data.token;
-      clearClinicalClientCache({ onClearMemory: clearTyped });
+      clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -190,7 +196,7 @@ export const AuthProvider = ({ children }) => {
           user: data.user || null,
         };
       }
-      clearClinicalClientCache({ onClearMemory: clearTyped });
+      clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
       setTokens({ accessToken });
       return applySessionPayload(data);
     },
@@ -199,7 +205,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = useCallback(() => {
     clearTokens();
-    clearClinicalClientCache({ onClearMemory: clearTyped });
+    clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
     setUser(null);
     setMemberships([]);
     setActiveClinicId(null);

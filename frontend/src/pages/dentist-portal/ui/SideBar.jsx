@@ -9,10 +9,24 @@ import {
   listDpjpApprovals,
   listStudentSupervisors,
 } from '../x-core/utils/studentApprovalsApi';
+import { getCachedApprovalsBadge, setCachedApprovalsBadge } from '../../../utils/portalDataCache.mjs';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
 const SIDEBAR_COLLAPSED_KEY = 'xcore.sidebar.collapsed';
+
+let xCorePrefetched = false;
+let approvalsPrefetched = false;
+const prefetchXCore = () => {
+  if (xCorePrefetched) return;
+  xCorePrefetched = true;
+  import('../x-core').catch(() => { xCorePrefetched = false; });
+};
+const prefetchApprovals = () => {
+  if (approvalsPrefetched) return;
+  approvalsPrefetched = true;
+  import('../x-core/StudentApprovalsPage').catch(() => { approvalsPrefetched = false; });
+};
 
 const SideBar = () => {
   const navigate = useNavigate();
@@ -22,17 +36,21 @@ const SideBar = () => {
   const { user, storageQuota, isEmbedMode, logout } = useAuth();
   const isDentist = isDentistUser(user);
   const isStudent = isStudentUser(user);
-  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(() => getCachedApprovalsBadge(user?.id));
 
   const refreshApprovalsCount = useCallback(async () => {
     if (isEmbedMode || (!isDentist && !isStudent)) return;
     try {
       if (isDentist) {
         const res = await listDpjpApprovals('pending');
-        setPendingApprovalsCount(Number(res.pendingCount || 0));
+        const nextCount = Number(res.pendingCount || 0);
+        setCachedApprovalsBadge(user?.id, nextCount);
+        setPendingApprovalsCount(nextCount);
       } else if (isStudent) {
         const items = await listStudentSupervisors();
-        setPendingApprovalsCount(countStudentAttentionItems(items, user?.id));
+        const nextCount = countStudentAttentionItems(items, user?.id);
+        setCachedApprovalsBadge(user?.id, nextCount);
+        setPendingApprovalsCount(nextCount);
       }
     } catch {
       // Ignore transient network errors in background badge refresh
@@ -62,7 +80,7 @@ const SideBar = () => {
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [isDentist, isStudent, isEmbedMode, location.pathname, refreshApprovalsCount]);
+  }, [isDentist, isStudent, isEmbedMode, refreshApprovalsCount]);
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -140,10 +158,7 @@ const SideBar = () => {
   };
 
   return (
-    <>
-      <style>{`@keyframes slideUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}`}</style>
-
-      <div className="sticky top-0 h-screen p-4">
+    <div className="sticky top-0 h-screen p-4">
         <div
           className={`h-full flex flex-col ${isCollapsed ? 'overflow-visible' : 'overflow-hidden'} rounded-3xl bg-surface-elevated border border-primary shadow-theme-lg theme-transition ${isCollapsed ? 'w-20' : 'w-72'}`}
           style={{
@@ -200,6 +215,8 @@ const SideBar = () => {
             <div className="relative group">
               <button
                 type="button"
+                onMouseEnter={prefetchXCore}
+                onFocus={prefetchXCore}
                 onClick={() => navigate('/x-core')}
                 className={`w-full flex items-center rounded-lg transition ${isWorkspaceRoute ? 'bg-accent text-white' : 'border border-primary bg-surface hover:bg-surface-hover text-primary'} ${
                   isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'
@@ -229,6 +246,8 @@ const SideBar = () => {
               <div className="relative group">
                 <button
                   type="button"
+                  onMouseEnter={prefetchApprovals}
+                  onFocus={prefetchApprovals}
                   onClick={() => navigate('/student-approvals')}
                   aria-label={
                     pendingApprovalsCount > 0
@@ -405,7 +424,6 @@ const SideBar = () => {
           </div>
         </div>
       </div>
-    </>
   );
 };
 

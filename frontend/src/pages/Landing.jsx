@@ -21,7 +21,7 @@ const chapters = [
   ['mahasiswa', 'Mahasiswa & DPJP', GraduationCap],
 ];
 
-function Navigation() {
+function Navigation({ onJumpChapter = null }) {
   const { isAuthenticated, user } = useAuth();
   const portalHref = isAuthenticated ? getDefaultPortalPath(user) : '/login';
   const portalLabel = isAuthenticated ? 'Buka Portal' : 'Masuk Portal';
@@ -29,6 +29,12 @@ function Navigation() {
   const [active, setActive] = useState('radiografi');
   const menu = useRef(null);
   const toggle = useRef(null);
+  const handleJump = (event, id) => {
+    setOpen(false);
+    if (onJumpChapter && onJumpChapter(id)) {
+      event.preventDefault();
+    }
+  };
   useEffect(() => {
     function update() {
       const current = chapters.filter(([id]) => document.getElementById(id)?.getBoundingClientRect().top <= window.innerHeight * .4);
@@ -61,13 +67,13 @@ function Navigation() {
       <button ref={toggle} aria-label="Daftar bagian" aria-expanded={open} aria-controls="lp-menu"
         onClick={() => setOpen(!open)}>{open ? <X /> : <LayoutGrid />}</button>
       {open && <div id="lp-menu">
-        {chapters.map(([id, label, Icon]) => <a key={id} href={'#' + id} onClick={() => setOpen(false)}>
+        {chapters.map(([id, label, Icon]) => <a key={id} href={'#' + id} onClick={(e) => handleJump(e, id)}>
           {Icon && <Icon />}{label}
         </a>)}
         <Link to={portalHref} onClick={() => setOpen(false)}>{portalLabel}</Link>
       </div>}
       {chapters.slice(1, 4).map(([id, label, Icon]) => <a key={id} href={'#' + id} title={label} aria-label={label}
-        aria-current={active === id ? 'location' : undefined} onClick={() => setOpen(false)}><Icon /></a>)}
+        aria-current={active === id ? 'location' : undefined} onClick={(e) => handleJump(e, id)}><Icon /></a>)}
       <Link to={portalHref} aria-label={portalLabel} title={portalLabel}><UserRound /></Link>
     </nav>
     <Link className="lp-login" to={portalHref}>{portalLabel}</Link>
@@ -572,23 +578,56 @@ export default function Landing() {
     };
   }, [mountBelowFold]);
 
-  useEffect(() => {
-    const target = window.location.hash.slice(1);
-    if (!target) return undefined;
-    const scrollTarget = () => document.getElementById(target)?.scrollIntoView();
-    if (chapters.some(([id]) => id === target) || BELOW_FOLD_HASHES.has(target)) {
-      scrollTarget();
-      const timer = window.setTimeout(scrollTarget, 300);
-      return () => window.clearTimeout(timer);
+  const pendingTargetRef = useRef(null);
+
+  const handleJumpChapter = (id) => {
+    const existing = document.getElementById(id);
+    if (existing) {
+      if (window.location.hash !== `#${id}`) {
+        window.history.replaceState(null, '', `#${id}`);
+      }
+      existing.scrollIntoView({ behavior: 'smooth' });
+      return true;
     }
-    return undefined;
+    if (BELOW_FOLD_HASHES.has(id)) {
+      pendingTargetRef.current = id;
+      if (window.location.hash !== `#${id}`) {
+        window.history.replaceState(null, '', `#${id}`);
+      }
+      setMountBelowFold(true);
+      return true;
+    }
+    return false;
+  };
+
+  useEffect(() => {
+    const target = pendingTargetRef.current || window.location.hash.slice(1);
+    if (!target || !mountBelowFold) return undefined;
+    if (!chapters.some(([id]) => id === target) && !BELOW_FOLD_HASHES.has(target)) return undefined;
+
+    let attempts = 0;
+    let rafId = 0;
+    const tryScroll = () => {
+      const el = document.getElementById(target);
+      if (el) {
+        pendingTargetRef.current = null;
+        el.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+      if (attempts < 45) {
+        attempts += 1;
+        rafId = window.requestAnimationFrame(tryScroll);
+      }
+    };
+    rafId = window.requestAnimationFrame(tryScroll);
+    return () => window.cancelAnimationFrame(rafId);
   }, [mountBelowFold]);
 
   const heroStyle = { '--lp-jaw-bg': `url('${publicMediaUrl('films/jaw.webp')}')` };
 
   return <main className="landing" lang="id">
     <section id="radiografi" style={heroStyle}>
-      <Navigation />
+      <Navigation onJumpChapter={handleJumpChapter} />
       <RisingInk text="Helping dentists for Indonesia better" />
       <p>Baca citra panoramik, rencanakan implan 3D, dan tinjau kasus bersama.</p>
       <div className="lp-screen"><Film primary /></div>

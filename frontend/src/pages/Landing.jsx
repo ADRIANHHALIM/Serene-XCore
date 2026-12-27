@@ -1,14 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Volume2, Box, X, RotateCw } from 'lucide-react';
+import { LayoutGrid, ScanLine, Users, GraduationCap, UserRound, Box, X, RotateCw, Play } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getDefaultPortalPath } from '../utils/clinicRoles';
-import Experiences from './Experiences';
-import LandingFooter from './LandingFooter';
-import LandingMetrics from './LandingMetrics';
-import LandingTeam from './LandingTeam';
-import LandingWorkflow3D from './LandingWorkflow3D';
+import { hasExternalMediaBase, localPublicMediaUrl, publicMediaUrl } from '../utils/publicMedia';
 import './landing.css';
+
+const LandingWorkflow3D = lazy(() => import('./LandingWorkflow3D'));
+const LandingMetrics = lazy(() => import('./LandingMetrics'));
+const LandingTeam = lazy(() => import('./LandingTeam'));
+const Experiences = lazy(() => import('./Experiences'));
+const LandingFooter = lazy(() => import('./LandingFooter'));
+
+const VIDEO_PLAY_EVENT = 'xcore:landing-video-play';
 
 const chapters = [
   ['radiografi', 'Radiografi 2D', ScanLine],
@@ -47,7 +51,10 @@ function Navigation() {
   }, []);
 
   return <header className="lp-head">
-    <a className="lp-brand" href="#radiografi"><img width="36" height="36" src="/serene-logo.png" alt="" />Serene X-Core</a>
+    <a className="lp-brand" href="#radiografi">
+      <img width="36" height="36" src={publicMediaUrl('serene-logo.webp')} alt="" decoding="async" />
+      Serene X-Core
+    </a>
     <nav ref={menu} aria-label="Navigasi utama" onKeyDown={e => {
       if (e.key === 'Escape') { setOpen(false); toggle.current.focus(); }
     }}>
@@ -68,57 +75,88 @@ function Navigation() {
 }
 
 function Film({ primary = false }) {
-  const ref = useRef(null);
+  const wrapRef = useRef(null);
+  const videoRef = useRef(null);
   const retryCountRef = useRef(0);
-  const [muted, setMuted] = useState(primary);
+  const [nearViewport, setNearViewport] = useState(primary);
+  const [activated, setActivated] = useState(false);
+  const [useLocalFallback, setUseLocalFallback] = useState(false);
   const [error, setError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+
   const file = primary ? 'panoramic' : 'volume';
-  const baseUrl = import.meta.env.BASE_URL || '/';
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const baseSrc = `${normalizedBase}films/${file}.mp4`;
-  const posterSrc = `${normalizedBase}films/${file}.jpg`;
+  const relVideo = `films/${file}.mp4`;
+  const relPoster = `films/${file}.webp`;
+  const baseSrc = useLocalFallback ? localPublicMediaUrl(relVideo) : publicMediaUrl(relVideo);
+  const posterSrc = useLocalFallback ? localPublicMediaUrl(relPoster) : publicMediaUrl(relPoster);
   const videoSrc = reloadKey > 0 ? `${baseSrc}?v=${reloadKey}` : baseSrc;
+  const label = primary ? 'Analisis radiografi panoramik' : 'Perencanaan implan dengan CBCT';
+  const dims = primary ? { width: 848, height: 480 } : { width: 1280, height: 720 };
 
+  // Defer off-screen poster fetch for below-the-fold videos until the user approaches the section.
   useEffect(() => {
-    const video = ref.current;
+    if (nearViewport) return undefined;
+    const node = wrapRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '260px 0px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [nearViewport]);
+
+  // Pause active video when scrolled off-screen or when another landing video starts playing.
+  useEffect(() => {
+    if (!activated) return undefined;
+    const video = videoRef.current;
     if (!video) return undefined;
-    let disposed = false;
 
-    const tryAutoplay = () => {
-      if (disposed || !primary || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        return;
-      }
-      video.muted = true;
-      setMuted(true);
-      const p = video.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          // Autoplay blocked by browser power-saving/data-saver policy is non-fatal; user can tap play.
-        });
-      }
-    };
-
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting && !document.fullscreenElement) {
+    const onOtherPlay = (event) => {
+      if (event.detail?.file !== file && !video.paused) {
         video.pause();
       }
-    });
+    };
+    window.addEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting && !document.fullscreenElement && !video.paused) {
+          video.pause();
+        }
+      },
+      { threshold: 0.25 },
+    );
     observer.observe(video);
 
-    if (video.readyState >= 2) {
-      tryAutoplay();
-    } else {
-      video.addEventListener('loadeddata', tryAutoplay, { once: true });
+    window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: { file } }));
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Fallback to muted playback if browser still blocks unmuted autoplay on programmatic retry.
+        if (video.paused && !video.error) {
+          video.muted = true;
+          video.play().catch(() => {});
+        }
+      });
     }
 
     return () => {
-      disposed = true;
+      window.removeEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
       observer.disconnect();
-      video.removeEventListener('loadeddata', tryAutoplay);
       video.pause();
     };
-  }, [primary, reloadKey]);
+  }, [activated, file, reloadKey, useLocalFallback]);
+
+  const handleActivate = () => {
+    setError(false);
+    setActivated(true);
+  };
 
   const handleMediaReady = () => {
     retryCountRef.current = 0;
@@ -130,6 +168,10 @@ function Film({ primary = false }) {
     const mediaError = video?.error;
     // MEDIA_ERR_ABORTED (1) occurs routinely when a browser cancels a partial range request; ignore it.
     if (mediaError && mediaError.code === 1) {
+      return;
+    }
+    if (!useLocalFallback && hasExternalMediaBase()) {
+      setUseLocalFallback(true);
       return;
     }
     if (retryCountRef.current < 2) {
@@ -146,42 +188,56 @@ function Film({ primary = false }) {
     setReloadKey((k) => k + 1);
   };
 
-  const handleEnableSound = () => {
-    const video = ref.current;
-    if (!video) return;
-    video.muted = false;
-    setMuted(false);
-    const p = video.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        if (video.error && video.error.code !== 1) setError(true);
-      });
-    }
-  };
-
-  return <div className="lp-film">
-    <video
-      key={`${file}-${reloadKey}`}
-      ref={ref}
-      controls
-      playsInline
-      muted={muted}
-      preload={primary ? 'auto' : 'metadata'}
-      aria-label={primary ? 'Analisis radiografi panoramik' : 'Perencanaan implan dengan CBCT'}
-      width={primary ? 848 : 1920}
-      height={primary ? 480 : 1080}
-      src={videoSrc}
-      poster={posterSrc}
-      onLoadedMetadata={handleMediaReady}
-      onLoadedData={handleMediaReady}
-      onCanPlay={handleMediaReady}
-      onPlaying={handleMediaReady}
-      onVolumeChange={e => setMuted(e.currentTarget.muted)}
-      onError={handleMediaError}
-    />
-    {primary && muted && !error && <button type="button" className="lp-film-unmute" onClick={handleEnableSound}>
-      <Volume2 size={17} />Aktifkan suara
-    </button>}
+  return <div className="lp-film" ref={wrapRef}>
+    {!activated ? (
+      <button
+        type="button"
+        className="lp-film-poster-btn"
+        onClick={handleActivate}
+        aria-label={`Putar video: ${label}`}
+      >
+        {nearViewport ? (
+          <img
+            src={posterSrc}
+            alt={label}
+            width={dims.width}
+            height={dims.height}
+            loading={primary ? 'eager' : 'lazy'}
+            decoding={primary ? 'sync' : 'async'}
+            fetchPriority={primary ? 'high' : 'auto'}
+            onError={() => {
+              if (!useLocalFallback && hasExternalMediaBase()) setUseLocalFallback(true);
+            }}
+          />
+        ) : (
+          <span className="lp-film-placeholder" aria-hidden="true" />
+        )}
+        <span className="lp-film-play-badge" aria-hidden="true">
+          <Play size={22} fill="currentColor" strokeWidth={1.6} />
+          <span>{primary ? 'Putar demo panoramik' : 'Putar demo CBCT 3D'}</span>
+        </span>
+      </button>
+    ) : (
+      <video
+        key={`${file}-${useLocalFallback ? 'local' : 'cdn'}-${reloadKey}`}
+        ref={videoRef}
+        controls
+        playsInline
+        autoPlay
+        preload="auto"
+        aria-label={label}
+        width={dims.width}
+        height={dims.height}
+        src={videoSrc}
+        poster={posterSrc}
+        onPlay={() => window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: { file } }))}
+        onLoadedMetadata={handleMediaReady}
+        onLoadedData={handleMediaReady}
+        onCanPlay={handleMediaReady}
+        onPlaying={handleMediaReady}
+        onError={handleMediaError}
+      />
+    )}
     {error && <div className="lp-film-error" role="alert">
       <p>Video gagal dimuat di browser ini.</p>
       <div className="lp-film-error-actions">
@@ -359,13 +415,62 @@ function RisingInk({ text }) {
   );
 }
 
+const BELOW_FOLD_HASHES = new Set(['dokter', 'mahasiswa', 'dampak', 'tim', 'pengalaman', 'faq']);
+
 export default function Landing() {
+  const belowFoldRef = useRef(null);
+  const [mountBelowFold, setMountBelowFold] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return BELOW_FOLD_HASHES.has(window.location.hash.slice(1));
+  });
+
+  useEffect(() => {
+    if (mountBelowFold) return undefined;
+    const enable = () => setMountBelowFold(true);
+    const onHash = () => {
+      if (BELOW_FOLD_HASHES.has(window.location.hash.slice(1))) enable();
+    };
+    const onScroll = () => {
+      if (window.scrollY > 80) enable();
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    let observer;
+    if (belowFoldRef.current && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        ([entry]) => {
+          if (entry.isIntersecting) {
+            enable();
+            observer.disconnect();
+          }
+        },
+        { rootMargin: '320px 0px' },
+      );
+      observer.observe(belowFoldRef.current);
+    }
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('scroll', onScroll);
+      observer?.disconnect();
+    };
+  }, [mountBelowFold]);
+
   useEffect(() => {
     const target = window.location.hash.slice(1);
-    if (chapters.some(([id]) => id === target)) document.getElementById(target)?.scrollIntoView();
-  }, []);
+    if (!target) return undefined;
+    const scrollTarget = () => document.getElementById(target)?.scrollIntoView();
+    if (chapters.some(([id]) => id === target) || BELOW_FOLD_HASHES.has(target)) {
+      scrollTarget();
+      const timer = window.setTimeout(scrollTarget, 300);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [mountBelowFold]);
+
+  const heroStyle = { '--lp-jaw-bg': `url('${publicMediaUrl('films/jaw.webp')}')` };
+
   return <main className="landing" lang="id">
-    <section id="radiografi">
+    <section id="radiografi" style={heroStyle}>
       <Navigation />
       <RisingInk text="Helping dentists for Indonesia better" />
       <p>Baca citra panoramik, rencanakan implan 3D, dan tinjau kasus bersama.</p>
@@ -379,10 +484,18 @@ export default function Landing() {
       </div>
       <Film />
     </section>
-    <LandingWorkflow3D />
-    <LandingMetrics />
-    <LandingTeam />
-    <Experiences />
-    <LandingFooter />
+    <div ref={belowFoldRef}>
+      {mountBelowFold ? (
+        <Suspense fallback={<div className="lp-section-skeleton" aria-hidden="true" />}>
+          <LandingWorkflow3D />
+          <LandingMetrics />
+          <LandingTeam />
+          <Experiences />
+          <LandingFooter />
+        </Suspense>
+      ) : (
+        <div className="lp-section-skeleton" aria-hidden="true" />
+      )}
+    </div>
   </main>;
 }

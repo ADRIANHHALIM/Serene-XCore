@@ -1,23 +1,24 @@
 import React from 'react';
+import { publicMediaUrl } from '../utils/publicMedia';
 
 const TEAM = [
   {
     name: 'drg. Intan Farizka',
     credentials: 'Sp.Rad.O.M. Subsp.Rad.P(K)',
     role: 'Ka.Bag',
-    photo: '/films/ourteam/drg.intan.png',
+    photo: publicMediaUrl('films/ourteam/drg.intan.webp'),
   },
   {
     name: 'drg. M. Novo Perwira Lubis',
     credentials: 'Sp.RKG., Subsp.Rad.D(K)',
     role: null,
-    photo: '/films/ourteam/drg.novo.png',
+    photo: publicMediaUrl('films/ourteam/drg.novo.webp'),
   },
   {
     name: 'drg. Sariyani Pancasari Audry Arifin',
     credentials: 'Sp.RKG',
     role: null,
-    photo: '/films/ourteam/drg.audrey.png',
+    photo: publicMediaUrl('films/ourteam/drg.audrey.webp'),
   },
 ];
 
@@ -45,9 +46,10 @@ export default function LandingTeam() {
               <img
                 src={member.photo}
                 alt={`${member.name}, ${member.credentials}`}
-                width="600"
-                height="800"
+                width="300"
+                height="399"
                 loading="lazy"
+                decoding="async"
               />
               <div className="lp-team-scrim" aria-hidden="true" />
               <div className="lp-team-info">

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
-import { http } from '../utils/httpClient';
+import { API_BASE_URL } from '../config/api';
+
+const EXPERIENCES_URL = `${(API_BASE_URL || '').replace(/\/+$/, '')}/api/v1/experiences`;
 
 const roles = { dentist: 'Dokter gigi', student: 'Mahasiswa' };
 
@@ -18,10 +20,13 @@ export default function Experiences() {
   const [role, setRole] = useState('dentist');
   const [status, setStatus] = useState('');
   const [hovered, setHovered] = useState(false);
+  const [inViewport, setInViewport] = useState(false);
+  const [hasEntered, setHasEntered] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
 
   const sectionRef = useRef(null);
   const rowRefs = useRef([]);
+  const halfWidthsRef = useRef([]);
   const dialog = useRef(null);
   const refreshRef = useRef(null);
 
@@ -37,13 +42,35 @@ export default function Experiences() {
   }, []);
 
   useEffect(() => {
+    const node = sectionRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setInViewport(entry.isIntersecting);
+        if (entry.isIntersecting) setHasEntered(true);
+      },
+      { rootMargin: '260px 0px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!hasEntered) return undefined;
     const controller = new AbortController();
     let pending = false;
     async function refresh(force = false) {
-      if (pending || (!force && document.hidden)) return;
+      if (pending || (!force && (document.hidden || !inViewport))) return;
       pending = true;
       try {
-        const { data } = await http.get('/experiences', { signal: controller.signal, timeout: 8000 });
+        const res = await fetch(EXPERIENCES_URL, {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) throw new Error('Invalid response');
+        const data = await res.json();
         if (!Array.isArray(data)) throw new Error('Invalid response');
         setStories(data);
         setFailed(false);
@@ -55,7 +82,7 @@ export default function Experiences() {
     }
     refreshRef.current = refresh;
     refresh(true);
-    const interval = window.setInterval(() => refresh(false), 5000);
+    const interval = window.setInterval(() => refresh(false), 15000);
     const onVisibility = () => refresh(false);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -64,7 +91,7 @@ export default function Experiences() {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [hasEntered, inViewport]);
 
   // Build 5 seamless full-bleed reel rows with staggered story order
   const rowTracks = useMemo(() => {
@@ -91,9 +118,28 @@ export default function Experiences() {
     });
   }, [stories]);
 
-  // Scroll-coupled opposing multi-row glide + subtle continuous drift (pauses on hover)
+  // Cache halfWidth via ResizeObserver so the animation loop never forces layout reflows.
   useEffect(() => {
-    if (!rowTracks.length) return;
+    if (!rowTracks.length) return undefined;
+    const measure = () => {
+      halfWidthsRef.current = REEL_ROWS.map((_, idx) => {
+        const el = rowRefs.current[idx];
+        return el ? el.scrollWidth / 2 : 0;
+      });
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro && sectionRef.current) ro.observe(sectionRef.current);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [rowTracks.length]);
+
+  // Run scroll-coupled opposing multi-row glide only while the section is near/in viewport.
+  useEffect(() => {
+    if (!rowTracks.length || !inViewport) return undefined;
     let rafId = 0;
     let lastNow = performance.now();
 
@@ -116,9 +162,8 @@ export default function Experiences() {
 
         for (let i = 0; i < REEL_ROWS.length; i += 1) {
           const el = rowRefs.current[i];
-          if (!el) continue;
-          const halfWidth = el.scrollWidth / 2;
-          if (halfWidth <= 0) continue;
+          const halfWidth = halfWidthsRef.current[i] || 0;
+          if (!el || halfWidth <= 0) continue;
           const cfg = REEL_ROWS[i];
           const raw = scrollSmoothRef.current * cfg.speed + driftRef.current * cfg.drift + cfg.phase;
           const wrapped = ((raw % halfWidth) + halfWidth) % halfWidth;
@@ -132,21 +177,32 @@ export default function Experiences() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [rowTracks.length, hovered, reducedMotion]);
+  }, [rowTracks.length, hovered, reducedMotion, inViewport]);
 
   async function submit(event) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     setStatus('sending');
     try {
-      const response = await http.post('/experiences', {
-        role, name: fields.get('name'), story: fields.get('story'), email: fields.get('email'),
-      }, { timeout: 10000 });
+      const response = await fetch(EXPERIENCES_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          role,
+          name: fields.get('name'),
+          story: fields.get('story'),
+          email: fields.get('email'),
+        }),
+      });
+      if (response.status === 400) {
+        setStatus('invalid');
+        return;
+      }
       if (response.status !== 204) throw new Error('Unexpected response');
       setStatus('saved');
       refreshRef.current?.(true);
-    } catch (error) {
-      setStatus(error.response?.status === 400 ? 'invalid' : 'error');
+    } catch {
+      setStatus('error');
     }
   }
 

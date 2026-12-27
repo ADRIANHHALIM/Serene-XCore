@@ -3,12 +3,13 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { ToastProvider } from './contexts/ToastContext';
-import Landing from './pages/Landing';
-import LoginPage from './pages/auth/LoginPage';
-import RegisterPage from './pages/auth/RegisterPage';
+import RouteErrorBoundary from './components/RouteErrorBoundary';
 import { resolveEmbedPermissions } from './utils/auth/embedSession.mjs';
 import { getDefaultPortalPath, isPlatformAdminUser } from './utils/clinicRoles';
 
+const Landing = React.lazy(() => import('./pages/Landing'));
+const LoginPage = React.lazy(() => import('./pages/auth/LoginPage'));
+const RegisterPage = React.lazy(() => import('./pages/auth/RegisterPage'));
 const XCore = React.lazy(() => import('./pages/dentist-portal/x-core'));
 
 const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/SharedStudyView'));
@@ -132,7 +133,8 @@ export default function App() {
       <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
-            <React.Suspense fallback={<p>Memuat X-Core…</p>}>
+            <RouteErrorBoundary>
+            <React.Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Memuat X-Core…</div>}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route
@@ -212,6 +214,7 @@ export default function App() {
               <Route path="*" element={<FallbackRoute />} />
             </Routes>
             </React.Suspense>
+            </RouteErrorBoundary>
           </BrowserRouter>
         </AuthProvider>
       </ToastProvider>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { publicMediaUrl } from '../../utils/publicMedia';
 import './auth.css';
 
 const SLIDES = [
@@ -38,7 +39,7 @@ export default function AuthShell({ title, subtitle, children, footer }) {
       <div className="xc-auth-left">
         <header className="xc-auth-brand-bar">
           <Link to="/" className="xc-auth-brand">
-            <img src="/serene-logo.png" width="30" height="30" alt="" />
+            <img src={publicMediaUrl('serene-logo.webp')} width="30" height="30" alt="" decoding="async" />
             <span>Serene X-Core</span>
           </Link>
         </header>
@@ -62,8 +63,11 @@ export default function AuthShell({ title, subtitle, children, footer }) {
       <aside className="xc-auth-right" aria-label="Sorotan Serene X-Core">
         <div className="xc-auth-frame">
           <img
-            src="/auth-cbct-dentist.jpg"
+            src={publicMediaUrl('auth-cbct-dentist.webp')}
             alt="Dokter gigi mengoperasikan mesin radiografi CBCT di ruang klinik"
+            width="864"
+            height="1152"
+            decoding="async"
             className="xc-auth-photo"
           />
           <div className="xc-auth-scrim" aria-hidden="true" />

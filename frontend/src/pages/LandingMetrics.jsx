@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { http } from '../utils/httpClient';
+import { API_BASE_URL } from '../config/api';
+import { publicMediaUrl } from '../utils/publicMedia';
 
 function formatMetric(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
@@ -125,33 +126,50 @@ function SpeedingNumber({ value, visible, delayMs = 0 }) {
 }
 
 async function fetchPublicStats(signal) {
-  try {
-    const res = await fetch('/api/v1/public/stats', {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      signal,
-    });
-    const ct = res.headers.get('content-type') || '';
-    if (res.ok && ct.includes('application/json')) {
-      return await res.json();
-    }
-  } catch (err) {
-    if (signal?.aborted) throw err;
+  const urls = ['/api/v1/public/stats'];
+  if (API_BASE_URL) {
+    urls.push(`${API_BASE_URL.replace(/\/+$/, '')}/api/v1/public/stats`);
   }
-  const { data } = await http.get('/public/stats', { signal, timeout: 8000 });
-  return data;
+  let lastError;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        return await res.json();
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('Failed to load public stats');
 }
 
 export default function LandingMetrics() {
   const { isAuthenticated } = useAuth();
   const [stats, setStats] = useState(null);
   const [inView, setInView] = useState(false);
+  const [nearView, setNearView] = useState(false);
   const sectionRef = useRef(null);
 
   useEffect(() => {
     const node = sectionRef.current;
     if (!node) return undefined;
-    const observer = new IntersectionObserver(
+    const nearObserver = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setNearView(true);
+          nearObserver.disconnect();
+        }
+      },
+      { rootMargin: '320px 0px' },
+    );
+    const viewObserver = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
           setInView(true);
@@ -159,11 +177,16 @@ export default function LandingMetrics() {
       },
       { threshold: 0.25 },
     );
-    observer.observe(node);
-    return () => observer.disconnect();
+    nearObserver.observe(node);
+    viewObserver.observe(node);
+    return () => {
+      nearObserver.disconnect();
+      viewObserver.disconnect();
+    };
   }, []);
 
   useEffect(() => {
+    if (!nearView) return undefined;
     const controller = new AbortController();
     let active = true;
     let pending = false;
@@ -199,7 +222,7 @@ export default function LandingMetrics() {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, []);
+  }, [nearView]);
 
   const items = [
     { value: stats?.dentists, label: 'Dokter gigi aktif' },
@@ -208,11 +231,16 @@ export default function LandingMetrics() {
     { value: stats?.total_studies, label: 'Studi radiografi diunggah' },
   ];
 
+  const sectionStyle = nearView
+    ? { '--lp-metrics-bg': `url('${publicMediaUrl('metrics-backdrop.webp')}')` }
+    : undefined;
+
   return (
     <section
       id="dampak"
       ref={sectionRef}
-      className="lp-metrics"
+      className={`lp-metrics${nearView ? ' is-near-view' : ''}`}
+      style={sectionStyle}
       aria-labelledby="lp-metrics-heading"
     >
       <div className="lp-metrics-sheet">
@@ -223,11 +251,12 @@ export default function LandingMetrics() {
           </p>
           <figure className="lp-metrics-photo">
             <img
-              src="/metrics-clinic.jpg"
+              src={publicMediaUrl('metrics-clinic.webp')}
               alt="Dokter gigi meninjau citra radiografi bersama pasien di ruang klinik"
-              width="800"
-              height="600"
+              width="960"
+              height="720"
               loading="lazy"
+              decoding="async"
             />
           </figure>
         </div>

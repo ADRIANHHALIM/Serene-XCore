@@ -561,10 +561,23 @@ const StudentApprovalsPage = () => {
                         const tone = avatarToneClass(item.status);
                         const studentNote = approvalNotes(item).student;
                         const dpjpReview = approvalNotes(item).review;
+                        const openApproval = () => setSearchParams({ approvalId: String(item.id) });
                         return (
                           <div
                             key={item.id}
-                            className="p-6 hover:bg-surface-elevated transition-colors"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (window.getSelection?.()?.toString()) return;
+                              openApproval();
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                openApproval();
+                              }
+                            }}
+                            className="p-6 cursor-pointer hover:bg-surface-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent transition-colors"
                           >
                             <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
                               <div className="flex items-start space-x-4 flex-1 min-w-0">
@@ -639,8 +652,11 @@ const StudentApprovalsPage = () => {
                               <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => setSearchParams({ approvalId: String(item.id) })}
-                                  className="inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 text-sm font-medium text-accent hover:bg-accent/10 rounded-lg border border-accent/25 transition-colors"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openApproval();
+                                  }}
+                                  className="inline-flex min-h-[44px] items-center gap-2 px-3.5 py-2 text-sm font-medium text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent rounded-lg border border-accent/25 transition-colors"
                                 >
                                   <Icon name="Eye" size={16} />
                                   <span>

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { findDicomFilesWithUnusualExtensions, prepareUploadSelection } from './uploadValidation.mjs';
+
+function file(path, size, dicom = false) {
+  return {
+    name: path.split('/').at(-1),
+    webkitRelativePath: path,
+    size,
+    slice: () => new Blob([dicom ? 'DICM' : 'DATA']),
+  };
+}
+
+test('filters a mixed vendor export before calculating upload bytes', async () => {
+  const clinical = [
+    file('Patient/DCM/001.DCM', 100),
+    file('Patient/DCM/I0001', 100),
+    file('Patient/DCM/001.002', 100),
+    file('Patient/Images/Panoramic.JPG', 100),
+    file('Patient/CT/scan.vol', 100),
+    file('Patient/DCM/unusual.dat', 200, true),
+  ];
+  const ignored = [
+    file('Patient/bin/viewer/system.dll', 500),
+    file('Patient/bin/browser/background.jpg', 500),
+    file('Patient/Viewer/logo.png', 500),
+    file('Patient/autorun.inf', 500),
+    file('Patient/Series_01/frame.pak', 500),
+    file('Patient/capture.tif', 500),
+  ];
+  const files = [...clinical, ...ignored];
+  const recognizedDicom = await findDicomFilesWithUnusualExtensions(files);
+  const result = prepareUploadSelection(files, { recognizedDicom, maxBytes: 700, quotaRemainingBytes: null });
+  assert.equal(result.ok, true);
+  assert.equal(result.folderName, 'Patient');
+  assert.deepEqual(result.validFiles, clinical);
+  assert.deepEqual(result.ignoredFiles, ignored);
+  assert.equal(result.totalBytes, 700);
+  assert.equal(result.ignoredBytes, 3000);
+});
+
+test('keeps original Morita metadata and rejects selections with only unsupported files', () => {
+  assert.equal(prepareUploadSelection([file('Patient/Viewer/setup.exe', 200)]).errorCode, 'no_valid_files');
+  assert.deepEqual(
+    prepareUploadSelection([file('photo_proc.txt', 50), file('slice.bmp', 100)]).validFiles.map(item => item.name),
+    ['photo_proc.txt', 'slice.bmp'],
+  );
+});

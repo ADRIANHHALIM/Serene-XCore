@@ -38,6 +38,43 @@ export function isOsJunkFile(fileOrPath) {
   return false;
 }
 
+const EXPORT_ASSET_DIRECTORIES = new Set(['bin', 'viewer', 'system', 'icons', 'assets', 'resources', 'photo_proc']);
+const UNSUPPORTED_EXTENSIONS = new Set([
+  'exe', 'dll', 'msi', 'com', 'bat', 'cmd', 'inf', 'ini', 'sys', 'so', 'dylib',
+  'vti', 'json', 'txt', 'xml', 'gif', 'zip', 'tar', 'gz', 'py', 'js', 'html',
+  'css', 'log', 'sql', 'md', 'tif', 'tiff', 'pdf', 'zsttmp', 'tmp',
+]);
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'bmp', 'webp']);
+const CLINICAL_EXTENSIONS = new Set(['dcm', 'dcom', 'dicom', 'ima', 'vol']);
+
+function uploadFileKind(file) {
+  if (isOsJunkFile(file)) return 'ignored';
+  const segments = normalizeRelativePath(file).toLowerCase().split('/').filter(Boolean);
+  const name = segments.at(-1) || '';
+  if (!name) return 'ignored';
+  if (name === 'photo_proc.txt') return 'candidate';
+  const extension = name.includes('.') ? name.split('.').at(-1) : '';
+  if (UNSUPPORTED_EXTENSIONS.has(extension)) return 'ignored';
+  if (IMAGE_EXTENSIONS.has(extension)) {
+    const assetName = /^(?:logo|icon|button|splash|toolbar)(?:[_. -]|\d)/.test(name);
+    const assetDirectory = segments.slice(0, -1).some(segment => EXPORT_ASSET_DIRECTORIES.has(segment));
+    return assetName || assetDirectory ? 'ignored' : 'candidate';
+  }
+  if (!extension || CLINICAL_EXTENSIONS.has(extension) || /^[0-9._-]+$/.test(name)) return 'candidate';
+  return 'probe';
+}
+
+/** Unknown suffixes are supported by the scanner only with a DICOM Part 10 marker. */
+export async function findDicomFilesWithUnusualExtensions(files) {
+  const recognized = new Set();
+  for (const file of files) {
+    if (uploadFileKind(file) !== 'probe' || file.size < 132) continue;
+    const header = new Uint8Array(await file.slice(128, 132).arrayBuffer());
+    if (header.length === 4 && String.fromCharCode(...header) === 'DICM') recognized.add(file);
+  }
+  return recognized;
+}
+
 export function formatStorageSize(bytes) {
   const value = Math.max(0, Number(bytes) || 0);
   if (value === 0) return '0 B';
@@ -72,7 +109,7 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
   const maxBytes = Number.isFinite(Number(options.maxBytes))
     ? Number(options.maxBytes)
     : MAX_UPLOAD_BYTES;
-  const quotaRemainingBytes = Number.isFinite(Number(options.quotaRemainingBytes))
+  const quotaRemainingBytes = options.quotaRemainingBytes != null && Number.isFinite(Number(options.quotaRemainingBytes))
     ? Math.max(0, Number(options.quotaRemainingBytes))
     : null;
 
@@ -82,7 +119,8 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
   let totalBytes = 0;
 
   for (const file of list) {
-    if (isOsJunkFile(file)) {
+    const kind = uploadFileKind(file);
+    if (kind === 'ignored' || (kind === 'probe' && !options.recognizedDicom?.has(file))) {
       ignoredFiles.push(file);
       continue;
     }
@@ -90,11 +128,12 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
     totalBytes += Math.max(0, Number(file.size) || 0);
   }
 
-  const folderName = detectStudyFolderName(validFiles, options.detectedFolderName || null);
+  const folderName = detectStudyFolderName(list, options.detectedFolderName || null);
+  const ignoredBytes = ignoredFiles.reduce((sum, file) => sum + Math.max(0, Number(file.size) || 0), 0);
 
   if (validFiles.length === 0) {
     const junkNote = ignoredFiles.length > 0
-      ? ` (${ignoredFiles.length} OS system file${ignoredFiles.length === 1 ? '' : 's'} ignored)`
+      ? ` (${ignoredFiles.length} unsupported or non-clinical file${ignoredFiles.length === 1 ? '' : 's'} ignored)`
       : '';
     return {
       ok: false,
@@ -102,6 +141,7 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
       errorMessage: `No valid study files selected${junkNote}. Choose a folder containing DICOM or radiograph files.`,
       validFiles,
       ignoredFiles,
+      ignoredBytes,
       totalBytes: 0,
       folderName,
     };
@@ -114,6 +154,7 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
       errorMessage: `Selection size (${formatStorageSize(totalBytes)}) exceeds the maximum upload limit of ${formatStorageSize(maxBytes)}.`,
       validFiles,
       ignoredFiles,
+      ignoredBytes,
       totalBytes,
       folderName,
     };
@@ -126,6 +167,7 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
       errorMessage: `Selection size (${formatStorageSize(totalBytes)}) exceeds your remaining storage quota (${formatStorageSize(quotaRemainingBytes)}).`,
       validFiles,
       ignoredFiles,
+      ignoredBytes,
       totalBytes,
       folderName,
     };
@@ -137,6 +179,7 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
     errorMessage: null,
     validFiles,
     ignoredFiles,
+    ignoredBytes,
     totalBytes,
     folderName,
   };

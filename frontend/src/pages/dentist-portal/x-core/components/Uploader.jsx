@@ -12,6 +12,7 @@ import {
     collectDroppedFiles,
     formatStorageSize,
     prepareUploadSelection,
+    findDicomFilesWithUnusualExtensions,
 } from '../utils/uploadValidation.mjs';
 
 const STAGE_STEPS = [
@@ -48,12 +49,15 @@ const STAGE_RANK = {
     [UPLOAD_STAGES.READY]: 3,
 };
 
-const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null }) => {
+const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null, sourceStudy = null }) => {
     const toast = useToast();
     const [dragActive, setDragActive] = useState(false);
-    const [rawFiles, setRawFiles] = useState([]);
+    const [{ rawFiles, recognizedDicom }, setFileSelection] = useState({ rawFiles: [], recognizedDicom: new Set() });
     const [detectedFolderName, setDetectedFolderName] = useState(null);
     const [selectedPatient, setSelectedPatient] = useState(null);
+    const linkedPatientId = sourceStudy?.patientId ?? null;
+    const uploadPatientId = linkedPatientId ?? selectedPatient?.id;
+    const patientName = sourceStudy?.patient?.name || sourceStudy?.patientName;
     const [quotaDetail, setQuotaDetail] = useState(initialQuota);
     const [stage, setStage] = useState(UPLOAD_STAGES.IDLE);
     const [progress, setProgress] = useState(0);
@@ -62,6 +66,7 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
     const [readingFolder, setReadingFolder] = useState(false);
 
     const fileInputRef = useRef(null);
+    const folderInputRef = useRef(null);
     const xhrRef = useRef(null);
     const closeTimerRef = useRef(null);
 
@@ -121,10 +126,11 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
     const selection = useMemo(
         () => prepareUploadSelection(rawFiles, {
             detectedFolderName,
+            recognizedDicom,
             maxBytes: MAX_UPLOAD_BYTES,
             quotaRemainingBytes,
         }),
-        [rawFiles, detectedFolderName, quotaRemainingBytes]
+        [rawFiles, recognizedDicom, detectedFolderName, quotaRemainingBytes]
     );
 
     const isBusy = stage === UPLOAD_STAGES.VALIDATING
@@ -142,8 +148,8 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
         }
     };
 
-    const applySelectedFiles = useCallback((filesList, folderOverride = null) => {
-        setRawFiles(filesList);
+    const applySelectedFiles = useCallback((filesList, folderOverride = null, recognizedDicom = new Set()) => {
+        setFileSelection({ rawFiles: filesList, recognizedDicom });
         setDetectedFolderName(folderOverride);
         setUploadError(null);
         setProgress(0);
@@ -151,28 +157,41 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
         setStage(UPLOAD_STAGES.IDLE);
     }, []);
 
+    const inspectFiles = async (files, folderName) => {
+        applySelectedFiles([], null);
+        try {
+            const recognizedDicom = await findDicomFilesWithUnusualExtensions(files);
+            applySelectedFiles(files, folderName, recognizedDicom);
+        } catch {
+            setUploadError('Some selected files could not be read. Select the study folder again.');
+        }
+    };
+
     const handleDrop = async (e) => {
         e.preventDefault();
         e.stopPropagation();
         setDragActive(false);
-        if (isBusy) return;
+        if (isBusy || readingFolder) return;
 
         setReadingFolder(true);
         try {
             const { files, detectedFolderName: droppedFolder } = await collectDroppedFiles(e.dataTransfer);
-            applySelectedFiles(files, droppedFolder);
+            await inspectFiles(files, droppedFolder);
         } finally {
             setReadingFolder(false);
         }
     };
 
-    const handleFileChange = (e) => {
+    const handleFileChange = async (e) => {
         const picked = e.target.files ? Array.from(e.target.files) : [];
-        if (picked.length > 0) {
-            applySelectedFiles(picked, null);
-        }
-        // Reset input value so re-selecting the same folder triggers onChange
         e.target.value = '';
+        if (!picked.length || readingFolder || isBusy) return;
+        setReadingFolder(true);
+        try {
+            await inspectFiles(picked, null);
+        } finally {
+            setReadingFolder(false);
+        }
     };
 
     const handleCancelUpload = useCallback(() => {
@@ -204,6 +223,7 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
 
         const validated = prepareUploadSelection(rawFiles, {
             detectedFolderName,
+            recognizedDicom,
             maxBytes: MAX_UPLOAD_BYTES,
             quotaRemainingBytes,
         });
@@ -229,8 +249,8 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
             formData.append('files', file, relPath);
         });
         formData.append('originalFolderName', validated.folderName);
-        if (selectedPatient?.id) {
-            formData.append('patientId', selectedPatient.id);
+        if (uploadPatientId != null) {
+            formData.append('patientId', uploadPatientId);
         }
 
         const xhr = new XMLHttpRequest();
@@ -278,7 +298,7 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                 setProgress(100);
                 setStage(UPLOAD_STAGES.READY);
                 closeTimerRef.current = setTimeout(() => {
-                    onUploadComplete();
+                    onUploadComplete(payload?.study);
                     onClose();
                 }, 900);
                 return;
@@ -316,7 +336,7 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
             setUploadError(message);
             setStage(UPLOAD_STAGES.ERROR);
         }
-    }, [detectedFolderName, onClose, onUploadComplete, quotaRemainingBytes, rawFiles, selectedPatient?.id, toast]);
+    }, [detectedFolderName, onClose, onUploadComplete, quotaRemainingBytes, rawFiles, recognizedDicom, uploadPatientId, toast]);
 
     const currentRank = STAGE_RANK[stage] ?? -1;
     const showActiveProgress = isBusy || stage === UPLOAD_STAGES.READY;
@@ -355,7 +375,14 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
 
                     {/* Content */}
                     <div className="p-6 flex-1 overflow-y-auto space-y-5">
-                        {!showActiveProgress && (
+                        {!showActiveProgress && sourceStudy && (
+                            <p className="rounded-2xl border border-primary/10 bg-surface p-4 text-sm text-secondary">
+                                {linkedPatientId != null
+                                    ? <>Studi baru akan ditautkan ke pasien <strong className="text-primary">{patientName}</strong>.</>
+                                    : 'Studi ini belum terhubung ke pasien. Pilih pasien untuk studi baru atau tautkan setelah unggahan selesai.'}
+                            </p>
+                        )}
+                        {!showActiveProgress && linkedPatientId == null && (
                             <section className="rounded-2xl border border-primary/10 bg-surface p-4">
                                 <div className="mb-3">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -389,6 +416,13 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                                     ref={fileInputRef}
                                     type="file"
                                     multiple
+                                    className="hidden"
+                                    onChange={handleFileChange}
+                                />
+                                <input
+                                    ref={folderInputRef}
+                                    type="file"
+                                    multiple
                                     webkitdirectory=""
                                     directory=""
                                     className="hidden"
@@ -401,21 +435,29 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                                     </div>
                                     <div>
                                         <h3 className="text-base font-semibold text-primary">
-                                            {readingFolder ? 'Reading folder contents…' : 'Drag & Drop Study Folder Here'}
+                                            {readingFolder ? 'Reading folder contents…' : 'Letakkan file atau folder studi di sini'}
                                         </h3>
                                         <p className="text-secondary text-xs mt-1">
                                             DICOM series, Morita .vol, or 2D radiographs • Max {formatStorageSize(MAX_UPLOAD_BYTES)} per study
                                             {quotaRemainingBytes !== null ? ` • ${formatStorageSize(quotaRemainingBytes)} quota remaining` : ''}
                                         </p>
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => fileInputRef.current?.click()}
-                                        disabled={readingFolder}
-                                        className="px-5 py-2.5 bg-surface border border-primary/20 hover:bg-primary/5 rounded-xl text-sm font-medium text-primary transition disabled:opacity-50"
-                                    >
-                                        {rawFiles.length > 0 ? 'Choose Different Folder' : 'Select Folder'}
-                                    </button>
+                                    <div className="flex flex-wrap justify-center gap-2">
+                                        {[
+                                            ['Pilih file', fileInputRef],
+                                            ['Pilih folder', folderInputRef],
+                                        ].map(([label, inputRef]) => (
+                                            <button
+                                                key={label}
+                                                type="button"
+                                                onClick={() => inputRef.current?.click()}
+                                                disabled={readingFolder}
+                                                className="rounded-xl border border-primary/20 bg-surface px-5 py-2.5 text-sm font-medium text-primary transition hover:bg-primary/5 disabled:opacity-50"
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             </div>
                         ) : (
@@ -558,9 +600,9 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                                             Study Folder: <span className="text-primary normal-case">{selection.folderName}</span>
                                         </h4>
                                         <p className="text-xs text-secondary mt-0.5">
-                                            {selection.validFiles.length} valid file{selection.validFiles.length === 1 ? '' : 's'} • {formatStorageSize(selection.totalBytes)}
+                                            {selection.validFiles.length} file{selection.validFiles.length === 1 ? '' : 's'} to upload • {formatStorageSize(selection.totalBytes)}
                                             {selection.ignoredFiles.length > 0 && (
-                                                <span className="text-muted"> ({selection.ignoredFiles.length} OS system file{selection.ignoredFiles.length === 1 ? '' : 's'} ignored)</span>
+                                                <span className="text-muted"> · {selection.ignoredFiles.length} skipped ({formatStorageSize(selection.ignoredBytes)})</span>
                                             )}
                                         </p>
                                     </div>
@@ -572,6 +614,20 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                                         Clear
                                     </button>
                                 </div>
+                                {selection.ignoredFiles.length > 0 && (
+                                    <details className="border-t border-primary/10 pt-2 text-xs text-secondary">
+                                        <summary className="cursor-pointer font-medium">Review skipped files</summary>
+                                        <ul className="mt-1 max-h-24 space-y-1 overflow-y-auto">
+                                            {selection.ignoredFiles.slice(0, 20).map((file) => {
+                                                const path = file.webkitRelativePath || file.relativePath || file.name;
+                                                return <li key={path} className="break-all">{path}</li>;
+                                            })}
+                                        </ul>
+                                        {selection.ignoredFiles.length > 20 && (
+                                            <p className="mt-1 text-muted">and {selection.ignoredFiles.length - 20} more</p>
+                                        )}
+                                    </details>
+                                )}
                                 {selection.validFiles.length > 0 && (
                                     <ul className="space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-primary/10">
                                         {selection.validFiles.slice(0, 5).map((f, i) => (

@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -188,6 +189,112 @@ fn is_os_junk_relative_path(raw: &str) -> bool {
         || filename.eq_ignore_ascii_case("Thumbs.db")
         || filename.eq_ignore_ascii_case("desktop.ini")
         || filename.starts_with("._")
+}
+
+fn is_non_clinical_export_path(raw: &str) -> bool {
+    let normalized = raw.replace('\\', "/").to_ascii_lowercase();
+    let paths: Vec<_> = normalized
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && *part != "." && *part != "..")
+        .collect();
+    let Some(name) = paths.last().copied() else {
+        return true;
+    };
+    if name == "photo_proc.txt" {
+        return false;
+    }
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if matches!(
+        extension,
+        "exe"
+            | "dll"
+            | "msi"
+            | "com"
+            | "bat"
+            | "cmd"
+            | "inf"
+            | "ini"
+            | "sys"
+            | "so"
+            | "dylib"
+            | "vti"
+            | "json"
+            | "txt"
+            | "xml"
+            | "gif"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "py"
+            | "js"
+            | "html"
+            | "css"
+            | "log"
+            | "sql"
+            | "md"
+            | "tif"
+            | "tiff"
+            | "pdf"
+            | "zsttmp"
+            | "tmp"
+    ) {
+        return true;
+    }
+    if !matches!(extension, "jpg" | "jpeg" | "png" | "bmp" | "webp") {
+        return false;
+    }
+    let asset_name = ["logo", "icon", "button", "splash", "toolbar"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|separator| {
+                    matches!(separator, '_' | '-' | '.' | ' ') || separator.is_ascii_digit()
+                })
+        });
+    let asset_directory = paths
+        .iter()
+        .take(paths.len().saturating_sub(1))
+        .any(|part| {
+            matches!(
+                *part,
+                "bin" | "viewer" | "system" | "icons" | "assets" | "resources" | "photo_proc"
+            )
+        });
+    asset_name || asset_directory
+}
+
+fn retain_indexed_upload_files(
+    study_dir: &Path,
+    series: &[xcore_imaging::types::SeriesInfo],
+    uploaded_paths: Vec<PathBuf>,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut retained: HashSet<_> = series
+        .iter()
+        .flat_map(|series| {
+            series
+                .instances
+                .iter()
+                .map(|instance| instance.file_path.as_path())
+        })
+        .collect();
+    let photo_proc = study_dir.join("photo_proc.txt");
+    if series
+        .iter()
+        .any(|series| series.series_uid == "morita_default_series")
+    {
+        retained.insert(&photo_proc);
+    }
+    let mut sources = Vec::new();
+    for path in uploaded_paths {
+        if retained.contains(path.as_path()) {
+            sources.push(path);
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(sources)
 }
 
 /// RAII guard that removes partial study files and rolls back reserved storage
@@ -403,9 +510,9 @@ pub async fn upload_study(
     let mut original_folder_name: Option<String> = None;
     let mut explicit_patient_id: Option<i64> = None;
     let mut auto_link_patient = false;
-    let mut raw_total_bytes: i64 = 0;
     let mut file_count: usize = 0;
     let mut ignored_junk_count: usize = 0;
+    let mut ignored_non_clinical_count: usize = 0;
     let mut uploaded_paths: Vec<PathBuf> = Vec::new();
 
     let stream_result: Result<(), ApiError> = async {
@@ -443,7 +550,8 @@ pub async fn upload_study(
                 }
                 _ => {
                     if let Some(raw_filename) = field.file_name().map(ToString::to_string) {
-                        if is_os_junk_relative_path(&raw_filename) {
+                        let is_junk = is_os_junk_relative_path(&raw_filename);
+                        if is_junk || is_non_clinical_export_path(&raw_filename) {
                             while field
                                 .chunk()
                                 .await
@@ -452,7 +560,11 @@ pub async fn upload_study(
                                 })?
                                 .is_some()
                             {}
-                            ignored_junk_count += 1;
+                            if is_junk {
+                                ignored_junk_count += 1;
+                            } else {
+                                ignored_non_clinical_count += 1;
+                            }
                             continue;
                         }
 
@@ -463,9 +575,14 @@ pub async fn upload_study(
                                 ApiError::internal(format!("Failed to create subdir: {e}"))
                             })?;
                         }
-                        let mut out = tokio::fs::File::create(&target_path).await.map_err(|e| {
-                            ApiError::internal(format!("Failed to create uploaded file: {e}"))
-                        })?;
+                        let mut out =
+                            tokio::fs::File::create_new(&target_path)
+                                .await
+                                .map_err(|e| {
+                                    ApiError::internal(format!(
+                                        "Failed to create uploaded file: {e}"
+                                    ))
+                                })?;
 
                         while let Some(chunk) = field.chunk().await.map_err(|e| {
                             ApiError::bad_request("upload_stream_error", e.to_string())
@@ -473,7 +590,6 @@ pub async fn upload_study(
                             out.write_all(&chunk).await.map_err(|e| {
                                 ApiError::internal(format!("Failed to write chunk: {e}"))
                             })?;
-                            raw_total_bytes += chunk.len() as i64;
                         }
                         out.flush().await.map_err(|e| {
                             ApiError::internal(format!("Failed to flush uploaded file: {e}"))
@@ -500,40 +616,6 @@ pub async fn upload_study(
             "No valid study files uploaded",
         ));
     }
-
-    // Apply transparent lossless Zstd compression in parallel across eligible raw medical files
-    let (compressed_file_count, total_bytes) = match tokio::task::spawn_blocking(move || {
-        let outcomes: Result<Vec<_>, _> = uploaded_paths
-            .par_iter()
-            .map(|p| compress_file_in_place_lossless(p))
-            .collect();
-        outcomes.map(|list| {
-            let compressed_cnt = list.iter().filter(|o| o.compressed).count();
-            let stored: i64 = list.iter().map(|o| o.stored_bytes as i64).sum();
-            (compressed_cnt, stored)
-        })
-    })
-    .await
-    {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => {
-            guard.rollback_now().await;
-            return Err(ApiError::internal(format!(
-                "Lossless compression failed: {e}"
-            )));
-        }
-        Err(e) => {
-            guard.rollback_now().await;
-            return Err(ApiError::internal(format!("Compression task failed: {e}")));
-        }
-    };
-
-    // Reserve quota atomically based on actual stored bytes on disk; guard removes files if rejected
-    if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
-        guard.rollback_now().await;
-        return Err(err);
-    }
-    guard.set_reserved_bytes(total_bytes);
 
     if let Some(pid) = explicit_patient_id {
         if let Err(err) = require_patient_access(pool, &user, pid, true).await {
@@ -562,6 +644,48 @@ pub async fn upload_study(
             "No valid DICOM or radiograph series found in uploaded files",
         ));
     }
+
+    // Remove sources the scanner did not index, then compress and bill the retained files.
+    let uploaded_count = uploaded_paths.len();
+    let scan_series = scanned.series.clone();
+    let upload_dir = study_dir.clone();
+    let (retained_count, compressed_file_count, raw_total_bytes, total_bytes) =
+        match tokio::task::spawn_blocking(move || {
+            let uploaded_paths =
+                retain_indexed_upload_files(&upload_dir, &scan_series, uploaded_paths)
+                    .map_err(|err| err.to_string())?;
+            let outcomes: Result<Vec<_>, _> = uploaded_paths
+                .par_iter()
+                .map(|p| compress_file_in_place_lossless(p))
+                .collect();
+            outcomes.map_err(|err| err.to_string()).map(|list| {
+                let raw_bytes: i64 = list.iter().map(|o| o.raw_bytes as i64).sum();
+                let compressed_cnt = list.iter().filter(|o| o.compressed).count();
+                let stored: i64 = list.iter().map(|o| o.stored_bytes as i64).sum();
+                (list.len(), compressed_cnt, raw_bytes, stored)
+            })
+        })
+        .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                guard.rollback_now().await;
+                return Err(ApiError::internal(format!(
+                    "Lossless compression failed: {e}"
+                )));
+            }
+            Err(e) => {
+                guard.rollback_now().await;
+                return Err(ApiError::internal(format!("Compression task failed: {e}")));
+            }
+        };
+
+    // Reserve quota atomically based on actual stored bytes on disk; guard removes files if rejected
+    if let Err(err) = check_and_reserve_quota(pool, user.id, total_bytes).await {
+        guard.rollback_now().await;
+        return Err(err);
+    }
+    guard.set_reserved_bytes(total_bytes);
 
     let clinic_id = user.active_clinic_id();
 
@@ -620,7 +744,8 @@ pub async fn upload_study(
         "institutionName": scanned.metadata.institution_name,
         "manufacturer": scanned.metadata.manufacturer,
         "manufacturerModelName": model_name,
-        "fileCount": file_count,
+        "fileCount": retained_count,
+        "ignoredNonClinicalCount": ignored_non_clinical_count + uploaded_count - retained_count,
         "ignoredJunkCount": ignored_junk_count,
         "compressedFileCount": compressed_file_count,
         "rawSizeInBytes": raw_total_bytes,
@@ -1197,4 +1322,69 @@ pub async fn update_series_calibration(
         "calibration": saved_entry,
         "manual_calibrations": calibrations_value,
     })))
+}
+
+#[cfg(test)]
+mod upload_selection_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_vendor_files_and_preserves_supported_candidates() {
+        for path in [
+            "Patient/Viewer/Setup.EXE",
+            "Patient\\bin\\images\\background.jpg",
+            "Patient/System/icons/toolbar.png",
+            "Patient/Images/icon_001.png",
+            "Patient/autorun.inf",
+            "Patient/scout.tif",
+        ] {
+            assert!(is_non_clinical_export_path(path), "{path}");
+        }
+        for path in [
+            "Patient/DCM/001.DCM",
+            "Patient/DCM/001.002",
+            "Patient/DCM/I0001",
+            "Patient/DCM/unusual.dat",
+            "Patient/CT/scan.vol",
+            "Patient/Images/Panoramic.JPG",
+            "photo_proc.txt",
+        ] {
+            assert!(!is_non_clinical_export_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn removes_staged_files_the_imaging_scanner_did_not_index() {
+        let directory = std::env::temp_dir().join(format!("xcore-upload-{}", Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let raster = directory.join("radiograph.bmp");
+        let unrelated = directory.join("viewer.pak");
+        // Minimal BMP header and one padded 24-bit pixel.
+        let mut bmp = vec![0; 58];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2] = 58;
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18] = 1;
+        bmp[22] = 1;
+        bmp[26] = 1;
+        bmp[28] = 24;
+        fs::write(&raster, bmp).unwrap();
+        fs::write(&unrelated, b"export package").unwrap();
+
+        let scanned = scan_study_directory(&directory).unwrap();
+        let kept = retain_indexed_upload_files(
+            &directory,
+            &scanned.series,
+            vec![raster.clone(), unrelated.clone()],
+        )
+        .unwrap();
+        let raster_exists = raster.exists();
+        let unrelated_exists = unrelated.exists();
+        fs::remove_dir_all(directory).unwrap();
+
+        assert_eq!(kept, vec![raster]);
+        assert!(raster_exists);
+        assert!(!unrelated_exists);
+    }
 }

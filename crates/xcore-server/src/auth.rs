@@ -165,6 +165,12 @@ pub struct RegisterRequest {
     pub nim: Option<String>,
     #[serde(default, alias = "privacyAcknowledged")]
     pub privacy_acknowledged: Option<bool>,
+    #[serde(default, alias = "privacyPolicyVersion")]
+    pub privacy_policy_version: Option<String>,
+    #[serde(default, alias = "termsVersion")]
+    pub terms_version: Option<String>,
+    #[serde(default, alias = "marketingConsent")]
+    pub marketing_consent: Option<bool>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -852,13 +858,34 @@ pub async fn register(
         ));
     }
 
+    let privacy_policy_version = payload
+        .privacy_policy_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32)
+        .unwrap_or("v0.9-draft")
+        .to_string();
+    let terms_version = payload
+        .terms_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32)
+        .unwrap_or("v0.9-draft")
+        .to_string();
+    let marketing_consent = payload.marketing_consent.unwrap_or(false);
+
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         INSERT INTO xcore_users (
             email, password_hash, full_name, roles, title, specialization, phone,
-            str_number, nidn, nim, is_active, registration_status, privacy_acknowledged_at
+            str_number, nidn, nim, is_active, registration_status,
+            privacy_acknowledged_at, privacy_policy_version, terms_version,
+            marketing_consent, marketing_consent_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, 'pending', NOW())
+        VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, FALSE, 'pending',
+            NOW(), $11, $12, $13, CASE WHEN $13 THEN NOW() ELSE NULL END
+        )
         RETURNING id, email, password_hash, full_name, roles, title, specialization,
                   phone, avatar_url, str_number, nidn, nim,
                   registration_status, registration_rejection_reason, is_active
@@ -892,6 +919,9 @@ pub async fn register(
     .bind(&str_number)
     .bind(&nidn)
     .bind(&nim)
+    .bind(&privacy_policy_version)
+    .bind(&terms_version)
+    .bind(marketing_consent)
     .fetch_one(&mut *tx)
     .await?;
 

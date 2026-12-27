@@ -119,7 +119,7 @@ impl From<RegistrationRow> for RegistrationRecordView {
     }
 }
 
-fn require_platform_admin(user: &AuthenticatedUser) -> Result<(), ApiError> {
+pub fn require_platform_admin(user: &AuthenticatedUser) -> Result<(), ApiError> {
     user.forbid_embed()?;
     if !user.has_role("platform_admin") {
         return Err(ApiError::forbidden(

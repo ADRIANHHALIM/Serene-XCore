@@ -483,9 +483,54 @@ pub async fn revoke_case_share(
 
     tx.commit().await?;
 
-    Ok(Json(
-        json!({ "revoked": true, "recipientDentistId": recipient_id }),
-    ))
+    // Report which overlapping studies remain accessible via independent direct shares or other active cases
+    let remaining_direct_studies: Vec<(i64, bool)> = sqlx::query_as(
+        r#"
+        SELECT DISTINCT sds.study_id, sds.can_edit
+        FROM study_dentist_shares sds
+        INNER JOIN xcore_analysis_case_items ci ON ci.study_id = sds.study_id
+        WHERE ci.case_id = $1
+          AND sds.recipient_dentist_id = $2
+          AND sds.source = 'direct'
+          AND sds.revoked_at IS NULL
+        ORDER BY sds.study_id
+        "#,
+    )
+    .bind(case_id)
+    .bind(recipient_id)
+    .fetch_all(pool)
+    .await?;
+
+    let remaining_other_case_titles: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT DISTINCT other_c.title
+        FROM analysis_case_shares other_acs
+        INNER JOIN xcore_analysis_cases other_c ON other_c.id = other_acs.case_id
+        INNER JOIN xcore_analysis_case_items other_ci ON other_ci.case_id = other_acs.case_id
+        WHERE other_acs.case_id <> $1
+          AND other_acs.recipient_dentist_id = $2
+          AND other_acs.revoked_at IS NULL
+          AND other_ci.study_id IN (
+            SELECT DISTINCT study_id FROM xcore_analysis_case_items WHERE case_id = $1
+          )
+        ORDER BY other_c.title
+        "#,
+    )
+    .bind(case_id)
+    .bind(recipient_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({
+        "revoked": true,
+        "recipientDentistId": recipient_id,
+        "remainingDirectShares": remaining_direct_studies
+            .into_iter()
+            .map(|(study_id, can_edit)| json!({ "studyId": study_id, "canEdit": can_edit }))
+            .collect::<Vec<_>>(),
+        "remainingOtherCaseTitles": remaining_other_case_titles,
+        "downloadNotice": "Pencabutan menghentikan akses berikutnya melalui aplikasi. Berkas atau PDF yang sebelumnya telah diunduh atau disalin tidak dapat ditarik dari perangkat penerima.",
+    })))
 }
 
 pub async fn list_recent_share_recipients(
@@ -512,10 +557,26 @@ pub async fn list_recent_share_recipients(
     .fetch_all(pool)
     .await?;
 
-    Ok(Json(
-        json!({ "dentists": recipients.into_iter().map(|(id, name, email)|
-        json!({ "id": id, "name": name, "email": email })).collect::<Vec<_>>() }),
-    ))
+    let active = sqlx::query_as::<_, (i64, String, bool)>(
+        r#"
+        SELECT s.recipient_dentist_id, u.email, s.can_edit
+        FROM study_dentist_shares s
+        JOIN xcore_users u ON u.id = s.recipient_dentist_id
+        WHERE s.study_id = $1 AND s.owner_dentist_id = $2
+          AND s.source = 'direct' AND s.revoked_at IS NULL
+        "#,
+    )
+    .bind(study_id)
+    .bind(user.id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Json(json!({
+        "dentists": recipients.into_iter().map(|(id, name, email)|
+            json!({ "id": id, "name": name, "email": email })).collect::<Vec<_>>(),
+        "activeGrants": active.into_iter().map(|(recipient_id, email, can_edit)|
+            json!({ "recipientDentistId": recipient_id, "email": email, "canEdit": can_edit })).collect::<Vec<_>>(),
+    })))
 }
 
 pub async fn list_dentist_shares(
@@ -596,6 +657,7 @@ pub async fn revoke_dentist_share(
         "revoked": true,
         "recipientDentistId": recipient_id,
         "stillSharedByCases": shared_by_case_titles,
+        "downloadNotice": "Pencabutan menghentikan akses berikutnya melalui aplikasi. Berkas atau gambar yang sebelumnya telah diunduh atau disalin tidak dapat ditarik dari perangkat penerima.",
     })))
 }
 

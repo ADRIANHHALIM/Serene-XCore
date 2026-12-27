@@ -1,3 +1,5 @@
+use std::env;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
@@ -5,11 +7,14 @@ use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use sqlx::{FromRow, PgPool};
+use tokio::net::lookup_host;
 use uuid::Uuid;
+use xcore_domain::models::ClinicRole;
 
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
@@ -88,16 +93,161 @@ pub fn compute_hmac_signature(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(digest))
 }
 
-fn validate_target_url(raw: &str) -> Result<String, ApiError> {
+fn allow_private_webhook_urls() -> bool {
+    env::var("WEBHOOK_ALLOW_PRIVATE_URLS")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn require_webhook_role(user: &AuthenticatedUser) -> Result<(), ApiError> {
+    let is_clinic_admin = user
+        .active_clinic_role()
+        .map(ClinicRole::is_clinic_portal_authorized)
+        .unwrap_or(false);
+    if user.has_role("platform_admin") || user.has_role("dentist") || is_clinic_admin {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(
+        "webhook_role_forbidden",
+        "Pengelolaan webhook hanya tersedia untuk akun dokter gigi atau admin yang berwenang.",
+    ))
+}
+
+pub fn is_forbidden_webhook_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_ipv4(v4),
+        IpAddr::V6(v6) => is_forbidden_ipv6(v6),
+    }
+}
+
+fn is_forbidden_ipv4(v4: Ipv4Addr) -> bool {
+    let [a, b, _, _] = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        // Shared address space / CGNAT (100.64.0.0/10)
+        || (a == 100 && (64..=127).contains(&b))
+        // Benchmarking (198.18.0.0/15)
+        || (a == 198 && (b == 18 || b == 19))
+        // Reserved / future use (240.0.0.0/4)
+        || a >= 240
+}
+
+fn is_forbidden_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+        return is_forbidden_ipv4(mapped_v4);
+    }
+    let seg0 = v6.segments()[0];
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        // Unique Local Address (fc00::/7)
+        || (seg0 & 0xfe00) == 0xfc00
+        // Link-local unicast (fe80::/10)
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+pub fn validate_target_url_with_policy(raw: &str, allow_private: bool) -> Result<String, ApiError> {
     let trimmed = raw.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) || trimmed.len() > 2048
-    {
+    if trimmed.is_empty() || trimmed.len() > 2048 {
         return Err(ApiError::bad_request(
             "invalid_webhook_url",
-            "target_url must start with http:// or https://",
+            "URL webhook tidak valid atau terlalu panjang.",
         ));
     }
+
+    let parsed = Url::parse(trimmed).map_err(|_| {
+        ApiError::bad_request("invalid_webhook_url", "Format URL webhook tidak valid.")
+    })?;
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" if allow_private => {}
+        _ => {
+            return Err(ApiError::bad_request(
+                "webhook_https_required",
+                "Webhook tujuan wajib menggunakan protokol https://.",
+            ));
+        }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::bad_request(
+            "invalid_webhook_url",
+            "URL webhook tidak boleh menyertakan kredensial tertanam.",
+        ));
+    }
+
+    let host = parsed.host_str().ok_or_else(|| {
+        ApiError::bad_request("invalid_webhook_url", "Host URL webhook wajib tersedia.")
+    })?;
+
+    if !allow_private {
+        let lower_host = host.trim_end_matches('.').to_ascii_lowercase();
+        if lower_host == "localhost"
+            || lower_host.ends_with(".localhost")
+            || lower_host.ends_with(".local")
+            || lower_host.ends_with(".internal")
+            || lower_host == "metadata.google.internal"
+        {
+            return Err(ApiError::bad_request(
+                "webhook_host_forbidden",
+                "Host lokal atau internal tidak diizinkan sebagai tujuan webhook.",
+            ));
+        }
+
+        let ip_candidate = lower_host.trim_start_matches('[').trim_end_matches(']');
+        if let Ok(ip) = ip_candidate.parse::<IpAddr>() {
+            if is_forbidden_webhook_ip(ip) {
+                return Err(ApiError::bad_request(
+                    "webhook_host_forbidden",
+                    "Alamat IP privat, loopback, atau link-local tidak diizinkan sebagai tujuan webhook.",
+                ));
+            }
+        }
+    }
+
     Ok(trimmed.to_string())
+}
+
+fn validate_target_url(raw: &str) -> Result<String, ApiError> {
+    validate_target_url_with_policy(raw, allow_private_webhook_urls())
+}
+
+async fn verify_dispatch_destination(target_url: &str) -> Result<(), String> {
+    let allow_private = allow_private_webhook_urls();
+    if let Err(err) = validate_target_url_with_policy(target_url, allow_private) {
+        return Err(err.code.to_string());
+    }
+    if allow_private {
+        return Ok(());
+    }
+
+    let parsed = Url::parse(target_url).map_err(|_| "invalid_webhook_url".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "invalid_webhook_url".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+
+    let addrs = lookup_host((host, port))
+        .await
+        .map_err(|_| "dns_resolution_failed".to_string())?;
+
+    let mut saw_any = false;
+    for sock in addrs {
+        saw_any = true;
+        if is_forbidden_webhook_ip(sock.ip()) {
+            return Err("ssrf_blocked_resolved_ip".to_string());
+        }
+    }
+    if !saw_any {
+        return Err("dns_no_records".to_string());
+    }
+    Ok(())
 }
 
 fn validate_events(raw: &[String]) -> Result<Vec<String>, ApiError> {
@@ -155,6 +305,7 @@ pub async fn create_webhook(
     Json(payload): Json<CreateWebhookRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     user.enforce_embed_write()?;
+    require_webhook_role(&user)?;
     let pool = state.require_db()?;
     let target_url = validate_target_url(&payload.target_url)?;
     let events = validate_events(&payload.events)?;
@@ -194,6 +345,7 @@ pub async fn list_webhooks(
     State(state): State<AppState>,
     user: AuthenticatedUser,
 ) -> Result<Json<Value>, ApiError> {
+    require_webhook_role(&user)?;
     let pool = state.require_db()?;
     let clinic_id = user.active_clinic_id();
     let webhooks = sqlx::query_as::<_, WebhookSubscriptionView>(
@@ -220,6 +372,7 @@ pub async fn update_webhook(
     Json(payload): Json<UpdateWebhookRequest>,
 ) -> Result<Json<Value>, ApiError> {
     user.enforce_embed_write()?;
+    require_webhook_role(&user)?;
     let pool = state.require_db()?;
 
     let existing = sqlx::query_as::<_, WebhookSubscriptionView>(
@@ -288,6 +441,7 @@ pub async fn delete_webhook(
     AxumPath(webhook_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     user.enforce_embed_write()?;
+    require_webhook_role(&user)?;
     let pool = state.require_db()?;
     let res =
         sqlx::query("DELETE FROM xcore_webhook_subscriptions WHERE id = $1 AND owner_user_id = $2")
@@ -310,6 +464,7 @@ pub async fn list_webhook_deliveries(
     user: AuthenticatedUser,
     AxumPath(webhook_id): AxumPath<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    require_webhook_role(&user)?;
     let pool = state.require_db()?;
     let clinic_id = user.active_clinic_id();
     let allowed: Option<Uuid> = sqlx::query_scalar(
@@ -415,6 +570,27 @@ pub async fn dispatch_due_batch(
 
     let processed = due_rows.len();
     for row in due_rows {
+        let next_attempts = row.attempts + 1;
+
+        if let Err(ssrf_code) = verify_dispatch_destination(&row.target_url).await {
+            tracing::warn!(
+                outbox_id = %row.id,
+                event_type = %row.event_type,
+                reason = %ssrf_code,
+                "blocked outbound webhook delivery by destination policy"
+            );
+            record_delivery_failure(
+                pool,
+                row.id,
+                next_attempts,
+                row.max_attempts,
+                None,
+                &ssrf_code,
+            )
+            .await?;
+            continue;
+        }
+
         let body_bytes = serde_json::to_vec(&row.payload).unwrap_or_else(|_| b"{}".to_vec());
         let signature = compute_hmac_signature(&row.secret_key, &body_bytes);
 
@@ -427,8 +603,6 @@ pub async fn dispatch_due_batch(
             .body(body_bytes)
             .send()
             .await;
-
-        let next_attempts = row.attempts + 1;
 
         match send_res {
             Ok(resp) if resp.status().is_success() => {
@@ -525,6 +699,7 @@ pub fn spawn_webhook_dispatcher(
     tokio::spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("build reqwest client");
 
@@ -542,4 +717,41 @@ pub fn spawn_webhook_dispatcher(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_ssrf_and_insecure_webhook_urls_by_default() {
+        assert!(validate_target_url_with_policy("http://hooks.example.com/xcore", false).is_err());
+        assert!(validate_target_url_with_policy("https://127.0.0.1/hook", false).is_err());
+        assert!(
+            validate_target_url_with_policy("https://169.254.169.254/latest/meta-data", false)
+                .is_err()
+        );
+        assert!(validate_target_url_with_policy("https://10.0.0.5/hook", false).is_err());
+        assert!(validate_target_url_with_policy("https://192.168.1.10/hook", false).is_err());
+        assert!(validate_target_url_with_policy("https://[::1]/hook", false).is_err());
+        assert!(validate_target_url_with_policy("https://localhost:8080/hook", false).is_err());
+        assert!(
+            validate_target_url_with_policy("https://metadata.google.internal/v1", false).is_err()
+        );
+        assert!(
+            validate_target_url_with_policy("https://user:pass@hooks.example.com/hook", false)
+                .is_err()
+        );
+        assert!(
+            validate_target_url_with_policy("https://hooks.clinic.example/xcore", false).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_ipv4_mapped_ipv6_private_addresses() {
+        let mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(is_forbidden_webhook_ip(mapped));
+        let public_v4: IpAddr = "93.184.216.34".parse().unwrap();
+        assert!(!is_forbidden_webhook_ip(public_v4));
+    }
 }

@@ -795,11 +795,23 @@ pub async fn get_study_metadata(
         .and_then(|s| manual_calibrations.get(&s.series_uid))
         .cloned();
 
+    let is_public_token_scope = auth_user.is_none();
+    let exposed_patient_name = if is_public_token_scope {
+        None
+    } else {
+        scanned.metadata.patient.name.as_deref()
+    };
+    let exposed_patient_id = if is_public_token_scope {
+        None
+    } else {
+        scanned.metadata.patient.patient_id.as_deref()
+    };
+
     Ok(Json(json!({
         "study_id": study_key,
         "study_uid": scanned.metadata.study_instance_uid,
-        "patient_name": scanned.metadata.patient.name,
-        "patient_id": scanned.metadata.patient.patient_id,
+        "patient_name": exposed_patient_name,
+        "patient_id": exposed_patient_id,
         "study_date": scanned.metadata.study_date,
         "modality": selected.map(|s| s.modality.as_str()).unwrap_or("OT"),
         "pixel_spacing": pixel_spacing,

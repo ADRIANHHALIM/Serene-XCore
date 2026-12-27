@@ -17,7 +17,7 @@ Kolom **Before** adalah baseline commit `42a41e6` pada `main` (nilai saat pertam
 
 | Metric | Before (`42a41e6`) | After (`perf/landing-storage-optimization`) | Reduction |
 |--------|--------------------|---------------------------------------------|-----------|
-| **Git repository** | `.git` = `100 MiB` (`97.03 MiB` loose + `3.06 MiB` pack); tracked HEAD tree = `31.92 MiB` (`59.62 MiB` pada `603e082`) | `.git` = diukur setelah commit (tidak dilakukan history rewrite; tetap menyimpan blob historis); tracked HEAD tree = `19.01 MiB` | Tracked HEAD tree **-12.91 MiB (-40.4%)** vs `42a41e6`; **-40.61 MiB (-68.1%)** vs `603e082`. `.git` tidak berkurang tanpa history rewrite (lihat Phase 6) |
+| **Git repository** | `.git` = `100 MiB` (`97.03 MiB` loose + `3.06 MiB` pack); tracked HEAD tree = `31.92 MiB` (`59.62 MiB` pada `603e082`) | `.git` = `114 MiB` (tanpa history rewrite; menyimpan blob historis + revisi baru); tracked HEAD tree = **`18.97 MiB`** (`19.89 MB`) | Tracked HEAD tree **-12.95 MiB (-40.6%)** vs `42a41e6`; **-40.65 MiB (-68.2%)** vs `603e082`. `.git` tidak berkurang tanpa history rewrite (lihat Phase 6) |
 | **Public assets (`frontend/public`)** | `26.85 MiB` / `28.15 MB` (`53.83 MiB` pada `603e082`) | `13.86 MiB` / `14.54 MB` | **-12.98 MiB / -13.61 MB (-48.4%)** vs `42a41e6`; **-39.96 MiB (-74.2%)** vs `603e082` |
 | **Video assets (`frontend/public/films/*.mp4`)** | `25.17 MiB` / `26.39 MB` (`53.12 MiB` / `55.70 MB` pada `603e082`) | `13.57 MiB` / `14.23 MB` | **-11.60 MiB / -12.16 MB (-46.1%)** vs `42a41e6`; **-39.54 MiB (-74.4%)** vs `603e082` |
 | **Production dist (`frontend/dist`)** | `32.43 MiB` / `34.00 MB` | `19.37 MiB` / `20.31 MB` (atau **`5.79 MiB` / `6.07 MB`** dengan `VITE_PUBLIC_MEDIA_BASE_URL` + `BUNDLE_PUBLIC_FILMS=false`) | **-13.06 MiB (-40.3%)** default; **-26.64 MiB (-82.1%)** dengan offload video eksternal |
@@ -38,7 +38,7 @@ Agar diagnosis akurat, seluruh konsumsi storage dipisahkan menjadi 6 kategori in
 - **Sebelum landing page (`ae498ce`):** tracked tree = `6.32 MiB` (`frontend/public` = `0.54 MiB`, `films/` = `0 MiB`).
 - **Saat landing page pertama masuk (`603e082`):** tracked tree melonjak menjadi `59.62 MiB` (+`53.29 MiB` / **+843%**), karena `volume.mp4` (`38.93 MiB`) dan `panoramic.mp4` (`14.18 MiB`) di-commit langsung ke Git.
 - **Baseline `42a41e6`:** tracked tree turun menjadi `31.92 MiB`, namun `.git` membengkak menjadi **`100 MiB`** (`97.03 MiB` loose objects + `3.06 MiB` pack) karena **dua revisi MP4 berturut-turut** (`53.12 MiB` + `25.17 MiB` = **`78.29 MiB`**, ~80% dari seluruh ukuran `.git`) keduanya tersimpan permanen di object database Git.
-- **Setelah optimasi (branch ini):** tracked HEAD tree turun lagi ke **`19.01 MiB`** (`frontend/public` = `13.86 MiB`), namun ukuran `.git` tetap menyimpan blob historis karena history rewrite dilarang tanpa persetujuan eksplisit.
+- **Setelah optimasi (branch ini):** tracked HEAD tree turun lagi ke **`18.97 MiB`** (`frontend/public` = `13.86 MiB`), sementara `.git` menjadi `114 MiB` karena menyimpan blob historis ditambah revisi terkompresi tanpa history rewrite — bukti langsung mengapa migrasi MP4 ke R2/S3 atau Git LFS (Phase 5 & 6) sangat penting sebelum revisi video berikutnya.
 
 ### 2. Development Storage (Local Machine Workspace = `~5.0 GB`)
 Komponen terbesar di disk lokal **bukan** dari landing page, melainkan dari Rust build artifacts dan data studi lokal:
@@ -188,7 +188,7 @@ Komponen terbesar di disk lokal **bukan** dari landing page, melainkan dari Rust
 
 | Kategori | Sebelum (`42a41e6`) | Sesudah | Penghematan |
 |----------|---------------------|---------|-------------|
-| Tracked Git HEAD Tree | `31.92 MiB` (`59.62 MiB` di `603e082`) | `19.01 MiB` | **-12.91 MiB (-40.4%)** vs `42a41e6`; **-40.61 MiB (-68.1%)** vs `603e082` |
+| Tracked Git HEAD Tree | `31.92 MiB` (`59.62 MiB` di `603e082`) | `18.97 MiB` | **-12.95 MiB (-40.6%)** vs `42a41e6`; **-40.65 MiB (-68.2%)** vs `603e082` |
 | `frontend/public/` total | `26.85 MiB` (`28.15 MB`) | `13.86 MiB` (`14.54 MB`) | **-12.98 MiB / -13.61 MB (-48.4%)** |
 | Video marketing (`*.mp4`) | `25.17 MiB` (`26.39 MB`) | `13.57 MiB` (`14.23 MB`) | **-11.60 MiB / -12.16 MB (-46.1%)** |
 | Gambar marketing (`public`) | `1,759.0 KB` | `304.8 KB` | **-1,454.2 KB (-82.7%)** |

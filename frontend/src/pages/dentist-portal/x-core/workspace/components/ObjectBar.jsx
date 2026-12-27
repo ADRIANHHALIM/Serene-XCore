@@ -9,7 +9,7 @@ import { cornersOf } from '../volume/mask.mjs';
 import { readingOf, SPACES } from '../state/joints.mjs';
 import { activeArch, assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
 import { abutmentAngle, facing, PART_IDS, partsOn, partSurfaces, switchPart } from '../volume/superstructure.mjs';
-import { crosshairWorld, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
+import { crosshairWorld, isPeerAnnotation, SEGMENT_COLOURS, toothOfPoint } from '../state/workspaceState.mjs';
 import { isAbout, mmPerUnit, scaleOf } from '../volume/radiograph.mjs';
 import { formatMeasurement, formatMm, formatNumber, t } from '../strings.id.mjs';
 
@@ -41,7 +41,7 @@ export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, sav
     <Floating key={asking ? 'scale' : object.id} state={state} target={loose ? null : target} places={places} stageRef={stageRef} dispatch={dispatch} label={asking ? copy.askLength : nameOf(object, objects)}>
       {asking
         ? <AskLength line={calibrating} volume={state.volume} dispatch={dispatch} saveScale={saveScale} />
-        : <Settings object={object} state={state} dispatch={dispatch} run={run} fixed={readOnly || (['implant', 'nerve'].includes(object.kind) && !canPlan)} />}
+        : <Settings object={object} state={state} dispatch={dispatch} run={run} fixed={readOnly || isPeerAnnotation(state, object) || (['implant', 'nerve'].includes(object.kind) && !canPlan)} />}
     </Floating>
   );
 }

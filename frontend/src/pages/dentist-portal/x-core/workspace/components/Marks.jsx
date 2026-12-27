@@ -7,7 +7,7 @@ import { labelAt, placeLabels, wrapped } from '../state/barPlace.mjs';
 import { centreOfJoint, endsOf, halfOf, jointPane, readingOf } from '../state/joints.mjs';
 import { activeArch, assessImplant, implantFrom, nerveLine } from '../state/plan.mjs';
 import { usePointed } from '../state/pointed';
-import { asIfTaken, SEGMENT_COLOURS } from '../state/workspaceState.mjs';
+import { asIfTaken, isPeerAnnotation, SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
 import { TILTED_MM } from '../volume/planes.mjs';
@@ -40,7 +40,7 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
   const aside = id.startsWith('section') && id !== 'section0';
   const common = (object, still) => {
     const pick = tool === 'select' || (!still && tool === 'nerve' && object.kind === 'nerve');
-    return { key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, lit: object.id === lit, number: numbers?.[object.id], pick, grab: pick && !still && !object.locked };
+    return { key: object.id, object, aside, toScreen, perMm, units, surface, selected: object.id === selectedId, lit: object.id === lit, number: numbers?.[object.id], pick, grab: pick && !still && !object.locked && !isPeerAnnotation(state, object) };
   };
   const arch = useMemo(() => (state.volume.flat ? null : activeArch(state)), [state.objects, state.proposal, state.volume]); // eslint-disable-line react-hooks/exhaustive-deps
   const size = { mm, perMm, diameter: state.nextImplant.diameter };

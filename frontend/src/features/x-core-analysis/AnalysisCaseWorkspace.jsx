@@ -276,9 +276,28 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
     setShareBusy(true);
     setShareError('');
     try {
-      await revokeCaseShare(activeCase.id, recipientDentistId);
+      const result = await revokeCaseShare(activeCase.id, recipientDentistId);
       await loadActiveCaseShares(activeCase.id);
-      setMessage('Akses kasus untuk dokter penerima berhasil dicabut.');
+      const remainingParts = [];
+      const directList = Array.isArray(result?.remainingDirectShares) ? result.remainingDirectShares : [];
+      const otherCases = Array.isArray(result?.remainingOtherCaseTitles) ? result.remainingOtherCaseTitles : [];
+      if (directList.length > 0) {
+        remainingParts.push(
+          `Akses berbagi studi langsung yang independen masih aktif untuk ${directList.length} studi (cabut terpisah di Galeri jika tidak diperlukan).`,
+        );
+      }
+      if (otherCases.length > 0) {
+        remainingParts.push(
+          `Studi terkait masih dibagikan melalui kasus lain: ${otherCases.join(', ')}.`,
+        );
+      }
+      const downloadNote = result?.downloadNotice
+        || 'Pencabutan menghentikan akses berikutnya melalui aplikasi; salinan atau PDF yang sudah diunduh tidak dapat ditarik dari perangkat penerima.';
+      setMessage([
+        'Akses kasus untuk dokter penerima berhasil dicabut.',
+        ...remainingParts,
+        downloadNote,
+      ].join(' '));
     } catch (err) {
       setShareError(err?.response?.data?.message || err?.message || 'Gagal mencabut akses kasus.');
     } finally {
@@ -1109,6 +1128,10 @@ export default function AnalysisCaseWorkspace({ studies: initialStudies = [], st
                     Sertakan Laporan PDF
                   </label>
                 </div>
+
+                <p className="rounded-lg border border-primary/20 bg-surface px-3 py-2 text-[11px] leading-relaxed text-secondary">
+                  Penerima menerima akses baca pada kasus ini sesuai izin yang dipilih. Mencabut berbagi kasus menghentikan akses aplikasi berikutnya namun tidak membatalkan berbagi studi langsung yang dibuat terpisah, serta tidak dapat menarik PDF atau salinan yang sudah diunduh ke perangkat penerima.
+                </p>
 
                 {shareError && (
                   <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">

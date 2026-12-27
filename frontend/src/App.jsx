@@ -10,6 +10,7 @@ import { getDefaultPortalPath, isPlatformAdminUser } from './utils/clinicRoles';
 const Landing = React.lazy(() => import('./pages/Landing'));
 const LoginPage = React.lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = React.lazy(() => import('./pages/auth/RegisterPage'));
+const LegalDocumentPage = React.lazy(() => import('./pages/legal/LegalDocumentPage'));
 const XCore = React.lazy(() => import('./pages/dentist-portal/x-core'));
 
 const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/SharedStudyView'));
@@ -137,6 +138,12 @@ export default function App() {
             <React.Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Memuat X-Core…</div>}>
             <Routes>
               <Route path="/" element={<Home />} />
+              <Route path="/privacy" element={<LegalDocumentPage docKey="privacy" />} />
+              <Route path="/terms" element={<LegalDocumentPage docKey="terms" />} />
+              <Route path="/clinical-disclaimer" element={<LegalDocumentPage docKey="clinical-disclaimer" />} />
+              <Route path="/data-security" element={<LegalDocumentPage docKey="data-security" />} />
+              <Route path="/data-retention" element={<LegalDocumentPage docKey="data-retention" />} />
+              <Route path="/subprocessors" element={<LegalDocumentPage docKey="subprocessors" />} />
               <Route
                 path="/login"
                 element={

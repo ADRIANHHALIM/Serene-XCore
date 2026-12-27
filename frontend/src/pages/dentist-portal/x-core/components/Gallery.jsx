@@ -284,7 +284,10 @@ const Gallery = ({
     const [shareError, setShareError] = useState(null);
     const [shareResult, setShareResult] = useState(null);
     const [shareEmail, setShareEmail] = useState('');
-    const [shareCanEdit, setShareCanEdit] = useState(false);
+    const [shareEditChoice, setShareEditChoice] = useState(null);
+    const [shareGrants, setShareGrants] = useState(null);
+    const activeShare = shareGrants?.find(grant => grant.email.toLowerCase() === shareEmail.trim().toLowerCase());
+    const shareCanEdit = shareEditChoice ?? activeShare?.canEdit ?? false;
     const [recentShareDentists, setRecentShareDentists] = useState([]);
     const [compareMode, setCompareMode] = useState(false);
     const [selectedCompareIds, setSelectedCompareIds] = useState([]);
@@ -1059,9 +1062,16 @@ const Gallery = ({
                 }
             });
 
-            if (response.ok) {
+            if (response.status === 202) {
+                const data = await response.json().catch(() => ({}));
                 removeStudyLocally(study.id);
-                toast.success('Study deleted successfully!');
+                toast.warning(
+                    data.message
+                    || 'Catatan studi telah dihapus, tetapi pembersihan berkas di penyimpanan aktif belum tuntas. Hubungi admin untuk retry pembersihan.',
+                );
+            } else if (response.ok) {
+                removeStudyLocally(study.id);
+                toast.success('Studi dihapus dari penyimpanan aktif. Salinan cadangan (backup) mengikuti siklus kedaluwarsa operator.');
             } else if (response.status === 404) {
                 // Study was already deleted on the server; clear stale UI state immediately.
                 removeStudyLocally(study.id);
@@ -1070,7 +1080,7 @@ const Gallery = ({
                 const data = await response.json().catch(() => ({}));
                 const msg = data.error || data.message || `Server returned ${response.status}`;
                 console.error("[Gallery] Delete failed:", msg);
-                toast.error(`Failed to delete study: ${msg}`);
+                toast.error(`Gagal menghapus studi: ${msg}`);
             }
         } catch (error) {
             console.error("Delete failed", error);
@@ -1082,7 +1092,6 @@ const Gallery = ({
 
     const shareTargetId = shareTarget?.id;
     useEffect(() => {
-        setRecentShareDentists([]);
         if (!shareTargetId) return undefined;
         const controller = new AbortController();
         fetch(`/api/v1/x-core/studies/${shareTargetId}/share/recent-dentists`, {
@@ -1091,9 +1100,16 @@ const Gallery = ({
         })
             .then(response => response.ok ? response.json() : null)
             .then(data => {
-                if (!controller.signal.aborted && Array.isArray(data?.dentists)) setRecentShareDentists(data.dentists);
+                if (controller.signal.aborted) return;
+                if (!Array.isArray(data?.dentists) || !Array.isArray(data?.activeGrants)) {
+                    throw new Error('Izin aktif gagal dimuat. Tutup dialog lalu coba lagi.');
+                }
+                setRecentShareDentists(data.dentists);
+                setShareGrants(data.activeGrants);
             })
-            .catch(() => {}); // Manual email entry remains available.
+            .catch(error => {
+                if (!controller.signal.aborted) setShareError(error.message);
+            });
         return () => controller.abort();
     }, [shareTargetId]);
 
@@ -1102,7 +1118,9 @@ const Gallery = ({
         setShareError(null);
         setShareResult(null);
         setShareEmail('');
-        setShareCanEdit(false);
+        setShareEditChoice(null);
+        setShareGrants(null);
+        setRecentShareDentists([]);
     };
 
     const canManageStudy = (study) => (
@@ -1130,7 +1148,7 @@ const Gallery = ({
     };
 
     const handleCreateShare = async () => {
-        if (!shareTarget) return;
+        if (!shareTarget || !shareGrants) return;
 
         try {
             setShareLoading(true);
@@ -1161,10 +1179,48 @@ const Gallery = ({
             if (payload.share.canEdit !== shareCanEdit) {
                 throw new Error('Izin yang tersimpan berbeda dari pilihan. Perubahan izin belum terkonfirmasi.');
             }
+            setShareGrants(current => [
+                ...current.filter(grant => grant.email.toLowerCase() !== email.toLowerCase()),
+                {
+                    recipientDentistId: payload.share.recipientDentistId,
+                    email,
+                    canEdit: payload.share.canEdit,
+                },
+            ]);
+            setShareEditChoice(null);
             setShareResult(payload);
         } catch (nextError) {
             console.error('[Gallery] Share failed:', nextError);
             setShareError(nextError.message || 'Failed to share study');
+        } finally {
+            setShareLoading(false);
+        }
+    };
+
+    const handleRevokeDirectShare = async () => {
+        if (!shareTarget || !activeShare?.recipientDentistId || shareLoading) return;
+        try {
+            setShareLoading(true);
+            setShareError(null);
+            const token = getAccessToken();
+            const response = await fetch(
+                `/api/v1/x-core/studies/${shareTarget.id}/shares/dentists/${activeShare.recipientDentistId}`,
+                {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bearer ${token}` },
+                },
+            );
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(payload.error || payload.message || 'Gagal mencabut akses berbagi');
+            }
+            setShareGrants(current =>
+                (current || []).filter(grant => grant.email.toLowerCase() !== activeShare.email.toLowerCase()),
+            );
+            setShareEditChoice(null);
+            setShareResult({ revoked: true, ...payload });
+        } catch (nextError) {
+            setShareError(nextError.message || 'Gagal mencabut akses berbagi');
         } finally {
             setShareLoading(false);
         }
@@ -2406,7 +2462,7 @@ const Gallery = ({
 
             {shareTarget !== null && (
                 <ModalPortal>
-                    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setShareTarget(null)}>
+                    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => { if (!shareLoading) setShareTarget(null); }}>
                         <div className="w-full max-w-md rounded-3xl border border-primary/10 bg-white p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
                             <div className="mb-5 flex items-start justify-between gap-4">
                                 <div>
@@ -2416,7 +2472,7 @@ const Gallery = ({
                                     </p>
                                 </div>
                                 <button
-                                    onClick={() => setShareTarget(null)}
+                                    onClick={() => { if (!shareLoading) setShareTarget(null); }}
                                     className="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
                                 >
                                     <AppIcon name="X" size={18} />
@@ -2431,7 +2487,7 @@ const Gallery = ({
                                                 <select
                                                     className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800"
                                                     value={recentShareDentists.some(dentist => dentist.email === shareEmail) ? shareEmail : ''}
-                                                    onChange={event => { setShareEmail(event.target.value); setShareResult(null); }}
+                                                    onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
                                                     disabled={shareLoading}
                                                 >
                                                     <option value="">Pilih dokter atau masukkan email</option>
@@ -2448,7 +2504,7 @@ const Gallery = ({
                                             type="email"
                                             placeholder="dentist@example.com"
                                             value={shareEmail}
-                                            onChange={event => { setShareEmail(event.target.value); setShareResult(null); }}
+                                            onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
                                             disabled={shareLoading}
                                             className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                                         />
@@ -2462,11 +2518,11 @@ const Gallery = ({
                                     <select
                                         value={shareCanEdit ? 'edit' : 'view'}
                                         onChange={event => {
-                                            setShareCanEdit(event.target.value === 'edit');
+                                            setShareEditChoice(event.target.value === 'edit');
                                             setShareResult(null);
                                             setShareError(null);
                                         }}
-                                        disabled={shareLoading}
+                                        disabled={shareLoading || !shareGrants}
                                         className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
                                     >
                                         <option value="view">Hanya lihat</option>
@@ -2474,11 +2530,28 @@ const Gallery = ({
                                     </select>
                                 </label>
                                 <p className="text-xs text-gray-500">
-                                    Bagikan lagi ke dokter yang sama untuk memperbarui izinnya.
+                                    {!shareGrants && !shareError ? 'Memuat izin penerima…' : activeShare
+                                        ? `Izin tersimpan saat ini · ${activeShare.canEdit ? 'Boleh edit hasil' : 'Hanya lihat'}`
+                                        : 'Izin diterapkan setelah Anda menekan Share Study.'}
+                                </p>
+                                <p className="rounded-xl border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs leading-relaxed text-gray-600">
+                                    Nama dan email Anda tampil bersama hasil berbagi. Pencabutan akses menghentikan akses berikutnya melalui aplikasi, tidak membatalkan berbagi lewat kasus analisis terpisah, dan tidak dapat menarik berkas atau tangkapan layar yang sudah diunduh penerima.
                                 </p>
                                 {shareError && (
                                     <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
                                         {extractErrorMessage(shareError, 'Failed to share study')}
+                                    </div>
+                                )}
+
+                                {shareResult?.revoked && (
+                                    <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-xs leading-relaxed text-amber-900">
+                                        <div className="mb-1 font-semibold">Akses berbagi langsung dicabut</div>
+                                        {Array.isArray(shareResult.stillSharedByCases) && shareResult.stillSharedByCases.length > 0 && (
+                                            <p className="mb-1">
+                                                <strong>Akses kasus masih aktif:</strong> studi ini tetap dibagikan kepada penerima melalui kasus {shareResult.stillSharedByCases.join(', ')}.
+                                            </p>
+                                        )}
+                                        <p>{shareResult.downloadNotice || 'Salinan atau gambar yang sebelumnya diunduh tidak dapat ditarik dari perangkat penerima.'}</p>
                                     </div>
                                 )}
 
@@ -2492,16 +2565,26 @@ const Gallery = ({
                                 )}
                             </div>
 
-                            <div className="mt-6 flex justify-end gap-3">
+                            <div className="mt-6 flex flex-wrap justify-end gap-3">
+                                {activeShare?.recipientDentistId && (
+                                    <button
+                                        type="button"
+                                        onClick={handleRevokeDirectShare}
+                                        disabled={shareLoading}
+                                        className="mr-auto rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                        Cabut akses
+                                    </button>
+                                )}
                                 <button
-                                    onClick={() => setShareTarget(null)}
+                                    onClick={() => { if (!shareLoading) setShareTarget(null); }}
                                     className="rounded-xl px-4 py-2.5 font-semibold text-gray-700 transition hover:bg-gray-100"
                                 >
                                     Close
                                 </button>
                                 <button
                                     onClick={handleCreateShare}
-                                    disabled={shareLoading || !shareEmail.trim()}
+                                    disabled={shareLoading || !shareGrants || !shareEmail.trim()}
                                     className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                     <AppIcon name={shareLoading ? 'Loader2' : 'Share2'} size={16} className={shareLoading ? 'animate-spin' : ''} />

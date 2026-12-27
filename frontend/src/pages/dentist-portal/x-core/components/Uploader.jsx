@@ -539,6 +539,16 @@ const Uploader = ({ onClose, onUploadComplete, storageQuota: initialQuota = null
                             </div>
                         )}
 
+                        {/* Upload Privacy & De-Identification Disclosure */}
+                        {!showActiveProgress && (
+                            <div className="flex items-start gap-2.5 rounded-xl border border-primary/15 bg-surface px-4 py-3 text-xs leading-relaxed text-secondary">
+                                <AppIcon name="ShieldCheck" size={16} className="mt-0.5 shrink-0 text-accent" />
+                                <span>
+                                    Berkas DICOM, Morita, dan radiograf 2D disimpan utuh (lossless) di server. Metadata DICOM maupun identitas pasien yang tercetak pada piksel gambar <strong>tidak dianonimkan otomatis</strong>. Unggah hanya berkas yang Anda berwenang gunakan; untuk edukasi atau riset tanpa identitas, gunakan berkas yang telah dideidentifikasi termasuk penghapusan teks pada gambar.
+                                </span>
+                            </div>
+                        )}
+
                         {/* Selection Summary */}
                         {rawFiles.length > 0 && !showActiveProgress && (
                             <div className="bg-surface rounded-2xl border border-primary/10 p-4 space-y-2.5">

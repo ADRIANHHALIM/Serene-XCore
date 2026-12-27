@@ -1,3 +1,4 @@
+import { useAuth } from '../../../../contexts/AuthContext';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
 import useSourceVolume, { sourceKey } from './volume/useSourceVolume';
@@ -108,6 +109,7 @@ const ASKED_LAYOUT = { '3d': 'volume', slice: 'mpr', linked: 'mpr' };
 function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, talk, approval, onBack }) {
   const { flat = false } = volume;
   const studyReadOnly = Boolean(study.readOnly);
+  const { user } = useAuth();
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
   const resumeKey = `xcore.workspace.look.${study.id}.${image.key}`;
   const [resume] = useState(() => readStored(resumeKey));
@@ -119,6 +121,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     layout: image.seriesUid === study.selectedSeriesUid ? ASKED_LAYOUT[study.preferredViewerType] : null,
     proposal: flat ? null : proposeArch(volume)?.map(([x, y]) => fromFlat(volume, [x, y, 0])) ?? null,
     proposals: talk.draftsOf(image.key),
+    peerEditorId: study.xcoreAccessScope === 'shared_with_me' ? user?.id : null,
   }));
   const [dialog, setDialog] = useState(null);
   const [regionCaptureActive, setRegionCaptureActive] = useState(false);

@@ -57,6 +57,12 @@ export default function AuthShell({ title, subtitle, children, footer }) {
 
         <div className="xc-auth-foot-note">
           <Link to="/">Kembali ke beranda</Link>
+          <nav className="xc-auth-legal-links" aria-label="Tautan privasi dan hukum">
+            <Link to="/privacy">Privasi</Link>
+            <Link to="/terms">Ketentuan</Link>
+            <Link to="/clinical-disclaimer">Penafian Klinis</Link>
+            <Link to="/data-security">Keamanan Data</Link>
+          </nav>
         </div>
       </div>
 

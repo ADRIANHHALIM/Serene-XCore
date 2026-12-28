@@ -34,3 +34,9 @@ The agent receives the question, attachments and any case data or images request
 ## Testing agent behavior
 
 Run `node --test src/*.test.mjs` locally. For an interactive acceptance test, open a real CBCT study and describe a desired result in plain language. For example, ask to see a clearly visible dental structure in three dimensions, with its size and a short draft note for review. Let the model choose the steps. Check the actual viewport, draft objects and report text against the answer. Verify that no proposal becomes permanent without user acceptance. Test comparison only with a second compatible series or examination of the same patient. A successful interaction does not establish clinical accuracy.
+
+## Diagnosing rejected tool calls
+
+Open **Aktivitas** in the Copilot panel and expand **Lihat alasan penolakan**. Each rejected workstation action shows a reason, a code and a call ID. Match the ID with the agent's JSON warning on stderr (`copilot.tool.error`). The warning includes the provider, tool, sequence number within the turn, duration in milliseconds and, when relevant, shape, view and point count. It omits prompts, report text, images and coordinates. Use the local process logs for retention. A rejected action can be followed by a successful retry, so check the subsequent steps before concluding the turn failed.
+
+Open **Laporan** or **Citra & anotasi** to review proposals. Bulk actions only apply to the expanded group where the action was clicked.

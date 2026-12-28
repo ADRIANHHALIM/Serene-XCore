@@ -79,3 +79,20 @@ test('Gemini HTTP bridge requires its session bearer and serves workstation tool
   const result = await invoke('tools/call', { name: 'read_case', arguments: {} });
   assert.equal(result.content[0].text, 'read_case');
 });
+
+test('tool diagnostics accept known failure codes and reject arbitrary log data', async t => {
+  const server = createAgentServer({ userId: 3 }, {
+    verifyAuth: async () => ({ ok: true, authenticated: true, ownerKey: 'user:3', userId: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const notify = code => fetch('http://127.0.0.1:' + server.address().port + '/copilot/result', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ conversation: crypto.randomUUID(), call: crypto.randomUUID(), text: 'Rejected', error: true, code }),
+  });
+  // Valid payloads reach conversation lookup. Unrecognised codes fail before that.
+  for (const code of ['point_count', 'oblique_keyview', 'finding', undefined]) {
+    assert.equal((await notify(code)).status, 404);
+  }
+  assert.equal((await notify('free text')).status, 400);
+});

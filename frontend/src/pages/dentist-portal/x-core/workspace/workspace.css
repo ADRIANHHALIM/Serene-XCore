@@ -471,27 +471,34 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws .ws-talk-connection p { margin-top: 12px; color: var(--ws-dim); font-size: 15px; line-height: 1.5; }
 .ws-talk-connection.is-compact { min-height: auto; gap: 10px; }
 .ws .ws-talk-connection.is-compact h3 { font-size: 18px; }
-.ws-talk { --measure: 68ch; flex: 1; min-height: 0; padding: 0 16px 16px; overflow-y: auto; scroll-padding-top: 64px; }
+.ws-talk { --measure: 68ch; flex: 1; min-height: 0; padding: 0 16px 16px; overflow-y: auto; scroll-padding-top: 8px; }
 .ws-talk h3 { padding: 12px 0; color: var(--ws-text); font-size: 16px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
 .ws-talk-start { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-height: 100%; }
 .ws-talk-start h3 { margin-bottom: auto; }
 .ws-talk-start .ws-btn { height: auto; padding-block: 5px; border-color: transparent; text-align: left; }
 .ws-talk-start .ws-btn svg { color: var(--ws-accent-soft); }
 .ws-turn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0 -8px; padding: 0 8px 24px; user-select: text; }
-/* A person speaks from the right in a filled shape; the assistant answers from the left, bare and as wide as the
-   panel, because steps and pictures need the room. The question stays in sight while its answer is being read. */
-.ws .ws-turn > h3 { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-end; padding: 7px 0; background: var(--ws-bg); font-size: 14px; font-weight: 400; }
-.ws-turn > h3 > span { max-width: 85%; padding: 5px 12px; border-radius: 8px; background: var(--ws-tint); color: var(--ws-on-tint); }
-.ws-turn > h3 > span > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.ws .ws-turn > h3 { display: flex; justify-content: flex-end; padding: 8px 0; font-size: 14px; font-weight: 400; }
+.ws-turn > h3 > span { max-width: min(92%, 60ch); padding: 10px 14px; border-radius: 15px 15px 4px 15px; background: var(--ws-key); white-space: pre-wrap; }
 .ws .ws-turn > .ws-files { justify-content: flex-end; }
 /* Everything written starts at one edge, with the icons of the steps under it; what a step says hangs beside its icon. */
 .ws-trail { color: var(--ws-dim); font-size: 13px; line-height: 20px; }
-.ws-trail > summary { display: flex; align-items: center; gap: 6px; width: max-content; max-width: 100%; min-height: 24px; list-style: none; cursor: pointer; }
+.ws-trail > summary, .ws-review-group > summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px;
+  min-height: 32px; list-style: none; cursor: pointer;
+}
+.ws-trail > summary small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.ws-trail > summary span { font-weight: 500; color: var(--ws-text); }
+.ws-trail > summary .ws-refused-count, .ws-step-error > summary { color: var(--ws-warn); }
+.ws-step-error { overflow-wrap: anywhere; }
+.ws-step-error > summary { cursor: pointer; }
+.ws-step-error code { font-size: 11px; }
+.ws-turn[aria-busy=true] .ws-trail > summary > svg { color: var(--ws-accent-soft); }
 .ws-trail summary::-webkit-details-marker { display: none; }
 .ws-trail > summary:hover { color: var(--ws-text); }
-.ws-trail[open] > summary svg { transform: rotate(90deg); }
+.ws-review-group[open] > summary svg, .ws-trail[open] > summary svg { transform: rotate(90deg); }
 .ws .ws-trail > ol, .ws .ws-trail > ol > li > ul { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; }
-.ws .ws-trail > ol { gap: 18px; margin-top: 8px; }
+.ws .ws-trail > ol { gap: 18px; margin: 8px 0 0 4px; padding-left: 12px; border-left: 1px solid var(--ws-line); }
 .ws .ws-trail > ol > li > ul { gap: 8px; }
 .ws .ws-trail .ws-markdown + ul { margin-top: 8px; }
 .ws-trail[open] { margin-bottom: 8px; }
@@ -503,7 +510,7 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-trail .is-thought summary { display: -webkit-box; max-width: var(--measure); overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; list-style: none; white-space: pre-line; overflow-wrap: anywhere; cursor: pointer; }
 .ws-trail .is-thought [open] summary { -webkit-line-clamp: none; }
 .ws-trail .is-thought summary:hover { color: var(--ws-text); }
-.ws-trail .ws-trail-pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; margin-top: 6px; }
+.ws-trail .ws-trail-pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 6px; margin-top: 6px; }
 .ws-trail li button { position: relative; aspect-ratio: 1; min-width: 0; padding: 0; overflow: hidden; border: 0; border-radius: 3px; background: #000; cursor: pointer; }
 .ws-trail li button.is-wide { grid-column: span 2; aspect-ratio: auto; }
 .ws-trail li button:hover { outline: 1px solid var(--ws-dim); }
@@ -535,10 +542,19 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-talk-latest { position: relative; z-index: 1; flex: none; height: 0; }
 .ws-talk-latest .ws-btn { position: absolute; left: 50%; bottom: 10px; translate: -50% 0; border-radius: 50%; }
 .ws-talk-latest svg { rotate: 180deg; }
-.ws-drafts-all { display: flex; align-items: center; gap: 4px; min-height: 32px; margin-right: -8px; color: var(--ws-dim); }
-.ws-drafts-all span { margin-right: auto; }
-.ws .ws-drafts { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0 -8px; padding: 0; list-style: none; }
-.ws-drafts li { display: flex; align-items: center; min-height: 32px; padding-right: 2px; border-radius: 4px; }
+.ws-review { display: grid; gap: 8px; min-width: 0; margin-top: 4px; }
+.ws-review-group { min-width: 0; border: 1px solid var(--ws-line); border-radius: 10px; }
+.ws-review-group > summary { padding: 5px 12px; border-radius: 9px; font-size: 14px; }
+.ws-review-group > summary:hover { background: var(--ws-key); }
+.ws-review-group > summary strong { font-weight: 500; }
+.ws-review-group > summary span { margin-left: auto; font-size: 12px; color: var(--ws-dim); }
+.ws-drafts-all { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; padding: 8px; border-top: 1px solid var(--ws-line); font-size: 13px; }
+.ws .ws-drafts { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0 6px; list-style: none; }
+.ws-drafts li { display: flex; align-items: center; min-height: 40px; border-top: 1px solid var(--ws-line); font-size: 13px; }
+.ws-drafts li:has(p.ws-draft-main) { align-items: flex-start; padding: 5px 0; }
+.ws-drafts li:has(p.ws-draft-main) .ws-btn { margin-top: 2px; }
+.ws-drafts li > .ws-btn { flex: none; width: 28px; }
+.ws-drafts li > .ws-btn:first-of-type:not(.ws-draft-main):hover { color: var(--ws-accent-soft); }
 .ws-drafts li:is(:hover, .is-lit) { background: var(--ws-key); }
 .ws-drafts li.is-shown { background: var(--ws-tint); color: var(--ws-on-tint); }
 .ws-drafts li.is-shown :is(output, svg) { color: inherit; }
@@ -547,9 +563,9 @@ polygon.ws-implant-top { fill: var(--ws-wax); fill-opacity: 0.06; }
 .ws-drafts li.is-draft:not(.is-shown) .ws-draft-main svg { color: var(--ws-accent-soft); }
 .ws-draft-main span { padding: 6px 0; line-height: 20px; overflow-wrap: anywhere; }
 .ws-draft-main output { flex: none; margin-left: auto; color: var(--ws-dim); }
-p.ws-draft-main { align-items: flex-start; padding: 2px 8px; cursor: default; }
+p.ws-draft-main { align-items: flex-start; padding: 2px 6px; cursor: default; white-space: pre-wrap; }
 p.ws-draft-main svg { margin-top: 8px; }
-.ws-draft-main strong { display: block; font-weight: 600; }
+.ws-draft-main strong { display: block; margin-bottom: 4px; font-weight: 600; }
 .ws-talk-ask { display: flex; flex: none; flex-direction: column; margin: 0 16px 16px; padding: 5px; border: 1px solid var(--ws-line-strong); border-radius: 6px; background: var(--ws-field); }
 .ws-talk-ask:has(textarea:focus) { border-color: var(--ws-accent-soft); box-shadow: 0 0 0 1px var(--ws-accent-soft); }
 .ws-talk-ask > div { display: flex; align-items: center; min-width: 0; }

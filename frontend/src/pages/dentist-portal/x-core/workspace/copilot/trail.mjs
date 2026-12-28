@@ -21,8 +21,8 @@ const doingOf = (name, args) => ({
 export const withStep = (trail, { call, name, args = {} }) => [...trail, { kind: 'step', call, name, args, glyph: glyphOf(name, args), title: doingOf(name, args), more: '', working: true }];
 
 /** What a step came to, in the words of the workspace. */
-function outcome(trail, { name, args }, { text, error }) {
-  if (error) return { more: copy.refused, refused: text };
+function outcome(trail, { name, args }, { text, error, code }) {
+  if (error) return { more: copy.refused, refused: text, code };
   const got = JSON.parse(text);
   const named = (ref) => trail.find((step) => step.ref === ref)?.object || '';
   const about = [got.name, got.value?.replaceAll(' ', '\u00a0')].filter(Boolean).join(', '); // a number stays with its unit
@@ -81,5 +81,5 @@ export function readTrail(trail) {
   }
   const drawn = new Set(trail.flatMap(({ ref }) => ref ?? []));
   trail.filter(({ name, refused }) => name === 'erase' && !refused).forEach(({ args }) => drawn.delete(args.ref));
-  return { answer, groups, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
+  return { answer, groups, refused: trail.filter((step) => step.refused).length, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
 }

@@ -123,7 +123,11 @@ export function createTalk() {
           const { about, look, sent } = await unlessStopped(mine.act(event.name, event.args, signal), signal);
           putDown();
           change((turn) => ({ trail: endStep(turn.trail, event.call, sent, look), about: [...new Set([...turn.about, ...[about ?? []].flat()])] }));
-          await post('result', { conversation: mine.conversation, call: event.call, ...sent }, signal);
+          const result = await post('result', { conversation: mine.conversation, call: event.call, ...sent }, signal);
+          if (!result.ok) {
+            console.warn('[Copilot] Hasil alat tidak diterima', { call: event.call, tool: event.name, status: result.status });
+            return fail('failed');
+          }
           if (event.name === 'show' && !sent.error) { const { layout, maximized, crosshair, view, jaw, filter, facing, selectedId } = desk.state; put = { image: desk.image?.key, look: { layout, maximized, crosshair, view, jaw, filter, facing }, id: selectedId }; }
         } else if (event.type === 'done') {
           ended = true;

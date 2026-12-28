@@ -22,7 +22,7 @@ const copy = t.report;
  * the official PDF, which is made from exactly this: every number and picture is worked
  * out now, from the scan and the current plan.
  */
-export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose }) {
+export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose, onReview, pendingWords = 0 }) {
   const { volume } = state;
   const [words, setWords] = useState(() => typedFor(study) || NO_WORDS);
   const [left, setLeft] = useState([]);
@@ -116,6 +116,11 @@ export default function Report({ study, state, comparison, far, instance, saved,
     <div ref={alone} className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
       <div className="ws-report-bar">
         <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
+        {pendingWords > 0 && (
+          <button type="button" className="ws-btn" disabled={busy} title={copy.draftsHint} onClick={onReview}>
+            <Glyph of="assistant" size={16} />{copy.reviewDrafts(pendingWords)}
+          </button>
+        )}
         <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (readOnly && savedReport.reportsDenied && 'Laporan PDF tidak disertakan dalam izin share ini.') || (!patient && !readOnly && copy.noPatient)}</p>
         <button type="button" className="ws-btn" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
         {work?.url

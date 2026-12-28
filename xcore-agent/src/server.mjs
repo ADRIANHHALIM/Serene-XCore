@@ -15,7 +15,8 @@ const File = z.strictObject({ type: z.enum(['image/jpeg', 'text/plain']), data: 
 const Provider = z.enum(['codex', 'claude', 'gemini']);
 const Question = z.strictObject({ provider: Provider.optional(), conversation: z.uuid(), question: z.string().trim().min(1).max(20000), model: z.string().optional(), effort: z.string().optional(), files: z.array(File).optional() });
 /** What came of one call: words for the assistant and, when it looked, the picture. */
-const Result = z.strictObject({ conversation: z.uuid(), call: z.uuid(), text: z.string().max(200000), image: z.base64().optional(), error: z.boolean().optional() });
+const Result = z.strictObject({ conversation: z.uuid(), call: z.uuid(), text: z.string().max(200000), image: z.base64().optional(), error: z.boolean().optional(),
+  code: z.enum(['refused', 'unknown_picture', 'volume_points', 'curved_points', 'point_bounds', 'tooth', 'finding', 'point_count', 'oblique_keyview', 'workspace_error']).optional() });
 
 const hostOf = (text) => { try { return new URL(text).hostname; } catch { return ''; } };
 /** Only pages of this machine: neither another site in the browser nor another name for this address. */

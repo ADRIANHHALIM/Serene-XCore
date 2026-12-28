@@ -124,6 +124,11 @@ export function openConversation(config, { conversationId, onUsage }) {
     if (!pending) return false;
     waiting.delete(id);
     clearTimeout(pending.timer);
+    if (value.error && !current?.stopped) {
+      // Do not log case data, images, free text or raw tool arguments.
+      console.warn(JSON.stringify({ event: 'copilot.tool.error', call: id, provider: config.adapter.provider,
+        ...pending.info, elapsedMs: Date.now() - pending.started, code: value.code || 'refused' }));
+    }
     pending.resolve(value);
     return true;
   }
@@ -132,8 +137,9 @@ export function openConversation(config, { conversationId, onUsage }) {
     current.calls++;
     const id = randomUUID();
     return new Promise(resolve => {
-      const timer = setTimeout(() => answerCall(id, { text: 'Workspace tidak menjawab.', error: true }), 120000);
-      waiting.set(id, { resolve, timer });
+      const timer = setTimeout(() => answerCall(id, { text: 'Workspace tidak menjawab.', error: true, code: 'timeout' }), 120000);
+      waiting.set(id, { resolve, timer, started: Date.now(),
+        info: { tool: name, kind: args.kind, view: args.view, pointCount: args.points?.length, sequence: current.calls } });
       current.tell({ type: 'call', name, args, call: id });
     });
   }

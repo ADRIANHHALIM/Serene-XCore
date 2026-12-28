@@ -107,18 +107,20 @@ function Files({ files, onRemove = null }) {
 
 function Turn({ turn: { question, files, trail, about, status, reason, fresh, began, took }, talk, sides }) {
   const working = status === 'working';
-  const { answer, groups, seen, drawn } = useMemo(() => readTrail(trail), [trail]);
+  const { answer, groups, seen, drawn, refused } = useMemo(() => readTrail(trail), [trail]);
+  const activity = working && trail.at(-1)?.kind === 'step' ? trail.at(-1).title : copy.way;
   const came = [!working && copy.took(took), seen && copy.pictures(seen), drawn && copy.sketches(drawn)].filter(Boolean).join(' · ');
   return (
     <div className="ws-turn" aria-busy={working}>
       {fresh && <p className="ws-note" role="status">{copy.forgot}</p>}
-      <h3 title={question}><span><span><span className="sr-only">{copy.you}: </span>{question}</span></span></h3>
+      <h3><span><span className="sr-only">{copy.you}: </span>{question}</span></h3>
       <Files files={files} />
       <h4 className="sr-only">{copy.reply}</h4>
       {groups.length > 0 && (
-        // Open while it happens, folded above the answer afterwards.
-        <details key={String(working)} className="ws-trail" open={working}>
-          <summary><Glyph of="more" size={9} />{came || copy.way}</summary>
+        <details className="ws-trail">
+          <summary><Glyph of="more" size={9} /><span>{activity}</span>
+            {came && <small>{came}</small>}
+            {refused > 0 && <small className="ws-refused-count">{copy.refusedCount(refused)}</small>}</summary>
           <ol>
             {groups.map(({ said, rows }, i) => (
               <li key={i}>
@@ -155,10 +157,16 @@ function Row({ row, live, onSee }) {
     );
   }
   return (
-    <li className={row.working ? 'is-working' : ''} title={row.refused}>
+    <li className={row.working ? 'is-working' : ''}>
       <Glyph of={row.glyph} size={16} />
       <span>{row.title}{row.working && '…'}</span>
-      {row.more && <small>{row.more}</small>}
+      {row.refused ? (
+        <details className="ws-step-error">
+          <summary>{row.more}</summary>
+          <p>{row.refused}</p>
+          <code>{[row.code, row.call].filter(Boolean).join(' · ')}</code>
+        </details>
+      ) : row.more && <small>{row.more}</small>}
       {row.pictures?.length > 0 && (
         <div className="ws-trail-pictures">
           {row.pictures.map(({ call, image, look, wide, name, about }) => (
@@ -186,22 +194,41 @@ function Drawn({ of, talk, sides }) {
     return { object, side, old, draft, all: [...objects, ...proposals], fixed: draft && (!side.may(object) || Boolean(old?.locked)) };
   }).filter(Boolean);
   if (!found.length) return null;
-  const drafts = found.filter(({ draft }) => draft);
-  const free = drafts.filter(({ fixed }) => !fixed);
-  const refuse = (list) => sides.forEach(({ state: { proposals }, dispatch }) => { const ids = proposals.filter(({ id }) => list.some(({ object }) => object.id === id)).map(({ id }) => id); if (ids.length) dispatch({ type: 'clear', ids }); });
   return (
-    <section aria-label={copy.drafts}>
+    <section className="ws-review" aria-label={copy.drafts}>
+      {[true, false].map((report) => {
+        const items = found.filter(({ object }) => (object.kind === 'words') === report);
+        if (!items.length) return null;
+        return <ReviewGroup key={String(report)} title={report ? copy.reportDraft : copy.visualDraft} items={items} talk={talk} sides={sides} />;
+      })}
+    </section>
+  );
+}
+
+function ReviewGroup({ title, items, talk, sides }) {
+  const drafts = items.filter(({ draft }) => draft);
+  const free = drafts.filter(({ fixed }) => !fixed);
+  const refuse = (list) => sides.forEach(({ state: { proposals }, dispatch }) => {
+    const ids = proposals.filter(({ id }) => list.some(({ object }) => object.id === id)).map(({ id }) => id);
+    if (ids.length) dispatch({ type: 'clear', ids });
+  });
+  return (
+    <details className="ws-review-group" data-review={items[0].object.kind === 'words' && drafts.length ? 'report' : undefined}>
+      <summary>
+        <Glyph of="more" size={10} />
+        <strong>{title}</strong>
+        <span>{drafts.length ? copy.waiting(drafts.length) : copy.objects(items.length)}</span>
+      </summary>
+      <ul className="ws-drafts">
+        {items.map((one) => <Line key={one.object.id} {...one} talk={talk} onRefuse={() => refuse([one])} />)}
+      </ul>
       {drafts.length > 1 && (
         <div className="ws-drafts-all">
-          <span>{copy.waiting(drafts.length)}</span>
-          <button type="button" className="ws-btn is-small is-quiet" disabled={!free.length} onClick={() => talk.accept(free.map(({ object }) => object.id))}><Glyph of="pass" size={16} />{copy.acceptAll}</button>
-          <button type="button" className="ws-btn is-small is-quiet" onClick={() => refuse(drafts)}><Glyph of="close" size={14} />{copy.discardAll}</button>
+          <button type="button" className="ws-btn is-small is-quiet" onClick={() => refuse(drafts)}>{copy.discardAll}</button>
+          <button type="button" className="ws-btn is-small" disabled={!free.length} onClick={() => talk.accept(free.map(({ object }) => object.id))}><Glyph of="pass" size={15} />{copy.acceptAll} ({free.length})</button>
         </div>
       )}
-      <ul className="ws-drafts">
-        {found.map((one) => <Line key={one.object.id} {...one} talk={talk} onRefuse={() => refuse([one])} />)}
-      </ul>
-    </section>
+    </details>
   );
 }
 

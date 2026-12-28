@@ -387,6 +387,17 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [canPlan, flat, readOnly, run]);
 
   const closeDialog = useCallback(() => setDialog(null), []);
+  const reviewWords = () => {
+    closeDialog();
+    if (!state.copilot) dispatch({ type: 'copilot' });
+    requestAnimationFrame(() => {
+      const group = [...document.querySelectorAll('#ws-copilot [data-review="report"]')].at(-1);
+      if (!group) return;
+      group.open = true;
+      group.querySelector('summary').focus({ preventScroll: true });
+      group.scrollIntoView({ block: 'start' });
+    });
+  };
   const closeMenu = useCallback(() => setMenu(null), []);
   // Moving the old plan over also answers the offer for good.
   const adopting = useRef(false);
@@ -431,7 +442,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
-      {dialog === 'report' && <Report study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
+      {dialog === 'report' && <Report onReview={reviewWords} pendingWords={state.proposals.filter((o) => o.kind === 'words' && talk.get().turns.some((turn) => turn.about.includes(o.id))).length} study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
       <RegionCaptureOverlay
         active={regionCaptureActive}
         capturing={captureSaving}

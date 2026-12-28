@@ -8,7 +8,6 @@ import ApprovalPanel from './panels/ApprovalPanel';
 import ComparePanel from './panels/ComparePanel';
 import AgentHand from './AgentHand';
 import Copilot from './Copilot';
-import { COPILOT_READY } from '../copilot/talk';
 import useTalk from '../copilot/useTalk';
 import { FIRST_PANEL, PANEL_WIDTH, PANELS } from '../panelRegistry.mjs';
 import { getCommand } from '../toolRegistry.mjs';
@@ -68,7 +67,7 @@ export default function SideRail(props) {
         <Copilot
           state={state}
           dispatch={dispatch}
-          talk={COPILOT_READY ? talk : null}
+          talk={talk}
           sides={[
             { state, dispatch, may: ({ kind }) => !props.readOnly && (!['implant', 'nerve'].includes(kind) || props.canPlan) },
             ...(other ? [{ state: other.state, dispatch: other.dispatch, focus: there?.dispatch, may: () => !other.readOnly, name: props.compare?.date }] : []),

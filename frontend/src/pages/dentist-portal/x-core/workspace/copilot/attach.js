@@ -1,5 +1,5 @@
 /** What a person may hand to the assistant, and how it is made ready to go. */
-export const ACCEPTS = 'image/*,.pdf,.txt,.csv';
+export const ACCEPTS = 'image/*,.txt,.csv';
 export const MOST_BYTES = 20 * 1024 * 1024; // of everything attached to one question
 const LONGEST = 2560; // more than this is made smaller on the other side anyway
 
@@ -22,7 +22,7 @@ async function pictureFrom(file) {
 
 /** Rejects what the assistant cannot read. The name stays on this side: it is often that of a patient. */
 export async function readFile(file) {
-  const type = (file.type.startsWith('image/') && 'image/jpeg') || (/\.pdf$/i.test(file.name) && 'application/pdf') || (/\.(txt|csv)$/i.test(file.name) && 'text/plain');
+  const type = (file.type.startsWith('image/') && 'image/jpeg') || (/\.(txt|csv)$/i.test(file.name) && 'text/plain');
   if (!type || !file.size) throw new TypeError('format');
   const blob = type === 'image/jpeg' ? await pictureFrom(file) : file;
   const data = await bytesOf(blob);

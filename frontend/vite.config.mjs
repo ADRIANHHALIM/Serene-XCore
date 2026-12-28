@@ -173,8 +173,7 @@ export default defineConfig({
     host: '0.0.0.0',
     strictPort: true,
     proxy: {
-      // The draft of the assistant, a program of its own on this computer: see xcore-agent.
-      ...(process.env.VITE_COPILOT_PROXY ? { '/copilot/': { target: process.env.VITE_COPILOT_PROXY, changeOrigin: true } } : {}),
+      '/copilot/': { target: process.env.VITE_COPILOT_PROXY || backendTarget, changeOrigin: true },
       '/api': {
         target: backendTarget,
         changeOrigin: true,

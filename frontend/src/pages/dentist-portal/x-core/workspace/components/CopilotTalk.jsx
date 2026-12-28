@@ -3,7 +3,8 @@ import Glyph from './Glyph';
 import { DropButton } from './Menu';
 import { nameOf, valueOf } from '../describe.mjs';
 import { ACCEPTS } from '../copilot/attach';
-import { blocksOf, readTrail } from '../copilot/trail.mjs';
+import CopilotMarkdown from './CopilotMarkdown';
+import { readTrail } from '../copilot/trail.mjs';
 import { usePointing } from '../state/pointed';
 import { t } from '../strings.id.mjs';
 
@@ -12,6 +13,8 @@ const copy = t.copilot;
 /** Questions and answers about the open case. What an answer drew waits under it for a yes or no. */
 export default function CopilotTalk({ talk, sides, dispatch }) {
   const { turns, busy, send, sendWritten, written: { draft, files, trouble, unsent, reading }, write, attach, detach, stop, models, model, effort } = talk;
+  const ready = talk.connection === 'ready';
+  const connection = copy.connection[talk.connection];
   const pickRef = useRef(null);
   const endRef = useRef(null);
   const last = turns.at(-1);
@@ -33,16 +36,26 @@ export default function CopilotTalk({ talk, sides, dispatch }) {
   return (
     <>
       <div className="ws-talk" role="log" aria-label={copy.title} onScroll={scrolled}>
-        {!turns.length && (
+        {ready && !turns.length && (
           <div className="ws-talk-start">
             <h3>{copy.empty}</h3>
             {copy.starts.map((start) => <button key={start} type="button" className="ws-btn" onClick={() => send(start)}><Glyph of="assistant" size={16} />{start}</button>)}
           </div>
         )}
         {turns.map((turn) => <Turn key={turn.id} turn={turn} talk={talk} sides={sides} />)}
+        {!ready && (
+          <div className={`ws-talk-connection${turns.length ? ' is-compact' : ''}`}>
+            <div role="status">
+              <h3>{connection.title}</h3>
+              {connection.detail && <p>{connection.detail}</p>}
+            </div>
+            {talk.connection !== 'checking' && <button type="button" className="ws-btn is-plate" onClick={talk.meet}>{copy.retry}</button>}
+          </div>
+        )}
         <span ref={endRef} />
       </div>
       {away && <div className="ws-talk-latest"><button type="button" className="ws-btn is-icon" aria-label={copy.latest} title={copy.latest} onClick={toEnd}><Glyph of="send" size={16} /></button></div>}
+      {unsent && <p className="ws-note ws-talk-trouble" role="alert">{copy.unsent}</p>}
       {trouble && <p className="ws-note ws-talk-trouble" role="alert">{trouble}</p>}
       <form
         className="ws-talk-ask"
@@ -69,7 +82,7 @@ export default function CopilotTalk({ talk, sides, dispatch }) {
           {effort && <DropButton className="is-quiet is-pick" label={copy.effort} text={copy.efforts[effort] || effort} items={model.efforts.map((id) => ({ id, name: copy.efforts[id] || id, checked: id === effort, onPress: () => dispatch({ type: 'copilotEffort', effort: id }) }))} />}
           {busy
             ? <button type="button" className="ws-btn is-icon" aria-label={copy.stop} title={copy.stop} onClick={stop}><Glyph of="halt" size={18} /></button>
-            : <button type="submit" className="ws-btn is-icon is-plate" disabled={!draft.trim() || reading > 0} aria-label={unsent ? copy.again : copy.send} title={unsent ? copy.again : copy.send}><Glyph of={unsent ? 'redo' : 'send'} size={18} /></button>}
+            : <button type="submit" className="ws-btn is-icon is-plate" disabled={!ready || !draft.trim() || reading > 0} aria-label={unsent ? copy.again : copy.send} title={unsent ? copy.again : copy.send}><Glyph of={unsent ? 'redo' : 'send'} size={18} /></button>}
         </div>
       </form>
     </>
@@ -109,14 +122,14 @@ function Turn({ turn: { question, files, trail, about, status, reason, fresh, be
           <ol>
             {groups.map(({ said, rows }, i) => (
               <li key={i}>
-                {said && <p>{said.replaceAll('**', '').trim()}</p>}
+                {said && <CopilotMarkdown text={said} />}
                 {rows.length > 0 && <ul>{rows.map((row, k) => <Row key={row.call || k} row={row} live={working && !answer && i === groups.length - 1 && k === rows.length - 1} onSee={talk.see} />)}</ul>}
               </li>
             ))}
           </ol>
         </details>
       )}
-      {answer && <div className="ws-answer">{blocksOf(answer).map(({ text, items }, i) => (items ? <ul key={i}>{items.map((item, k) => <li key={k}>{item}</li>)}</ul> : <p key={i}>{text}</p>))}</div>}
+      {answer && <CopilotMarkdown text={answer} streaming={working} />}
       <Drawn of={about} talk={talk} sides={sides} />
       {working && <p className="ws-note ws-turn-now" role="status"><Glyph of="assistant" size={16} />{copy.working}<Since began={began} /></p>}
       {status === 'failed' && <p className="ws-note" role="status">{copy.failed[reason] || copy.failed.failed}</p>}
@@ -137,7 +150,7 @@ function Row({ row, live, onSee }) {
     return (
       <li className="is-thought">
         <Glyph of="assistant" size={16} />
-        <details key={String(live)} open={live}><summary>{row.text.replaceAll('**', '').trim()}</summary></details>
+        <details key={String(live)} open={live}><summary><CopilotMarkdown text={row.text} streaming={live} /></summary></details>
       </li>
     );
   }
@@ -147,7 +160,7 @@ function Row({ row, live, onSee }) {
       <span>{row.title}{row.working && '…'}</span>
       {row.more && <small>{row.more}</small>}
       {row.pictures?.length > 0 && (
-        <div>
+        <div className="ws-trail-pictures">
           {row.pictures.map(({ call, image, look, wide, name, about }) => (
             <button key={call} type="button" className={wide ? 'is-wide' : ''} aria-label={copy.seen(about)} title={copy.seen(about)} onClick={() => onSee(look)}><img src={image} alt="" />{name && <small>{name}</small>}</button>
           ))}

@@ -1,5 +1,9 @@
-import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/server';
+
+const tool = (name, description, schema, handler, options) => ({
+  name, description, inputSchema: z.object(schema), handler, ...options,
+});
 
 const ref = z.string().max(8).describe('ref objek atau draf, misalnya o3');
 const picture = z.string().max(8).describe('nama citra dari look, misalnya p2');
@@ -89,3 +93,11 @@ const contentOf = ({ text, image, error }) => ({
   content: [{ type: 'text', text }, ...(image ? [{ type: 'image', data: image, mimeType: 'image/jpeg' }] : [])],
   ...(error ? { isError: true } : {}),
 });
+
+export function caseServer(ask) {
+  const server = new McpServer({ name: 'case', version: '1.0.0' });
+  for (const { name, handler, ...definition } of toolsFor(ask)) {
+    server.registerTool(name, definition, handler);
+  }
+  return server;
+}

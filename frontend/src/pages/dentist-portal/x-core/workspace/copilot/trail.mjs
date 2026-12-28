@@ -83,21 +83,3 @@ export function readTrail(trail) {
   trail.filter(({ name, refused }) => name === 'erase' && !refused).forEach(({ args }) => drawn.delete(args.ref));
   return { answer, groups, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
 }
-
-/** Plain writing as paragraphs and lists: marked lines, and lines under one that ends in a colon. */
-export function blocksOf(writing) {
-  const blocks = [];
-  for (const part of writing.replaceAll('**', '').split(/\n\s*\n/)) {
-    let listed = false;
-    for (const line of part.split('\n').map((one) => one.trim()).filter(Boolean)) {
-      const mark = /^[-•*]\s+/;
-      if (listed || mark.test(line)) {
-        if (!blocks.at(-1)?.items || !listed) blocks.push({ items: [] });
-        listed = true;
-        blocks.at(-1).items.push(line.replace(mark, ''));
-      } else { blocks.push({ text: line }); listed = line.endsWith(':') ? 'next' : false; }
-      if (listed === 'next') { blocks.push({ items: [] }); listed = true; }
-    }
-  }
-  return blocks.filter(({ items }) => !items || items.length);
-}

@@ -16,7 +16,7 @@ export const Tip = ({ children, keys = null }) => <span className="ws-tip" aria-
  *   { id, glyph, name, keys, hint, checked, disabled, onPress }
  * with `swatch` [black, white], as shares of the full range, in place of a glyph.
  */
-export default function Menu({ label, items, left, top, anchor = null, onClose }) {
+export default function Menu({ label, items, left, top, anchor = null, onClose, className = '' }) {
   const ref = useRef(null);
   const [at, setAt] = useState({ left, top });
   useLayoutEffect(() => {
@@ -27,7 +27,7 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
     setAt({ left: Math.max(8, Math.min(left, window.innerWidth - offsetWidth - 8)), top: up ? key.top - offsetHeight - 5 : Math.max(8, Math.min(top, window.innerHeight - offsetHeight - 8)) });
   }, [anchor, left, top]);
   useEffect(() => {
-    (ref.current.querySelector('[aria-checked="true"]') || ref.current.querySelector('button'))?.focus({ preventScroll: true });
+    (ref.current.querySelector('[aria-checked="true"]:not(:disabled)') || ref.current.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
     const close = ({ target }) => { if (!ref.current?.contains(target) && !anchor?.contains(target)) onClose(); };
     window.addEventListener('pointerdown', close, true);
     window.addEventListener('scroll', close, true); // its place counts from the key, which moves
@@ -47,7 +47,7 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
   // Hung on the workspace itself: inside a bar that is moved into place, its position would
   // count from that bar and the menu would open somewhere off the screen.
   return createPortal(
-    <div ref={ref} className="ws-menu" role="menu" aria-label={label} style={at} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()}>
+    <div ref={ref} className={`ws-menu ${className}`} role="menu" aria-label={label} style={at} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()}>
       {items.map((item, i) => (item ? (
         <button
           key={item.id}
@@ -59,7 +59,7 @@ export default function Menu({ label, items, left, top, anchor = null, onClose }
           disabled={item.disabled}
           onClick={() => { leave(); item.onPress(); }}
         >
-          {item.swatch ? <Swatch range={item.swatch} /> : item.glyph && <Glyph of={item.glyph} size={18} />}<span>{item.name}</span>{item.keys && <Key of={item.keys} />}
+          {item.swatch ? <Swatch range={item.swatch} /> : item.glyph && <Glyph of={item.glyph} size={18} />}<span>{item.name}</span>{item.status && <small className="ws-menu-status">{item.status}</small>}{item.keys && <Key of={item.keys} />}
         </button>
       ) : <hr key={`line-${i}`} />))}
     </div>,
@@ -80,7 +80,7 @@ export const Opens = () => <Glyph of="more" size={9} className="ws-opens" />;
  * A key that opens a menu just below itself. It shows what is chosen there, never what it
  * is called: `text`, or else `label`. With `sign` it is a sign alone, and its name waits.
  */
-export function DropButton({ glyph = null, label, text = null, items, hint = label, disabled = false, sign = false, className = 'is-drop' }) {
+export function DropButton({ glyph = null, label, text = null, items, hint = label, disabled = false, sign = false, className = 'is-drop', menuClassName }) {
   const [anchor, setAnchor] = useState(null);
   const box = anchor?.getBoundingClientRect();
   const key = (
@@ -89,7 +89,7 @@ export function DropButton({ glyph = null, label, text = null, items, hint = lab
         {glyph && <Glyph of={glyph} size={18} />}{!sign && <span>{text ?? label}</span>}{glyph !== 'dots' && <Opens />}
       </button>
       {sign && <Tip>{hint}</Tip>}
-      {anchor && <Menu label={label} items={items} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} />}
+      {anchor && <Menu className={menuClassName} label={label} items={items} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} />}
     </>
   );
   return sign ? <span className="ws-tool">{key}</span> : key;

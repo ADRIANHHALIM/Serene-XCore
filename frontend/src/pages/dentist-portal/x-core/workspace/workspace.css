@@ -909,6 +909,21 @@ html .ws-report :is(header, section, footer, article) { background: none; color:
 .ws-report th:nth-child(4) { width: 122px; }
 .ws-report th:last-child { width: 56px; padding-right: 0; }
 .ws-report td strong { display: block; }
+.ws-report .ws-evidence-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 40px;
+  height: 26px; margin: -4px 0; border: 0; border-radius: 5px; cursor: pointer;
+  font: inherit; font-weight: 600; color: var(--ws-accent-over); background: var(--ws-tint);
+}
+.ws-report .ws-evidence-link:hover { color: white; background: var(--ws-accent-over); }
+.ws-figure-print { display: none; }
+.ws.ws-evidence { z-index: 92; display: flex; flex-direction: column; gap: 0; }
+.ws-evidence-bar { display: flex; align-items: center; gap: 14px; padding: 8px 12px; background: var(--ws-bg); }
+.ws-evidence-bar strong { flex: none; font-weight: 600; }
+.ws-evidence-bar span { color: var(--ws-dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media print {
+  .ws-figure-print { display: inline; }
+  .ws.ws-evidence { display: none !important; }
+}
 .ws-report .ws-report-compared :is(th, td):nth-child(2) { width: auto; }
 .ws-report .ws-report-compared :is(th, td):nth-child(n + 3) { width: 104px; }
 .ws-report .ws-report-compared :is(th, td):last-child { width: 56px; }

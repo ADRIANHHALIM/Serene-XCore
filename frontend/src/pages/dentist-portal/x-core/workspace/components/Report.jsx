@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Glyph from './Glyph';
 import { StillPane } from './CompareStage';
@@ -9,6 +9,7 @@ import { loadAccessibleCaseReport, makeReport, openCaseReportPdf, patientOf } fr
 import { rasterize } from '../raster.mjs';
 import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
 import { drawnOn, findingOf, ON_PAPER, openPoints, planFigures, renumbered, techniqueOf } from '../state/figures.mjs';
+import { workspaceReducer } from '../state/workspaceState.mjs';
 import { toRecord } from '../state/measurements.mjs';
 import { toPictureRecord } from '../state/pictureRecords.mjs';
 import { keepTyped, NO_WORDS, typedFor, wordsFor } from '../state/reportWords.mjs';
@@ -25,6 +26,7 @@ const copy = t.report;
 export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose, onReview, pendingWords = 0 }) {
   const { volume } = state;
   const [words, setWords] = useState(() => typedFor(study) || NO_WORDS);
+  const [evidence, setEvidence] = useState(null);
   const [left, setLeft] = useState([]);
   const [work, setWork] = useState(null); // { step, all } | { version, url } | { problem }
   const [savedReport, setSavedReport] = useState({ caseId: null, reports: [], reportsDenied: false });
@@ -61,12 +63,13 @@ export default function Report({ study, state, comparison, far, instance, saved,
     const onKeyDown = (event) => {
       if (event.key !== 'Escape' || busy) return;
       event.stopPropagation();
-      if (event.target.tagName === 'TEXTAREA') event.target.blur();
+      if (evidence) setEvidence(null);
+      else if (event.target.tagName === 'TEXTAREA') event.target.blur();
       else onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [busy, onClose]);
+  }, [busy, onClose, evidence]);
   useEffect(() => () => { if (work?.url) URL.revokeObjectURL(work.url); }, [work?.url]);
 
   const inWhich = (id) => { const at = shown.findIndex((figure) => figure.pairs?.some(({ here }) => here.id === id)); return (at < 0 ? shown.findIndex(({ objects }) => objects.some((object) => object.id === id)) : at) + 1 || null; };
@@ -146,7 +149,18 @@ export default function Report({ study, state, comparison, far, instance, saved,
         {rows.length > 0 && (
           <table>
             <thead><tr><th>{copy.number}</th><th>{copy.place}</th><th>{copy.finding}</th><th>{copy.result}</th><th>{copy.figure}</th></tr></thead>
-            <tbody>{rows.map(({ key, number, teeth, title, text, index }) => <tr key={key}><td>{number}</td><td>{teeth.join(', ') || copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>{index + 1}</td></tr>)}</tbody>
+            <tbody>{rows.map(({ key, number, teeth, title, text, index, object }) => <tr key={key}><td>{number}</td><td>{teeth.join(', ') || copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>
+              {object?.points?.length ? (
+                <>
+                  <button type="button" className="ws-evidence-link" disabled={busy} title={copy.seeFigure(index + 1)}
+                    aria-label={copy.seeFigure(index + 1) + ', ' + (title || text)}
+                    onClick={() => setEvidence({ id: object.id, figure: index + 1, label: [title, text].filter(Boolean).join(' · ') })}>
+                    {index + 1}<Glyph of="more" size={11} />
+                  </button>
+                  <span className="ws-figure-print">{index + 1}</span>
+                </>
+              ) : index + 1}
+            </td></tr>)}</tbody>
           </table>
         )}
         {changes.length > 0 && (
@@ -179,6 +193,28 @@ export default function Report({ study, state, comparison, far, instance, saved,
         ))}
         {left.length > 0 && <button type="button" className="ws-btn ws-report-back" onClick={() => { setWork(null); setLeft([]); }}>{copy.putBack(left.length)}</button>}
       </article>
+      {evidence && <Evidence state={state} evidence={evidence} onBack={() => setEvidence(null)} />}
+    </div>,
+    document.body,
+  );
+}
+
+/** The sheet stays mounted. Navigating the source never edits the study or the report. */
+function Evidence({ state, evidence, onBack }) {
+  const alone = useAlone();
+  const [view, dispatch] = useReducer(workspaceReducer, state, (initial) =>
+    workspaceReducer({ ...initial, ...ON_PAPER, proposals: [], hiddenIds: initial.hiddenIds.filter(id => id !== evidence.id) },
+      { type: 'focus', id: evidence.id }));
+  const lut = useMemo(() => buildWindowLut(view.volume, view.window), [view.volume, view.window]);
+  useEffect(() => { alone.current.querySelector('button').focus({ preventScroll: true }); }, [alone]);
+  return createPortal(
+    <div className="ws ws-evidence" ref={alone} role="dialog" aria-modal="true" aria-label={copy.seeFigure(evidence.figure)}>
+      <div className="ws-evidence-bar">
+        <button type="button" className="ws-btn" onClick={onBack}><Glyph of="back" size={16} />{copy.backToReport}</button>
+        <strong>{copy.figure} {evidence.figure}</strong>
+        <span>{evidence.label}</span>
+      </div>
+      <Stage state={view} dispatch={dispatch} lut={lut} readOnly review />
     </div>,
     document.body,
   );

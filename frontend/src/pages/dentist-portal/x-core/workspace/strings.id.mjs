@@ -457,6 +457,8 @@ export const t = Object.freeze({
     heading: 'Laporan analisis radiografi klinis',
     draft: 'draf',
     close: 'Kembali ke citra',
+    seeFigure: (n) => `Buka temuan pada gambar ${n}`,
+    backToReport: 'Kembali ke laporan',
     reviewDrafts: (n) => `Tinjau ${n} draf di Copilot`,
     draftsHint: 'Bagian laporan dari Copilot baru muncul di sini setelah kamu menerimanya.',
     print: 'Cetak',

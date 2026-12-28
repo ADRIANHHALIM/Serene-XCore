@@ -13,7 +13,7 @@ const silent = { set: () => {} };
  * All pictures of the current layout. With `still` it is a picture of a saved view for
  * the report: the same drawing code on the same data, without anything to operate.
  */
-export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, bare = false, hover = silent, run, onMenu, snapshotRef, still = false }) {
+export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, bare = false, hover = silent, run, onMenu, snapshotRef, review = false, still = false }) {
   const stageRef = useRef(null);
   const [places] = useState(createPlaces);
   // Held down for a look at the picture alone; nothing is really switched off.
@@ -22,12 +22,12 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   useLayoutEffect(() => {
     // At once, not a frame later: otherwise the old picture is seen stretched to the new size.
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-      const beside = still ? 0 : ['ws-panel', 'ws-copilot'].reduce((sum, id) => sum + (document.getElementById(id)?.offsetWidth ?? 0), 0);
+      const beside = still || review ? 0 : ['ws-panel', 'ws-copilot'].reduce((sum, id) => sum + (document.getElementById(id)?.offsetWidth ?? 0), 0);
       flushSync(() => setSize({ width, height, beside }));
     });
     observer.observe(stageRef.current);
     return () => observer.disconnect();
-  }, [still]);
+  }, [still, review]);
 
   const { volume, layout } = state;
   const panes = visiblePanes(state);
@@ -67,7 +67,7 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
         </div>
       ))}
       {lines && !still && <Borders height={size.height} shares={shares} lines={lines} linked={layout === 'mpr' || layout === 'tmj'} onSplit={(next) => dispatch({ type: 'split', split: next })} />}
-      {!still && !bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
+      {!still && !review && !bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
     </main>
   );
 }

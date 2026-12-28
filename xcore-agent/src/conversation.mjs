@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createSdkMcpServer, query as startAgent } from '@anthropic-ai/claude-agent-sdk';
 import { INSTRUCTIONS } from './instructions.mjs';
 import { toolsFor } from './tools.mjs';
+import { createConversationUsageTracker } from './usage.mjs';
 
 const STOP_MS = 10000; // a stopped answer that has not ended by then takes the conversation with it
 const WAIT_MS = 120000; // finding the edge of a large volume takes a while
@@ -89,11 +90,16 @@ export async function modelsFor(config, { start = startAgent } = {}) {
 }
 
 /** One conversation about one open case. It answers one question at a time. */
-export function openConversation(config, { start = startAgent } = {}) {
-  let asked = null; // the question being answered: { tell, answered, finish }
+export function openConversation(config, { start = startAgent, conversationId = randomUUID(), onUsage = null } = {}) {
+  let asked = null; // the question being answered: { tell, answered, finish, usageTurn }
   let using = { model: config.model, effort: config.effort };
   const waiting = new Map(); // calls the workspace is working on
   const messages = inbox();
+  const usageTracker = createConversationUsageTracker({
+    conversationId,
+    provider: 'anthropic',
+    authMode: config.auth || 'unknown',
+  });
 
   const answerCall = (call, value) => { const known = waiting.get(call); if (!known) return false; clearTimeout(known.timer); waiting.delete(call); known.resolve(value); return true; };
   const giveUp = () => [...waiting.keys()].forEach((call) => answerCall(call, { text: 'Dihentikan.', error: true }));
@@ -102,6 +108,7 @@ export function openConversation(config, { start = startAgent } = {}) {
     if (!asked || asked.stopped) return { text: 'Tidak ada pertanyaan yang sedang dijawab.', error: true };
     const call = randomUUID();
     const { tell } = asked;
+    asked.usageTurn?.recordToolCall();
     return new Promise((resolve) => {
       waiting.set(call, { resolve, timer: setTimeout(() => answerCall(call, { text: 'Workspace tidak menjawab.', error: true }), config.waitMs ?? WAIT_MS) });
       tell({ type: 'call', call, name, args });
@@ -116,12 +123,24 @@ export function openConversation(config, { start = startAgent } = {}) {
     using = { model, effort };
   }
   let over = false;
-  const settle = (event) => { const done = asked; asked = null; giveUp(); done?.finish(event); };
+  const settle = (event) => {
+    const done = asked;
+    asked = null;
+    giveUp();
+    if (done?.usageTurn) {
+      const record = done.usageTurn.finalize(event);
+      if (record && onUsage) {
+        Promise.resolve(onUsage(record, done.authContext)).catch(() => {});
+      }
+    }
+    done?.finish(event);
+  };
 
   (async () => {
     let failure = null;
     try {
       for await (const message of agent) {
+        if (asked?.usageTurn) asked.usageTurn.observeSdkMessage(message);
         if (message.type === 'stream_event') {
           const { event } = message;
           const words = event.type === 'content_block_delta' && { text_delta: ['text', event.delta.text], thinking_delta: ['thought', event.delta.thinking] }[event.delta.type];
@@ -155,8 +174,9 @@ export function openConversation(config, { start = startAgent } = {}) {
     get over() { return over; },
     /** Settles once a stopped question has come to its end; until then the next one has to wait. */
     get ending() { return asked?.stopped ? asked.ended : null; },
-    ask(question, tell, { model = using.model, effort = using.effort, files = [] } = {}) {
-      const mine = { tell, answered: false, given: false, stopped: false };
+    ask(question, tell, { model = using.model, effort = using.effort, files = [], authContext = null, requestId = randomUUID() } = {}) {
+      const usageTurn = usageTracker.startTurn({ requestId, requestedModel: model });
+      const mine = { tell, answered: false, given: false, stopped: false, usageTurn, authContext };
       mine.ended = new Promise((resolve) => { mine.finish = (event) => { clearTimeout(mine.limit); tell(event); resolve(event); }; });
       asked = mine;
       change({ model, effort }).then(

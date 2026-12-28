@@ -1,6 +1,7 @@
 import { t } from '../strings.id.mjs';
 import { wordsFor, keepTyped } from '../state/reportWords.mjs';
 import { scaleOf } from '../volume/radiograph.mjs';
+import { getAccessToken } from '../../../../../utils/auth/tokenStorage';
 import { MOST_BYTES, readFile } from './attach';
 import { openEngines } from './engines';
 import { follow, hand, perform, putDown, rest } from './hand.mjs';
@@ -17,7 +18,11 @@ import { endStep, withStep, withWords } from './trail.mjs';
 export const COPILOT_READY = import.meta.env.DEV && Boolean(import.meta.env.VITE_COPILOT_PROXY);
 
 const NOTHING = { draft: '', files: [], trouble: null, unsent: false, reading: 0 };
-const post = (path, body, signal) => fetch(`/copilot/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
+const authHeaders = (extra = {}) => {
+  const token = getAccessToken();
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+};
+const post = (path, body, signal) => fetch(`/copilot/${path}`, { method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal });
 /** Some work cannot be broken off; whoever said stop does not wait for it. */
 const unlessStopped = (work, signal) => new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); work.then(resolve, reject); });
 

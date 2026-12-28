@@ -13,6 +13,8 @@ pub struct ServerConfig {
     pub admin_bootstrap_email: Option<String>,
     pub admin_bootstrap_password: Option<String>,
     pub admin_bootstrap_name: Option<String>,
+    pub ai_telemetry_secret: Option<String>,
+    pub copilot_agent_url: Option<String>,
 }
 
 impl ServerConfig {
@@ -79,6 +81,14 @@ impl ServerConfig {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
+        let ai_telemetry_secret = env::var("AI_TELEMETRY_SECRET")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let copilot_agent_url = env::var("XCORE_AGENT_URL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
         Self {
             port,
@@ -91,6 +101,8 @@ impl ServerConfig {
             admin_bootstrap_email,
             admin_bootstrap_password,
             admin_bootstrap_name,
+            ai_telemetry_secret,
+            copilot_agent_url,
         }
     }
 }

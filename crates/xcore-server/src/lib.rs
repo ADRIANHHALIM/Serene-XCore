@@ -4,6 +4,7 @@ pub mod admin_registrations;
 pub mod admin_storage;
 pub mod admin_studies;
 pub mod admin_users;
+pub mod ai_usage;
 pub mod analysis_cases;
 pub mod analysis_renders;
 pub mod analysis_reports;
@@ -153,6 +154,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/storage/breakdown",
             get(admin_storage::get_admin_storage_breakdown),
+        )
+        .route(
+            "/api/v1/internal/ai-usage",
+            post(ai_usage::record_ai_usage).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
             "/api/v1/admin/registrations",

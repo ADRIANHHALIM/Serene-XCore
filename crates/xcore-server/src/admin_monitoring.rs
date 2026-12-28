@@ -469,6 +469,39 @@ pub async fn load_admin_overview(
         })
         .collect();
 
+    let (ai_requests, ai_known_tokens): (i64, Option<i64>) = sqlx::query_as(
+        r#"
+        SELECT
+          COUNT(*)::BIGINT,
+          SUM(total_tokens)::BIGINT
+        FROM xcore_ai_usage_events
+        WHERE created_at >= NOW() - make_interval(days => $1)
+        "#,
+    )
+    .bind(period_days)
+    .fetch_one(pool)
+    .await?;
+
+    let ai_usage = if ai_requests > 0 {
+        OverviewAiUsageStatus {
+            tracked: true,
+            status: "tracked".to_string(),
+            message: format!(
+                "Telemetri AI Copilot aktif ({ai_requests} permintaan tercatat dalam {period_days} hari terakhir)."
+            ),
+            total_requests: Some(ai_requests),
+            known_total_tokens: ai_known_tokens,
+        }
+    } else {
+        OverviewAiUsageStatus {
+            tracked: true,
+            status: "awaiting_events".to_string(),
+            message: "Telemetri AI Copilot terpasang pada server, tetapi belum ada permintaan yang tercatat pada periode ini. Copilot tetap terbatas pada mode pengembangan yang diotorisasi.".to_string(),
+            total_requests: Some(0),
+            known_total_tokens: None,
+        }
+    };
+
     Ok(AdminOverviewResponse {
         generated_at: Utc::now(),
         period_days,
@@ -517,13 +550,7 @@ pub async fn load_admin_overview(
             approved_submissions: academic_row.approved_submissions,
             rejected_submissions: academic_row.rejected_submissions,
         },
-        ai_usage: OverviewAiUsageStatus {
-            tracked: false,
-            status: "not_tracked".to_string(),
-            message: "Telemetri penggunaan AI Copilot belum terpasang pada server. Data token akan tampil otomatis setelah pelacakan aktif.".to_string(),
-            total_requests: None,
-            known_total_tokens: None,
-        },
+        ai_usage,
         trends,
     })
 }
@@ -919,7 +946,7 @@ mod tests {
                 - before["academic"]["pending_submissions"].as_i64().unwrap(),
             1
         );
-        assert_eq!(after["ai_usage"]["tracked"].as_bool(), Some(false));
+        assert_eq!(after["ai_usage"]["tracked"].as_bool(), Some(true));
         assert_eq!(after["trends"].as_array().map(|a| a.len()), Some(30));
     }
 }

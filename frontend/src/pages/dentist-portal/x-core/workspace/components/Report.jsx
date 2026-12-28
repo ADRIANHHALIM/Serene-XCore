@@ -149,7 +149,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
         {rows.length > 0 && (
           <table>
             <thead><tr><th>{copy.number}</th><th>{copy.place}</th><th>{copy.finding}</th><th>{copy.result}</th><th>{copy.figure}</th></tr></thead>
-            <tbody>{rows.map(({ key, number, teeth, title, text, index, object }) => <tr key={key}><td>{number}</td><td>{teeth.join(', ') || copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>
+            <tbody>{rows.map(({ key, number, teeth, title, text, index, object }) => <tr key={key}><td>{number}</td><td>{Array.isArray(teeth) && teeth.length ? teeth.join(', ') : copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>
               {object?.points?.length ? (
                 <>
                   <button type="button" className="ws-evidence-link" disabled={busy} title={copy.seeFigure(index + 1)}

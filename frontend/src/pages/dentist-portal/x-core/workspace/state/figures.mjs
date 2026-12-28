@@ -177,6 +177,7 @@ function overview(state, loose) {
   const perMm = (PAGE_WIDTH - 20) / arch.length;
   return {
     id: 'pano',
+    teeth: teethOf(loose),
     title: archObject(state) ? copy.pano : copy.panoProposed,
     size: { width: PAGE_WIDTH, height: Math.min(440, Math.round((flatHeight(volume) * perMm) + 74)) },
     parts: [{ layout: 'arch', maximized: 'pano', frames: { ...state.frames, pano: { zoom: 1, x: 0, y: 0 } } }],

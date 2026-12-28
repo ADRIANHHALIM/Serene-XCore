@@ -76,6 +76,10 @@ impl ConversionManager {
         self.latest_status.lock().await.get(study_id).cloned()
     }
 
+    pub async fn active_job_count(&self) -> usize {
+        self.in_flight.lock().await.len()
+    }
+
     /// Runs a conversion job with singleflight deduplication keyed by
     /// `(study_id, series_uid, quality)`. Concurrent callers for the same key
     /// await the active job instead of spawning duplicate conversions.

@@ -42,6 +42,27 @@ export const ADMIN_NAV_ITEMS = [
     subtitle: 'Copilot Tokens & Cost Monitor',
     icon: 'Sparkles',
   },
+  {
+    id: 'activity',
+    path: '/admin/activity',
+    label: 'Activity',
+    subtitle: 'Platform Events & Submissions',
+    icon: 'Activity',
+  },
+  {
+    id: 'system-health',
+    path: '/admin/system-health',
+    label: 'System Health',
+    subtitle: 'API, DB, Storage & Services',
+    icon: 'HeartPulse',
+  },
+  {
+    id: 'audit-logs',
+    path: '/admin/audit-logs',
+    label: 'Audit Logs',
+    subtitle: 'Administrative Action Trail',
+    icon: 'ScrollText',
+  },
 ];
 
 export function resolveActiveAdminNav(pathname) {

@@ -733,6 +733,25 @@ pub async fn retry_deletion_job(
     let (updated, removed_count, released_bytes) =
         run_deletion_job(pool, &state.config.storage_root, job_id).await?;
 
+    crate::admin_operations::record_admin_audit(
+        pool,
+        user.id,
+        "deletion_job.retried",
+        "deletion_job",
+        &job_id.to_string(),
+        if updated.status == "completed" {
+            "success"
+        } else {
+            "failure"
+        },
+        serde_json::json!({
+            "status": updated.status,
+            "removed_artifacts": removed_count,
+            "released_bytes": released_bytes,
+        }),
+    )
+    .await;
+
     let status = if updated.status == "completed" {
         StatusCode::OK
     } else {

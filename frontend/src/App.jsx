@@ -26,6 +26,9 @@ const AdminUsersPage = React.lazy(() => import('./pages/admin/AdminUsersPage'));
 const AdminStudiesPage = React.lazy(() => import('./pages/admin/AdminStudiesPage'));
 const AdminStoragePage = React.lazy(() => import('./pages/admin/AdminStoragePage'));
 const AdminAiUsagePage = React.lazy(() => import('./pages/admin/AdminAiUsagePage'));
+const AdminActivityPage = React.lazy(() => import('./pages/admin/AdminActivityPage'));
+const AdminSystemHealthPage = React.lazy(() => import('./pages/admin/AdminSystemHealthPage'));
+const AdminAuditLogsPage = React.lazy(() => import('./pages/admin/AdminAuditLogsPage'));
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isEmbedMode, embedAuthError, authNetworkError, loading, user, refreshProfile } = useAuth();
@@ -246,6 +249,9 @@ export default function App() {
                 <Route path="studies" element={<AdminStudiesPage />} />
                 <Route path="storage" element={<AdminStoragePage />} />
                 <Route path="ai-usage" element={<AdminAiUsagePage />} />
+                <Route path="activity" element={<AdminActivityPage />} />
+                <Route path="system-health" element={<AdminSystemHealthPage />} />
+                <Route path="audit-logs" element={<AdminAuditLogsPage />} />
               </Route>
               <Route path="*" element={<FallbackRoute />} />
             </Routes>

@@ -1,6 +1,7 @@
 pub mod access_policy;
 pub mod admin_ai_usage;
 pub mod admin_monitoring;
+pub mod admin_operations;
 pub mod admin_registrations;
 pub mod admin_storage;
 pub mod admin_studies;
@@ -175,6 +176,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/ai-usage/requests",
             get(admin_ai_usage::list_admin_ai_requests),
+        )
+        .route(
+            "/api/v1/admin/activity",
+            get(admin_operations::get_admin_activity),
+        )
+        .route(
+            "/api/v1/admin/system-health",
+            get(admin_operations::get_admin_system_health),
+        )
+        .route(
+            "/api/v1/admin/audit-logs",
+            get(admin_operations::list_admin_audit_logs),
         )
         .route(
             "/api/v1/internal/ai-usage",

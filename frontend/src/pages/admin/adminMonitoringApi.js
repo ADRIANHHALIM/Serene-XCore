@@ -169,3 +169,34 @@ export async function listAdminAiRequests(filters = {}) {
   const res = await http.get(`/admin/ai-usage/requests?${buildAiParams(filters)}`);
   return res.data;
 }
+
+export async function getAdminActivity({ days = 14, kind = 'all', limit = 60 } = {}) {
+  const params = new URLSearchParams();
+  if (days) params.set('days', String(days));
+  if (kind && kind !== 'all') params.set('kind', kind);
+  if (limit) params.set('limit', String(limit));
+  const res = await http.get(`/admin/activity?${params.toString()}`);
+  return res.data;
+}
+
+export async function getAdminSystemHealth() {
+  const res = await http.get('/admin/system-health');
+  return res.data;
+}
+
+export async function listAdminAuditLogs({
+  action = 'all',
+  resourceType = 'all',
+  outcome = 'all',
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const params = new URLSearchParams();
+  if (action && action !== 'all') params.set('action', action);
+  if (resourceType && resourceType !== 'all') params.set('resource_type', resourceType);
+  if (outcome && outcome !== 'all') params.set('outcome', outcome);
+  params.set('page', String(page));
+  params.set('page_size', String(pageSize));
+  const res = await http.get(`/admin/audit-logs?${params.toString()}`);
+  return res.data;
+}

@@ -389,6 +389,24 @@ pub async fn decide_registration(
         })?;
     let counts = load_counts(pool).await?;
 
+    crate::admin_operations::record_admin_audit(
+        pool,
+        auth_user.id,
+        if next_status == "approved" {
+            "registration.approved"
+        } else {
+            "registration.rejected"
+        },
+        "user_registration",
+        &user_id.to_string(),
+        "success",
+        serde_json::json!({
+            "decision": next_status,
+            "has_reason": reason.is_some(),
+        }),
+    )
+    .await;
+
     Ok(Json(RegistrationDecisionResponse {
         registration: RegistrationRecordView::from(registration),
         counts,

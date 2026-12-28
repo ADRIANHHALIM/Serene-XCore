@@ -949,4 +949,239 @@ mod tests {
         assert_eq!(after["ai_usage"]["tracked"].as_bool(), Some(true));
         assert_eq!(after["trends"].as_array().map(|a| a.len()), Some(30));
     }
+
+    #[tokio::test]
+    async fn all_admin_monitoring_endpoints_enforce_security_matrix_and_cross_page_consistency() {
+        let _guard = ADMIN_DB_TEST_MUTEX.lock().await;
+        let Some(pool) = isolated_test_pool().await else {
+            return;
+        };
+
+        let cfg = test_config();
+        let secret = cfg.jwt_secret.clone();
+        let app = build_router(AppState::new(cfg, Some(pool.clone())));
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+
+        let admin_id: i64 = sqlx::query_scalar(
+            "INSERT INTO xcore_users (email, password_hash, full_name, roles, is_active, registration_status) VALUES ($1, 'h', 'Admin Matrix', ARRAY['platform_admin']::text[], TRUE, 'approved') RETURNING id",
+        )
+        .bind(format!("mat-adm-{tag}@serene-mon.local"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let dentist_id: i64 = sqlx::query_scalar(
+            "INSERT INTO xcore_users (email, password_hash, full_name, roles, is_active, registration_status) VALUES ($1, 'h', 'Dentist Matrix', ARRAY['dentist']::text[], TRUE, 'approved') RETURNING id",
+        )
+        .bind(format!("mat-dent-{tag}@serene-mon.local"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let student_id: i64 = sqlx::query_scalar(
+            "INSERT INTO xcore_users (email, password_hash, full_name, roles, is_active, registration_status) VALUES ($1, 'h', 'Student Matrix', ARRAY['student']::text[], TRUE, 'approved') RETURNING id",
+        )
+        .bind(format!("mat-stud-{tag}@serene-mon.local"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let staff_id: i64 = sqlx::query_scalar(
+            "INSERT INTO xcore_users (email, password_hash, full_name, roles, is_active, registration_status) VALUES ($1, 'h', 'Staff Matrix', ARRAY['clinic_staff']::text[], TRUE, 'approved') RETURNING id",
+        )
+        .bind(format!("mat-staff-{tag}@xcore.test"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let study_id: i64 = sqlx::query_scalar(
+            "INSERT INTO imaging_studies (dentist_id, study_date, modality, folder_name, status, size_in_bytes) VALUES ($1, CURRENT_DATE, 'CBCT', $2, 'ready', 4096) RETURNING id",
+        )
+        .bind(dentist_id)
+        .bind(format!("mat_study_{tag}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let endpoints = vec![
+            "/api/v1/admin/overview".to_string(),
+            "/api/v1/admin/users".to_string(),
+            format!("/api/v1/admin/users/{dentist_id}"),
+            "/api/v1/admin/studies".to_string(),
+            format!("/api/v1/admin/studies/{study_id}/summary"),
+            "/api/v1/admin/storage/summary".to_string(),
+            "/api/v1/admin/storage/users".to_string(),
+            "/api/v1/admin/storage/breakdown".to_string(),
+            "/api/v1/admin/ai-usage/summary".to_string(),
+            "/api/v1/admin/ai-usage/trends".to_string(),
+            "/api/v1/admin/ai-usage/users".to_string(),
+            "/api/v1/admin/ai-usage/models".to_string(),
+            "/api/v1/admin/ai-usage/requests".to_string(),
+            "/api/v1/admin/activity".to_string(),
+            "/api/v1/admin/system-health".to_string(),
+            "/api/v1/admin/audit-logs".to_string(),
+        ];
+
+        let expired_claims = JwtClaims {
+            sub: admin_id.to_string(),
+            roles: vec!["platform_admin".to_string()],
+            clinic_id: None,
+            token_type: Some("access".to_string()),
+            embed_scope: None,
+            iat: 1_600_000_000,
+            exp: 1_600_000_100,
+        };
+        let expired_token = encode(
+            &Header::default(),
+            &expired_claims,
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap();
+
+        let dent_token = issue_jwt(&secret, dentist_id, vec!["dentist"], None);
+        let stud_token = issue_jwt(&secret, student_id, vec!["student"], None);
+        let staff_token = issue_jwt(&secret, staff_id, vec!["clinic_staff"], None);
+        let embed_token = issue_jwt(
+            &secret,
+            admin_id,
+            vec!["platform_admin"],
+            Some(EmbedScope {
+                readonly: true,
+                ..EmbedScope::default()
+            }),
+        );
+        let admin_token = issue_jwt(&secret, admin_id, vec!["platform_admin"], None);
+
+        // Security matrix across ALL 16 new admin endpoints
+        for uri in &endpoints {
+            // Unauthenticated -> 401
+            let r_none = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r_none.status(), StatusCode::UNAUTHORIZED, "unauth {uri}");
+
+            // Expired token -> 401
+            let r_exp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {expired_token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r_exp.status(), StatusCode::UNAUTHORIZED, "expired {uri}");
+
+            // Dentist, Student, Clinic Staff, Embed -> 403
+            for (label, tok) in [
+                ("dentist", &dent_token),
+                ("student", &stud_token),
+                ("clinic_staff", &staff_token),
+                ("embed", &embed_token),
+            ] {
+                let r_forb = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(uri)
+                            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    r_forb.status(),
+                    StatusCode::FORBIDDEN,
+                    "{label} should be forbidden on {uri}"
+                );
+            }
+
+            // Platform admin -> 200
+            let r_ok = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                r_ok.status(),
+                StatusCode::OK,
+                "admin should get 200 on {uri}"
+            );
+        }
+
+        // Cross-page consistency checks
+        let fetch_json = |uri: &str| {
+            let app = app.clone();
+            let tok = admin_token.clone();
+            let uri = uri.to_string();
+            async move {
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(&uri)
+                            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+
+        let ov = fetch_json("/api/v1/admin/overview?days=30").await;
+        let users_all = fetch_json("/api/v1/admin/users?page=1&page_size=1").await;
+        let users_dent = fetch_json("/api/v1/admin/users?role=dentist&page=1&page_size=1").await;
+        let users_stud = fetch_json("/api/v1/admin/users?role=student&page=1&page_size=1").await;
+        let studies = fetch_json("/api/v1/admin/studies?page=1&page_size=1").await;
+        let storage = fetch_json("/api/v1/admin/storage/summary").await;
+
+        assert_eq!(
+            ov["accounts"]["dentists"].as_i64(),
+            users_all["summary"]["dentists"].as_i64()
+        );
+        assert_eq!(
+            ov["accounts"]["dentists"].as_i64(),
+            users_dent["pagination"]["total_items"].as_i64()
+        );
+        assert_eq!(
+            ov["accounts"]["students"].as_i64(),
+            users_all["summary"]["students"].as_i64()
+        );
+        assert_eq!(
+            ov["accounts"]["students"].as_i64(),
+            users_stud["pagination"]["total_items"].as_i64()
+        );
+        assert_eq!(
+            ov["studies"]["total_owned"].as_i64(),
+            studies["summary"]["total_studies"].as_i64()
+        );
+        assert_eq!(
+            ov["storage"]["total_logical_usage_bytes"].as_i64(),
+            storage["logical"]["total_used_quota_bytes"].as_i64()
+        );
+
+        // Cleanup
+        let _ = sqlx::query("DELETE FROM imaging_studies WHERE id = $1")
+            .bind(study_id)
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM xcore_users WHERE id = ANY($1)")
+            .bind(vec![admin_id, dentist_id, student_id, staff_id])
+            .execute(&pool)
+            .await;
+    }
 }

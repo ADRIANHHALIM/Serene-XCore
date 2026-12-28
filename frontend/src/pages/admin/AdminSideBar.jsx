@@ -193,8 +193,8 @@ export default function AdminSideBar({ pendingCount = 0 }) {
           </div>
 
           {!isCollapsed && (
-            <div className="mt-6 px-1">
-              <div className="bg-gradient-to-r from-accent/10 to-accent/5 border border-accent/20 rounded-xl p-3">
+            <div className="mt-3 mb-2 px-1">
+              <div className="bg-gradient-to-r from-accent/10 to-accent/5 border border-accent/20 rounded-xl p-2.5">
                 <div className="flex items-center space-x-2 mb-1.5">
                   <AppIcon name="Shield" size={14} className="text-accent" />
                   <span className="text-xs font-semibold text-accent uppercase tracking-wide">Role</span>

@@ -83,7 +83,12 @@ export default function VolumePane({ state, dispatch, snapshotRef, renderWidth }
       {!failed && (
         <div className="ws-views ws-tips">
           <DropButton sign glyph="layoutVolume" label={t.view.from} items={directions} className="is-sign is-quiet" />
-          {planned.length > 0 && <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-label={t.seeThrough} aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}><Glyph of="seeThrough" size={20} /></button><Tip>{t.seeThrough}</Tip></span>}
+          <span className="ws-tool">
+            <button type="button" className="ws-btn is-icon is-quiet" aria-label={t.seeThrough} aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>
+              <Glyph of="seeThrough" size={20} />
+            </button>
+            <Tip>{t.seeThrough}</Tip>
+          </span>
         </div>
       )}
     </section>

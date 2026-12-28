@@ -40,4 +40,5 @@ test('adminNav exposes only valid routes and resolves active destination accurat
   assert.equal(resolveActiveAdminNav('/admin/overview').id, 'overview');
   assert.equal(resolveActiveAdminNav('/admin/registrations').id, 'registrations');
   assert.equal(resolveActiveAdminNav('/admin/users').id, 'users');
+  assert.equal(resolveActiveAdminNav('/admin/studies').id, 'studies');
 });

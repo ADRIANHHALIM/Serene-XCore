@@ -21,6 +21,13 @@ export const ADMIN_NAV_ITEMS = [
     subtitle: 'Dentist & Student Accounts',
     icon: 'Users',
   },
+  {
+    id: 'studies',
+    path: '/admin/studies',
+    label: 'Study Management',
+    subtitle: 'CBCT & 2D Study Monitoring',
+    icon: 'FolderKanban',
+  },
 ];
 
 export function resolveActiveAdminNav(pathname) {

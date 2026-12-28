@@ -37,3 +37,37 @@ export async function getAdminUserDetail(userId) {
   const res = await http.get(`/admin/users/${encodeURIComponent(userId)}`);
   return res.data;
 }
+
+export async function listAdminStudies({
+  q = '',
+  ownerId = '',
+  ownerRole = 'all',
+  status = 'all',
+  modalityKind = 'all',
+  fromDate = '',
+  toDate = '',
+  sortBy = 'created_at',
+  sortDir = 'desc',
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const params = new URLSearchParams();
+  if (q && q.trim()) params.set('q', q.trim());
+  if (ownerId) params.set('owner_id', String(ownerId));
+  if (ownerRole && ownerRole !== 'all') params.set('owner_role', ownerRole);
+  if (status && status !== 'all') params.set('status', status);
+  if (modalityKind && modalityKind !== 'all') params.set('modality_kind', modalityKind);
+  if (fromDate) params.set('from_date', fromDate);
+  if (toDate) params.set('to_date', toDate);
+  if (sortBy) params.set('sort_by', sortBy);
+  if (sortDir) params.set('sort_dir', sortDir);
+  params.set('page', String(page));
+  params.set('page_size', String(pageSize));
+  const res = await http.get(`/admin/studies?${params.toString()}`);
+  return res.data;
+}
+
+export async function getAdminStudySummary(studyId) {
+  const res = await http.get(`/admin/studies/${encodeURIComponent(studyId)}/summary`);
+  return res.data;
+}

@@ -742,10 +742,13 @@ pub async fn upload_study(
         None
     };
 
-    let has_3d = scanned
+    let conversions: std::collections::BTreeMap<_, _> = scanned
         .series
         .iter()
-        .any(|s| s.classification == SeriesClassification::ThreeD);
+        .filter(|s| s.classification == SeriesClassification::ThreeD)
+        .map(|s| (s.series_uid.as_str(), "processing"))
+        .collect();
+    let has_3d = !conversions.is_empty();
     let primary_modality = scanned
         .series
         .first()
@@ -764,7 +767,7 @@ pub async fn upload_study(
             .all(|device| device.manufacturer == first.manufacturer && device.model == first.model)
             .then_some(first.model.as_str())
     });
-    let study_meta = json!({
+    let mut study_meta = json!({
         "studyInstanceUid": scanned.metadata.study_instance_uid,
         "institutionName": scanned.metadata.institution_name,
         "manufacturer": scanned.metadata.manufacturer,
@@ -776,6 +779,10 @@ pub async fn upload_study(
         "rawSizeInBytes": raw_total_bytes,
         "seriesCount": scanned.series.len(),
     });
+
+    if has_3d {
+        study_meta["volumeConversions"] = json!(conversions);
+    }
 
     let tx_result: Result<i64, ApiError> = async {
         let mut tx = pool.begin().await?;
@@ -858,52 +865,22 @@ pub async fn upload_study(
     };
 
     // Trigger background VTI conversion for 3D series (progress streams over /ws/conversion-status)
-    let three_d_series: Vec<_> = scanned
+    for series in scanned
         .series
         .into_iter()
         .filter(|s| s.classification == SeriesClassification::ThreeD)
-        .collect();
-    let has_three_d = !three_d_series.is_empty();
-
-    for series in three_d_series {
+    {
         let conversions = state.conversions.clone();
         let bg_dir = study_dir.clone();
         let bg_pool = pool.clone();
-        let folder_key = folder_name.clone();
-        let owner_id = user.id;
-        let bg_clinic_id = clinic_id;
-        let bg_patient_id = resolved_patient_id;
-        let bg_modality = primary_modality.clone();
         tokio::spawn(async move {
-            let outcome = conversions
-                .convert_study_series(folder_key.clone(), bg_dir, series, QualityPreset::Standard)
+            let _ = conversions
+                .convert_study_series(&bg_pool, study_id, bg_dir, series, QualityPreset::Standard)
                 .await;
-            let next_status = if outcome.is_ok() { "ready" } else { "error" };
-            let _ = sqlx::query("UPDATE imaging_studies SET status = $2 WHERE id = $1")
-                .bind(study_id)
-                .bind(next_status)
-                .execute(&bg_pool)
-                .await;
-            if outcome.is_ok() {
-                crate::webhooks::enqueue_webhook_event(
-                    &bg_pool,
-                    owner_id,
-                    bg_clinic_id,
-                    "study.ready",
-                    json!({
-                        "event": "study.ready",
-                        "study_id": study_id,
-                        "patient_id": bg_patient_id,
-                        "modality": bg_modality,
-                        "status": "ready",
-                    }),
-                )
-                .await;
-            }
         });
     }
 
-    if !has_three_d {
+    if !has_3d {
         crate::webhooks::enqueue_webhook_event(
             pool,
             user.id,
@@ -1283,11 +1260,13 @@ pub async fn update_series_calibration(
         require_sensible_scale(mm_per_px)?;
     }
 
+    // Serialize this read-modify-write with volume conversion updates.
+    let mut tx = pool.begin().await?;
     let existing_meta: Value = sqlx::query_scalar(
-        "SELECT COALESCE(metadata, '{}'::jsonb) FROM imaging_studies WHERE id = $1",
+        "SELECT COALESCE(metadata, '{}'::jsonb) FROM imaging_studies WHERE id = $1 FOR UPDATE",
     )
     .bind(study_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
 
@@ -1338,8 +1317,9 @@ pub async fn update_series_calibration(
     sqlx::query("UPDATE imaging_studies SET metadata = $1, updated_at = NOW() WHERE id = $2")
         .bind(&updated_meta)
         .bind(study_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     Ok(Json(json!({
         "study_id": study_id,

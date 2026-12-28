@@ -35,7 +35,15 @@ const ZOOM_RANGE = [0.5, 20];
 const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
-const middle = (volume) => volume.dimensions.map((size) => Math.floor(size / 2));
+function middle(volume, initialSliceIndex) {
+  const index = volume.dimensions.map((size) => Math.floor(size / 2));
+  // Gaps run along the acquisition axis, regardless of the displayed plane.
+  if (volume.missingSlices > 0 && Number.isInteger(initialSliceIndex)
+      && initialSliceIndex >= 0 && initialSliceIndex < volume.dimensions[2]) {
+    index[2] = initialSliceIndex;
+  }
+  return index;
+}
 const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
 const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: REST });
 
@@ -45,7 +53,7 @@ const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.
 const isPlace = (at) => Boolean(at) && [at.x, at.y].every((share) => Number.isFinite(share) && share >= 0 && share <= 1);
 
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
-export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null, proposals = [], peerEditorId = null }) {
+export function createWorkspaceState({ volume, presets, initialSliceIndex = null, prefs = {}, resume = null, layout = null, proposal = null, proposals = [], peerEditorId = null }) {
   const state = {
     peerEditorId,
     volume,
@@ -69,7 +77,8 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
     railNames: Boolean(prefs.railNames),
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
-    crosshair: middle(volume),
+    initialSliceIndex,
+    crosshair: middle(volume, initialSliceIndex),
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
@@ -426,7 +435,7 @@ function reduceWorkspace(state, action) {
     case 'resetViews':
       return intoPlace({
         ...state,
-        crosshair: middle(state.volume),
+        crosshair: middle(state.volume, state.initialSliceIndex),
         view: wholeScan(state.volume),
         frames: freshFrames(),
         resets: state.resets + 1,

@@ -36,6 +36,116 @@ pub struct ConversionEvent {
 }
 
 type JobOutcome = Result<ConvertedVolume, String>;
+// Cache files are disposable. Keep the outcome of each initial conversion
+// independently so eviction and late notifications cannot undo a success.
+type SeriesStates = std::collections::BTreeMap<String, String>;
+
+fn apply_result(states: &mut SeriesStates, uid: &str, success: bool) -> Option<&'static str> {
+    let state = states.get_mut(uid)?;
+    if state == "ready" || (!success && state == "error") {
+        return None;
+    }
+    *state = if success { "ready" } else { "error" }.to_owned();
+    Some(if states.values().any(|s| s == "processing") {
+        "processing"
+    } else if states.values().all(|s| s == "ready") {
+        "ready"
+    } else {
+        "error"
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct PendingStudy {
+    dentist_id: Option<i64>,
+    clinic_id: Option<i64>,
+    patient_id: Option<i64>,
+    modality: String,
+    conversions: Option<sqlx::types::Json<SeriesStates>>,
+}
+
+pub(crate) async fn record_result(
+    pool: &sqlx::PgPool,
+    study_id: i64,
+    dir: &std::path::Path,
+    uid: &str,
+    success: bool,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let Some(study) = sqlx::query_as::<_, PendingStudy>(
+        "SELECT dentist_id, clinic_id, patient_id, modality, metadata->'volumeConversions' AS conversions
+         FROM imaging_studies WHERE id = $1 AND status IN ('processing', 'error') FOR UPDATE",
+    )
+    .bind(study_id)
+    .fetch_optional(&mut *tx)
+    .await? else { return Ok(()) };
+
+    let mut states = match study.conversions {
+        Some(states) => states.0,
+        None => {
+            // Older uploads have no per-series outcomes. Only recover after
+            // checking that the scan still covers every originally indexed series.
+            let indexed: Vec<String> =
+                sqlx::query_scalar("SELECT folder_path FROM imaging_series WHERE study_id = $1")
+                    .bind(study_id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let dir = dir.to_owned();
+            let Ok(Ok(scan)) = tokio::task::spawn_blocking(move || {
+                xcore_imaging::dicom::scan_study_directory(&dir)
+            })
+            .await
+            else {
+                return Ok(());
+            };
+            if indexed.is_empty()
+                || !indexed
+                    .iter()
+                    .all(|key| scan.series.iter().any(|s| &s.series_uid == key))
+            {
+                return Ok(());
+            }
+            scan.series
+                .into_iter()
+                .filter(|s| s.classification == xcore_imaging::types::SeriesClassification::ThreeD)
+                .map(|s| (s.series_uid, "error".to_owned()))
+                .collect()
+        }
+    };
+
+    let Some(status) = apply_result(&mut states, uid, success) else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE imaging_studies SET status = $2,
+         metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{volumeConversions}', $3)
+         WHERE id = $1",
+    )
+    .bind(study_id)
+    .bind(status)
+    .bind(sqlx::types::Json(states))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    if let (Some(owner), "ready") = (study.dentist_id, status) {
+        crate::webhooks::enqueue_webhook_event(
+            pool,
+            owner,
+            study.clinic_id,
+            "study.ready",
+            serde_json::json!({
+                "event": "study.ready",
+                "study_id": study_id,
+                "patient_id": study.patient_id,
+                "modality": study.modality,
+                "status": status,
+            }),
+        )
+        .await;
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct ConversionManager {
@@ -185,6 +295,32 @@ impl ConversionManager {
 
     pub async fn convert_study_series(
         &self,
+        pool: &sqlx::PgPool,
+        study_id: i64,
+        study_dir: PathBuf,
+        series: SeriesInfo,
+        quality: QualityPreset,
+    ) -> JobOutcome {
+        let uid = series.series_uid.clone();
+        let outcome = self
+            .convert(study_id.to_string(), study_dir.clone(), series, quality)
+            .await;
+        if let Err(reason) = &outcome {
+            tracing::warn!(study_id, quality = quality.as_str(), error = %reason, "Volume conversion failed");
+        }
+        // A failed optional alternate quality does not settle the upload job.
+        if outcome.is_ok() || quality == QualityPreset::Standard {
+            if let Err(error) =
+                record_result(pool, study_id, &study_dir, &uid, outcome.is_ok()).await
+            {
+                tracing::warn!(study_id, %error, "Could not save volume conversion status");
+            }
+        }
+        outcome
+    }
+
+    async fn convert(
+        &self,
         study_id: String,
         study_dir: PathBuf,
         series: SeriesInfo,
@@ -294,5 +430,44 @@ async fn handle_conversion_socket(mut socket: WebSocket, manager: ConversionMana
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod volume_status_tests {
+    use super::*;
+
+    fn pending() -> SeriesStates {
+        ["first", "second"]
+            .into_iter()
+            .map(|key| (key.to_string(), "processing".to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn sibling_completion_does_not_hide_failure_in_either_order() {
+        for failed_first in [true, false] {
+            let mut states = pending();
+            assert_eq!(
+                apply_result(&mut states, "first", !failed_first),
+                Some("processing")
+            );
+            assert_eq!(
+                apply_result(&mut states, "second", failed_first),
+                Some("error")
+            );
+            let failed = if failed_first { "first" } else { "second" };
+            assert_eq!(apply_result(&mut states, failed, true), Some("ready"));
+            assert_eq!(apply_result(&mut states, failed, true), None);
+        }
+    }
+
+    #[test]
+    fn unknown_series_and_stale_failures_do_not_overwrite_success() {
+        let mut states = pending();
+        assert_eq!(apply_result(&mut states, "other", true), None);
+        assert_eq!(apply_result(&mut states, "first", true), Some("processing"));
+        assert_eq!(apply_result(&mut states, "first", false), None);
+        assert_eq!(apply_result(&mut states, "second", true), Some("ready"));
     }
 }

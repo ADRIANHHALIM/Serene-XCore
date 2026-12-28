@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -451,6 +451,38 @@ fn places_of_slices(series: &SeriesInfo) -> Option<Vec<usize>> {
     let rising = places.windows(2).all(|w| w[1].round() > w[0].round());
     let sane = *places.last()? < (places.len() * 4) as f64;
     (whole && rising && sane).then(|| places.iter().map(|at| at.round() as usize).collect())
+}
+
+/// Zero-based acquisition index for opening a gapped stack. Use the same
+/// physical positions as the converter, independent of modality or intensity.
+pub fn initial_slice_index(series: &SeriesInfo) -> Option<usize> {
+    let places = places_of_slices(series)?;
+    nearest_to_middle(&places)
+}
+
+fn nearest_to_middle(places: &[usize]) -> Option<usize> {
+    let last = *places.last()?;
+    // A half-integer centre favours the upper slice, as in the viewer.
+    places
+        .iter()
+        .rev()
+        .copied()
+        .min_by_key(|&z| z.abs_diff(last - z))
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::nearest_to_middle;
+
+    #[test]
+    fn initial_slice_uses_the_nearest_acquired_position() {
+        assert_eq!(nearest_to_middle(&[]), None);
+        assert_eq!(nearest_to_middle(&[0, 1, 2, 6, 7]), Some(2));
+        assert_eq!(nearest_to_middle(&[0, 1, 5, 6, 8]), Some(5));
+        assert_eq!(nearest_to_middle(&[0, 2, 4, 6]), Some(4));
+        assert_eq!(nearest_to_middle(&[0, 3, 4, 7]), Some(4));
+        assert_eq!(nearest_to_middle(&[0, 2, 4]), Some(2));
+    }
 }
 
 /// Writes a VTK XML ImageData (`.vti`) file using `vtkZLibDataCompressor` and
@@ -965,6 +997,7 @@ pub fn enforce_volume_cache_budget(
         mtime: SystemTime,
     }
 
+    let mut writers = HashSet::new();
     let protected_canon = protected_study_dir.and_then(|p| fs::canonicalize(p).ok());
     let mut groups: HashMap<(PathBuf, String), CacheGroup> = HashMap::new();
     let mut total_bytes = 0u64;
@@ -1016,6 +1049,12 @@ pub fn enforce_volume_cache_budget(
                     None
                 }
             } else if name.starts_with("volume_") && name.ends_with(".tmp") {
+                // A concurrent conversion may have published its VTI but still
+                // be writing the raw data and metadata. Keep the set together.
+                if !is_abandoned(&path) {
+                    writers.insert(study_dir.clone());
+                    continue;
+                }
                 Some(name.to_string())
             } else {
                 None
@@ -1053,6 +1092,7 @@ pub fn enforce_volume_cache_budget(
 
     let mut evictable: Vec<CacheGroup> = groups
         .into_values()
+        .filter(|g| !writers.contains(&g.study_dir))
         .filter(|g| {
             let Some(ref prot) = protected_canon else {
                 return true;
@@ -1825,6 +1865,10 @@ where
         resample_x_fastest_box(&voxels_x_fastest, dims, spacing, quality);
     let (vti_voxels, _cleanup_report) =
         postprocess_vti_volume(&vti_resampled, vti_dims, scalar_stats.as_ref());
+    // Keep the study protected between the three atomic renames as well.
+    let marker = unique_temp_path(&vti_path);
+    File::create_new(&marker)?;
+    let _publishing = TempFileGuard::new(marker);
     write_vti_zlib(&vti_path, &vti_voxels, vti_dims, vti_spacing, origin)?;
     prune_stale_series_vti_caches(study_dir, &safe_uid);
 
@@ -1858,4 +1902,37 @@ where
         spacing,
         origin,
     })
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn cache_pruning_respects_concurrent_writes_and_reclaims_abandoned_files() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let writing = volume_cache_dir(&root.join("writing"));
+        let other = volume_cache_dir(&root.join("other"));
+        fs::create_dir_all(&writing).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let published = writing.join("volume_a.vti");
+        let partial = unique_temp_path(&writing.join("volume_a.raw"));
+        let old = other.join("volume_b.vti");
+        for path in [&published, &partial, &old] {
+            fs::write(path, b"cache").unwrap();
+        }
+        enforce_volume_cache_budget(&root, 1, None);
+        assert!(partial.exists());
+        assert!(published.exists());
+        assert!(!old.exists());
+
+        File::open(&partial)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        enforce_volume_cache_budget(&root, 1, None);
+        assert!(!partial.exists());
+        assert!(!published.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

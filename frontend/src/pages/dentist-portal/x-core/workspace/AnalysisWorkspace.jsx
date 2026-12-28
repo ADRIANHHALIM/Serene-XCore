@@ -80,7 +80,9 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
     if (next) setChosenKey(next.key);
   }, [image?.key, known]);
 
-  if (volume && image && key === sourceKey(study, image)) {
+  // A cached scan can arrive first. Only a gapped stack needs the gallery's
+  // acquisition index before initializing the workspace.
+  if (volume && image && key === sourceKey(study, image) && (!volume.missingSlices || images)) {
     return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} openImage={setChosenKey} talk={talk} approval={approval} onBack={onBack} />;
   }
 
@@ -140,6 +142,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const [resume] = useState(() => readStored(resumeKey));
   const [state, dispatch] = useReducer(workspaceReducer, null, () => createWorkspaceState({
     volume,
+    initialSliceIndex: image.initialSliceIndex,
     presets,
     prefs: readStored(PREFS_KEY) || {},
     resume,

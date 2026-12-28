@@ -126,6 +126,7 @@ pub struct SeriesInstancesResponse {
 #[derive(Debug, FromRow)]
 struct StudyFolderRow {
     id: i64,
+    status: String,
     folder_name: String,
 }
 
@@ -136,16 +137,28 @@ pub(crate) async fn resolve_authorized_study_dir(
     auth_user: Option<&AuthenticatedUser>,
     share_token: Option<&str>,
 ) -> Result<(i64, PathBuf), ApiError> {
+    let (id, dir, _) =
+        authorized_study(pool, storage_root, study_key, auth_user, share_token).await?;
+    Ok((id, dir))
+}
+
+async fn authorized_study(
+    pool: &PgPool,
+    storage_root: &Path,
+    study_key: &str,
+    auth_user: Option<&AuthenticatedUser>,
+    share_token: Option<&str>,
+) -> Result<(i64, PathBuf, String), ApiError> {
     let row = if let Ok(numeric_id) = study_key.parse::<i64>() {
         sqlx::query_as::<_, StudyFolderRow>(
-            "SELECT id, folder_name FROM imaging_studies WHERE id = $1",
+            "SELECT id, folder_name, status FROM imaging_studies WHERE id = $1",
         )
         .bind(numeric_id)
         .fetch_optional(pool)
         .await?
     } else {
         sqlx::query_as::<_, StudyFolderRow>(
-            "SELECT id, folder_name FROM imaging_studies WHERE folder_name = $1 LIMIT 1",
+            "SELECT id, folder_name, status FROM imaging_studies WHERE folder_name = $1 LIMIT 1",
         )
         .bind(study_key)
         .fetch_optional(pool)
@@ -188,7 +201,7 @@ pub(crate) async fn resolve_authorized_study_dir(
         ));
     }
 
-    Ok((row.id, study_dir))
+    Ok((row.id, study_dir, row.status))
 }
 
 fn has_valid_raw_cache(study_dir: &Path, meta_path: &Path) -> bool {
@@ -250,7 +263,8 @@ async fn resolve_or_build_volume_meta(
     let converted = state
         .conversions
         .convert_study_series(
-            study_id.to_string(),
+            state.require_db()?,
+            study_id,
             study_dir.to_path_buf(),
             target_series,
             QualityPreset::Standard,
@@ -435,7 +449,8 @@ async fn preview_png(
             let converted = state
                 .conversions
                 .convert_study_series(
-                    study_id.to_string(),
+                    state.require_db()?,
+                    study_id,
                     study_dir,
                     *series,
                     QualityPreset::Standard,
@@ -696,6 +711,7 @@ pub async fn get_study_gallery(
                 "type": series_type,
                 "slice_count": s.instances.len(),
                 "num_slices": s.instances.len(),
+                "initial_slice_index": xcore_imaging::vti::initial_slice_index(s),
                 "status": "ready",
                 "has_vti": has_vti,
                 "thumbnail_url": thumbnail_url,
@@ -864,7 +880,7 @@ async fn resolve_source_volume(
     query: &ImagingQuery,
 ) -> Result<SourceVolume, ApiError> {
     let pool = state.require_db()?;
-    let (study_id, study_dir) = resolve_authorized_study_dir(
+    let (study_id, study_dir, status) = authorized_study(
         pool,
         &state.config.storage_root,
         study_key,
@@ -887,6 +903,23 @@ async fn resolve_source_volume(
     let meta: VolumeCacheMeta = serde_json::from_slice(&bytes)
         .map_err(|e| ApiError::internal(format!("Volume cache metadata is invalid: {e}")))?;
     let raw_path = meta_path.with_file_name(&meta.raw_file);
+    // A prior process may have finished conversion without persisting its result.
+    // Validate the complete cache before repairing a stale status on a cache hit.
+    if matches!(status.as_str(), "processing" | "error") {
+        let quality = QualityPreset::from_str_opt(meta.vti_quality.as_deref());
+        if let Some(cached) = find_cached_vti_for_quality(&study_dir, &series_uid, quality) {
+            if MmapVolume::open(&meta_path).is_ok()
+                && cached.vti_path.metadata().is_ok_and(|m| m.len() > 0)
+            {
+                if let Err(error) =
+                    crate::conversion::record_result(pool, study_id, &study_dir, &series_uid, true)
+                        .await
+                {
+                    tracing::warn!(study_id, %error, "Could not reconcile cached volume status");
+                }
+            }
+        }
+    }
     let touch_uid = series_uid.clone();
     let _ = tokio::task::spawn_blocking(move || {
         touch_volume_cache_files(&study_dir, Some(&touch_uid));
@@ -1109,7 +1142,7 @@ pub async fn get_volume_vti(
 
         let converted = state
             .conversions
-            .convert_study_series(study_id.to_string(), study_dir.clone(), target, quality)
+            .convert_study_series(pool, study_id, study_dir.clone(), target, quality)
             .await
             .map_err(|e| ApiError::internal(format!("VTI conversion failed: {e}")))?;
         converted.vti_path

@@ -16,7 +16,7 @@ export async function loadStudyImages(study, signal) {
   const { series } = await read(`/gallery/${studyKey}`, study, signal);
   const entries = await Promise.all(series.filter(({ classification }) => ['2D', '3D'].includes(classification)).map(async (item) => {
     const flat = item.classification === '2D';
-    const base = { seriesUid: item.series_uid, flat, name: item.title || item.modality, modality: item.dental_modality };
+    const base = { seriesUid: item.series_uid, flat, name: item.title || item.modality, modality: item.dental_modality, initialSliceIndex: item.initial_slice_index };
     const thumbnail = (params) => buildImagingUrl(flat ? `/image/${studyKey}/${item.series_uid}` : `/thumbnail/${studyKey}/${item.series_uid}`, buildStudyAssetParams(study, params));
     if (!flat || item.slice_count <= 1) return [{ ...base, key: item.series_uid, instance: null, thumbnail: thumbnail() }];
     const { instances } = await read(`/instances/${studyKey}/${item.series_uid}`, study, signal);

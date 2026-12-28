@@ -541,6 +541,9 @@ pub async fn get_admin_overview(
 }
 
 #[cfg(test)]
+pub(crate) static ADMIN_DB_TEST_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
@@ -612,6 +615,7 @@ mod tests {
 
     #[tokio::test]
     async fn admin_overview_enforces_platform_admin_and_returns_real_aggregates() {
+        let _guard = ADMIN_DB_TEST_MUTEX.lock().await;
         let Some(pool) = isolated_test_pool().await else {
             eprintln!("SKIPPED: DATABASE_URL not set or unreachable");
             return;

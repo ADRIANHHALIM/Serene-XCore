@@ -14,6 +14,13 @@ export const ADMIN_NAV_ITEMS = [
     icon: 'UserCheck',
     hasPendingBadge: true,
   },
+  {
+    id: 'users',
+    path: '/admin/users',
+    label: 'User Management',
+    subtitle: 'Dentist & Student Accounts',
+    icon: 'Users',
+  },
 ];
 
 export function resolveActiveAdminNav(pathname) {

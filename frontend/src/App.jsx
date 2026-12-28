@@ -22,6 +22,7 @@ const StudentApprovalsPage = React.lazy(() => import('./pages/dentist-portal/x-c
 const AdminPortalLayout = React.lazy(() => import('./pages/admin/AdminPortalLayout'));
 const AdminOverviewPage = React.lazy(() => import('./pages/admin/AdminOverviewPage'));
 const AdminRegistrationsPage = React.lazy(() => import('./pages/admin/AdminRegistrationsPage'));
+const AdminUsersPage = React.lazy(() => import('./pages/admin/AdminUsersPage'));
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isEmbedMode, embedAuthError, authNetworkError, loading, user, refreshProfile } = useAuth();
@@ -238,6 +239,7 @@ export default function App() {
                 <Route index element={<Navigate to="/admin/overview" replace />} />
                 <Route path="overview" element={<AdminOverviewPage />} />
                 <Route path="registrations" element={<AdminRegistrationsPage />} />
+                <Route path="users" element={<AdminUsersPage />} />
               </Route>
               <Route path="*" element={<FallbackRoute />} />
             </Routes>

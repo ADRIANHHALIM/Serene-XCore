@@ -150,6 +150,13 @@ pub struct AdminUserAcademicInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct AdminUserAiModelCount {
+    pub model: String,
+    pub requests: i64,
+    pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AdminUserAiSummary {
     pub tracked: bool,
     pub status: String,
@@ -161,6 +168,7 @@ pub struct AdminUserAiSummary {
     pub known_total_tokens: Option<i64>,
     pub estimated_cost_usd: Option<f64>,
     pub last_request_at: Option<DateTime<Utc>>,
+    pub models: Vec<AdminUserAiModelCount>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -198,6 +206,7 @@ struct AdminUserListRow {
     storage_usage_bytes: i64,
     storage_limit_bytes: i64,
     storage_utilization_percent: f64,
+    ai_tokens_total: Option<i64>,
     total_filtered: i64,
 }
 
@@ -446,7 +455,8 @@ pub async fn list_admin_users(
                   2
                 )::DOUBLE PRECISION
               ELSE 0.0
-            END AS storage_utilization_percent
+            END AS storage_utilization_percent,
+            ai.ai_tokens_total
           FROM xcore_users u
           LEFT JOIN xcore_storage_quotas q ON q.user_id = u.id
           LEFT JOIN xcore_storage_plans p ON p.code = q.plan_code
@@ -457,6 +467,11 @@ pub async fn list_admin_users(
             FROM imaging_studies s
             WHERE s.dentist_id = u.id
           ) st ON TRUE
+          LEFT JOIN LATERAL (
+            SELECT SUM(e.total_tokens)::BIGINT AS ai_tokens_total
+            FROM xcore_ai_usage_events e
+            WHERE e.user_id = u.id
+          ) ai ON TRUE
           WHERE NOT ('platform_admin' = ANY(u.roles))
             AND lower(u.email) NOT LIKE '%@xcore.test'
             AND lower(u.email) NOT LIKE '%@example.%'
@@ -520,7 +535,7 @@ pub async fn list_admin_users(
                 storage_usage_bytes: row.storage_usage_bytes,
                 storage_limit_bytes: row.storage_limit_bytes,
                 storage_utilization_percent: row.storage_utilization_percent,
-                ai_tokens_total: None,
+                ai_tokens_total: row.ai_tokens_total,
             }
         })
         .collect();
@@ -728,6 +743,102 @@ pub async fn get_admin_user_detail(
             detail: Some(format!("Total studi dimiliki: {}", study_row.owned_total)),
         });
     }
+    #[derive(Debug, FromRow)]
+    struct UserAiAggRow {
+        total_requests: i64,
+        failed_requests: i64,
+        known_input_tokens: i64,
+        known_output_tokens: i64,
+        known_total_tokens: i64,
+        estimated_cost_usd: Option<f64>,
+        last_request_at: Option<DateTime<Utc>>,
+    }
+
+    #[derive(Debug, FromRow)]
+    struct UserAiModelRow {
+        model: String,
+        requests: i64,
+        total_tokens: i64,
+    }
+
+    let ai_agg = sqlx::query_as::<_, UserAiAggRow>(
+        r#"
+        SELECT
+          COUNT(*)::BIGINT AS total_requests,
+          COUNT(*) FILTER (WHERE status IN ('error', 'refused', 'budget_exceeded'))::BIGINT AS failed_requests,
+          COALESCE(SUM(input_tokens), 0)::BIGINT AS known_input_tokens,
+          COALESCE(SUM(output_tokens), 0)::BIGINT AS known_output_tokens,
+          COALESCE(SUM(total_tokens), 0)::BIGINT AS known_total_tokens,
+          SUM(estimated_cost_usd)::DOUBLE PRECISION AS estimated_cost_usd,
+          MAX(created_at) AS last_request_at
+        FROM xcore_ai_usage_events
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
+    let ai_models = sqlx::query_as::<_, UserAiModelRow>(
+        r#"
+        SELECT
+          COALESCE(model, 'unknown') AS model,
+          COUNT(*)::BIGINT AS requests,
+          COALESCE(SUM(total_tokens), 0)::BIGINT AS total_tokens
+        FROM xcore_ai_usage_events
+        WHERE user_id = $1
+        GROUP BY COALESCE(model, 'unknown')
+        ORDER BY total_tokens DESC, requests DESC
+        LIMIT 10
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+
+    let ai_usage = AdminUserAiSummary {
+        tracked: true,
+        status: if ai_agg.total_requests > 0 {
+            "tracked".to_string()
+        } else {
+            "no_requests".to_string()
+        },
+        message: if ai_agg.total_requests > 0 {
+            format!(
+                "{} permintaan AI Copilot tercatat untuk akun ini.",
+                ai_agg.total_requests
+            )
+        } else {
+            "Belum ada permintaan AI Copilot yang tercatat untuk akun ini.".to_string()
+        },
+        total_requests: Some(ai_agg.total_requests),
+        failed_requests: Some(ai_agg.failed_requests),
+        known_input_tokens: Some(ai_agg.known_input_tokens),
+        known_output_tokens: Some(ai_agg.known_output_tokens),
+        known_total_tokens: Some(ai_agg.known_total_tokens),
+        estimated_cost_usd: ai_agg.estimated_cost_usd,
+        last_request_at: ai_agg.last_request_at,
+        models: ai_models
+            .into_iter()
+            .map(|m| AdminUserAiModelCount {
+                model: m.model,
+                requests: m.requests,
+                total_tokens: m.total_tokens,
+            })
+            .collect(),
+    };
+
+    if let Some(last_ai) = ai_agg.last_request_at {
+        activity.push(AdminUserActivityEntry {
+            kind: "latest_ai_request".to_string(),
+            label: "Permintaan AI Copilot terbaru".to_string(),
+            timestamp: last_ai,
+            detail: Some(format!(
+                "Total permintaan tercatat: {}",
+                ai_agg.total_requests
+            )),
+        });
+    }
     activity.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
 
     Ok(Json(AdminUserDetailResponse {
@@ -796,18 +907,7 @@ pub async fn get_admin_user_detail(
                 latest_activity_at: academic_row.d_latest,
             },
         },
-        ai_usage: AdminUserAiSummary {
-            tracked: false,
-            status: "not_tracked".to_string(),
-            message: "Telemetri penggunaan AI Copilot belum terpasang pada server.".to_string(),
-            total_requests: None,
-            failed_requests: None,
-            known_input_tokens: None,
-            known_output_tokens: None,
-            known_total_tokens: None,
-            estimated_cost_usd: None,
-            last_request_at: None,
-        },
+        ai_usage,
         activity,
     }))
 }

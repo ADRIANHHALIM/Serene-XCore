@@ -286,23 +286,40 @@ function UserDetailModal({ userId, onClose }) {
                   </span>
                 </div>
                 {ai.tracked ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div>
-                      <div className="text-secondary">Total Request</div>
-                      <div className="font-semibold text-primary">{formatInteger(ai.total_requests)}</div>
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <div className="text-secondary">Total Request</div>
+                        <div className="font-semibold text-primary">{formatInteger(ai.total_requests)}</div>
+                      </div>
+                      <div>
+                        <div className="text-secondary">Total Token</div>
+                        <div className="font-semibold text-primary">{formatInteger(ai.known_total_tokens)}</div>
+                      </div>
+                      <div>
+                        <div className="text-secondary">Gagal</div>
+                        <div className="font-semibold text-primary">{formatInteger(ai.failed_requests)}</div>
+                      </div>
+                      <div>
+                        <div className="text-secondary">Estimasi Biaya</div>
+                        <div className="font-semibold text-primary">{formatUsd(ai.estimated_cost_usd)}</div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-secondary">Total Token</div>
-                      <div className="font-semibold text-primary">{formatInteger(ai.known_total_tokens)}</div>
+                    <div className="text-secondary">
+                      Request terakhir: <strong className="text-primary">{formatDateTime(ai.last_request_at)}</strong>
                     </div>
-                    <div>
-                      <div className="text-secondary">Gagal</div>
-                      <div className="font-semibold text-primary">{formatInteger(ai.failed_requests)}</div>
-                    </div>
-                    <div>
-                      <div className="text-secondary">Estimasi Biaya</div>
-                      <div className="font-semibold text-primary">{formatUsd(ai.estimated_cost_usd)}</div>
-                    </div>
+                    {Array.isArray(ai.models) && ai.models.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {ai.models.map((m) => (
+                          <span
+                            key={m.model}
+                            className="rounded-lg border border-primary bg-surface-elevated px-2.5 py-1 font-mono text-[11px] text-primary"
+                          >
+                            {m.model}: {formatInteger(m.requests)} req · {formatInteger(m.total_tokens)} tok
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-xs text-secondary">{ai.message}</p>

@@ -35,6 +35,13 @@ export const ADMIN_NAV_ITEMS = [
     subtitle: 'Quotas, Disk & Volume Cache',
     icon: 'HardDrive',
   },
+  {
+    id: 'ai-usage',
+    path: '/admin/ai-usage',
+    label: 'AI Usage',
+    subtitle: 'Copilot Tokens & Cost Monitor',
+    icon: 'Sparkles',
+  },
 ];
 
 export function resolveActiveAdminNav(pathname) {

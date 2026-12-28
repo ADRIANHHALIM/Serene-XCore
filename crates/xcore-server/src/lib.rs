@@ -1,4 +1,5 @@
 pub mod access_policy;
+pub mod admin_ai_usage;
 pub mod admin_monitoring;
 pub mod admin_registrations;
 pub mod admin_storage;
@@ -154,6 +155,26 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/storage/breakdown",
             get(admin_storage::get_admin_storage_breakdown),
+        )
+        .route(
+            "/api/v1/admin/ai-usage/summary",
+            get(admin_ai_usage::get_admin_ai_summary),
+        )
+        .route(
+            "/api/v1/admin/ai-usage/trends",
+            get(admin_ai_usage::get_admin_ai_trends),
+        )
+        .route(
+            "/api/v1/admin/ai-usage/users",
+            get(admin_ai_usage::get_admin_ai_users),
+        )
+        .route(
+            "/api/v1/admin/ai-usage/models",
+            get(admin_ai_usage::get_admin_ai_models),
+        )
+        .route(
+            "/api/v1/admin/ai-usage/requests",
+            get(admin_ai_usage::list_admin_ai_requests),
         )
         .route(
             "/api/v1/internal/ai-usage",

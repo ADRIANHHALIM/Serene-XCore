@@ -115,3 +115,57 @@ export async function scanAdminStorageOrphans() {
   const res = await http.get('/admin/storage/orphans');
   return res.data;
 }
+
+function buildAiParams({
+  range = '30d',
+  fromDate = '',
+  toDate = '',
+  role = 'all',
+  userId = '',
+  provider = 'all',
+  model = 'all',
+  status = 'all',
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const params = new URLSearchParams();
+  if (fromDate || toDate) {
+    if (fromDate) params.set('from_date', fromDate);
+    if (toDate) params.set('to_date', toDate);
+  } else if (range) {
+    params.set('range', range);
+  }
+  if (role && role !== 'all') params.set('role', role);
+  if (userId) params.set('user_id', String(userId));
+  if (provider && provider !== 'all') params.set('provider', provider);
+  if (model && model !== 'all') params.set('model', model);
+  if (status && status !== 'all') params.set('status', status);
+  if (page) params.set('page', String(page));
+  if (pageSize) params.set('page_size', String(pageSize));
+  return params.toString();
+}
+
+export async function getAdminAiSummary(filters = {}) {
+  const res = await http.get(`/admin/ai-usage/summary?${buildAiParams(filters)}`);
+  return res.data;
+}
+
+export async function getAdminAiTrends(filters = {}) {
+  const res = await http.get(`/admin/ai-usage/trends?${buildAiParams(filters)}`);
+  return res.data;
+}
+
+export async function getAdminAiUsers(filters = {}) {
+  const res = await http.get(`/admin/ai-usage/users?${buildAiParams(filters)}`);
+  return res.data;
+}
+
+export async function getAdminAiModels(filters = {}) {
+  const res = await http.get(`/admin/ai-usage/models?${buildAiParams(filters)}`);
+  return res.data;
+}
+
+export async function listAdminAiRequests(filters = {}) {
+  const res = await http.get(`/admin/ai-usage/requests?${buildAiParams(filters)}`);
+  return res.data;
+}

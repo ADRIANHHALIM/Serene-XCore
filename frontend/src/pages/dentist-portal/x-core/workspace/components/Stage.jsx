@@ -22,7 +22,13 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   useLayoutEffect(() => {
     // At once, not a frame later: otherwise the old picture is seen stretched to the new size.
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
-      const beside = still || review ? 0 : ['ws-panel', 'ws-copilot'].reduce((sum, id) => sum + (document.getElementById(id)?.offsetWidth ?? 0), 0);
+      const workspace = stageRef.current.closest('.ws');
+      const panel = workspace?.querySelector('#ws-panel');
+      const copilot = workspace?.querySelector('#ws-copilot');
+      const style = workspace && getComputedStyle(workspace);
+      const gap = copilot?.offsetWidth ? parseFloat(style.columnGap) || 0 : 0;
+      const beside = still || review ? 0 : (panel?.getBoundingClientRect().width ?? 0)
+        + (copilot?.getBoundingClientRect().width ?? 0) + gap;
       flushSync(() => setSize({ width, height, beside }));
     });
     observer.observe(stageRef.current);
@@ -32,12 +38,18 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   const { volume, layout } = state;
   const panes = visiblePanes(state);
   const custom = state.splits[layout];
-  const { rects, scales, lines, shares, roomy } = useMemo(
-    () => arrangePanes({ layout, panes, volume, size: { width: size.width, height: size.height }, custom, beside }),
+  const { rects, scales, lines, shares, roomy, volumeWidth } = useMemo(() => {
+    const options = { layout, panes, volume, size: { width: size.width, height: size.height }, custom };
+    const arrangement = arrangePanes({ ...options, beside });
+    if (!arrangement.rects.volume || !beside) return arrangement;
+    // Use the same camera projection as the unobstructed stage. A side panel
+    // only clips the horizontal edges, so opening it needs no new volume draw.
+    const fullSize = { width: Math.round(size.width + beside), height: size.height };
+    const full = arrangePanes({ ...options, size: fullSize });
+    return { ...arrangement, volumeWidth: full.rects.volume.width };
     // `panes` is a new array every time; its names say all there is to it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout, panes.join(), volume, size.width, size.height, beside, custom],
-  );
+  }, [layout, panes.join(), volume, size.width, size.height, beside, custom]);
   const { gapMm } = state.sections;
   const { offsets, sectionScale } = useMemo(() => {
     if (!rects.sections || state.single) return { offsets: [0], sectionScale: state.single || 1 };
@@ -48,7 +60,7 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {
     image: (rect) => <PicturePane {...common} pane={rect} />,
-    volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
+    volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane renderWidth={volumeWidth} state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
     pano: (rect) => <PanoPane {...common} pane={rect} sectionOffsets={rects.sections ? offsets : [0]} />,
     sections: (rect) => <SectionsPane {...common} pane={rect} sectionOffsets={offsets} sectionScale={sectionScale} />,
     across: (rect) => <AlignedPane {...common} pane={rect} paneId="across" />,

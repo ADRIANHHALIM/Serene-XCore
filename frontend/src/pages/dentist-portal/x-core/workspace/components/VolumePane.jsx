@@ -9,7 +9,7 @@ import { PaneHead, PaneTools } from './Panes';
 
 const FRONT = towards(['front']);
 
-export default function VolumePane({ state, dispatch, snapshotRef }) {
+export default function VolumePane({ state, dispatch, snapshotRef, renderWidth }) {
   const { volume } = state;
   const hostRef = useRef(null);
   const sceneRef = useRef(null);
@@ -58,14 +58,14 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
 
   useEffect(() => {
     if (!snapshotRef) return undefined;
-    snapshotRef.current = () => sceneRef.current?.picture(560, 0.72)?.url ?? null;
+    snapshotRef.current = () => sceneRef.current?.picture(560, 0.72, hostRef.current?.parentElement?.clientWidth)?.url ?? null;
     return () => { snapshotRef.current = null; };
   }, [snapshotRef]);
 
   const directions = Object.keys(SIDES).map((id) => ({ id, name: (!volume.orientationKnown && t.view.unsureSides[id]) || t.view.sides[id], onPress: () => sceneRef.current?.look(towards([id])) }));
   return (
     <section className="ws-pane is-volume" aria-label={t.planes.volume}>
-      <div ref={hostRef} className="ws-volume-host" aria-busy={status === 'loading'} />
+      <div ref={hostRef} className="ws-volume-host" style={{ width: renderWidth }} aria-busy={status === 'loading'} />
       {status === 'loading' && (
         <div className="ws-volume-skeleton" role="status">
           <svg viewBox="0 0 100 90" aria-hidden="true">

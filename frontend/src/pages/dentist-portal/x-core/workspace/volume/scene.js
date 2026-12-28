@@ -247,15 +247,18 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS, { onRenderErro
       actor.getProperty().setScalarOpacity(0, seeThrough ? densities.haze : densities.opacity);
       render();
     },
-    picture(widest, quality) {
+    picture(widest, quality, visibleWidth = host.clientWidth) {
       const source = host.querySelector('canvas');
-      if (!source) return null;
+      if (!source || !host.clientWidth || !visibleWidth) return null;
       renderNow(); // the drawing buffer is only valid right after this
       const canvas = document.createElement('canvas');
-      const shrink = Math.min(1, widest / source.width);
-      canvas.width = Math.round(source.width * shrink);
+      // Match the centered, visible part of the canvas when a side panel is open.
+      const visible = Math.min(1, visibleWidth / host.clientWidth);
+      const width = Math.max(1, Math.round(source.width * visible));
+      const shrink = Math.min(1, widest / width);
+      canvas.width = Math.round(width * shrink);
       canvas.height = Math.round(source.height * shrink);
-      canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+      canvas.getContext('2d').drawImage(source, (source.width - width) / 2, 0, width, source.height, 0, 0, canvas.width, canvas.height);
       return { url: canvas.toDataURL('image/jpeg', quality), width: canvas.width, height: canvas.height };
     },
     resize() {

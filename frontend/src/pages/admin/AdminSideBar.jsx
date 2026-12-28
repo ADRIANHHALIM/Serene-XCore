@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AppIcon from '../../components/AppIcon';
 import { useAuth } from '../../contexts/AuthContext';
+import { ADMIN_NAV_ITEMS } from './adminNav.mjs';
 
 const SIDEBAR_WIDTH_TRANSITION = 'width 620ms cubic-bezier(0.16, 1, 0.3, 1)';
 const THEME_STORAGE_KEY = 'xcore.theme';
@@ -11,7 +12,6 @@ export default function AdminSideBar({ pendingCount = 0 }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
-  const isRegistrationRoute = location.pathname.startsWith('/admin/registrations');
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -126,62 +126,70 @@ export default function AdminSideBar({ pendingCount = 0 }) {
           </div>
         </div>
 
-        {/* Navigation — single Registration menu matching SereneApps admin sidebar style */}
+        {/* Navigation */}
         <nav className="flex-1 px-3 py-4 overflow-y-auto bg-surface-elevated" aria-label="Menu admin">
           <div className={isCollapsed ? 'space-y-2' : 'space-y-1'}>
-            <div className="relative group">
-              <button
-                type="button"
-                onClick={() => navigate('/admin/registrations')}
-                aria-current={isRegistrationRoute ? 'page' : undefined}
-                aria-label="Registration"
-                className={`relative w-full min-h-[44px] flex items-center rounded-lg ${isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'} ${
-                  isRegistrationRoute
-                    ? 'bg-accent text-white shadow-lg'
-                    : 'text-secondary hover:bg-surface-hover hover:text-primary'
-                } transition-all duration-200`}
-                title={isCollapsed ? 'Registration' : undefined}
-              >
-                <div className="w-5 h-5 flex items-center justify-center">
-                  <AppIcon name="UserCheck" size={20} />
-                </div>
-                {isCollapsed && pendingCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-red-500 text-[11px] font-bold text-white border-2 border-surface-elevated flex items-center justify-center shadow-sm"
-                  >
-                    {pendingCount > 99 ? '99+' : pendingCount}
-                  </span>
-                )}
-                {!isCollapsed && (
-                  <div className="flex-1 text-left">
-                    <div className="font-medium text-sm">Registration</div>
-                    <div className="text-xs opacity-75">Account Verification &amp; Approval</div>
-                  </div>
-                )}
-                {!isCollapsed && pendingCount > 0 && (
-                  <span className="px-2 py-0.5 bg-red-500 text-white text-xs font-semibold rounded-full">
-                    {pendingCount}
-                  </span>
-                )}
-                {isRegistrationRoute && !isCollapsed && (
-                  <div
-                    className="w-1 h-6 rounded-full"
-                    style={{ backgroundColor: 'rgba(255, 255, 255, 0.85)' }}
-                  />
-                )}
-              </button>
+            {ADMIN_NAV_ITEMS.map((item) => {
+              const isActive =
+                location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
+              const badgeCount = item.hasPendingBadge ? pendingCount : 0;
 
-              {isCollapsed && (
-                <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 px-3 py-2 text-xs rounded-xl shadow-theme-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-50 bg-surface-elevated border border-primary text-primary max-w-xs">
-                  <div className="font-medium">Registration</div>
-                  <div className="text-xs opacity-70 mt-1">Account Verification &amp; Approval</div>
-                  {pendingCount > 0 && (
-                    <div className="text-xs opacity-70 mt-1">{pendingCount} pending</div>
+              return (
+                <div key={item.id} className="relative group">
+                  <button
+                    type="button"
+                    onClick={() => navigate(item.path)}
+                    aria-current={isActive ? 'page' : undefined}
+                    aria-label={item.label}
+                    className={`relative w-full min-h-[44px] flex items-center rounded-lg ${isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'} ${
+                      isActive
+                        ? 'bg-accent text-white shadow-lg'
+                        : 'text-secondary hover:bg-surface-hover hover:text-primary'
+                    } transition-all duration-200`}
+                    title={isCollapsed ? item.label : undefined}
+                  >
+                    <div className="w-5 h-5 flex items-center justify-center flex-shrink-0">
+                      <AppIcon name={item.icon} size={20} />
+                    </div>
+                    {isCollapsed && badgeCount > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-red-500 text-[11px] font-bold text-white border-2 border-surface-elevated flex items-center justify-center shadow-sm"
+                      >
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                    {!isCollapsed && (
+                      <div className="flex-1 min-w-0 text-left">
+                        <div className="font-medium text-sm truncate">{item.label}</div>
+                        <div className="text-xs opacity-75 truncate">{item.subtitle}</div>
+                      </div>
+                    )}
+                    {!isCollapsed && badgeCount > 0 && (
+                      <span className="px-2 py-0.5 bg-red-500 text-white text-xs font-semibold rounded-full flex-shrink-0">
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                    {isActive && !isCollapsed && (
+                      <div
+                        className="w-1 h-6 rounded-full flex-shrink-0"
+                        style={{ backgroundColor: 'rgba(255, 255, 255, 0.85)' }}
+                      />
+                    )}
+                  </button>
+
+                  {isCollapsed && (
+                    <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 px-3 py-2 text-xs rounded-xl shadow-theme-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-50 bg-surface-elevated border border-primary text-primary max-w-xs">
+                      <div className="font-medium">{item.label}</div>
+                      <div className="text-xs opacity-70 mt-1">{item.subtitle}</div>
+                      {badgeCount > 0 && (
+                        <div className="text-xs opacity-70 mt-1">{badgeCount} pending</div>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
+              );
+            })}
           </div>
 
           {!isCollapsed && (
@@ -192,7 +200,9 @@ export default function AdminSideBar({ pendingCount = 0 }) {
                   <span className="text-xs font-semibold text-accent uppercase tracking-wide">Role</span>
                 </div>
                 <div className="text-sm font-medium text-primary">Platform Admin</div>
-                <div className="text-xs text-secondary mt-0.5">1 menu accessible</div>
+                <div className="text-xs text-secondary mt-0.5">
+                  {ADMIN_NAV_ITEMS.length} menu accessible
+                </div>
               </div>
             </div>
           )}

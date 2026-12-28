@@ -53,5 +53,5 @@ export const isDentistUser = (user) => collectUserRoles(user).includes(CLINIC_RO
 export const isPlatformAdminUser = (user) => collectUserRoles(user).includes(CLINIC_ROLES.PLATFORM_ADMIN);
 
 export const getDefaultPortalPath = (user) => (
-  isPlatformAdminUser(user) ? '/admin/registrations' : '/x-core'
+  isPlatformAdminUser(user) ? '/admin/overview' : '/x-core'
 );

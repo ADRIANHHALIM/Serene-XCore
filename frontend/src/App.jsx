@@ -19,6 +19,8 @@ const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/S
 
 const StudentApprovalsPage = React.lazy(() => import('./pages/dentist-portal/x-core/StudentApprovalsPage'));
 
+const AdminPortalLayout = React.lazy(() => import('./pages/admin/AdminPortalLayout'));
+const AdminOverviewPage = React.lazy(() => import('./pages/admin/AdminOverviewPage'));
 const AdminRegistrationsPage = React.lazy(() => import('./pages/admin/AdminRegistrationsPage'));
 
 function ProtectedRoute({ children }) {
@@ -69,7 +71,7 @@ function ProtectedRoute({ children }) {
     return <Navigate to="/login" state={{ from }} replace />;
   }
   if (!isEmbedMode && isPlatformAdminUser(user)) {
-    return <Navigate to="/admin/registrations" replace />;
+    return <Navigate to="/admin/overview" replace />;
   }
   return children;
 }
@@ -225,15 +227,18 @@ export default function App() {
                 <Route path="/x-core/workstation/:studyId" element={<WorkspaceEntry section="workstation" withLayout={false} />} />
                 <Route path="/student-approvals" element={<StudentApprovalsPage />} />
               </Route>
-              <Route path="/admin" element={<Navigate to="/admin/registrations" replace />} />
               <Route
-                path="/admin/registrations"
+                path="/admin"
                 element={
                   <AdminRoute>
-                    <AdminRegistrationsPage />
+                    <AdminPortalLayout />
                   </AdminRoute>
                 }
-              />
+              >
+                <Route index element={<Navigate to="/admin/overview" replace />} />
+                <Route path="overview" element={<AdminOverviewPage />} />
+                <Route path="registrations" element={<AdminRegistrationsPage />} />
+              </Route>
               <Route path="*" element={<FallbackRoute />} />
             </Routes>
             </React.Suspense>

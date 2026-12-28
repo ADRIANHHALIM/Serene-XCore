@@ -1,6 +1,7 @@
 import { t } from '../strings.id.mjs';
 import { wordsFor, keepTyped } from '../state/reportWords.mjs';
 import { scaleOf } from '../volume/radiograph.mjs';
+import { API_BASE_URL } from '../../../../../config/api';
 import { getAccessToken } from '../../../../../utils/auth/tokenStorage';
 import { MOST_BYTES, readFile } from './attach';
 import { openEngines } from './engines';
@@ -11,18 +12,29 @@ import { paint } from './paint.js';
 import { endStep, withStep, withWords } from './trail.mjs';
 
 /**
- * A draft for the computer of its developer: it is there only under the dev server, and
- * only when that was started with the address of a running `xcore-agent`. A build for
- * others never has it, whatever its settings, because the sign-in behind it is personal.
+ * Copilot panel is active whenever explicitly enabled (`VITE_ENABLE_COPILOT=true`)
+ * or when a dev proxy (`VITE_COPILOT_PROXY`) is configured.
+ * In production builds served by `xcore-server`, requests go to `/copilot/*` on the
+ * same origin (or `VITE_API_BASE_URL`), which `xcore-server` forwards to `XCORE_AGENT_URL`.
  */
-export const COPILOT_READY = import.meta.env.DEV && Boolean(import.meta.env.VITE_COPILOT_PROXY);
+export const COPILOT_READY =
+  import.meta.env.VITE_ENABLE_COPILOT === 'true'
+  || Boolean(import.meta.env.VITE_COPILOT_PROXY);
+
+const copilotUrl = (path) => {
+  if (import.meta.env.DEV && import.meta.env.VITE_COPILOT_PROXY) {
+    return `/copilot/${path}`;
+  }
+  const base = (API_BASE_URL || '').replace(/\/+$/, '');
+  return `${base}/copilot/${path}`;
+};
 
 const NOTHING = { draft: '', files: [], trouble: null, unsent: false, reading: 0 };
 const authHeaders = (extra = {}) => {
   const token = getAccessToken();
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 };
-const post = (path, body, signal) => fetch(`/copilot/${path}`, { method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal });
+const post = (path, body, signal) => fetch(copilotUrl(path), { method: 'POST', headers: authHeaders({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal });
 /** Some work cannot be broken off; whoever said stop does not wait for it. */
 const unlessStopped = (work, signal) => new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); work.then(resolve, reject); });
 
@@ -144,7 +156,7 @@ function openTalk() {
     /** Its place may already have been taken by the next picture; if not, there is nothing to work on until that comes. */
     leave: (key, proposals) => { if (proposals.length) drafts.set(key, proposals); else drafts.delete(key); engines.close(); if (desk?.image?.key === key) desk = { ...desk, away: true }; },
     /** Without an answer there is nothing to choose, and questions go to what the agent starts with. */
-    meet: () => { if (COPILOT_READY && !shown.offer) fetch('/copilot/models').then((response) => (response.ok ? response.json() : null)).then((told) => { if (told?.models?.length) show(() => ({ offer: told })); }).catch(() => {}); },
+    meet: () => { if (COPILOT_READY && !shown.offer) fetch(copilotUrl('models'), { headers: authHeaders() }).then((response) => (response.ok ? response.json() : null)).then((told) => { if (told?.models?.length) show(() => ({ offer: told })); }).catch(() => {}); },
     send,
     sendWritten: (choice) => { const { draft, files, reading } = shown.written; if (isBusy() || reading || !draft.trim()) return; write(() => ({ ...NOTHING, reading })); send(draft.trim(), files, choice); },
     write: (draft) => write(() => ({ draft, unsent: false })),

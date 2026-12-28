@@ -1,5 +1,7 @@
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use jsonwebtoken::{decode, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
@@ -445,6 +447,81 @@ pub async fn record_ai_usage(
             pricing_version: pricing_version.map(String::from),
         }),
     ))
+}
+
+/// Production-safe reverse proxy for `/copilot/*` when `XCORE_AGENT_URL` is configured.
+/// Streams NDJSON responses directly from internal `xcore-agent` without buffering.
+pub async fn proxy_copilot(
+    State(state): State<AppState>,
+    Path(subpath): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ApiError> {
+    let Some(agent_base) = state.config.copilot_agent_url.as_deref() else {
+        return Err(ApiError::service_unavailable(
+            "copilot_not_configured",
+            "Layanan AI Copilot belum dikonfigurasi pada server (XCORE_AGENT_URL).",
+        ));
+    };
+
+    let clean_sub = subpath.trim_start_matches('/');
+    if !matches!(clean_sub, "health" | "models" | "ask" | "result") {
+        return Err(ApiError::not_found(
+            "copilot_route_not_found",
+            "Endpoint Copilot tidak ditemukan.",
+        ));
+    }
+
+    let target_url = format!("{}/copilot/{}", agent_base.trim_end_matches('/'), clean_sub);
+    let client = reqwest::Client::new();
+    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+        .map_err(|_| ApiError::bad_request("invalid_method", "HTTP method tidak valid."))?;
+
+    let mut req = client.request(req_method, &target_url);
+    if let Some(auth) = headers.get(header::AUTHORIZATION) {
+        if let Ok(val) = auth.to_str() {
+            req = req.header(header::AUTHORIZATION, val);
+        }
+    }
+    if let Some(ct) = headers.get(header::CONTENT_TYPE) {
+        if let Ok(val) = ct.to_str() {
+            req = req.header(header::CONTENT_TYPE, val);
+        }
+    }
+
+    if method == Method::POST {
+        let bytes = axum::body::to_bytes(body, 32 * 1024 * 1024)
+            .await
+            .map_err(|_| {
+                ApiError::bad_request("invalid_body", "Payload Copilot terlalu besar atau rusak.")
+            })?;
+        req = req.body(bytes);
+    }
+
+    let upstream = req.send().await.map_err(|_| {
+        ApiError::service_unavailable(
+            "copilot_unreachable",
+            "Layanan AI Copilot sedang tidak dapat dijangkau.",
+        )
+    })?;
+
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+
+    let stream = upstream.bytes_stream();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|_| ApiError::internal("Gagal meneruskan respons Copilot."))
 }
 
 #[cfg(test)]

@@ -194,6 +194,12 @@ pub fn build_router(state: AppState) -> Router {
             post(ai_usage::record_ai_usage).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/copilot/{*path}",
+            get(ai_usage::proxy_copilot)
+                .post(ai_usage::proxy_copilot)
+                .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/admin/registrations",
             get(admin_registrations::list_registrations),
         )

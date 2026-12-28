@@ -31,10 +31,10 @@ const NON_IMAGE_MODALITIES: &[&str] = &[
 
 const IGNORED_EXTENSIONS: &[&str] = &[
     "vti", "json", "txt", "xml", "gif", "zip", "tar", "gz", "py", "js", "html", "css", "log",
-    "sql", "md", "tif", "tiff", "vol", "pdf", "zsttmp", "tmp",
+    "sql", "md", "vol", "pdf", "zsttmp", "tmp",
 ];
 
-const STATIC_2D_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp"];
+const STATIC_2D_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"];
 
 /// Opens both standard Part-10 DICOM files (128-byte preamble + `DICM` + File Meta Group 0002)
 /// and legacy headerless raw datasets (e.g., J.Morita Implicit VR Little Endian starting directly
@@ -791,6 +791,7 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
     // 2. Collect candidate DICOM files & static 2D images
     let mut dicom_candidates = Vec::new();
     let mut static_2d_files = Vec::new();
+    let mut tiffs = Vec::new();
 
     let walker = WalkDir::new(study_path)
         .into_iter()
@@ -802,6 +803,10 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
         let path = entry.path();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let ext_lower = ext.to_lowercase();
+            if matches!(ext_lower.as_str(), "tif" | "tiff") {
+                tiffs.push(path.to_path_buf());
+                continue;
+            }
             if STATIC_2D_EXTENSIONS.contains(&ext_lower.as_str()) {
                 static_2d_files.push(path.to_path_buf());
                 continue;
@@ -1007,63 +1012,65 @@ pub fn scan_study_directory(study_path: &Path) -> Result<ScannedStudy, ImagingEr
             instances,
             morita_volume: None,
         });
-    } else {
-        for (idx, path) in static_2d_files.iter().enumerate() {
-            let ext_lower = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_lowercase())
-                .unwrap_or_default();
-            let source_kind = if ext_lower == "png" {
-                SourceKind::StaticPng
-            } else {
-                SourceKind::StaticJpg
-            };
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("image")
-                .to_string();
-            let series_uid = format!("static_2d_{idx}_{stem}");
-            let dental_modality = detect_dental_modality("DX", &stem, "", 1);
-            series_list.push(SeriesInfo {
-                series_uid: series_uid.clone(),
-                series_number: Some((idx + 1) as i32),
-                series_description: stem,
-                protocol_name: None,
-                modality: "DX".to_string(),
-                dental_modality,
-                classification: SeriesClassification::TwoD,
-                source_kind,
-                num_slices: 1,
-                spacing: [0.25, 0.25, 1.0],
-                spacing_source: None,
-                origin: [0.0, 0.0, 0.0],
-                direction: None,
-                uniform_slice_spacing: true,
-                dimensions: None,
-                instances: vec![InstanceInfo {
-                    file_path: path.clone(),
-                    sop_instance_uid: None,
-                    instance_number: Some(1),
-                    slice_location: None,
-                    image_position_patient: None,
-                    frame_index: None,
-                    image_index: 0,
-                    rows: None,
-                    columns: None,
-                    pixel_scale: None,
-                    device: None,
-                    source_instance_key: SourceInstanceKey::compute(
-                        &series_uid,
-                        None,
-                        None,
-                        Some(0),
-                    ),
-                }],
-                morita_volume: None,
-            });
-        }
+        static_2d_files.clear();
+    }
+
+    // Keep legacy series indices stable. Standalone TIFFs must never become
+    // slices of a Morita photo_proc stack.
+    tiffs.sort();
+    static_2d_files.extend(tiffs);
+    for (idx, path) in static_2d_files.iter().enumerate() {
+        let ext_lower = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        let source_kind = if matches!(ext_lower.as_str(), "tif" | "tiff") {
+            SourceKind::StaticTiff
+        } else if ext_lower == "png" {
+            SourceKind::StaticPng
+        } else {
+            SourceKind::StaticJpg
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let series_uid = format!("static_2d_{idx}_{stem}");
+        let dental_modality = detect_dental_modality("DX", &stem, "", 1);
+        series_list.push(SeriesInfo {
+            series_uid: series_uid.clone(),
+            series_number: Some((idx + 1) as i32),
+            series_description: stem,
+            protocol_name: None,
+            modality: "DX".to_string(),
+            dental_modality,
+            classification: SeriesClassification::TwoD,
+            source_kind,
+            num_slices: 1,
+            spacing: [0.25, 0.25, 1.0],
+            spacing_source: None,
+            origin: [0.0, 0.0, 0.0],
+            direction: None,
+            uniform_slice_spacing: true,
+            dimensions: None,
+            instances: vec![InstanceInfo {
+                file_path: path.clone(),
+                sop_instance_uid: None,
+                instance_number: Some(1),
+                slice_location: None,
+                image_position_patient: None,
+                frame_index: None,
+                image_index: 0,
+                rows: None,
+                columns: None,
+                pixel_scale: None,
+                device: None,
+                source_instance_key: SourceInstanceKey::compute(&series_uid, None, None, Some(0)),
+            }],
+            morita_volume: None,
+        });
     }
 
     Ok(ScannedStudy {

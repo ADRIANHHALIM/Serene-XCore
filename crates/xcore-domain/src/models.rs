@@ -114,6 +114,7 @@ pub enum SourceKind {
     Dicom,
     StaticJpg,
     StaticPng,
+    StaticTiff,
     Morita,
 }
 

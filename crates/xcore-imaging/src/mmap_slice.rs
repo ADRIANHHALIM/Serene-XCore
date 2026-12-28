@@ -622,16 +622,25 @@ pub struct SourceImage {
     pub window: [f64; 2],
 }
 
+fn decode_picture(
+    raw: Vec<u8>,
+    format: image::ImageFormat,
+) -> Result<Option<image::DynamicImage>, ImagingError> {
+    if format == image::ImageFormat::Tiff {
+        return crate::radiograph::decode_tiff(raw).map(Some);
+    }
+    Ok(image::load_from_memory_with_format(&raw, format).ok())
+}
+
 pub fn load_2d_source(
     path: &Path,
     frame_index: Option<usize>,
 ) -> Result<SourceImage, ImagingError> {
     if let Ok(raw) = read_bytes_transparent(path) {
-        if let Some(picture) = image::guess_format(&raw)
-            .ok()
-            .and_then(|format| image::load_from_memory_with_format(&raw, format).ok())
-        {
-            return Ok(source_from_picture(&picture));
+        if let Ok(format) = image::guess_format(&raw) {
+            if let Some(picture) = decode_picture(raw, format)? {
+                return Ok(source_from_picture(&picture));
+            }
         }
     }
 
@@ -724,7 +733,7 @@ pub fn render_2d_instance_png_with_options(
             if matches!(fmt, image::ImageFormat::Png) {
                 return Ok(raw);
             }
-            if let Ok(img) = image::load_from_memory_with_format(&raw, fmt) {
+            if let Some(img) = decode_picture(raw, fmt)? {
                 let mut cursor = Cursor::new(Vec::new());
                 img.write_to(&mut cursor, image::ImageFormat::Png)
                     .map_err(|e| ImagingError::InvalidInput(format!("PNG encode failed: {e}")))?;

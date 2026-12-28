@@ -46,3 +46,17 @@ test('keeps original Morita metadata and rejects selections with only unsupporte
     ['photo_proc.txt', 'slice.bmp'],
   );
 });
+
+test('keeps TIFF radiographs and filters export assets and calibration files', () => {
+  const images = [file('Study/Panorama.TIF', 20), file('Study/Ceph.tiff', 30)];
+  const ignored = [
+    file('Study/Capture.TIF', 20),
+    file('Study/scout.tiff', 20),
+    file('Study/PixelGain01.tif', 20),
+    file('Study/viewer/background.tiff', 20),
+  ];
+  const selection = prepareUploadSelection([...images, ...ignored], { quotaRemainingBytes: null });
+  assert.deepEqual(selection.validFiles, images);
+  assert.deepEqual(selection.ignoredFiles, ignored);
+  assert.equal(selection.totalBytes, 50);
+});

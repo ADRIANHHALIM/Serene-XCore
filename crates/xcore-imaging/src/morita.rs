@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::error::ImagingError;
-use crate::storage_io::read_bytes_transparent;
+use crate::storage_io::{read_bytes_transparent, read_prefix_and_size};
 use crate::types::MoritaVolumeHeader;
 
 pub const JM_VOLUME_MAGIC: &[u8] = b"JmVolumeVersion=";
@@ -105,10 +105,7 @@ pub fn read_jm_volume_header(
     file_path: &Path,
     study_path: Option<&Path>,
 ) -> Result<MoritaVolumeHeader, ImagingError> {
-    let full_bytes = read_bytes_transparent(file_path)?;
-    let file_size = full_bytes.len();
-    let header_len = file_size.min(1024 * 1024);
-    let header_bytes = &full_bytes[..header_len];
+    let (header_bytes, file_size) = read_prefix_and_size(file_path, 1024 * 1024)?;
 
     let magic_window = &header_bytes[..header_bytes.len().min(128)];
     if find_subsequence(magic_window, JM_VOLUME_MAGIC, 0).is_none() {
@@ -151,10 +148,14 @@ pub fn read_jm_volume_header(
         ));
     }
 
+    let extent = |min: i32, max: i32| {
+        usize::try_from(i64::from(max) - i64::from(min) + 1)
+            .map_err(|_| ImagingError::Morita("J. Morita volume size overflow".to_string()))
+    };
     let dims = [
-        (x_max - x_min + 1) as usize,
-        (y_max - y_min + 1) as usize,
-        (z_max - z_min + 1) as usize,
+        extent(x_min, x_max)?,
+        extent(y_min, y_max)?,
+        extent(z_min, z_max)?,
     ];
     let data_offset = bounds_offset + 24;
     let expected_bytes = dims[0]
@@ -163,7 +164,7 @@ pub fn read_jm_volume_header(
         .and_then(|v| v.checked_mul(2))
         .ok_or_else(|| ImagingError::Morita("J. Morita volume size overflow".to_string()))?;
 
-    if file_size.saturating_sub(data_offset) != expected_bytes {
+    if file_size.checked_sub(data_offset as u64) != Some(expected_bytes as u64) {
         return Err(ImagingError::Morita(
             "J. Morita volume pixel data size does not match its header".to_string(),
         ));

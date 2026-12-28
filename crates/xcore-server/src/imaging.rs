@@ -17,8 +17,8 @@ use xcore_domain::models::{SliceAxis, SourceKind};
 use xcore_imaging::dicom::scan_study_directory;
 use xcore_imaging::error::ImagingError;
 use xcore_imaging::mmap_slice::{
-    load_2d_source, render_2d_instance_png, render_2d_instance_png_with_options,
-    BoneDensityHistogram, MmapVolume, NormalizedRoi, WindowLevel,
+    load_2d_source, render_2d_instance_png_with_options, BoneDensityHistogram, MmapVolume,
+    NormalizedRoi, WindowLevel,
 };
 use xcore_imaging::sr::{extract_structured_reports, StructuredReportResponse};
 use xcore_imaging::types::{
@@ -372,6 +372,86 @@ fn find_existing_volume_meta(
     metas.into_iter().next()
 }
 
+// A Morita instance points at the entire .vol, not a decodable 2D frame.
+// On a cold cache, join the same conversion as the workstation and uploader.
+async fn preview_png(
+    state: &AppState,
+    study_id: i64,
+    study_dir: PathBuf,
+    requested_uid: Option<String>,
+    missing: &'static str,
+) -> Result<Vec<u8>, ApiError> {
+    enum Preview {
+        Ready(Vec<u8>),
+        Volume(Box<SeriesInfo>),
+    }
+    let dir = study_dir.clone();
+    let preview = tokio::task::spawn_blocking(move || {
+        if let Some(meta_path) = find_existing_volume_meta(&dir, requested_uid.as_deref()) {
+            if let Ok(png) =
+                MmapVolume::open(&meta_path).and_then(|vol| vol.render_middle_axial_preview_png())
+            {
+                return Ok(Preview::Ready(png));
+            }
+        }
+        let scanned = scan_study_directory(&dir)?;
+        let series = scanned
+            .series
+            .into_iter()
+            .filter(|s| {
+                requested_uid
+                    .as_ref()
+                    .is_none_or(|uid| s.series_uid == *uid)
+            })
+            .min_by_key(|s| match s.classification {
+                SeriesClassification::ThreeD => 0,
+                SeriesClassification::TwoD => 1,
+                _ => 2,
+            })
+            .ok_or_else(|| ImagingError::InvalidInput("No matching series".into()))?;
+        if series.morita_volume.is_some() {
+            return Ok(Preview::Volume(Box::new(series)));
+        }
+        let index = if series.classification == SeriesClassification::ThreeD {
+            series.instances.len() / 2
+        } else {
+            0
+        };
+        let instance = series
+            .instances
+            .get(index)
+            .ok_or_else(|| ImagingError::InvalidInput("Instance not found".into()))?;
+        let frame = instance.frame_index.map(|f| f.max(0) as usize);
+        render_2d_instance_png_with_options(&instance.file_path, frame, None, None)
+            .map(Preview::Ready)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("Preview task failed: {e}")))?
+    .map_err(|e| ApiError::not_found(missing, e.to_string()))?;
+
+    match preview {
+        Preview::Ready(png) => Ok(png),
+        Preview::Volume(series) => {
+            let converted = state
+                .conversions
+                .convert_study_series(
+                    study_id.to_string(),
+                    study_dir,
+                    *series,
+                    QualityPreset::Standard,
+                )
+                .await
+                .map_err(|e| ApiError::internal(format!("Volume conversion failed: {e}")))?;
+            tokio::task::spawn_blocking(move || {
+                MmapVolume::open(&converted.meta_path)?.render_middle_axial_preview_png()
+            })
+            .await
+            .map_err(|e| ApiError::internal(format!("Preview task failed: {e}")))?
+            .map_err(|e| ApiError::not_found(missing, e.to_string()))
+        }
+    }
+}
+
 pub async fn get_volume_preview(
     State(state): State<AppState>,
     OptionalAuthUser(auth_user): OptionalAuthUser,
@@ -379,7 +459,7 @@ pub async fn get_volume_preview(
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.require_db()?;
-    let (_study_id, study_dir) = resolve_authorized_study_dir(
+    let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
         &state.config.storage_root,
         &study_key,
@@ -388,58 +468,14 @@ pub async fn get_volume_preview(
     )
     .await?;
 
-    let requested_uid = query.series_uid.clone();
-    let png_bytes = tokio::task::spawn_blocking(move || {
-        if let Some(meta_path) = find_existing_volume_meta(&study_dir, requested_uid.as_deref()) {
-            if let Ok(vol) = MmapVolume::open(&meta_path) {
-                if let Ok(png) = vol.render_middle_axial_preview_png() {
-                    return Ok::<_, xcore_imaging::error::ImagingError>(png);
-                }
-            }
-        }
-
-        let scanned = scan_study_directory(&study_dir)?;
-        let series = if let Some(ref uid) = requested_uid {
-            scanned.series.iter().find(|s| s.series_uid == *uid)
-        } else {
-            scanned
-                .series
-                .iter()
-                .find(|s| s.classification == SeriesClassification::ThreeD)
-                .or_else(|| {
-                    scanned
-                        .series
-                        .iter()
-                        .find(|s| s.classification == SeriesClassification::TwoD)
-                })
-                .or_else(|| scanned.series.first())
-        }
-        .ok_or_else(|| {
-            xcore_imaging::error::ImagingError::InvalidInput(
-                "No renderable series found in study".to_string(),
-            )
-        })?;
-
-        let mid_idx = if series.classification == SeriesClassification::ThreeD {
-            series.instances.len() / 2
-        } else {
-            0
-        };
-        let instance = series
-            .instances
-            .get(mid_idx)
-            .or_else(|| series.instances.first())
-            .ok_or_else(|| {
-                xcore_imaging::error::ImagingError::InvalidInput(
-                    "No instances found in series".to_string(),
-                )
-            })?;
-
-        render_2d_instance_png(&instance.file_path)
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("Preview task failed: {e}")))?
-    .map_err(|e| ApiError::not_found("preview_not_found", e.to_string()))?;
+    let png_bytes = preview_png(
+        &state,
+        study_id,
+        study_dir,
+        query.series_uid,
+        "preview_not_found",
+    )
+    .await?;
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
@@ -458,7 +494,7 @@ pub async fn get_series_thumbnail(
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
     let pool = state.require_db()?;
-    let (_study_id, study_dir) = resolve_authorized_study_dir(
+    let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
         &state.config.storage_root,
         &study_key,
@@ -467,44 +503,14 @@ pub async fn get_series_thumbnail(
     )
     .await?;
 
-    let png_bytes = tokio::task::spawn_blocking(move || {
-        if let Some(meta_path) = find_existing_volume_meta(&study_dir, Some(&series_uid)) {
-            if let Ok(vol) = MmapVolume::open(&meta_path) {
-                if let Ok(png) = vol.render_middle_axial_preview_png() {
-                    return Ok::<_, xcore_imaging::error::ImagingError>(png);
-                }
-            }
-        }
-
-        let scanned = scan_study_directory(&study_dir)?;
-        let series = scanned
-            .series
-            .iter()
-            .find(|s| s.series_uid == series_uid)
-            .or_else(|| scanned.series.first())
-            .ok_or_else(|| {
-                xcore_imaging::error::ImagingError::InvalidInput("Series not found".to_string())
-            })?;
-
-        let target_idx = if series.classification == SeriesClassification::ThreeD {
-            series.instances.len() / 2
-        } else {
-            0
-        };
-        let instance = series
-            .instances
-            .get(target_idx)
-            .or_else(|| series.instances.first())
-            .ok_or_else(|| {
-                xcore_imaging::error::ImagingError::InvalidInput("Instance not found".to_string())
-            })?;
-
-        let frame_idx = instance.frame_index.map(|f| f.max(0) as usize);
-        render_2d_instance_png_with_options(&instance.file_path, frame_idx, None, None)
-    })
-    .await
-    .map_err(|e| ApiError::internal(format!("Thumbnail task failed: {e}")))?
-    .map_err(|e| ApiError::not_found("thumbnail_not_found", e.to_string()))?;
+    let png_bytes = preview_png(
+        &state,
+        study_id,
+        study_dir,
+        Some(series_uid),
+        "thumbnail_not_found",
+    )
+    .await?;
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));

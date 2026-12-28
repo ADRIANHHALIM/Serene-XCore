@@ -233,15 +233,22 @@ fn is_non_clinical_export_path(raw: &str) -> bool {
             | "log"
             | "sql"
             | "md"
-            | "tif"
-            | "tiff"
             | "pdf"
             | "zsttmp"
             | "tmp"
     ) {
         return true;
     }
-    if !matches!(extension, "jpg" | "jpeg" | "png" | "bmp" | "webp") {
+    if matches!(extension, "tif" | "tiff") {
+        let stem = name.rsplit_once('.').unwrap().0;
+        if matches!(stem, "capture" | "scout") || stem.starts_with("pixelgain") {
+            return true;
+        }
+    }
+    if !matches!(
+        extension,
+        "jpg" | "jpeg" | "png" | "bmp" | "webp" | "tif" | "tiff"
+    ) {
         return false;
     }
     let asset_name = ["logo", "icon", "button", "splash", "toolbar"]
@@ -625,7 +632,25 @@ pub async fn upload_study(
     }
 
     let scan_dir = study_dir.clone();
-    let scanned = match tokio::task::spawn_blocking(move || scan_study_directory(&scan_dir)).await {
+    // The scanner indexes static files by suffix. Never report a multi-page
+    // or unreadable TIFF as a ready single-frame study.
+    let tiffs: Vec<_> = uploaded_paths
+        .iter()
+        .filter(|p| {
+            p.extension().and_then(|v| v.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff")
+            })
+        })
+        .cloned()
+        .collect();
+    let scanned = match tokio::task::spawn_blocking(move || {
+        for path in tiffs {
+            xcore_imaging::radiograph::decode_tiff(std::fs::read(path)?)?;
+        }
+        scan_study_directory(&scan_dir)
+    })
+    .await
+    {
         Ok(Ok(scanned)) => scanned,
         Ok(Err(e)) => {
             guard.rollback_now().await;
@@ -1337,6 +1362,8 @@ mod upload_selection_tests {
             "Patient/Images/icon_001.png",
             "Patient/autorun.inf",
             "Patient/scout.tif",
+            "Patient/PixelGain01.TIFF",
+            "Patient/Viewer/logo.tif",
         ] {
             assert!(is_non_clinical_export_path(path), "{path}");
         }
@@ -1347,6 +1374,8 @@ mod upload_selection_tests {
             "Patient/DCM/unusual.dat",
             "Patient/CT/scan.vol",
             "Patient/Images/Panoramic.JPG",
+            "Patient/Images/Panoramic.TIF",
+            "Patient/Ceph.tiff",
             "photo_proc.txt",
         ] {
             assert!(!is_non_clinical_export_path(path), "{path}");

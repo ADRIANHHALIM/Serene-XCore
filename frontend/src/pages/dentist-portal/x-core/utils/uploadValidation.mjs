@@ -42,9 +42,9 @@ const EXPORT_ASSET_DIRECTORIES = new Set(['bin', 'viewer', 'system', 'icons', 'a
 const UNSUPPORTED_EXTENSIONS = new Set([
   'exe', 'dll', 'msi', 'com', 'bat', 'cmd', 'inf', 'ini', 'sys', 'so', 'dylib',
   'vti', 'json', 'txt', 'xml', 'gif', 'zip', 'tar', 'gz', 'py', 'js', 'html',
-  'css', 'log', 'sql', 'md', 'tif', 'tiff', 'pdf', 'zsttmp', 'tmp',
+  'css', 'log', 'sql', 'md', 'pdf', 'zsttmp', 'tmp',
 ]);
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'bmp', 'webp']);
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff']);
 const CLINICAL_EXTENSIONS = new Set(['dcm', 'dcom', 'dicom', 'ima', 'vol']);
 
 function uploadFileKind(file) {
@@ -56,6 +56,7 @@ function uploadFileKind(file) {
   const extension = name.includes('.') ? name.split('.').at(-1) : '';
   if (UNSUPPORTED_EXTENSIONS.has(extension)) return 'ignored';
   if (IMAGE_EXTENSIONS.has(extension)) {
+    if (/^(?:capture|scout|pixelgain.*)\.tiff?$/.test(name)) return 'ignored';
     const assetName = /^(?:logo|icon|button|splash|toolbar)(?:[_. -]|\d)/.test(name);
     const assetDirectory = segments.slice(0, -1).some(segment => EXPORT_ASSET_DIRECTORIES.has(segment));
     return assetName || assetDirectory ? 'ignored' : 'candidate';

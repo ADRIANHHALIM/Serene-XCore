@@ -127,7 +127,10 @@ export default function AdminSideBar({ pendingCount = 0 }) {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-4 overflow-y-auto bg-surface-elevated" aria-label="Menu admin">
+        <nav
+          className={`flex-1 px-3 py-4 ${isCollapsed ? 'overflow-visible' : 'overflow-y-auto overflow-x-hidden'} bg-surface-elevated`}
+          aria-label="Menu admin"
+        >
           <div className={isCollapsed ? 'space-y-2' : 'space-y-1'}>
             {ADMIN_NAV_ITEMS.map((item) => {
               const isActive =

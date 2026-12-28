@@ -92,6 +92,14 @@ function UserDetailModal({ userId, onClose }) {
     };
   }, [userId]);
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const acc = detail?.account;
   const st = detail?.studies;
   const storage = detail?.storage;
@@ -99,8 +107,17 @@ function UserDetailModal({ userId, onClose }) {
   const ai = detail?.ai_usage;
 
   return (
-    <ModalPortal isOpen onClose={onClose}>
-      <div className="w-full max-w-3xl max-h-[90vh] overflow-hidden rounded-3xl border border-primary bg-surface-elevated shadow-theme-lg flex flex-col">
+    <ModalPortal>
+      <div
+        className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Detail Akun User #${userId}`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="w-full max-w-3xl max-h-[90vh] overflow-hidden rounded-3xl border border-primary bg-surface-elevated shadow-theme-lg flex flex-col">
         <div className="flex items-center justify-between gap-4 border-b border-primary px-6 py-4 bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20">
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wide text-accent">Detail Akun</p>
@@ -350,6 +367,7 @@ function UserDetailModal({ userId, onClose }) {
               </section>
             </>
           ) : null}
+        </div>
         </div>
       </div>
     </ModalPortal>

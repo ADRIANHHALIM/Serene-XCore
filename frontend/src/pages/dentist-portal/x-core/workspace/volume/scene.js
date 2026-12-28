@@ -165,9 +165,12 @@ function planActors(objects, volume, toScene, failing) {
  * The scan as a solid in `host`, with what was planned in it: one on the screen, and one for
  * whoever looks at it without a screen. Throws where there is no 3D at all.
  */
-export function openScene(host, volume, mostVoxels = MOST_VOXELS) {
+export function openScene(host, volume, mostVoxels = MOST_VOXELS, onRenderError = null) {
   const window3d = vtkGenericRenderWindow.newInstance({ listenWindowResize: false, background: [0, 0, 0] });
   window3d.setContainer(host);
+  // vtkGenericRenderWindow.resize also renders. Size the empty scene before
+  // attaching the volume so camera calculations use the actual aspect ratio.
+  window3d.resize();
   const image = buildRenderImage(volume, mostVoxels);
   const mapper = vtkVolumeMapper.newInstance();
   mapper.setInputData(image);
@@ -180,7 +183,29 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS) {
   const renderer = window3d.getRenderer();
   renderer.addVolume(actor);
   const lightsFollow = followCameraWithLights(renderer);
-  const render = () => window3d.getRenderWindow().render();
+  let frame = null;
+  const renderNow = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    window3d.getRenderWindow().render();
+  };
+  // The first animation frame lets the slice canvases paint. Coalesce the
+  // initial camera, overlays and subsequent changes into one draw per frame.
+  const render = () => {
+    if (frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      try {
+        renderNow();
+      } catch (error) {
+        if (!onRenderError) throw error;
+        onRenderError(error);
+      }
+    });
+  };
+  frame = requestAnimationFrame(() => {
+    frame = null;
+    render();
+  });
 
   // Coarser while turning, full detail when still.
   const interactor = window3d.getInteractor();
@@ -191,7 +216,6 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS) {
   const stride = image.getSpacing()[0] / volume.spacing[0];
   const toScene = (point) => Array.from(image.indexToWorld(worldToIndex(volume, point).map((value) => value / stride)));
   let plan = [];
-  window3d.resize();
   return {
     /** `at`: a place in the patient to have in the middle, instead of the whole scan. */
     look({ from, up }, { at = null, zoom = 1 } = {}) {
@@ -224,7 +248,7 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS) {
     picture(widest, quality) {
       const source = host.querySelector('canvas');
       if (!source) return null;
-      render(); // the drawing buffer is only valid right after this
+      renderNow(); // the drawing buffer is only valid right after this
       const canvas = document.createElement('canvas');
       const shrink = Math.min(1, widest / source.width);
       canvas.width = Math.round(source.width * shrink);
@@ -232,8 +256,15 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS) {
       canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
       return { url: canvas.toDataURL('image/jpeg', quality), width: canvas.width, height: canvas.height };
     },
-    resize: () => window3d.resize(),
+    resize() {
+      const canvas = host.querySelector('canvas');
+      const { width, height } = host.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      if (canvas && canvas.width === Math.floor(width * ratio) && canvas.height === Math.floor(height * ratio)) return;
+      window3d.resize();
+    },
     close() {
+      if (frame !== null) cancelAnimationFrame(frame);
       lightsFollow.unsubscribe();
       plan.forEach((one) => one.delete());
       renderer.removeAllViewProps();

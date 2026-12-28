@@ -18,15 +18,18 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
   useEffect(() => {
     let observer;
     let scene;
+    const fail = (error) => {
+      console.error('[Workspace] 3D rendering failed:', error);
+      setFailed(true);
+    };
     try {
-      scene = openScene(hostRef.current, volume);
+      scene = openScene(hostRef.current, volume, undefined, fail);
       sceneRef.current = scene;
       scene.look(FRONT);
       observer = new ResizeObserver(() => { scene.resize(); });
       observer.observe(hostRef.current);
     } catch (error) {
-      console.error('[Workspace] 3D rendering failed:', error);
-      setFailed(true);
+      fail(error);
     }
     return () => {
       observer?.disconnect();

@@ -165,7 +165,7 @@ function planActors(objects, volume, toScene, failing) {
  * The scan as a solid in `host`, with what was planned in it: one on the screen, and one for
  * whoever looks at it without a screen. Throws where there is no 3D at all.
  */
-export function openScene(host, volume, mostVoxels = MOST_VOXELS, onRenderError = null) {
+export function openScene(host, volume, mostVoxels = MOST_VOXELS, { onRenderError, onFirstRender } = {}) {
   const window3d = vtkGenericRenderWindow.newInstance({ listenWindowResize: false, background: [0, 0, 0] });
   window3d.setContainer(host);
   // vtkGenericRenderWindow.resize also renders. Size the empty scene before
@@ -188,6 +188,8 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS, onRenderError 
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     window3d.getRenderWindow().render();
+    onFirstRender?.();
+    onFirstRender = null;
   };
   // The first animation frame lets the slice canvases paint. Coalesce the
   // initial camera, overlays and subsequent changes into one draw per frame.

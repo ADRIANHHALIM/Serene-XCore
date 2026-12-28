@@ -13,17 +13,22 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
   const { volume } = state;
   const hostRef = useRef(null);
   const sceneRef = useRef(null);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState('loading');
+  const failed = status === 'failed';
 
   useEffect(() => {
+    setStatus('loading');
     let observer;
     let scene;
     const fail = (error) => {
       console.error('[Workspace] 3D rendering failed:', error);
-      setFailed(true);
+      setStatus('failed');
     };
     try {
-      scene = openScene(hostRef.current, volume, undefined, fail);
+      scene = openScene(hostRef.current, volume, undefined, {
+        onRenderError: fail,
+        onFirstRender: () => setStatus('ready'),
+      });
       sceneRef.current = scene;
       scene.look(FRONT);
       observer = new ResizeObserver(() => { scene.resize(); });
@@ -60,7 +65,18 @@ export default function VolumePane({ state, dispatch, snapshotRef }) {
   const directions = Object.keys(SIDES).map((id) => ({ id, name: (!volume.orientationKnown && t.view.unsureSides[id]) || t.view.sides[id], onPress: () => sceneRef.current?.look(towards([id])) }));
   return (
     <section className="ws-pane is-volume" aria-label={t.planes.volume}>
-      <div ref={hostRef} className="ws-volume-host" />
+      <div ref={hostRef} className="ws-volume-host" aria-busy={status === 'loading'} />
+      {status === 'loading' && (
+        <div className="ws-volume-skeleton" role="status">
+          <svg viewBox="0 0 100 90" aria-hidden="true">
+            {[36, 24, 12, 0].map((offset, i) => (
+              <path key={offset} transform={`translate(0 ${offset})`} style={{ animationDelay: `${i * 160}ms` }}
+                d="M6 24 Q2 26 6 28 L46 49 Q50 51 54 49 L94 28 Q98 26 94 24 L54 3 Q50 1 46 3 Z" />
+            ))}
+          </svg>
+          {t.loading.volume}
+        </div>
+      )}
       {failed && <div className="ws-message"><p>{t.volumeFailed}</p></div>}
       <PaneHead name={t.planes.volume} known={volume.orientationKnown} />
       <PaneTools paneId="volume" state={state} dispatch={dispatch} />

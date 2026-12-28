@@ -577,6 +577,7 @@ export const t = Object.freeze({
 
   loading: {
     picture: 'Memuat foto',
+    volume: 'Menyiapkan tampilan 3D…',
     title: 'Memuat data asli',
     connecting: 'Menghubungkan ke server citra…',
     slowHint: 'Koneksi tampak lambat. Unduhan data citra masih berjalan.',

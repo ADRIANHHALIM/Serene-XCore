@@ -162,6 +162,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const [peeking, setPeeking] = useState(false); // as long as the key is down
   const [covered, setCovered] = useState(false); // until it is switched back
   const bare = peeking || covered;
+  const showLines = state.crosshairVisible && !peeking;
   const snapshotRef = useRef(null);
   const alone = useAlone();
   const hover = useMemo(createHoverStore, []);
@@ -181,7 +182,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const comparing = comparison.active;
   const comparisonRef = useRef(comparison);
   comparisonRef.current = comparison;
-  const far = useOtherSide({ other: comparison.attached ? other : null, comparison, state, dispatch, presets, bare });
+  const far = useOtherSide({ other: comparison.attached ? other : null, comparison, state, dispatch, presets, bare, showLines });
   const there = comparing ? far : null;
   const thereRef = useRef(there);
   thereRef.current = there;
@@ -418,11 +419,11 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   // Pressed with the mouse, a button gives the keys back to the pictures: Space moves them again
   // instead of pressing it once more, and its name does not come up over them.
   const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
-  const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
+  const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: showLines, bare } : state), [bare, showLines, state]);
   return (
     <div ref={alone} className="ws" onClick={handBack}>
       <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
-      <ToolRail {...shared} bare={bare} />
+      <ToolRail {...shared} state={shownHere} bare={bare} />
       <div className="ws-center">
         {comparing ? (
           <CompareStage
@@ -436,7 +437,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             saveScale={saveScale}
             canPlan={canPlan}
           />
-        ) : <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />}
+        ) : <Stage {...shared} state={shownHere} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />}
         {comparison.loaded && <OtherExam key={comparison.attached.id} exam={comparison.attached} volume={comparison.loaded} onChange={setOther} />}
         {strip}
         <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
@@ -624,8 +625,8 @@ const ITS_OWN = new Set(['draftPoint', 'drawn', 'finishDraft', 'dragStart', 'dra
  * The other examination as the pictures see it: its own drawings and greys, with the tool,
  * the window and the way of looking of the one that is open.
  */
-function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
-  const { tool, variants, keepTool, crosshairVisible, window: win } = state;
+function useOtherSide({ other, comparison, state, dispatch, presets, bare, showLines }) {
+  const { tool, variants, keepTool, window: win } = state;
   const { back, date } = comparison;
   const hand = useMemo(() => ({ tool, variants, keepTool }), [keepTool, tool, variants]);
   const window = useMemo(() => (other ? windowAcross(win, presets, other.presets) : null), [other?.presets, presets, win]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -656,12 +657,12 @@ function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
     if (!other) return null;
     const { objects, hiddenIds } = other.state;
     return {
-      state: { ...other.state, ...hand, window, crosshairVisible: crosshairVisible && !bare, bare, layout: 'mpr', hiddenIds: bare ? objects.map(({ id }) => id) : hiddenIds },
+      state: { ...other.state, ...hand, window, crosshairVisible: showLines, bare, layout: 'mpr', hiddenIds: bare ? objects.map(({ id }) => id) : hiddenIds },
       dispatch: act,
       release,
       lut,
       readOnly: other.readOnly,
       date,
     };
-  }, [act, bare, crosshairVisible, date, hand, lut, other?.readOnly, other?.state, release, window]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [act, bare, showLines, date, hand, lut, other?.readOnly, other?.state, release, window]); // eslint-disable-line react-hooks/exhaustive-deps
 }

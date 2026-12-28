@@ -218,6 +218,7 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS, { onRenderErro
   const stride = image.getSpacing()[0] / volume.spacing[0];
   const toScene = (point) => Array.from(image.indexToWorld(worldToIndex(volume, point).map((value) => value / stride)));
   let plan = [];
+  let displayed = null;
   return {
     /** `at`: a place in the patient to have in the middle, instead of the whole scan. */
     look({ from, up }, { at = null, zoom = 1 } = {}) {
@@ -241,9 +242,21 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS, { onRenderErro
       const objects = solids(state);
       const implants = objects.filter((o) => o.kind === 'implant');
       const failing = new Set(implants.filter((o) => assessImplant(state, o).verdict === 'fail').map(({ id }) => id));
-      plan.forEach((one) => { renderer.removeActor(one); one.delete(); });
-      plan = [...planActors(objects, volume, toScene, failing), ...partActors(implants, volume, activeArch(state), toScene)];
-      plan.forEach((one) => renderer.addActor(one));
+      const arch = implants.some((o) => o.parts) ? activeArch(state) : null;
+      // Visibility changes create a new filtered array even for purely 2D drawings.
+      // Compare immutable solids plus the inputs to implant colour and orientation.
+      const unchanged = displayed && displayed.arch === arch
+        && displayed.objects.length === objects.length
+        && objects.every((object, i) => object === displayed.objects[i])
+        && failing.size === displayed.failing.size
+        && [...failing].every((id) => displayed.failing.has(id));
+      if (unchanged && displayed.seeThrough === seeThrough) return;
+      if (!unchanged) {
+        plan.forEach((one) => { renderer.removeActor(one); one.delete(); });
+        plan = [...planActors(objects, volume, toScene, failing), ...partActors(implants, volume, arch, toScene)];
+        plan.forEach((one) => renderer.addActor(one));
+      }
+      displayed = { objects, failing, arch, seeThrough };
       actor.getProperty().setScalarOpacity(0, seeThrough ? densities.haze : densities.opacity);
       render();
     },

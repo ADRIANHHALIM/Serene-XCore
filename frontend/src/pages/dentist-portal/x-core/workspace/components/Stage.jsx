@@ -13,11 +13,9 @@ const silent = { set: () => {} };
  * All pictures of the current layout. With `still` it is a picture of a saved view for
  * the report: the same drawing code on the same data, without anything to operate.
  */
-export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, bare = false, hover = silent, run, onMenu, snapshotRef, review = false, still = false }) {
+export default function Stage({ state, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, hover = silent, run, onMenu, snapshotRef, review = false, still = false }) {
   const stageRef = useRef(null);
   const [places] = useState(createPlaces);
-  // Held down for a look at the picture alone; nothing is really switched off.
-  const state = useMemo(() => (bare ? { ...full, hiddenIds: full.objects.map(({ id }) => id), crosshairVisible: false, bare } : full), [bare, full]);
   const [{ beside, ...size }, setSize] = useState({ width: 0, height: 0, beside: 0 });
   useLayoutEffect(() => {
     // At once, not a frame later: otherwise the old picture is seen stretched to the new size.
@@ -79,7 +77,7 @@ export default function Stage({ state: full, dispatch, lut, readOnly, canPlan = 
         </div>
       ))}
       {lines && !still && <Borders height={size.height} shares={shares} lines={lines} linked={layout === 'mpr' || layout === 'tmj'} onSplit={(next) => dispatch({ type: 'split', split: next })} />}
-      {!still && !review && !bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
+      {!still && !review && !state.bare && size.width > 0 && <ObjectBar state={state} dispatch={dispatch} readOnly={readOnly} canPlan={canPlan} run={run} saveScale={saveScale} places={places} stageRef={stageRef} />}
     </main>
   );
 }

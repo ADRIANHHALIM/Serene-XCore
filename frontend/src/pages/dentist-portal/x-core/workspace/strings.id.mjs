@@ -17,8 +17,6 @@ export const t = Object.freeze({
 
   groups: { look: 'Lihat', measure: 'Ukur dan tandai', plan: 'Rencana', modes: 'Cara kerja' },
 
-  // Beside the signs in the rail, so they must fit in about thirteen letters.
-  short: { select: 'Pilih', window: 'Kecerahan', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai abu', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Garis rahang', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Sudut 2 garis', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', joint: 'Sendi', jointPoles: 'Dua kutub', segment: 'Tandai area', segmentOutline: 'Per irisan', segmentPaint: 'Tambah area', segmentErase: 'Hapus area', keepTool: 'Tetap aktif', crosshairVisible: 'Garis posisi', peek: 'Coretan' },
   rail: 'Alat',
   // Everything of a kind taken off the pictures at once.
   clear: {
@@ -78,7 +76,7 @@ export const t = Object.freeze({
     layoutVolume: ['3D', ''],
     layoutTmj: ['Sendi', 'Kedua sendi rahang (TMJ), dipotong mengikuti sumbu kepala sendinya masing-masing.'],
     compare: ['Bandingkan', 'Pemeriksaan lain pasien ini di samping yang sedang dibuka, pada tempat yang sama.'],
-    peek: ['Coretan', 'Tampil atau disembunyikan. Tahan Q untuk melihat citra saja sebentar, misalnya saat menunjukkannya ke pasien.'],
+    peek: ['Coretan', 'Tampilkan atau sembunyikan anotasi. Tahan Q untuk menyembunyikan anotasi dan garis posisi sementara.'],
     panel: ['Buka atau tutup panel kanan', ''],
     palette: ['Cari', ''],
     help: ['Bantuan', 'Semua alat, pintasan, dan gerakan mouse.'],

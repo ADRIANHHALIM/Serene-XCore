@@ -54,7 +54,7 @@ export default function VolumePane({ state, dispatch, snapshotRef, renderWidth }
   useEffect(() => {
     if (state.dragging || state.tuning) return; // the 3D picture waits until a drag is over
     sceneRef.current?.show(stateRef.current, seeThrough);
-  }, [planned, seeThrough, state.dragging, state.tuning, volume]);
+  }, [planned, seeThrough, state.dragging, state.tuning, state.proposal, volume]);
 
   useEffect(() => {
     if (!snapshotRef) return undefined;

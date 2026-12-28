@@ -20,13 +20,9 @@ export const t = Object.freeze({
   // Beside the signs in the rail, so they must fit in about thirteen letters.
   short: { select: 'Pilih', window: 'Kecerahan', pan: 'Geser', zoom: 'Zoom', distance: 'Jarak', angle: 'Sudut', probe: 'Nilai abu', perio: 'Tulang', calibrate: 'Skala', arrow: 'Panah', text: 'Catatan', arch: 'Garis rahang', nerve: 'Saraf', implant: 'Implan', path: 'Lengkung', axes: 'Sudut 2 garis', ellipse: 'Lingkaran', region: 'Batas lesi', brush: 'Kuas', joint: 'Sendi', jointPoles: 'Dua kutub', segment: 'Tandai area', segmentOutline: 'Per irisan', segmentPaint: 'Tambah area', segmentErase: 'Hapus area', keepTool: 'Tetap aktif', crosshairVisible: 'Garis posisi', peek: 'Coretan' },
   rail: 'Alat',
-  showNames: 'Tampilkan nama alat',
-  hideNames: 'Ciutkan: sembunyikan nama alat',
-  fold: 'Ciutkan',
   // Everything of a kind taken off the pictures at once.
   clear: {
     name: 'Hapus coretan',
-    short: 'Hapus',
     group: { marks: (n) => `Hapus ${n} ukuran dan tanda`, implant: (n) => `Hapus ${n} implan`, nerve: (n) => `Hapus ${n} saraf`, drafts: (n) => `Hapus ${n} draf AI` },
     all: (n) => `Hapus semua, ${n} coretan`,
     locked: (n) => `${n} yang dikunci tetap ada`,

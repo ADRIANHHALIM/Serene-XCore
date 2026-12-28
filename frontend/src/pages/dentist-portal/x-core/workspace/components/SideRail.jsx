@@ -22,7 +22,7 @@ const CONTENT = { case: CasePanel, view: ViewPanel, compare: ComparePanel, info:
  */
 export default function SideRail(props) {
   const { state, dispatch, run, other, there } = props;
-  const { panelWidth, railNames } = state;
+  const { panelWidth } = state;
   const talk = useTalk(props.talk, state);
   const usable = PANELS.filter(({ needs }) => !needs || props[needs]);
   const exists = (id) => usable.some((item) => item.id === id);
@@ -52,12 +52,12 @@ export default function SideRail(props) {
           <div role="group">{usable.map((item) => <RailItem key={item.id} item={item} state={state} given={props} open={panel === item.id} onPress={() => dispatch({ type: 'panel', panel: item.id })} />)}</div>
           <div role="group">
             <div className="ws-tool">
-              <button type="button" className="ws-cell" data-panel="copilot" aria-expanded={state.copilot} aria-controls={state.copilot ? 'ws-copilot' : undefined} aria-label={t.copilot.title} onClick={() => dispatch({ type: 'copilot' })}><Glyph of="assistant" size={22} />{railNames && <span>{t.copilot.title}</span>}</button>
-              {!railNames && <Tip>{t.copilot.title}</Tip>}
+              <button type="button" className="ws-cell" data-panel="copilot" aria-expanded={state.copilot} aria-controls={state.copilot ? 'ws-copilot' : undefined} aria-label={t.copilot.title} onClick={() => dispatch({ type: 'copilot' })}><Glyph of="assistant" size={22} /></button>
+              <Tip>{t.copilot.title}</Tip>
             </div>
             <hr />
             <div className="ws-tool">
-              <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} />{railNames && <span>{t.commands.help[0]}</span>}</button>
+              <button type="button" className="ws-cell" aria-label={t.commands.help[0]} onClick={() => run('help')}><Glyph of="help" size={22} /></button>
               <Tip keys={getCommand('help').key}>{t.commands.help[0]}</Tip>
             </div>
           </div>
@@ -118,10 +118,9 @@ function RailItem({ item: { id, badge }, state, given, open, onPress }) {
     <div className="ws-tool">
       <button type="button" className="ws-cell" data-panel={id} aria-expanded={open} aria-controls={open ? 'ws-panel' : undefined} aria-label={name} onClick={onPress}>
         <Glyph of={id} size={22} />
-        {state.railNames && <span>{t.panels[id]}</span>}
         {count !== null && <i className={`ws-badge${count ? ' is-count' : ''}`}>{count || ''}</i>}
       </button>
-      {(!state.railNames || meaning) && <Tip>{name}</Tip>}
+      <Tip>{name}</Tip>
     </div>
   );
 }

@@ -75,7 +75,6 @@ export function createWorkspaceState({ volume, presets, initialSliceIndex = null
     tunable: null, // the segment of the last click, whose tolerance can still be changed
     tuning: false,
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
-    railNames: Boolean(prefs.railNames),
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
     initialSliceIndex,
     crosshair: middle(volume, initialSliceIndex),
@@ -675,8 +674,6 @@ function reduceWorkspace(state, action) {
     case 'copilotWidth':
       if (action.width === COPILOT_WIDTH.start) return { ...state, copilotWide: false, copilotWidth: action.width };
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
-    case 'railNames':
-      return { ...state, railNames: action.value ?? !state.railNames };
     case 'barAt':
       return { ...state, barAt: isPlace(action.at) ? action.at : null };
     default:

@@ -261,8 +261,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames, barAt: state.barAt });
-  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, barAt: state.barAt });
+  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -420,7 +420,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
   return (
-    <div ref={alone} className={`ws${state.railNames ? ' has-names' : ''}`} onClick={handBack}>
+    <div ref={alone} className="ws" onClick={handBack}>
       <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
       <ToolRail {...shared} bare={bare} />
       <div className="ws-center">

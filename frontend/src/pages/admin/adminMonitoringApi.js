@@ -71,3 +71,47 @@ export async function getAdminStudySummary(studyId) {
   const res = await http.get(`/admin/studies/${encodeURIComponent(studyId)}/summary`);
   return res.data;
 }
+
+export async function getAdminStorageSummary({ refresh = false } = {}) {
+  const res = await http.get(`/admin/storage/summary${refresh ? '?refresh=true' : ''}`);
+  return res.data;
+}
+
+export async function listAdminStorageUsers({
+  q = '',
+  role = 'all',
+  planCode = 'all',
+  quotaState = 'all',
+  sortBy = 'used_bytes',
+  sortDir = 'desc',
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const params = new URLSearchParams();
+  if (q && q.trim()) params.set('q', q.trim());
+  if (role && role !== 'all') params.set('role', role);
+  if (planCode && planCode !== 'all') params.set('plan_code', planCode);
+  if (quotaState && quotaState !== 'all') params.set('quota_state', quotaState);
+  if (sortBy) params.set('sort_by', sortBy);
+  if (sortDir) params.set('sort_dir', sortDir);
+  params.set('page', String(page));
+  params.set('page_size', String(pageSize));
+  const res = await http.get(`/admin/storage/users?${params.toString()}`);
+  return res.data;
+}
+
+export async function getAdminStorageBreakdown() {
+  const res = await http.get('/admin/storage/breakdown');
+  return res.data;
+}
+
+export async function listAdminDeletionJobs(status = 'all') {
+  const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await http.get(`/admin/deletion-jobs${qs}`);
+  return res.data;
+}
+
+export async function scanAdminStorageOrphans() {
+  const res = await http.get('/admin/storage/orphans');
+  return res.data;
+}

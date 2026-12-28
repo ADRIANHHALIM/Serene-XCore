@@ -1,6 +1,7 @@
 pub mod access_policy;
 pub mod admin_monitoring;
 pub mod admin_registrations;
+pub mod admin_storage;
 pub mod admin_studies;
 pub mod admin_users;
 pub mod analysis_cases;
@@ -140,6 +141,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/studies/{study_id}/summary",
             get(admin_studies::get_admin_study_summary),
+        )
+        .route(
+            "/api/v1/admin/storage/summary",
+            get(admin_storage::get_admin_storage_summary),
+        )
+        .route(
+            "/api/v1/admin/storage/users",
+            get(admin_storage::list_admin_storage_users),
+        )
+        .route(
+            "/api/v1/admin/storage/breakdown",
+            get(admin_storage::get_admin_storage_breakdown),
         )
         .route(
             "/api/v1/admin/registrations",

@@ -28,6 +28,13 @@ export const ADMIN_NAV_ITEMS = [
     subtitle: 'CBCT & 2D Study Monitoring',
     icon: 'FolderKanban',
   },
+  {
+    id: 'storage',
+    path: '/admin/storage',
+    label: 'Storage Management',
+    subtitle: 'Quotas, Disk & Volume Cache',
+    icon: 'HardDrive',
+  },
 ];
 
 export function resolveActiveAdminNav(pathname) {

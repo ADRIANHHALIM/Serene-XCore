@@ -29,3 +29,36 @@ fn preserves_raw_and_precompressed_sources() {
     assert_eq!(read_bytes_transparent(&path).unwrap(), raw);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn protects_active_cache_and_counts_only_removed_files() {
+    use xcore_imaging::vti::{enforce_volume_cache_budget, volume_cache_dir};
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let active = root.join("active");
+    let idle = root.join("idle");
+    for study in [&active, &idle] {
+        fs::create_dir_all(volume_cache_dir(study)).unwrap();
+        fs::write(volume_cache_dir(study).join("volume_a.raw"), [0; 100]).unwrap();
+        fs::write(study.join("source.vol"), [1; 50]).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(volume_cache_dir(&idle).join("volume_a.raw"))
+            .unwrap();
+        let freed = enforce_volume_cache_budget(&root, 100, Some(&active));
+        drop(locked);
+        if freed != 0 {
+            fs::remove_dir_all(&root).unwrap();
+            panic!("locked file counted as {freed} bytes freed");
+        }
+    }
+    assert_eq!(enforce_volume_cache_budget(&root, 100, Some(&active)), 100);
+    assert_eq!(enforce_volume_cache_budget(&root, 1, Some(&active)), 0);
+    assert!(volume_cache_dir(&active).join("volume_a.raw").exists());
+    assert!(idle.join("source.vol").exists());
+    fs::remove_dir_all(root).unwrap();
+}

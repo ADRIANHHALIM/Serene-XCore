@@ -960,8 +960,7 @@ pub fn enforce_volume_cache_budget(
 
     struct CacheGroup {
         study_dir: PathBuf,
-        files: Vec<PathBuf>,
-        bytes: u64,
+        files: Vec<(PathBuf, u64)>,
         mtime: SystemTime,
     }
 
@@ -1036,11 +1035,9 @@ pub fn enforce_volume_cache_budget(
                 .or_insert_with(|| CacheGroup {
                     study_dir: study_dir.clone(),
                     files: Vec::new(),
-                    bytes: 0,
                     mtime,
                 });
-            entry.files.push(path);
-            entry.bytes = entry.bytes.saturating_add(len);
+            entry.files.push((path, len));
             if mtime > entry.mtime {
                 entry.mtime = mtime;
             }
@@ -1067,10 +1064,11 @@ pub fn enforce_volume_cache_budget(
         if total_bytes.saturating_sub(freed) <= max_bytes {
             break;
         }
-        for file in group.files {
-            let _ = fs::remove_file(&file);
+        for (file, len) in group.files {
+            if fs::remove_file(file).is_ok() {
+                freed = freed.saturating_add(len);
+            }
         }
-        freed = freed.saturating_add(group.bytes);
     }
 
     freed

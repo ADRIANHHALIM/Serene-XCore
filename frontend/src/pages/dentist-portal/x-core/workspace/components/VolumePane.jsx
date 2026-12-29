@@ -67,6 +67,7 @@ export default function VolumePane({ state, dispatch, snapshotRef, capturing, re
     return undefined;
   }, [capturing, failed, volume]);
 
+  const solo = state.layout === 'volume' || state.maximized === 'volume';
   const directions = Object.keys(SIDES).map((id) => ({ id, name: (!volume.orientationKnown && t.view.unsureSides[id]) || t.view.sides[id], onPress: () => sceneRef.current?.look(towards([id])) }));
   return (
     <section className="ws-pane is-volume" aria-label={t.planes.volume}>
@@ -86,13 +87,13 @@ export default function VolumePane({ state, dispatch, snapshotRef, capturing, re
       <PaneHead name={t.planes.volume} known={volume.orientationKnown} />
       <PaneTools paneId="volume" state={state} dispatch={dispatch} />
       {!failed && (
-        <div className="ws-views ws-tips">
-          <DropButton sign glyph="layoutVolume" label={t.view.from} items={directions} className="is-sign is-quiet" />
+        <div className={`ws-views ws-tips${solo ? ' is-solo' : ''}`}>
+          <DropButton sign={!solo} glyph="viewDirection" label={t.view.from} items={directions} className="is-quiet" />
           <span className="ws-tool">
-            <button type="button" className="ws-btn is-icon is-quiet" aria-label={t.seeThrough} aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>
-              <Glyph of="seeThrough" size={20} />
+            <button type="button" className="ws-btn is-quiet" aria-label={t.seeThrough} aria-keyshortcuts="o" aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>
+              <Glyph of="seeThrough" size={18} />{solo && <span>{t.view.transparent}</span>}
             </button>
-            <Tip>{t.seeThrough}</Tip>
+            <Tip keys="o">{t.seeThrough}</Tip>
           </span>
         </div>
       )}

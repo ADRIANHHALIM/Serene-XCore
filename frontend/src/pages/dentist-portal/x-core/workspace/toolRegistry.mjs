@@ -73,6 +73,7 @@ export const COMMANDS = Object.freeze([
   { id: 'peek', kind: 'hold', key: 'q' },
   { id: 'panel', kind: 'action', key: '\\', action: { type: 'panel' } },
   { id: 'report', kind: 'ui', key: 'mod+p' },
+  { id: 'focusMode', kind: 'ui', key: 'F8' },
   { id: 'palette', kind: 'ui', key: 'mod+k' },
   { id: 'help', kind: 'ui', key: '?' },
 ]);

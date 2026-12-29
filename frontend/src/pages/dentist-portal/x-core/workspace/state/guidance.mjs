@@ -23,7 +23,7 @@ export function mainAction(state, { readOnly = false, canPlan = !readOnly, appro
  * it matters: an untouched scan has an empty list, and no order is imposed. Each entry
  * carries the action that settles it.
  */
-export function openMatters(state) {
+export function openMatters(state, { bare = false, comparing = false } = {}) {
   const { objects, proposal, volume, localPlan } = state;
   const matters = [];
   const implants = objects.filter((o) => o.kind === 'implant');
@@ -36,7 +36,8 @@ export function openMatters(state) {
   }
   if (localPlan) matters.push({ id: 'local', about: null, text: 'localPlan', count: localPlan.length, actions: ['adoptLocalPlan'] });
   if (!volume.flat && !archObject(state) && proposal && (!['mpr', 'tmj'].includes(state.layout) || planning)) {
-    matters.push({ id: 'arch', about: null, text: 'archProposed', actions: ['acceptArch'] });
+    const visible = !comparing && ['arch', 'implant'].includes(state.layout) && (!state.maximized || state.maximized === 'axial');
+    matters.push({ id: 'arch', about: null, text: 'archProposed', actions: bare ? [] : [visible ? 'acceptArch' : 'reviewArch'] });
   }
   nerves.forEach((nerve) => {
     if (nerve.points.length < 2) matters.push({ id: `${nerve.id}-short`, about: nerve.id, text: 'nerveOnePoint', side: nerve.side, actions: [] });

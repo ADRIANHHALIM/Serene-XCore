@@ -40,3 +40,18 @@ test('the voxel probe shows GV even when the histogram suggests HU and preserves
   assert.equal(metadata.unit, 'grey_value');
   assert.equal(metadata.grey_value, -1000);
 });
+
+test('Indonesian and legacy English queries match the same tool and variant', () => {
+  for (const [id, local, english] of [
+    ['distance', 'ukur jarak', 'distance'],
+    ['path', 'panjang jalur', 'polyline'],
+    ['implant', 'tempatkan implan', 'place implant'],
+    ['segmentPaint', 'kuas 3d', '3d paint'],
+    ['regionCapture', 'ambil cuplikan', 'capture 2d region'],
+    ['report', 'buat laporan', 'create report'],
+  ]) {
+    const { terms } = optionFor(id);
+    assert.ok(terms.includes(local), local);
+    assert.ok(terms.includes(english), english);
+  }
+});

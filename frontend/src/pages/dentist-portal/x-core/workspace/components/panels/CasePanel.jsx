@@ -11,7 +11,7 @@ const copy = t.casePanel;
 const ORDER = ['implant', 'nerve', 'arch', 'joint', 'segment', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
 
 /** What the case holds, one line each. How a thing is set lives beside the thing itself. */
-export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
+export default function CasePanel({ state, dispatch, readOnly, canPlan, run, bare, compare }) {
   const { objects, hiddenIds, selectedId, volume } = state;
   const listed = useMemo(() => [...objects].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind)), [objects]);
   const groups = useMemo(() => {
@@ -24,14 +24,15 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
     return [...map.entries()];
   }, [listed]);
   const hasMultipleAuthors = groups.filter(([id]) => id !== null).length > 1;
-  const matters = useMemo(() => openMatters(state), [state]);
+  const comparing = compare?.active;
+  const matters = useMemo(() => openMatters(state, { bare, comparing }), [state, bare, comparing]);
   const general = readOnly ? [] : matters.filter(({ about }) => !about);
   // In the panoramic layout this is where a plan begins; the implant layout has the key in its own empty picture.
   const planning = state.layout === 'arch' && mainAction(state, { readOnly, canPlan }) === 'implant';
   const starts = [['distance', objects.length === 0], ['implant', canPlan && (!volume.flat || volume.scale)]].filter(([, usable]) => usable && !readOnly);
 
   const renderList = (items) => (
-    <ul className="ws-list">
+    <ul className="ws-list ws-results">
       {items.map((object) => {
         const own = matters.filter(({ about }) => about === object.id);
         return (
@@ -67,16 +68,16 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run }) {
       )}
       {(objects.length === 0 || planning) && (
         <div className="ws-start">
-          {objects.length === 0 && <p className="ws-note">{readOnly ? copy.emptyReadOnly : copy.empty}</p>}
+          {objects.length === 0 && <><h3>{copy.title}</h3><p className="ws-note">{readOnly ? copy.emptyReadOnly : copy.empty}</p></>}
           {starts.map(([id]) => <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}><Glyph of={id} size={18} />{copy.start[id]}</button>)}
         </div>
       )}
       {hasMultipleAuthors ? groups.map(([authorId, items]) => {
         const authorName = items.find(item => item.collaboration?.createdByName)?.collaboration.createdByName;
         return (
-          <div key={authorId ?? 'unattributed'} style={{ marginBottom: 8 }}>
+          <div key={authorId ?? 'unattributed'} className="ws-author-group">
             {authorId !== null && (
-              <div style={{ padding: '6px 12px 2px', fontSize: 11, fontWeight: 600, opacity: 0.72, letterSpacing: '0.02em' }}>
+              <div className="ws-author-name">
                 {authorName || `Dokter #${authorId}`}
               </div>
             )}
@@ -98,7 +99,7 @@ function Row({ object, name, value, matter, about, meaning, hidden, selected, fi
   ].filter(Boolean).join(' · ');
   const failing = matter?.tone === 'fail';
   const act = (glyph, label, onClick, props = {}) => (
-    <button type="button" className="ws-btn is-icon is-quiet" aria-label={`${label}: ${name}`} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>
+    <button type="button" className={`ws-btn is-icon is-quiet${glyph === 'trash' ? ' is-delete' : ''}`} aria-label={`${label}: ${name}`} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>
   );
   return (
     <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}${lit ? ' is-lit' : ''}`} {...pointing} data-matter={matter ? matter.tone || 'open' : undefined}>

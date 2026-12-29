@@ -126,7 +126,7 @@ const SharedStudyView = () => {
       <WorkstationMobileNotice
         variant="shared"
         studyLabel={study.patientName || study.folderName}
-        modeLabel="Shared Read-Only Radiographic Workstation"
+        modeLabel="Workstation bersama · Hanya lihat"
         backLabel="Kembali ke Beranda"
         onBack={() => { window.location.assign('/'); }}
       />

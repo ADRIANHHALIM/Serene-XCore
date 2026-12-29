@@ -12,7 +12,7 @@ export const Tip = ({ children, keys = null, detail }) => (
 );
 
 /**
- * The one menu of the workspace: tools of a family, choices in the top bar, and what can
+ * The one menu of the workspace: tools of a family, image controls, and what can
  * start at a spot in a picture. `anchor` is the control it belongs to, which may close it
  * again itself. An item is `null` for a line, or
  *   { id, glyph, name, keys, hint, checked, disabled, onPress }
@@ -20,31 +20,51 @@ export const Tip = ({ children, keys = null, detail }) => (
  */
 export default function Menu({ label, items, left, top, anchor = null, onClose, className = '' }) {
   const ref = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const [at, setAt] = useState({ left, top });
   useLayoutEffect(() => {
     const { offsetWidth, offsetHeight } = ref.current;
-    // Below its key, or above it when there is no room: never over the key itself.
+    // Menus in the bottom controls open toward the image when space permits.
     const key = anchor?.getBoundingClientRect();
-    const up = key && top >= key.bottom && top + offsetHeight > window.innerHeight - 8 && key.top - offsetHeight - 5 >= 8;
+    const preferAbove = anchor?.closest('.ws-rail, .ws-adjust') || top + offsetHeight > window.innerHeight - 8;
+    const up = key && preferAbove && key.top - offsetHeight - 5 >= 8;
     setAt({ left: Math.max(8, Math.min(left, window.innerWidth - offsetWidth - 8)), top: up ? key.top - offsetHeight - 5 : Math.max(8, Math.min(top, window.innerHeight - offsetHeight - 8)) });
   }, [anchor, left, top]);
   useEffect(() => {
-    (ref.current.querySelector('[aria-checked="true"]:not(:disabled)') || ref.current.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
-    const close = ({ target }) => { if (!ref.current?.contains(target) && !anchor?.contains(target)) onClose(); };
+    const enabled = ref.current.querySelectorAll('button:not(:disabled)');
+    const current = ref.current.querySelector('[aria-checked="true"]:not(:disabled)');
+    const start = anchor?.dataset.menuStart;
+    if (anchor) delete anchor.dataset.menuStart;
+    const initial = start === 'end' ? enabled[enabled.length - 1] : start === 'home' ? enabled[0] : current || enabled[0];
+    initial?.focus({ preventScroll: true });
+    initial?.scrollIntoView({ block: 'nearest' });
+    const close = ({ target }) => { if (!ref.current?.contains(target) && !anchor?.contains(target)) closeRef.current(); };
     window.addEventListener('pointerdown', close, true);
-    window.addEventListener('scroll', close, true); // its place counts from the key, which moves
-    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('scroll', close, true); };
-  }, [anchor, onClose]);
+    window.addEventListener('scroll', close, true);
+    const resize = () => closeRef.current();
+    window.addEventListener('resize', resize);
+    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('scroll', close, true); window.removeEventListener('resize', resize); };
+  }, [anchor]);
 
   const leave = () => { onClose(); anchor?.focus({ preventScroll: true }); };
   const onKeyDown = (event) => {
     event.stopPropagation();
-    if (event.key === 'Escape' || event.key === 'ArrowLeft' || event.key === 'Tab') { event.preventDefault(); leave(); return; }
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
+    const { key } = event;
+    if (key === 'Tab') { leave(); return; }
+    if (key === 'Escape' || key === 'ArrowLeft') { event.preventDefault(); leave(); return; }
     const buttons = [...ref.current.querySelectorAll('button:not(:disabled)')];
-    buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
+    const at = buttons.indexOf(document.activeElement);
+    const step = { ArrowDown: 1, ArrowUp: -1 }[key];
+    let next;
+    if (step) next = buttons[(at + step + buttons.length) % buttons.length];
+    else if (key === 'Home') next = buttons[0];
+    else if (key === 'End') next = buttons[buttons.length - 1];
+    else if (/^[a-z0-9]$/i.test(key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const ordered = buttons.slice(at + 1).concat(buttons.slice(0, at + 1));
+      next = ordered.find((button) => button.textContent.trim().toLowerCase().startsWith(key.toLowerCase()));
+    }
+    if (next) { event.preventDefault(); next.focus(); }
   };
   // Hung on the workspace itself: inside a bar that is moved into place, its position would
   // count from that bar and the menu would open somewhere off the screen.
@@ -54,6 +74,7 @@ export default function Menu({ label, items, left, top, anchor = null, onClose, 
         <button
           key={item.id}
           type="button"
+          tabIndex={-1}
           role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
           aria-checked={item.checked}
           className="ws-btn"
@@ -75,6 +96,13 @@ function Swatch({ range: [low, high] }) {
   return <i className="ws-swatch" style={{ background: `linear-gradient(90deg, #000 ${at(low)}, #fff ${at(high)})` }} />;
 }
 
+export function openMenuByArrow(event) {
+  if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  event.currentTarget.dataset.menuStart = event.key === 'ArrowUp' ? 'end' : 'home';
+  event.currentTarget.click();
+}
+
 /** The arrow every key has that opens a menu. */
 export const Opens = () => <Glyph of="more" size={9} className="ws-opens" />;
 
@@ -85,9 +113,10 @@ export const Opens = () => <Glyph of="more" size={9} className="ws-opens" />;
 export function DropButton({ glyph = null, label, text = null, items, hint = label, disabled = false, sign = false, className = 'is-drop', menuClassName }) {
   const [anchor, setAnchor] = useState(null);
   const box = anchor?.getBoundingClientRect();
+  const name = text === null ? label : `${label}: ${text}`;
   const key = (
     <>
-      <button type="button" className={`ws-btn ${className}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={text === null ? label : `${label}: ${text}`} title={sign ? undefined : hint} disabled={disabled} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
+      <button type="button" className={`ws-btn ${className}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={name} title={sign ? undefined : hint === label ? name : hint} disabled={disabled} onKeyDown={openMenuByArrow} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
         {glyph && <Glyph of={glyph} size={18} />}{!sign && <span>{text ?? label}</span>}{glyph !== 'dots' && <Opens />}
       </button>
       {sign && <Tip>{hint}</Tip>}

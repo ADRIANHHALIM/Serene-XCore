@@ -19,6 +19,7 @@ const CORNER_HANDLES = [
 
 const RegionCaptureOverlay = ({
   active = false,
+  workstation = false,
   aspectOnly = false,
   onCapture,
   onCancel,
@@ -27,11 +28,13 @@ const RegionCaptureOverlay = ({
   capturing = false,
   error = '',
 }) => {
+  const copy = workstation ? t.regionCapture : t.legacyCapture;
   const overlayRef = useRef(null);
   const [aspectPresetId, setAspectPresetId] = useState('bitewing');
   const [dragState, setDragState] = useState(null);
   const [selectionRect, setSelectionRect] = useState(null);
 
+  const labelOf = (preset) => copy.presets?.[preset.id] ?? preset.label;
   const activePreset = CAPTURE_PHYSICAL_PRESETS.find((p) => p.id === aspectPresetId)
     || CAPTURE_PHYSICAL_PRESETS[0];
 
@@ -210,6 +213,7 @@ const RegionCaptureOverlay = ({
   return (
     <div
       ref={overlayRef}
+      data-ws-capture={workstation || undefined}
       tabIndex={-1}
       className="absolute inset-0 z-[95] select-none cursor-crosshair"
       onPointerDown={handleBackgroundPointerDown}
@@ -227,6 +231,7 @@ const RegionCaptureOverlay = ({
 
           {/* Interactive Moveable & Resizable Selection Frame */}
           <div
+            data-frame=""
             onPointerDown={handleFramePointerDown}
             onMouseDown={stopAll}
             className={`absolute border-2 border-cyan-400 shadow-[0_0_0_1px_rgba(2,6,23,0.9)] ${
@@ -247,6 +252,7 @@ const RegionCaptureOverlay = ({
             {CORNER_HANDLES.map((handle) => (
               <div
                 key={handle.id}
+                data-handle=""
                 onPointerDown={(e) => handleCornerPointerDown(handle.id, e)}
                 onMouseDown={stopAll}
                 className="absolute h-2.5 w-2.5 rounded-sm border border-slate-950 bg-cyan-300 shadow"
@@ -254,11 +260,11 @@ const RegionCaptureOverlay = ({
               />
             ))}
 
-            <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 border border-cyan-500/40">
-              {activePreset.label}{!aspectOnly && activePreset.subtitle ? ` • ${activePreset.subtitle}` : ''}
+            <div data-frame-label="" className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-slate-950/90 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-300 border border-cyan-500/40">
+              {labelOf(activePreset)}{!aspectOnly && activePreset.subtitle ? ` • ${activePreset.subtitle}` : ''}
             </div>
 
-            <div className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md border border-cyan-400/50 bg-slate-950/92 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200 shadow-lg">
+            <div data-frame-label="" className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md border border-cyan-400/50 bg-slate-950/92 px-2 py-0.5 font-mono text-[10px] font-semibold text-cyan-200 shadow-lg">
               {physical?.widthMm > 0 && physical?.heightMm > 0
                 ? `${physical.widthMm.toFixed(1)} × ${physical.heightMm.toFixed(1)} mm`
                 : `${Math.round(selectionRect.width)} × ${Math.round(selectionRect.height)} px`}
@@ -268,7 +274,7 @@ const RegionCaptureOverlay = ({
       ) : (
         <div className="pointer-events-none absolute inset-0 bg-slate-950/45 flex items-center justify-center">
           <div className="rounded-xl border border-cyan-500/35 bg-slate-950/90 px-4 py-2 text-xs font-medium text-cyan-200 shadow-2xl">
-            {t.regionCapture.select}
+            {copy.select}
           </div>
         </div>
       )}
@@ -280,10 +286,11 @@ const RegionCaptureOverlay = ({
         onMouseDown={stopAll}
         onClick={stopAll}
       >
-        <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/95 px-3 py-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+        <div data-presets="" className="flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/95 px-3 py-1.5 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
           {CAPTURE_PHYSICAL_PRESETS.map((preset) => (
             <button
               key={preset.id}
+              aria-pressed={workstation ? aspectPresetId === preset.id : undefined}
               type="button"
               disabled={capturing}
               onClick={(e) => {
@@ -301,9 +308,9 @@ const RegionCaptureOverlay = ({
                   ? 'bg-cyan-500 text-slate-950'
                   : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
               }`}
-              title={preset.widthMm && !aspectOnly ? `${preset.label} (${preset.subtitle})` : preset.label}
+              title={preset.widthMm && !aspectOnly ? `${labelOf(preset)} (${preset.subtitle})` : labelOf(preset)}
             >
-              {preset.label}
+              {labelOf(preset)}
               {preset.widthMm ? (
                 <span className={`ml-1 font-mono text-[9px] ${aspectPresetId === preset.id ? 'text-slate-900' : 'text-slate-400'}`}>
                   {preset.widthMm}{aspectOnly ? ':' : '×'}{preset.heightMm}
@@ -316,6 +323,7 @@ const RegionCaptureOverlay = ({
 
           <button
             type="button"
+            data-confirm=""
             disabled={!selectionRect || capturing}
             onClick={(e) => {
               e.stopPropagation();
@@ -324,7 +332,7 @@ const RegionCaptureOverlay = ({
             className="flex items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 py-1 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <AppIcon name={capturing ? 'Loader2' : 'Camera'} size={13} className={capturing ? 'animate-spin' : ''} />
-            <span>{capturing ? 'Memproses…' : t.regionCapture.capture}</span>
+            <span>{capturing ? 'Memproses…' : copy.capture}</span>
           </button>
 
           <button
@@ -336,13 +344,13 @@ const RegionCaptureOverlay = ({
             }}
             className="rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-700 hover:text-white"
           >
-            {t.regionCapture.cancel}
+            {copy.cancel}
           </button>
         </div>
 
-        <div className="pointer-events-none rounded-full bg-slate-950/85 px-3 py-0.5 text-[10px] text-slate-300 border border-slate-800">
-          {t.regionCapture.move}
-        </div>
+        {(!workstation || selectionRect) && <div className="pointer-events-none rounded-full bg-slate-950/85 px-3 py-0.5 text-[10px] text-slate-300 border border-slate-800">
+          {copy.move}
+        </div>}
 
         {error && (
           <div className="rounded-lg border border-rose-500/40 bg-rose-950/95 px-3 py-1.5 text-xs font-medium text-rose-200 shadow-lg">

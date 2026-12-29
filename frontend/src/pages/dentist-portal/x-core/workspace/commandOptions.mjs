@@ -10,9 +10,8 @@ const options = COMMANDS.flatMap((command) => {
     const name = t.commands[id]?.[0] ?? t.kinds[id];
     const hint = t.commands[id]?.[1] ?? t.bar.variantHints[variant];
     const keys = command.key && Array(index + 1).fill(command.key).join(' ');
-    const terms = [name, t.aliases[id], hint].filter(Boolean).join(' ').toLowerCase();
-    const glyph = { capture: 'keyview', regionCapture: 'capture' }[id] || id;
-    return { id, glyph, name, hint, keys, terms, command, variant };
+    const terms = [name, t.toolbar.labels[id], t.aliases[id], hint].filter(Boolean).join(' ').toLowerCase();
+    return { id, glyph: id, name, hint, keys, terms, command, variant };
   });
 });
 

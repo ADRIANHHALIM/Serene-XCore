@@ -70,6 +70,7 @@ export function createWorkspaceState({ volume, presets, initialSliceIndex = null
     keepTool: false,
     variants: { distance: 'straight', angle: 'corner', segment: 'click', joint: 'click' },
     brushMm: 2, // radius of the ball that corrects a segment
+    jointSearchIssue: null,
     seeking: null, // jaw joints being looked for: { id, point }, or { id } for both
     seeding: null, // what the segmenter is asked: { id, point } or { id, level }
     tunable: null, // the segment of the last click, whose tolerance can still be changed
@@ -341,7 +342,10 @@ function reduceWorkspace(state, action) {
     case 'tool': {
       const elsewhere = !action.stay && !state.volume.flat && NEEDS_ARCH_VIEW.has(action.tool) && !['arch', 'implant'].includes(state.layout);
       const variants = VARIANTS[action.tool]?.[action.variant] ? { ...state.variants, [action.tool]: action.variant } : state.variants;
-      const next = remember({ ...state, tool: action.tool, variants, draft: null, calibrating: null });
+      const next = remember({
+        ...state, tool: action.tool, variants, draft: null, calibrating: null,
+        jointSearchIssue: action.tool === 'joint' ? null : state.jointSearchIssue,
+      });
       return elsewhere ? intoJaw({ ...next, layout: 'arch', maximized: null }) : next;
     }
     case 'keepTool':
@@ -483,10 +487,12 @@ function reduceWorkspace(state, action) {
       // Finished in one go: a stroke, or an ellipse between two corners.
       return drawn(state, action, action);
     case 'jointSeek':
-      return { ...state, seeking: { id: action.id, point: action.point ?? null } };
+      return { ...state, jointSearchIssue: null, seeking: { id: action.id, point: action.point ?? null } };
     case 'jointsFound':
       if (state.seeking?.id !== action.id) return state;
-      return action.joints.length ? withJoints({ ...state, seeking: null }, action.joints) : { ...state, seeking: null };
+      if (action.joints.length) return withJoints({ ...state, seeking: null }, action.joints);
+      // Keep the automatic search outcome next to the controls until the next attempt.
+      return { ...state, seeking: null, jointSearchIssue: state.seeking.point ? null : (action.failed ? 'failed' : 'nothing') };
     case 'jointSpaces':
       // The answer to a moved axis; it belongs to that step and is not one of its own.
       return { ...state, objects: state.objects.map((o) => { if (o !== action.of) return o; return { ...o, pending: false, points: action.points, spaces: action.spaces }; }) };

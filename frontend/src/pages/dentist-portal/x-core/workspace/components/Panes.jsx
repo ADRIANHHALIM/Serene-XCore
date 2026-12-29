@@ -222,7 +222,7 @@ export function PanoPane({ pane, sectionOffsets, ...common }) {
     };
   }, [arch, image, volume]);
 
-  if (!surface) return <EmptyPane id="pano" title={t.planes.pano} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
+  if (!surface) return <EmptyPane id="pano" title={t.planes.pano} text={t.archFailed} action={!common.readOnly && t.commands.arch[0]} glyph="arch" onAction={() => run('arch')} />;
   const here = archPosition(state).s;
   return (
     <ImagePane
@@ -344,7 +344,7 @@ function ToothRow({ jaw, state, dispatch, here, place, perMm, room }) {
 export function SectionsPane({ pane, sectionOffsets, sectionScale, ...common }) {
   const { state, dispatch, run } = common;
   const arch = activeArch(state);
-  if (!arch) return <EmptyPane id="sections" title={t.planes.sections} text={t.archFailed} action={t.commands.arch[0]} onAction={() => run('arch')} />;
+  if (!arch) return <EmptyPane id="sections" title={t.planes.sections} text={t.archFailed} action={!common.readOnly && t.commands.arch[0]} glyph="arch" onAction={() => run('arch')} />;
   const here = archPosition(state).s;
   return (
     <div className="ws-sections" style={{ gridTemplateColumns: `repeat(${sectionOffsets.length}, minmax(0, 1fr))` }}>
@@ -406,7 +406,7 @@ const flatSurface = (volume, frame, image) => ({
 
 /* ---- planes that follow an implant ---- */
 
-export function AlignedPane({ paneId, pane, ...common }) {
+export function AlignedPane({ paneId, pane, canPlan, ...common }) {
   const { state, dispatch, run, readOnly } = common;
   const { volume, slab } = state;
   const implant = chosenImplant(state);
@@ -426,7 +426,14 @@ export function AlignedPane({ paneId, pane, ...common }) {
   }, [arch, paneId, points, shift, slab, volume]);
   const onStep = useCallback((step) => setShift((value) => Math.max(-12, Math.min(12, value + (step * 0.25)))), []);
 
-  if (!surface) return <EmptyPane id={paneId} title={t.planes[paneId]} text={(readOnly && t.noImplantReadOnly) || (paneId === 'across' ? t.noImplant : '')} action={readOnly || paneId !== 'across' ? null : t.commands.implant[0]} main onAction={() => { dispatch({ type: 'layout', layout: 'arch' }); run('implant'); }} />;
+  if (!surface) {
+    const editable = canPlan && !readOnly;
+    return (
+      <EmptyPane id={paneId} title={t.commands.layoutImplant[0]} text={editable ? t.noImplant : t.noImplantReadOnly}
+        action={editable && t.commands.implant[0]} glyph="implant" main
+        onAction={() => { dispatch({ type: 'layout', layout: 'arch' }); run('implant'); }} />
+    );
+  }
   return (
     <ImagePane
       {...common}
@@ -483,7 +490,7 @@ export function JointPane({ paneId, pane, scale = null, ...common }) {
   const onStep = useCallback((step) => setShift((value) => Math.max(-14, Math.min(14, value + (step * 0.25)))), []);
 
   const name = t.joint.side(side, volume.orientationKnown);
-  if (!surface) return <EmptyPane id={paneId} title={name} text={cut === 'across' ? t.joint.missing : ''} action={cut === 'across' && !readOnly ? t.joint.mark : null} onAction={() => run('joint')} />;
+  if (!surface) return <EmptyPane id={paneId} title={name} text={cut === 'across' ? t.joint.missing : ''} glyph="joint" action={cut === 'across' && !readOnly ? t.joint.mark : null} onAction={() => run('joint')} />;
   const reading = readingOf(volume, joint);
   // Said once: the width stands on the picture, and in a narrow one the bar has the rest.
   const said = cut === 'across' && pane.width > 340 && reading.where && t.joint.where(reading.where, reading.share);
@@ -517,15 +524,23 @@ export function JointPane({ paneId, pane, scale = null, ...common }) {
 /** What stands in the place of the joints until there is one. */
 export function JointsStart({ state, dispatch, run, readOnly }) {
   const looking = Boolean(state.seeking);
+  const issue = state.jointSearchIssue;
+  const marking = state.tool === 'joint';
+  const guidance = marking ? (state.variants.joint === 'poles' ? t.joint.poles : t.joint.manual) : t.joint.start;
+  const instruction = looking ? t.joint.looking : (t.joint[issue] ?? guidance);
   return (
     <section className="ws-pane is-empty" data-surface="joints">
       <div className="ws-pane-head"><h2>{t.joint.title}</h2></div>
       <div className="ws-empty" role="status">
-        <p>{(looking && t.joint.looking) || (readOnly ? t.joint.none : t.joint.start)}</p>
+        <p>{readOnly ? t.joint.none : instruction}</p>
         {!readOnly && (
           <span className="ws-empty-acts">
-            <button type="button" className="ws-btn is-plate" disabled={looking} onClick={() => dispatch({ type: 'jointSeek', id: newId() })}>{t.joint.find}</button>
-            <button type="button" className="ws-btn" disabled={looking} onClick={() => run('joint')}>{t.joint.mark}</button>
+            <button type="button" className={`ws-btn${issue || marking ? '' : ' is-plate'}`} disabled={looking} onClick={() => dispatch({ type: 'jointSeek', id: newId() })}>
+              <Glyph of={issue ? 'resetViews' : 'detect'} size={17} />{issue ? t.joint.retry : t.joint.find}
+            </button>
+            <button type="button" className={`ws-btn${issue ? ' is-plate' : ''}`} aria-pressed={marking} disabled={looking} onClick={() => run('joint')}>
+              <Glyph of="joint" size={17} />{t.joint.mark}
+            </button>
           </span>
         )}
       </div>
@@ -545,11 +560,11 @@ export function ScaleBar({ perMm, about = false }) {
   return <div className="ws-scale"><i style={{ width: widthPx }} /><span>{about && '≈ '}{lengthMm} mm</span></div>;
 }
 
-export function EmptyPane({ id, title, text, action = null, main = false, onAction = null }) {
+export function EmptyPane({ id, title, text, action = null, glyph, main = false, onAction = null }) {
   return (
     <section className="ws-pane is-empty" data-surface={id}>
       <div className="ws-pane-head"><h2>{title}</h2></div>
-      <div className="ws-empty">{text && <p>{text}</p>}{action && <button type="button" className={`ws-btn${main ? ' is-plate' : ''}`} onClick={onAction}>{action}</button>}</div>
+      <div className="ws-empty">{text && <p>{text}</p>}{action && <button type="button" className={`ws-btn${main ? ' is-plate' : ''}`} onClick={onAction}>{glyph && <Glyph of={glyph} size={17} />}{action}</button>}</div>
     </section>
   );
 }

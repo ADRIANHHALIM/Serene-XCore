@@ -34,9 +34,10 @@ import RegionCaptureOverlay from '../components/RegionCaptureOverlay';
 import CaptureCaseModal from '../components/CaptureCaseModal';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
-import SideRail from './components/SideRail';
+import SideRail, { PanelNavigation } from './components/SideRail';
 import ToolRail from './components/ToolRail';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, TopBar } from './components/Chrome';
+import './palette.css';
 import './workspace.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
@@ -92,14 +93,14 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   return (
     <div ref={alone} className="ws">
       <header className="ws-top">
-        <Identity study={study} onBack={onBack} />
+        <Identity study={study} onBack={onBack} flat={image?.flat ?? flat} />
       </header>
       <div className="ws-center is-alone">
         <main className="ws-message">
           {error ? (
             <>
               <span className="ws-problem"><Glyph of="warn" size={28} /></span>
-              <h2>{t.loadFailed}</h2>
+              <h2 role="alert">{t.loadFailed}</h2>
               <p>{causeOf(error)}</p>
               <button type="button" className="ws-btn is-plate" onClick={retry}>{t.tryAgain}</button>
             </>
@@ -153,6 +154,11 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     proposals: talk.draftsOf(image.key),
     peerEditorId: study.xcoreAccessScope === 'shared_with_me' ? user?.id : null,
   }));
+  const navigation = useRef(null);
+  const [focusMode, setFocusMode] = useState(false);
+  // A command opening an inspector should always reveal it. This transient
+  // display mode never rewrites the saved panel choices.
+  useEffect(() => { setFocusMode(false); }, [state.panel, state.copilot]);
   const [dialog, setDialog] = useState(null);
   const [regionCaptureActive, setRegionCaptureActive] = useState(false);
   const [captureDraft, setCaptureDraft] = useState(null);
@@ -283,11 +289,17 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
 
   const run = useCallback((given, variant) => {
     const command = typeof given === 'string' ? getCommand(given) : given;
+    if (command.id === 'focusMode') { setFocusMode((value) => !value); return; }
+    if (command.id === 'panel' && focusMode && stateRef.current.panel) {
+      setFocusMode(false);
+      return;
+    }
     const beside = comparisonRef.current;
     // Another arrangement, or a tool that needs one, is the end of comparing.
     if (command.action?.type === 'layout' || ALONE.has(command.id)) beside.close();
     else if (command.kind === 'tool') beside.rest();
     if (command.id === 'compare') {
+      setFocusMode(false);
       if (beside.active) { beside.close(); return; }
       if (!beside.open()) { setMessage(t.compare.none); return; }
       dispatch({ type: 'tool', tool: 'select' });
@@ -338,7 +350,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         setRegionCaptureActive((prev) => !prev);
       }
     } else setDialog(command.id);
-  }, [go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
+  }, [focusMode, go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -347,6 +359,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       const far = thereRef.current;
       if (event.key === 'Escape') {
         if (editing) event.target.blur();
+        else if (focusMode && !stateRef.current.draft && !far?.state.draft) setFocusMode(false);
         else if (comparisonRef.current.nudging || comparisonRef.current.spotting) comparisonRef.current.rest();
         else if (far?.state.draft || (far?.state.selectedId && stateRef.current.tool === 'select')) far.dispatch({ type: 'cancel' });
         else dispatch({ type: 'cancel' });
@@ -390,7 +403,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', release);
     };
-  }, [canPlan, flat, readOnly, run, regionCaptureActive, captureDraft]);
+  }, [canPlan, flat, readOnly, run, regionCaptureActive, captureDraft, focusMode]);
 
   const closeDialog = useCallback(() => setDialog(null), []);
   const reviewWords = () => {
@@ -413,6 +426,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [localPlanId, plan.empty, state.localPlan]);
 
   const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
+  const compare = comparison.exams.length ? comparison : null;
   // Whatever a person can reach here, the assistant can: this is all it gets, as it is now.
   talk.sit({ ...shared, study, image, images, openImage, ready: notes.ready && plan.ready, covered, setCovered, dialog, setDialog, comparison, compare: comparison.exams.length > 0, other, there, saveScale, approval, report: () => wordsFor(study) });
   useEffect(() => () => talk.leave(image.key, stateRef.current.proposals), [image.key, talk]);
@@ -423,9 +437,11 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: showLines, bare } : state), [bare, showLines, state]);
   return (
-    <div ref={alone} className="ws" onClick={handBack}>
-      <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
-      <ToolRail {...shared} state={shownHere} bare={bare} />
+    <div ref={alone} className={`ws${focusMode ? ' is-focused' : ''}`} onClick={handBack}>
+      <TopBar {...shared} study={study} save={save} approval={approval} focusMode={focusMode} onBack={onBack}>
+        <PanelNavigation {...shared} navigation={navigation} compare={compare} approval={approval} />
+      </TopBar>
+      <ToolRail {...shared} state={shownHere} bare={bare} steps={steps} />
       <div className="ws-center">
         {comparing ? (
           <CompareStage
@@ -442,14 +458,15 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         ) : <Stage {...shared} state={shownHere} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} capturing={regionCaptureActive} />}
         {comparison.loaded && <OtherExam key={comparison.attached.id} exam={comparison.attached} volume={comparison.loaded} onChange={setOther} />}
         {strip}
-        <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
+        <StatusBar {...shared} compare={compare} focusMode={focusMode} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
-      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} other={other} talk={talk} />
+      <SideRail {...shared} bare={bare} navigation={navigation} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={compare} there={there} other={other} talk={talk} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
       {dialog === 'report' && <Report onReview={reviewWords} pendingWords={state.proposals.filter((o) => o.kind === 'words' && talk.get().turns.some((turn) => turn.about.includes(o.id))).length} study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
       <RegionCaptureOverlay
+        workstation
         aspectOnly
         active={regionCaptureActive}
         capturing={captureSaving}
@@ -467,6 +484,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         }}
       />
       <CaptureCaseModal
+        workstation
         open={Boolean(captureDraft)}
         captureDraft={captureDraft}
         saving={captureSaving}

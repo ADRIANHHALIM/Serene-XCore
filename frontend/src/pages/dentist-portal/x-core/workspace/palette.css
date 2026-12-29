@@ -1,0 +1,39 @@
+/* The viewing environment stays constant when the portal changes theme. */
+.ws, .ws-report, [data-ws-capture], .ws-mobile-notice, div:has(> .ws-mobile-notice:only-child) {
+  color-scheme: dark;
+  --ws-gap: #111218;
+  --ws-bg: #1d1f2a;
+  --ws-key: #282b39;
+  --ws-hover: #323545;
+  --ws-chosen: #3d4052;
+  --ws-field: #151720;
+  --ws-line: #393b4b;
+  --ws-line-strong: #82859e;
+  --ws-text: #e9eaf3;
+  --ws-dim: #b6b8cb;
+  --ws-off: #9194aa;
+
+  /* Violet for actions, lavender for the instrument currently in use. */
+  --ws-accent: #7558d3;
+  --ws-accent-over: #7c60d9;
+  --ws-on-accent: #fff;
+  --ws-accent-soft: #c4b9ff;
+  --ws-tool-active: #b5a7ff;
+  --ws-on-tool: #1b1535;
+  --ws-tint: #373151;
+  --ws-selected-edge: #9485d8;
+  --ws-on-tint: #e1dbff;
+
+  --ws-warn: #ffb481;
+  --ws-on-warn: #23190f;
+  --ws-warn-bg: #38291f;
+  --ws-result: #e4d3a2;
+  --ws-agent: #a9c6ff;
+  --ws-ring: inset 0 0 0 1px #ffffff15;
+  --ws-elevation: 0 6px 20px #0003;
+}
+
+/* Fill the notice's viewport while leaving the portal header and navigation alone. */
+div:has(> .ws-mobile-notice:only-child) {
+  background: var(--ws-gap);
+}

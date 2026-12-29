@@ -3,7 +3,7 @@ import Glyph from './Glyph';
 import Menu, { DropButton, Key, Tip } from './Menu';
 import { availableOptions, optionFor } from '../commandOptions.mjs';
 import { COMMANDS, getCommand } from '../toolRegistry.mjs';
-import { hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
+import { clampZoom, hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
 import { doubtsAbout, matterShown, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
@@ -16,30 +16,33 @@ const nameOf = (id) => optionFor(id).name;
 const LAYOUT_COMMANDS = COMMANDS.filter(({ action }) => action?.type === 'layout');
 const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
-export function Identity({ study, onBack }) {
+function moveLayout(event) {
+  const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const buttons = [...event.currentTarget.querySelectorAll('[role="radio"]')];
+  const next = buttons[(buttons.indexOf(event.target) + step + buttons.length) % buttons.length];
+  next.focus();
+  next.click();
+}
+
+export function Identity({ study, onBack, flat }) {
   const patient = study.patient?.name || study.patientName || t.noPatient;
   const detail = [study.originalName || study.description, study.seriesDescription].filter((part) => part && part !== patient).join(', ');
   return (
     <>
       <div className="ws-tool"><button type="button" className="ws-cell" aria-label={t.back} onClick={onBack}><Glyph of="back" /></button><Tip>{t.back}</Tip></div>
       <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
-        <h1>{patient}</h1>{detail && <p>{detail}</p>}
+        <h1>{patient}</h1>
+        <p><span>{flat ? t.toolbar.picture : t.toolbar.scan}</span>{detail && <span>{detail}</span>}</p>
       </div>
     </>
   );
 }
 
-/**
- * From left to right: whose picture, which arrangement, how it is shown and back to how it
- * was at first, one step back.
- * Then, at the far end, what leaves the workspace. Every part has a fixed width, so a
- * control is in the same spot for every patient.
- */
-export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, approval, steps, compare = null, onBack }) {
+export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, approval, focusMode, children, onBack }) {
   const main = mainAction(state, { readOnly, canPlan, approval });
-  const { volume, window: win, presets, filter } = state;
-  const [darkest, brightest] = volume.valueRange;
-  const share = (value) => (value - darkest) / (brightest - darkest);
   const icon = (id, props = {}) => (
     <div className="ws-tool">
       <button type="button" className="ws-cell" aria-label={nameOf(id)} onClick={() => run(id)} {...props}><Glyph of={optionFor(id).glyph} /></button>
@@ -48,16 +51,71 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
   );
   return (
     <header className="ws-top ws-tips">
-      <Identity study={study} onBack={onBack} />
-      <Line />
+      <Identity study={study} onBack={onBack} flat={state.volume.flat} />
+      {focusMode ? (
+        <div className="ws-in-hand"><Glyph of={kindDrawn(state)} />{nameOf(kindDrawn(state))}</div>
+      ) : children}
+      <div className="ws-top-end">
+        {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
+          <span className={`ws-save is-${save.status}`} role="status">
+            {['failed', 'conflict'].includes(save.status) && <Glyph of="warn" size={16} />}
+            <span>{t.save[save.status]}</span>
+            {save.status === 'failed' && <button type="button" className="ws-link" onClick={save.retry}>{t.save.retry}</button>}
+            {save.status === 'conflict' && <button type="button" className="ws-link" onClick={save.reload}>{t.save.reload}</button>}
+          </span>
+        )}
+        <Line />
+        {icon('palette')}
+        <div className="ws-tool">
+          <button type="button" className="ws-cell ws-focus" aria-pressed={focusMode}
+            aria-label={focusMode ? t.toolbar.exitFocus : nameOf('focusMode')} onClick={() => run('focusMode')}>
+            <Glyph of={focusMode ? 'exitFocus' : 'focusMode'} />
+            {focusMode && <span>{t.toolbar.exitFocus}</span>}
+          </button>
+          <Tip keys={getCommand('focusMode').key}>{focusMode ? t.toolbar.exitFocus : nameOf('focusMode')}</Tip>
+        </div>
+        {!focusMode && !readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
+        {!focusMode && approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
+        {!focusMode && <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} aria-label={nameOf('report')} onClick={() => run('report')}><Glyph of="report" size={18} /><span>{nameOf('report')}</span></button>}
+      </div>
+    </header>
+  );
+}
+
+// The controls in this row operate on the image directly above them.
+function ImageControls({ state, dispatch, run, compare }) {
+  const { volume, window: win, presets, filter } = state;
+  const layout = LAYOUT_COMMANDS.find(({ action }) => action.layout === state.layout);
+  const [darkest, brightest] = volume.valueRange;
+  const share = (value) => (value - darkest) / (brightest - darkest);
+  return (
+    <div className="ws-adjust">
+      {volume.flat && !compare?.active && <ZoomControl state={state} dispatch={dispatch} />}
       {!volume.flat && (
         <>
-          <div className="ws-layouts" role="radiogroup" aria-label={t.layouts}>
+          <DropButton
+            className="is-drop ws-layout-picker"
+            glyph={layout?.id}
+            label={t.layouts}
+            text={layout && t.toolbar.labels[layout.id]}
+            items={LAYOUT_COMMANDS.map((command) => ({
+              id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key,
+              checked: !compare?.active && command === layout, onPress: () => run(command),
+            }))}
+          />
+          <div className="ws-layouts" role="radiogroup" aria-label={t.layouts} onKeyDown={moveLayout}>
             {LAYOUT_COMMANDS.map((command) => (
-              <div key={command.id} className="ws-tool"><button type="button" role="radio" aria-checked={!compare?.active && state.layout === command.action.layout} aria-label={nameOf(command.id)} className="ws-cell" onClick={() => run(command)}><Glyph of={command.id} size={22} /></button><Tip keys={command.key}>{nameOf(command.id)}</Tip></div>
+              <div key={command.id} className="ws-tool">
+                <button type="button" role="radio" aria-checked={!compare?.active && layout === command}
+                  tabIndex={(layout ?? LAYOUT_COMMANDS[0]) === command ? 0 : -1}
+                  aria-label={nameOf(command.id)} aria-keyshortcuts={command.key} title={`${nameOf(command.id)} (${command.key})`} className="ws-cell" onClick={() => run(command)}>
+                  <Glyph of={command.id} size={22} />
+                  <span>{t.toolbar.labels[command.id]}</span>
+                </button>
+              </div>
             ))}
-            {compare && <Beside compare={compare} run={run} />}
           </div>
+          {compare && <Beside compare={compare} run={run} />}
           <Line />
         </>
       )}
@@ -73,38 +131,34 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
           { id: 'adjust', glyph: 'view', name: t.view.adjust, onPress: () => { if (state.panel !== 'view') dispatch({ type: 'panel', panel: 'view' }); } },
         ]}
       />
-      {volume.flat && (
-        <DropButton
-          glyph="filter"
-          label={t.view.filter}
-          hint={t.view.filterHint}
-          text={t.view.filters[filter]}
-          items={FILTERS.map((id) => ({ id, name: t.view.filters[id], checked: filter === id, onPress: () => dispatch({ type: 'filter', filter: id }) }))}
-        />
-      )}
-      {icon('resetViews')}
-      {!readOnly && <><Line />{icon('undo', { disabled: !steps.past })}{icon('redo', { disabled: !steps.future })}</>}
-      <div className="ws-top-end">
-        {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
-          <span className={`ws-save is-${save.status}`} role="status">
-            {['failed', 'conflict'].includes(save.status) && <Glyph of="warn" size={16} />}
-            <span>{t.save[save.status]}</span>
-            {save.status === 'failed' && <button type="button" className="ws-link" onClick={save.retry}>{t.save.retry}</button>}
-            {save.status === 'conflict' && <button type="button" className="ws-link" onClick={save.reload}>{t.save.reload}</button>}
-          </span>
-        )}
-        <Line />
-        {icon('palette')}
-        {!readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
-        {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
-        <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
-      </div>
-    </header>
+      {volume.flat && <FilterControl filter={filter} dispatch={dispatch} />}
+      <button type="button" className="ws-cell" aria-label={nameOf('resetViews')}
+        title={t.commands.resetViews[1]} onClick={() => run('resetViews')}>
+        <Glyph of="resetViews" size={18} />
+      </button>
+    </div>
+  );
+}
+
+// An applied display filter remains identifiable and reversible even in focus mode.
+function FilterControl({ filter, dispatch }) {
+  return (
+    <DropButton
+      className={filter === 'none' ? 'is-drop' : 'is-drop is-filtered'}
+      glyph="filter"
+      label={t.view.filter}
+      hint={t.view.filterHint}
+      text={t.view.filters[filter]}
+      items={FILTERS.map((id) => ({
+        id, name: t.view.filters[id], checked: filter === id,
+        onPress: () => dispatch({ type: 'filter', filter: id }),
+      }))}
+    />
   );
 }
 
 /** There only when this patient has something to compare with. */
-const Beside = ({ compare, run }) => <div className="ws-tool"><button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} className="ws-cell" onClick={() => run('compare')}><Glyph of="compare" size={22} /></button><Tip keys={getCommand('compare').key}>{nameOf('compare')}</Tip></div>;
+const Beside = ({ compare, run }) => <div className="ws-tool"><button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} title={nameOf('compare')} className="ws-cell" onClick={() => run('compare')}><Glyph of="compare" size={22} /></button></div>;
 
 /** Sends a student's work, or says where it stands. The rest is in its panel. */
 function Submission({ approval: { submission, submit }, save, open }) {
@@ -129,7 +183,7 @@ export function createHoverStore() {
  * What has to be known with every panel closed: what the tool expects, the most serious
  * open matter in words, and anything about this picture that changes how to read it.
  */
-export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveScale, hover, hint: pointed, message, bare, onShow }) {
+export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveScale, hover, hint: pointed, message, bare, onShow, compare, focusMode }) {
   const { volume, draft, keepTool, window: win, slab, orientation } = state;
   const reading = useSyncExternalStore(hover.subscribe, hover.get);
   const hidden = hiddenCount(state);
@@ -137,26 +191,36 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
   const kind = kindDrawn(state);
   const needed = POINTS_NEEDED[kind] ? POINTS_NEEDED[kind] - drawn : 0;
   const hint = (state.seeding?.point && t.segment.working) || (state.seeking?.point && t.joint.seeking) || t.status.hints[kind]?.[Math.min(drawn, t.status.hints[kind].length - 1)] || (needed > 0 && t.status.pointsLeft(needed));
-  // At rest there is no tool to explain. Where to begin is said until something was begun.
-  const resting = kind === 'select' && !message && !hint;
+  // Leave the feedback area quiet until a tool, a reading or a warning needs it.
+  const resting = kind === 'select' && !hint;
+  const inlineIssue = state.layout === 'tmj' && !state.maximized && !compare?.active && state.jointSearchIssue;
+  const notification = inlineIssue && t.joint[inlineIssue] === message ? null : message;
   const doing = bare
     ? !onShow && <strong>{t.status.held}</strong>
-    : resting
-      ? !state.objects.length && (readOnly ? t.status.idleReadOnly : t.status.idle)
-      : <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{/* What just happened comes before what the tool expects next. */}{message ? <span className="ws-message-line">{message.text ?? message}{message.undo && <> <button type="button" className="ws-link" onClick={() => run('undo')}>{t.clear.undo}</button></>}</span> : hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
+    : notification
+      ? <>{notification.text ?? notification}{notification.undo && <> <button type="button" className="ws-link" onClick={() => run('undo')}>{t.clear.undo}</button></>}</>
+      : !resting && <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
   const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
-      {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
-      {!pointed && (reading?.refusal
-        ? warn(reading.refusal)
-        : <span role="status">{doing}</span>)}
-      {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
-      <TopMatter state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
-      {waiting > 0 && warn(t.status.waiting(waiting))}
-      {orientation.mirrored && warn(t.status.mirrored)}
-      {doubtsAbout(volume).map((text) => <React.Fragment key={text}>{warn(text)}</React.Fragment>)}
-      {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
+      {focusMode ? volume.flat && (
+        <div className="ws-adjust">
+          {!compare?.active && <ZoomControl state={state} dispatch={dispatch} />}
+          {state.filter !== 'none' && <FilterControl filter={state.filter} dispatch={dispatch} />}
+        </div>
+      ) : <ImageControls state={state} dispatch={dispatch} run={run} compare={compare} />}
+      <div className="ws-feedback">
+        {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
+        {!pointed && (reading?.refusal
+          ? warn(reading.refusal)
+          : <span role="status">{doing}</span>)}
+        {onShow && warn(t.status.bare, 'eyeOff', <button type="button" className="ws-link" onClick={onShow}>{t.bar.show}</button>)}
+        <TopMatter bare={bare} comparing={compare?.active} state={state} dispatch={dispatch} run={run} readOnly={readOnly} />
+        {waiting > 0 && warn(t.status.waiting(waiting))}
+        {orientation.mirrored && warn(t.status.mirrored)}
+        {doubtsAbout(volume).map((text) => <React.Fragment key={text}>{warn(text)}</React.Fragment>)}
+        {hidden > 0 && warn(t.status.hidden(hidden), 'eyeOff', <button type="button" className="ws-link" onClick={() => dispatch({ type: 'showAll' })}>{t.status.showAll}</button>)}
+      </div>
       <span className="ws-status-end">
         {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}
         {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.view.slabMean.toLowerCase()}</span>}
@@ -167,9 +231,30 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
   );
 }
 
+// Percent is relative to fit, separate from physical calibration. Fit preserves
+// orientation, display filter, window and all annotations.
+function ZoomControl({ state: { volume, view: { zoom } }, dispatch }) {
+  const step = (factor, glyph, label) => {
+    const next = clampZoom(zoom * factor);
+    return (
+      <button type="button" aria-label={label} title={label} disabled={next === zoom} onClick={() => dispatch({ type: 'view', zoom: next })}>
+        <Glyph of={glyph} size={16} />
+      </button>
+    );
+  };
+  const fit = () => dispatch({ type: 'view', zoom: 1, centre: [(volume.dimensions[0] - 1) / 2, (volume.dimensions[1] - 1) / 2, 0] });
+  return (
+    <div className="ws-zoom" role="group" aria-label={nameOf('zoom')}>
+      {step(1 / 1.25, 'minus', t.toolbar.zoomOut)}
+      <button type="button" aria-label={t.toolbar.fit} title={t.toolbar.fit} onClick={fit}>{formatNumber(zoom * 100, 0)}%</button>
+      {step(1.25, 'plus', t.toolbar.zoomIn)}
+    </div>
+  );
+}
+
 /** One sentence, the worst one; the others are a press away. */
-function TopMatter({ state, dispatch, run, readOnly }) {
-  const matters = useMemo(() => openMatters(state).filter(({ tone }) => !readOnly || tone === 'fail'), [readOnly, state]);
+function TopMatter({ state, dispatch, run, readOnly, bare, comparing }) {
+  const matters = useMemo(() => openMatters(state, { bare, comparing }).filter(({ tone }) => !readOnly || tone === 'fail'), [readOnly, state, bare, comparing]);
   if (!matters.length) return null;
   const [first, ...others] = matters;
   const failing = first.tone === 'fail';
@@ -279,7 +364,9 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
   return (
     <Dialog label={nameOf('palette')} onClose={onClose}>
       <div className="ws-palette-input">
+        <Glyph of="palette" size={20} />
         <input type="search" autoFocus role="combobox" aria-expanded="true" aria-controls="ws-commands" aria-activedescendant={current ? `ws-command-${current.id}` : undefined} aria-label={t.palette.placeholder} placeholder={t.palette.placeholder} value={query} onChange={(event) => { setQuery(event.target.value); setActive(0); }} onKeyDown={onKeyDown} />
+        <form method="dialog"><button className="ws-btn is-icon is-quiet" aria-label={t.help.close}><Glyph of="close" size={18} /></button></form>
       </div>
       <ul id="ws-commands" role="listbox" aria-label={nameOf('palette')} className="ws-options" ref={listRef}>
         {matches.map((match) => (

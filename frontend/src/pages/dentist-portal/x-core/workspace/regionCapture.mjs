@@ -65,7 +65,11 @@ export function captureRegion(root, { rect, preset }, volume, scene, comparing) 
     previewUrl, widthPx, heightPx, captureMode, pixelSpacingMm, physicalWidthMm, physicalHeightMm,
     provenance: { surface: layers[0].pane.id, physical_width_mm: physicalWidthMm, physical_height_mm: physicalHeightMm },
     radiographType: ['periapical', 'anterior_pa'].includes(preset?.id) ? 'PERIAPICAL' : preset?.radiographType || 'OTHER',
-    defaultTitle: [preset?.label, t.commands.regionCapture[0], new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' '),
+    defaultTitle: [
+      t.regionCapture.title,
+      preset?.id !== 'free' && (t.regionCapture.presets[preset?.id] ?? preset?.label),
+      new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
+    ].filter(Boolean).join(' · '),
     toBlob: () => new Promise((resolve, reject) => output.toBlob((blob) => {
       if (blob) resolve(blob);
       else reject(new Error(t.regionCapture.failed));

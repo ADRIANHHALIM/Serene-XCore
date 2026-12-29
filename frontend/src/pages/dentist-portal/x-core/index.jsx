@@ -237,11 +237,11 @@ const XCore = ({
                                 activeStudy?.patientName
                                 || activeStudy?.description
                                 || activeStudy?.originalName
-                                || (comparisonStudies?.length === 2 ? 'Perbandingan 2 Studi Radiografi' : (routeStudyId ? `Study #${routeStudyId}` : ''))
+                                || (comparisonStudies?.length === 2 ? 'Perbandingan dua studi radiografi' : (routeStudyId ? `Studi #${routeStudyId}` : ''))
                             }
                             modeLabel={
                                 comparisonStudies?.length === 2
-                                    ? 'Mode Perbandingan Studi Radiografi'
+                                    ? 'Perbandingan studi radiografi'
                                     : 'Workstation Radiografi 2D & CBCT 3D'
                             }
                             backLabel={

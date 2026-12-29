@@ -67,6 +67,7 @@ export const doubtsAbout = (volume) => [
 export function settle(matter, action, { dispatch, run, flat }) {
   if (action === 'calibrate') run('calibrate');
   else if (action === 'adoptLocalPlan') dispatch({ type: 'adoptLocalPlan' });
+  else if (action === 'reviewArch') run('layoutArch');
   else if (action === 'acceptArch') dispatch({ type: 'acceptArch' });
   else if (action === 'editArch') run('arch');
   else if (action === 'traceNerve') {

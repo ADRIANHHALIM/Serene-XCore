@@ -23,7 +23,7 @@
 | 04 | `DPR-01` | Database Baseline and Query Performance | DONE | Lihat `git log` (`test(database): establish production query...`) | `db-baseline.mjs` pada 10k user / 20k study / 3k capture PASS (< 2ms klinis, 64ms admin) | — |
 | 04 | `DPR-02` | Connection Pool and Resource Tuning | DONE | Lihat `git log` (`perf(database): tune configurable connection...`) | `DbPoolConfig` + unit test + panduan profil PG 4/8/16 GiB PASS | — |
 | 04 | `DPR-03` | Transaction and Migration Safety | DONE | Lihat `git log` (`fix(database): strengthen transaction...`) | Audit transaksi + 18 migrasi terverifikasi pada DB terisolasi | Upgrade dari snapshot versi lama ke baru diuji di staging Linux |
-| 04 | `DPR-04` | Database Growth and Maintenance | PENDING | — | — | — |
+| 04 | `DPR-04` | Database Growth and Maintenance | DONE | Lihat `git log` (`docs(database): establish maintenance...`) | Proyeksi 100→10,000 user + query monitoring & kebijakan durabilitas lengkap | — |
 | 05 | `SAC-01` | Authentication and Session Controls | PENDING | — | — | — |
 | 05 | `SAC-02` | Role and Clinical Access Policy | PENDING | — | — | — |
 | 05 | `SAC-03` | Patient Data Privacy and Logging | PENDING | — | — | — |

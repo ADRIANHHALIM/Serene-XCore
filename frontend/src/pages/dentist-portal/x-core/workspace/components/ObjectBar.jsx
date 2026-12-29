@@ -302,7 +302,6 @@ const ANGLES = [0, 15, 30];
 /** Crown, abutment and what else can stand on the implant. The crown follows the tooth number. */
 function ImplantTop({ implant, fixed, update }) {
   const [anchor, setAnchor] = useState(null);
-  const box = anchor?.getBoundingClientRect();
   const on = partsOn(implant);
   const angle = on.includes('abutment') ? abutmentAngle(implant) : null;
   const items = PART_IDS.flatMap((id) => (id === 'abutment'
@@ -312,7 +311,7 @@ function ImplantTop({ implant, fixed, update }) {
   return (
     <>
       <span className="ws-tool"><button type="button" className="ws-btn is-sign is-quiet" aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={label} disabled={fixed} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}><Glyph of="crown" size={18} /><Opens /></button><Tip>{`${label}. ${copy.topHint}`}</Tip></span>
-      {anchor && <Menu label={copy.top} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} items={items} />}
+      {anchor && <Menu label={copy.top} anchor={anchor} onClose={() => setAnchor(null)} items={items} />}
     </>
   );
 }

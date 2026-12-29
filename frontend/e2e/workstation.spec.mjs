@@ -20,7 +20,8 @@ test.beforeAll(async () => {
           const query = new URLSearchParams(location.search);
           const study = { id: 123, selectedSeriesUid: 'sample', readOnly: query.has('readonly') };
           createRoot(document.getElementById('root')).render(
-            <AuthProvider><Workspace study={study} flat={query.has('flat')} /></AuthProvider>
+            <AuthProvider><Workspace study={study} flat={query.has('flat')}
+              onSubmit={query.has('student') ? () => {} : null} /></AuthProvider>
           );`;
       },
     }],
@@ -71,10 +72,10 @@ test('saved views and image captures use distinct, consistent icons', async ({ p
   const errors = await open(page, 'flat');
   const save = page.getByRole('button', { name: 'Simpan tampilan', exact: true });
   const capture = page.getByRole('button', { name: 'Ambil cuplikan 2D' });
-  await expect(save.locator('svg.lucide-bookmark')).toBeVisible();
+  await expect(save.locator('svg.lucide-save')).toBeVisible();
   await expect(capture.locator('svg.lucide-camera')).toBeVisible();
   await page.locator('[data-surface=image]').click({ button: 'right' });
-  await expect(page.getByRole('menuitem', { name: /Simpan tampilan/ }).locator('svg.lucide-bookmark')).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Simpan tampilan/ }).locator('svg.lucide-save')).toBeVisible();
   await page.keyboard.press('Escape');
   expect(errors).toEqual([]);
 });
@@ -174,6 +175,9 @@ test('tool variants, menu focus, fit and panel preferences on a radiograph', asy
   await picker.focus();
   await page.keyboard.press('ArrowUp');
   await expect(menu.getByText('Panjang jalur').locator('..')).toBeFocused();
+  await expect(menu).toHaveCSS('backdrop-filter', /blur\(/);
+  const bounds = await menu.boundingBox();
+  expect(bounds.y + bounds.height).toBeLessThan((await page.locator('.ws-instruments').boundingBox()).y);
   await page.keyboard.press('Home');
   await expect(menu.getByText('Ukur jarak').locator('..')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -199,6 +203,54 @@ test('tool variants, menu focus, fit and panel preferences on a radiograph', asy
   expect(errors).toEqual([]);
 });
 
+for (const mode of ['flat', 'CBCT']) {
+  test('centered navigation and symmetric tool groups in ' + mode, async ({ page }) => {
+    const errors = await open(page, mode === 'flat' ? 'flat' : '');
+    await page.locator('.ws-identity h1').evaluate((el) => { el.textContent = 'A long study name '.repeat(12); });
+    for (const width of [768, 800, 940, 941, 1000, 1001, 1024, 1100, 1101, 1280, 1366, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 760 });
+      const geometry = await page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const center = (rect) => Math.round(rect.x + rect.width / 2);
+        const panels = box('.ws-panels');
+        const tools = box('.ws-instruments');
+        return {
+          centers: [center(panels), center(tools)],
+          gaps: [tools.left - box('.ws-history').right, box('.ws-modes').left - tools.right].map(Math.round),
+          heights: ['.ws-study button', '.ws-panels', '.ws-utilities', '.ws-report-open'].map((s) => box(s).height),
+          topClear: panels.right + 8 <= box('.ws-utilities').left,
+          overflow: document.querySelector('.ws').scrollWidth > innerWidth,
+        };
+      });
+      const gap = width > 1100 ? 12 : 8;
+      expect(geometry, 'width ' + width).toEqual({
+        centers: [Math.round(width / 2), Math.round(width / 2)],
+        gaps: [gap, gap], heights: [44, 44, 44, 44], topClear: true, overflow: false,
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+test('student actions leave the navigation and title reachable at tablet and desktop widths', async ({ page }) => {
+  const errors = await open(page, 'flat&student');
+  await page.locator('.ws-identity h1').evaluate((el) => { el.textContent = 'A long study name '.repeat(12); });
+  const submit = page.getByRole('button', { name: 'Kirim ke DPJP' });
+  await expect(submit).toBeVisible();
+  for (const width of [768, 1024, 1121, 1241, 1381, 1440, 1681]) {
+    await page.setViewportSize({ width, height: 900 });
+    const nav = await page.locator('.ws-panels').boundingBox();
+    const identity = await page.locator('.ws-study').boundingBox();
+    expect(identity.y + identity.height <= nav.y || identity.x + identity.width + 8 <= nav.x).toBe(true);
+    const actions = await page.locator('.ws-utilities').boundingBox();
+    expect(nav.y >= actions.y + actions.height + 8 || nav.x + nav.width + 8 <= actions.x, 'width ' + width).toBe(true);
+    expect(Math.round(nav.x + nav.width / 2)).toBe(Math.round(width / 2));
+    await expect(page.locator('[data-panel=approval]')).toBeVisible();
+    await expect(page.locator('.ws-report-open')).toBeInViewport({ ratio: 1 });
+  }
+  expect(errors).toEqual([]);
+});
+
 test('navigation, CBCT layouts and all dock targets fit tablet and desktop widths', async ({ page }) => {
   const errors = await open(page);
   await page.locator('.ws-identity h1').evaluate((el) => { el.textContent = 'A long study name '.repeat(12); });
@@ -208,11 +260,16 @@ test('navigation, CBCT layouts and all dock targets fit tablet and desktop width
       buttons.filter((button) => {
         const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
         if (!width) return false;
-        return left < 0 || right > innerWidth || top < 0 || bottom > innerHeight
+        return width < 24 || height < 24 || left < 0 || right > innerWidth || top < 0 || bottom > innerHeight
           || !button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
       }).map((button) => button.getAttribute('aria-label')));
     expect(outside, 'width ' + width).toEqual([]);
   }
+  const lines = page.locator('.ws-status').getByRole('button', { name: 'Garis referensi' });
+  await lines.click();
+  await expect(lines).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('x');
+  await expect(lines).toHaveAttribute('aria-pressed', 'true');
   const mpr = page.getByRole('radio', { name: /multiplanar/ });
   await mpr.focus();
   await page.keyboard.press('ArrowRight');
@@ -245,12 +302,13 @@ test('workstation stays dark across both portal themes and prints on white', asy
   for (const dark of [false, true]) {
     await page.evaluate((value) => document.documentElement.classList.toggle('dark', value), dark);
     await expect(workspace).toHaveCSS('color-scheme', 'dark');
-    await expect(workspace).toHaveCSS('background-color', 'rgb(17, 18, 24)');
-    await expect(panels).toHaveCSS('background-color', 'rgb(29, 31, 42)');
-    await expect(tool).toHaveCSS('color', 'rgb(27, 21, 53)');
+    await expect(workspace).toHaveCSS('background-color', 'rgb(8, 9, 14)');
+    await expect(panels).toHaveCSS('backdrop-filter', /blur\(/);
+    await expect(tool).toHaveCSS('color', 'rgb(250, 248, 255)');
     await expect(pane).toHaveCSS('background-color', 'rgb(0, 0, 0)');
   }
   await page.locator('.ws-report-open').click();
+  await expect(page.locator('.ws-report-bar')).toHaveCSS('backdrop-filter', /blur\(/);
   const sheet = page.locator('.ws-report article');
   await expect(sheet).toHaveCSS('background-color', 'rgb(29, 31, 42)');
   if (process.env.WORKSTATION_SCREENSHOTS) await page.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/report.png' });
@@ -260,6 +318,94 @@ test('workstation stays dark across both portal themes and prints on white', asy
   await expect(page.locator('.ws-report-bar')).toBeHidden();
   await page.emulateMedia({ media: 'screen' });
   await expect(sheet).toHaveCSS('background-color', 'rgb(29, 31, 42)');
+  expect(errors).toEqual([]);
+});
+
+test('glass is a persistent keyboard setting and leaves the radiograph unchanged', async ({ page }) => {
+  const errors = await open(page, 'flat');
+  await page.locator('[data-panel=view]').click();
+  const toggle = page.getByRole('switch', { name: 'Efek kaca' });
+  await expect(toggle).toBeChecked();
+  const canvas = page.locator('[data-surface=image] > canvas').first();
+  await expect(canvas).toBeVisible();
+  for (const layer of ['.ws-center', '.ws-stage', '.ws-pane', '.ws-pane canvas']) {
+    await expect(page.locator(layer).first()).toHaveCSS('filter', 'none');
+    await expect(page.locator(layer).first()).toHaveCSS('backdrop-filter', 'none');
+  }
+  const pixels = () => canvas.evaluate((c) => c.toDataURL());
+  const original = await pixels();
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeFocused();
+  await expect(page.locator('.ws-panels')).toHaveCSS('background-color', 'rgb(29, 31, 42)');
+  await expect(page.locator('.ws-instruments')).toHaveCSS('backdrop-filter', 'none');
+  expect(await pixels()).toBe(original);
+  await page.reload();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(page.locator('.ws-instruments')).toHaveCSS('backdrop-filter', /blur\(/);
+  expect(errors).toEqual([]);
+});
+
+test('the glass highlight follows rapid changes and respects reduced motion', async ({ page }) => {
+  const errors = await open(page, 'flat');
+  const lens = page.locator('.ws-instruments .ws-lens');
+  const active = page.locator('.ws-instruments .ws-tool:has(> [aria-pressed=true])');
+  const aligned = () => lens.evaluate((el) => {
+    const selected = el.parentElement.querySelector('.ws-tool:has(> [aria-pressed=true])');
+    const a = selected.getBoundingClientRect();
+    const b = el.getBoundingClientRect();
+    return Math.abs(a.left - b.left) < 1 && Math.abs(a.right - b.right) < 1;
+  });
+  await expect(lens).toBeVisible();
+  await expect.poll(aligned).toBe(true);
+  await page.keyboard.press('d');
+  await expect(active).toHaveAttribute('data-tool', 'distance');
+  await page.keyboard.press('v');
+  await page.keyboard.press('d');
+  await expect.poll(aligned).toBe(true);
+  await page.setViewportSize({ width: 768, height: 760 });
+  await expect.poll(aligned).toBe(true);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.keyboard.press('v');
+  await expect(active).toHaveAttribute('data-tool', 'select');
+  expect(await aligned()).toBe(true);
+  expect(await lens.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await page.locator('[data-tool=distance] .ws-more').click();
+  await expect(page.getByRole('menu')).toHaveCSS('animation-name', 'none');
+  await expect(page.getByRole('menu')).toHaveCSS('backdrop-filter', /blur\(/);
+  expect(errors).toEqual([]);
+});
+
+test('system contrast and transparency preferences override glass without changing the setting', async ({ page, browserName }) => {
+  const errors = await open(page);
+  await page.locator('[data-panel=view]').click();
+  const toggle = page.getByRole('switch', { name: 'Efek kaca' });
+  const panels = page.locator('.ws-panels');
+  await expect(toggle).toBeChecked();
+  for (const media of [{ contrast: 'more' }, { forcedColors: 'active', contrast: 'no-preference' }]) {
+    await page.emulateMedia(media);
+    await expect(panels).toHaveCSS('backdrop-filter', 'none');
+    await expect(toggle).toBeHidden();
+  }
+  await page.emulateMedia({ forcedColors: 'none' });
+  await expect(toggle).toBeChecked();
+  if (browserName === 'chromium') {
+    // Playwright currently exposes reduced transparency only via CDP.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
+    });
+    await expect(panels).toHaveCSS('backdrop-filter', 'none');
+    await expect(page.locator('.ws-views')).toHaveCSS('background-color', 'rgb(29, 31, 42)');
+    await expect(toggle).toBeHidden();
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    await expect(toggle).toBeChecked();
+  }
+  await expect(panels).toHaveCSS('backdrop-filter', /blur\(/);
   expect(errors).toEqual([]);
 });
 

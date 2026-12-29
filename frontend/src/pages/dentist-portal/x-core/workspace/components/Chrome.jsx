@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Glyph from './Glyph';
+import GlassLens, { reflectPointer } from './GlassLens';
 import Menu, { DropButton, Key, Tip } from './Menu';
 import { availableOptions, optionFor } from '../commandOptions.mjs';
 import { COMMANDS, getCommand } from '../toolRegistry.mjs';
@@ -27,17 +28,20 @@ function moveLayout(event) {
   next.click();
 }
 
-export function Identity({ study, onBack, flat }) {
+export function Identity({ study, onBack, flat, children }) {
   const patient = study.patient?.name || study.patientName || t.noPatient;
   const detail = [study.originalName || study.description, study.seriesDescription].filter((part) => part && part !== patient).join(', ');
   return (
-    <>
+    <div className="ws-study">
       <div className="ws-tool"><button type="button" className="ws-cell" aria-label={t.back} onClick={onBack}><Glyph of="back" /></button><Tip>{t.back}</Tip></div>
       <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
         <h1>{patient}</h1>
-        <p><span>{flat ? t.toolbar.picture : t.toolbar.scan}</span>{detail && <span>{detail}</span>}</p>
+        <div className="ws-meta">
+          <p><span>{flat ? t.toolbar.picture : t.toolbar.scan}</span>{detail && <span>{detail}</span>}</p>
+          {children}
+        </div>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -51,11 +55,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
   );
   return (
     <header className="ws-top ws-tips">
-      <Identity study={study} onBack={onBack} flat={state.volume.flat} />
-      {focusMode ? (
-        <div className="ws-in-hand"><Glyph of={kindDrawn(state)} />{nameOf(kindDrawn(state))}</div>
-      ) : children}
-      <div className="ws-top-end">
+      <Identity study={study} onBack={onBack} flat={state.volume.flat}>
         {readOnly ? <span className="ws-save">{t.readOnly}</span> : (
           <span className={`ws-save is-${save.status}`} role="status">
             {['failed', 'conflict'].includes(save.status) && <Glyph of="warn" size={16} />}
@@ -64,17 +64,23 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
             {save.status === 'conflict' && <button type="button" className="ws-link" onClick={save.reload}>{t.save.reload}</button>}
           </span>
         )}
-        <Line />
-        {icon('palette')}
-        <div className="ws-tool">
-          <button type="button" className="ws-cell ws-focus" aria-pressed={focusMode}
-            aria-label={focusMode ? t.toolbar.exitFocus : nameOf('focusMode')} onClick={() => run('focusMode')}>
-            <Glyph of={focusMode ? 'exitFocus' : 'focusMode'} />
-            {focusMode && <span>{t.toolbar.exitFocus}</span>}
-          </button>
-          <Tip keys={getCommand('focusMode').key}>{focusMode ? t.toolbar.exitFocus : nameOf('focusMode')}</Tip>
+      </Identity>
+      {focusMode ? (
+        <div className="ws-in-hand"><Glyph of={kindDrawn(state)} />{nameOf(kindDrawn(state))}</div>
+      ) : children}
+      <div className="ws-top-end">
+        <div className="ws-utilities" onPointerMove={reflectPointer}>
+          {icon('palette')}
+          <div className="ws-tool">
+            <button type="button" className="ws-cell ws-focus" aria-pressed={focusMode}
+              aria-label={focusMode ? t.toolbar.exitFocus : nameOf('focusMode')} onClick={() => run('focusMode')}>
+              <Glyph of={focusMode ? 'exitFocus' : 'focusMode'} />
+              {focusMode && <span>{t.toolbar.exitFocus}</span>}
+            </button>
+            <Tip keys={getCommand('focusMode').key}>{focusMode ? t.toolbar.exitFocus : nameOf('focusMode')}</Tip>
+          </div>
+          {!focusMode && !readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
         </div>
-        {!focusMode && !readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
         {!focusMode && approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         {!focusMode && <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} aria-label={nameOf('report')} onClick={() => run('report')}><Glyph of="report" size={18} /><span>{nameOf('report')}</span></button>}
       </div>
@@ -83,41 +89,51 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
 }
 
 // The controls in this row operate on the image directly above them.
+function LayoutControls({ state, run, compare }) {
+  const layout = LAYOUT_COMMANDS.find(({ action }) => action.layout === state.layout);
+  return (
+    <div className="ws-adjust">
+      <DropButton
+        className="is-drop ws-layout-picker"
+        glyph={layout?.id}
+        label={t.layouts}
+        text={layout && t.toolbar.labels[layout.id]}
+        items={LAYOUT_COMMANDS.map((command) => ({
+          id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key,
+          checked: !compare?.active && command === layout, onPress: () => run(command),
+        }))}
+      />
+      <div className="ws-layouts" onPointerMove={reflectPointer} role="radiogroup" aria-label={t.layouts} onKeyDown={moveLayout}>
+        {state.glass && <GlassLens selection={compare?.active ? null : state.layout} target="[aria-checked=true]" />}
+        {LAYOUT_COMMANDS.map((command) => (
+          <div key={command.id} className="ws-tool">
+            <button type="button" role="radio" aria-checked={!compare?.active && layout === command}
+              tabIndex={(layout ?? LAYOUT_COMMANDS[0]) === command ? 0 : -1}
+              aria-label={nameOf(command.id)} aria-keyshortcuts={command.key} title={`${nameOf(command.id)} (${command.key})`} className="ws-cell" onClick={() => run(command)}>
+              <Glyph of={command.id} size={22} />
+              <span>{t.toolbar.labels[command.id]}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+      {compare && <Beside compare={compare} run={run} />}
+    </div>
+  );
+}
+
 function ImageControls({ state, dispatch, run, compare }) {
   const { volume, window: win, presets, filter } = state;
-  const layout = LAYOUT_COMMANDS.find(({ action }) => action.layout === state.layout);
   const [darkest, brightest] = volume.valueRange;
   const share = (value) => (value - darkest) / (brightest - darkest);
   return (
-    <div className="ws-adjust">
+    <div className="ws-adjust ws-display">
       {volume.flat && !compare?.active && <ZoomControl state={state} dispatch={dispatch} />}
       {!volume.flat && (
-        <>
-          <DropButton
-            className="is-drop ws-layout-picker"
-            glyph={layout?.id}
-            label={t.layouts}
-            text={layout && t.toolbar.labels[layout.id]}
-            items={LAYOUT_COMMANDS.map((command) => ({
-              id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key,
-              checked: !compare?.active && command === layout, onPress: () => run(command),
-            }))}
-          />
-          <div className="ws-layouts" role="radiogroup" aria-label={t.layouts} onKeyDown={moveLayout}>
-            {LAYOUT_COMMANDS.map((command) => (
-              <div key={command.id} className="ws-tool">
-                <button type="button" role="radio" aria-checked={!compare?.active && layout === command}
-                  tabIndex={(layout ?? LAYOUT_COMMANDS[0]) === command ? 0 : -1}
-                  aria-label={nameOf(command.id)} aria-keyshortcuts={command.key} title={`${nameOf(command.id)} (${command.key})`} className="ws-cell" onClick={() => run(command)}>
-                  <Glyph of={command.id} size={22} />
-                  <span>{t.toolbar.labels[command.id]}</span>
-                </button>
-              </div>
-            ))}
-          </div>
-          {compare && <Beside compare={compare} run={run} />}
-          <Line />
-        </>
+        <button type="button" className="ws-cell" aria-pressed={state.crosshairVisible}
+          aria-label={nameOf('crosshairVisible')} aria-keyshortcuts="x"
+          title={nameOf('crosshairVisible') + ' (X)'} onClick={() => run('crosshairVisible')}>
+          <Glyph of="crosshairVisible" size={18} />
+        </button>
       )}
       {volume.flat && compare && <><Beside compare={compare} run={run} /><Line /></>}
       <DropButton
@@ -208,7 +224,9 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
           {!compare?.active && <ZoomControl state={state} dispatch={dispatch} />}
           {state.filter !== 'none' && <FilterControl filter={state.filter} dispatch={dispatch} />}
         </div>
-      ) : <ImageControls state={state} dispatch={dispatch} run={run} compare={compare} />}
+      ) : volume.flat
+        ? <ImageControls state={state} dispatch={dispatch} run={run} compare={compare} />
+        : <LayoutControls state={state} run={run} compare={compare} />}
       <div className="ws-feedback">
         {pointed && <span className="ws-pointed"><strong>{pointed.name}</strong>{pointed.hint && `: ${pointed.hint}`}</span>}
         {!pointed && (reading?.refusal
@@ -227,6 +245,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
         {kind === 'window' && <span className="ws-levels">{t.status.levels(formatNumber(win.width, 0), formatNumber(win.center, 0))}</span>}
         <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
+      {!focusMode && !volume.flat && <ImageControls state={state} dispatch={dispatch} run={run} compare={compare} />}
     </footer>
   );
 }

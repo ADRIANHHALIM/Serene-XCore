@@ -39,6 +39,7 @@ import ToolRail from './components/ToolRail';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, TopBar } from './components/Chrome';
 import './palette.css';
 import './workspace.css';
+import './glass.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
 const readStored = (key) => {
@@ -270,8 +271,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, barAt: state.barAt });
-  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), glass: state.glass, panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, barAt: state.barAt });
+  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.glass, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -376,7 +377,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         far.dispatch({ type: 'finishDraft', id: newId() });
         return;
       }
-      if (event.key === ' ' && !(event.target instanceof HTMLButtonElement)) {
+      if (event.key === ' ' && !(event.target instanceof HTMLButtonElement) && event.target.type !== 'checkbox') {
         event.preventDefault();
         setSpaceHeld(true);
         return;
@@ -437,7 +438,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: showLines, bare } : state), [bare, showLines, state]);
   return (
-    <div ref={alone} className={`ws${focusMode ? ' is-focused' : ''}`} onClick={handBack}>
+    <div ref={alone} data-glass={state.glass} className={`ws${focusMode ? ' is-focused' : ''}`} onClick={handBack}>
       <TopBar {...shared} study={study} save={save} approval={approval} focusMode={focusMode} onBack={onBack}>
         <PanelNavigation {...shared} navigation={navigation} compare={compare} approval={approval} />
       </TopBar>
@@ -485,6 +486,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       />
       <CaptureCaseModal
         workstation
+        glass={state.glass}
         open={Boolean(captureDraft)}
         captureDraft={captureDraft}
         saving={captureSaving}

@@ -427,6 +427,7 @@ export const t = Object.freeze({
   },
 
   view: {
+    glass: 'Efek kaca',
     window: 'Window/Level',
     windowLow: 'Batas hitam',
     windowHigh: 'Batas putih',

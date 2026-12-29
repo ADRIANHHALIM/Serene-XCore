@@ -25,11 +25,25 @@ export default function Menu({ label, items, left, top, anchor = null, onClose, 
   const [at, setAt] = useState({ left, top });
   useLayoutEffect(() => {
     const { offsetWidth, offsetHeight } = ref.current;
-    // Menus in the bottom controls open toward the image when space permits.
-    const key = anchor?.getBoundingClientRect();
-    const preferAbove = anchor?.closest('.ws-rail, .ws-adjust') || top + offsetHeight > window.innerHeight - 8;
-    const up = key && preferAbove && key.top - offsetHeight - 5 >= 8;
-    setAt({ left: Math.max(8, Math.min(left, window.innerWidth - offsetWidth - 8)), top: up ? key.top - offsetHeight - 5 : Math.max(8, Math.min(top, window.innerHeight - offsetHeight - 8)) });
+    // Clear the entire capsule, even when the trigger is a small variant arrow.
+    const gap = 8;
+    const dock = anchor?.closest('.ws-instruments, .ws-history, .ws-modes, .ws-status, .ws-views');
+    const surface = dock || anchor?.closest('.ws-bar');
+    const source = anchor?.getBoundingClientRect();
+    const bounds = surface?.getBoundingClientRect() || source;
+    const above = bounds && bounds.top - offsetHeight - gap;
+    const below = bounds ? bounds.bottom + gap : top;
+    const up = bounds && above >= gap && (dock || below + offsetHeight > window.innerHeight - gap);
+    const maxX = window.innerWidth - offsetWidth - gap;
+    const start = anchor?.closest('.ws-rail .ws-tool')?.getBoundingClientRect().left ?? source?.left ?? left;
+    const align = source && start > maxX ? source.right - offsetWidth : start;
+    const x = Math.max(gap, Math.min(align, maxX));
+    const origin = source ? source.left + source.width / 2 : left;
+    setAt({
+      left: x,
+      top: up ? above : Math.max(gap, Math.min(below, window.innerHeight - offsetHeight - gap)),
+      transformOrigin: `${Math.max(0, Math.min(origin - x, offsetWidth))}px ${up ? 'bottom' : 'top'}`,
+    });
   }, [anchor, left, top]);
   useEffect(() => {
     const enabled = ref.current.querySelectorAll('button:not(:disabled)');
@@ -112,7 +126,6 @@ export const Opens = () => <Glyph of="more" size={9} className="ws-opens" />;
  */
 export function DropButton({ glyph = null, label, text = null, items, hint = label, disabled = false, sign = false, className = 'is-drop', menuClassName }) {
   const [anchor, setAnchor] = useState(null);
-  const box = anchor?.getBoundingClientRect();
   const name = text === null ? label : `${label}: ${text}`;
   const key = (
     <>
@@ -120,7 +133,7 @@ export function DropButton({ glyph = null, label, text = null, items, hint = lab
         {glyph && <Glyph of={glyph} size={18} />}{!sign && <span>{text ?? label}</span>}{glyph !== 'dots' && <Opens />}
       </button>
       {sign && <Tip>{hint}</Tip>}
-      {anchor && <Menu className={menuClassName} label={label} items={items} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} />}
+      {anchor && <Menu className={menuClassName} label={label} items={items} anchor={anchor} onClose={() => setAnchor(null)} />}
     </>
   );
   return sign ? <span className="ws-tool">{key}</span> : key;

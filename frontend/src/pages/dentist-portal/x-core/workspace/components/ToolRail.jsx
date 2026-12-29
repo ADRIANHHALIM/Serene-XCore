@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import Glyph from './Glyph';
+import GlassLens, { reflectPointer } from './GlassLens';
 import Menu, { openMenuByArrow, Tip } from './Menu';
 import { getCommand, isAvailable, RAIL_MODES, TOOL_GROUPS } from '../toolRegistry.mjs';
 import useHand from '../copilot/useHand';
@@ -15,13 +16,12 @@ const keysOf = (id) => optionFor(id).keys;
 // Keep the last used member visible. Primary action and variant picker have separate targets.
 export default function ToolRail({ state, run, readOnly, canPlan, bare, steps }) {
   const agents = useHand((hand) => hand?.tool ?? null); // the tool the assistant is using, beside the person's own
-  const [open, setOpen] = useState(null); // { id, anchor, box }: a family by its first member, or 'clear'
+  const [open, setOpen] = useState(null); // { id, anchor }: a family by its first member, or 'clear'
   const close = useCallback(() => setOpen(null), []);
   const usable = (kind) => isAvailable(optionFor(kind).command, { readOnly, canPlan, flat: state.volume.flat });
   const take = (kind) => { const { command, variant } = optionFor(kind); run(command, variant); };
   const unfold = (id) => ({ currentTarget }) => {
-    const tool = currentTarget.closest('.ws-tool');
-    setOpen(open?.id === id ? null : { id, anchor: currentTarget, box: tool.getBoundingClientRect() });
+    setOpen(open?.id === id ? null : { id, anchor: currentTarget });
   };
   const more = (id, name) => <button type="button" className="ws-more" aria-label={name} aria-haspopup="menu" aria-expanded={open?.id === id} onKeyDown={openMenuByArrow} onClick={unfold(id)}><Glyph of="more" size={13} /></button>;
 
@@ -75,6 +75,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
     .map(({ id, families }) => ({ id, families: families.map((family) => family.filter(usable)).filter((family) => family.length > 0) }))
     .filter(({ families }) => families.length > 0);
 
+  const tools = groups.flatMap(({ families }) => families);
   const familyItems = (family) => [
     ...family.map((kind) => ({ id: kind, glyph: kind, name: nameOf(kind), keys: keysOf(kind), hint: hintOf(kind), checked: kindDrawn(state) === kind, onPress: () => take(kind) })),
     ...(family.includes('zoom') ? [null, { id: 'resetViews', glyph: 'resetViews', name: nameOf('resetViews'), keys: getCommand('resetViews').key, hint: hintOf('resetViews'), onPress: () => run('resetViews') }] : []),
@@ -90,15 +91,20 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
     ];
   };
   return (
-    <nav className="ws-rail is-tools ws-tips" aria-label={t.rail}>
-      <div className="ws-history" role="group" aria-label={t.toolbar.history}>
+    <nav className="ws-rail is-tools ws-tips" aria-label={t.rail}
+      style={{
+        '--ws-tool-count': tools.length, '--ws-dividers': groups.length - 1,
+        '--ws-split-count': tools.filter((family) => family.length > 1).length,
+      }}>
+      <div className="ws-history" onPointerMove={reflectPointer} role="group" aria-label={t.toolbar.history}>
         {action('help')}
         {!readOnly && <>{action('undo', !steps.past)}{action('redo', !steps.future)}</>}
       </div>
-      <div className="ws-instruments">
+      <div className="ws-instruments" data-editable={!readOnly || undefined} onPointerMove={reflectPointer}>
         {groups.map(({ id, families }) => <div key={id} role="group" aria-label={t.groups[id]}>{families.map(place)}</div>)}
+        {state.glass && <GlassLens selection={bare ? null : kindDrawn(state)} target=".ws-tool:has(> [aria-pressed=true])" />}
       </div>
-      <div className="ws-modes">
+      <div className="ws-modes" onPointerMove={reflectPointer}>
         <div role="group" aria-label={t.groups.modes}>{RAIL_MODES.filter((id) => isAvailable(getCommand(id), { readOnly, flat: state.volume.flat })).map(mode)}</div>
         {!readOnly && (
           <div role="group" aria-label={t.clear.name}>
@@ -112,11 +118,9 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
       {open && (
         <Menu
           label={open.id === 'clear' ? t.clear.name : t.moreLike(nameOf(open.id))}
-          left={open.box.left}
-          top={open.box.bottom + 8}
           anchor={open.anchor}
           onClose={close}
-          items={open.id === 'clear' ? clearItems() : familyItems(groups.flatMap(({ families }) => families).find(([first]) => first === open.id) || [])}
+          items={open.id === 'clear' ? clearItems() : familyItems(tools.find(([first]) => first === open.id) || [])}
         />
       )}
     </nav>

@@ -79,6 +79,7 @@ export function createWorkspaceState({ volume, presets, initialSliceIndex = null
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
     initialSliceIndex,
     crosshair: middle(volume, initialSliceIndex),
+    glass: prefs.glass !== false,
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
@@ -375,6 +376,8 @@ function reduceWorkspace(state, action) {
     }
     case 'lookAt':
       return lookAt(state, action.point);
+    case 'glass':
+      return { ...state, glass: action.value };
     case 'crosshairVisible':
       return { ...state, crosshairVisible: action.value ?? !state.crosshairVisible };
     case 'scroll': {

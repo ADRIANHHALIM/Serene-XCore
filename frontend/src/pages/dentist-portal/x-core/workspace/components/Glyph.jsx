@@ -1,22 +1,21 @@
 import React from 'react';
 import {
-  ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Box, Brush, Camera, Check, ChevronLeft,
+  ArrowLeft, ArrowUp, ArrowUpRight, Box, Brush, Camera, Check, ChevronLeft,
   ChevronRight, CircleDashed, CircleDot, CircleHelp, CircleMinus, CirclePlus, ClipboardCheck,
   ClipboardPenLine, Columns2, Crosshair, Ellipsis, Eraser, Eye, EyeOff, File, FileText,
   FlipHorizontal, Folder, GripVertical, Info, LayoutGrid, List, Lock, LockOpen, LogOut,
   Maximize, Maximize2, Minimize, Minimize2, Minus, Moon, MousePointer2, Move, Orbit, PanelRight,
-  Pin, Pipette, Plus, Redo2, RotateCcw, RotateCcwSquare, RotateCwSquare, Ruler, ScanSearch, Search,
+  Pin, Pipette, Plus, Redo2, RotateCcw, RotateCcwSquare, RotateCwSquare, Ruler, Save, ScanSearch, Search,
   Share2, SlidersHorizontal, Sparkles, Square, Sun, Trash2, TriangleAlert, Type, Undo2,
   Upload, UserRound, X, ZoomIn,
 } from 'lucide-react';
 
-// Use the portal's icon set for familiar actions. A bookmark saves a view in
-// the study, while a camera takes a 2D capture.
+// A saved study view and a 2D image capture are separate actions.
 const controls = {
   select: MousePointer2, pan: Move, zoom: ZoomIn, probe: Pipette, calibrate: Ruler,
   arrow: ArrowUpRight, text: Type, brush: Brush, segmentErase: Eraser,
   brushSmaller: CircleMinus, brushLarger: CirclePlus,
-  regionCapture: Camera, capture: Bookmark, keyview: Bookmark, report: ClipboardPenLine, words: FileText,
+  regionCapture: Camera, capture: Save, keyview: Save, report: ClipboardPenLine, words: FileText,
   focusMode: Maximize, exitFocus: Minimize, palette: Search, undo: Undo2, redo: Redo2,
   keepTool: Pin, crosshairVisible: Crosshair, peek: EyeOff, resetViews: RotateCcw,
   rotateLeft: RotateCcwSquare, rotateRight: RotateCwSquare, mirror: FlipHorizontal,

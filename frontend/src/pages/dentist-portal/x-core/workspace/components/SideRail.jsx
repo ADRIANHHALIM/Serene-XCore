@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import Glyph from './Glyph';
+import GlassLens, { reflectPointer } from './GlassLens';
 import { Tip } from './Menu';
 import CasePanel from './panels/CasePanel';
 import ViewPanel from './panels/ViewPanel';
@@ -19,7 +20,8 @@ const panelsFor = (props) => PANELS.filter(({ needs }) => !needs || props[needs]
 export function PanelNavigation(props) {
   const { state, dispatch, navigation } = props;
   return (
-    <nav ref={navigation} className="ws-panels" aria-label={t.sideRail}>
+    <nav ref={navigation} className="ws-panels" onPointerMove={reflectPointer} aria-label={t.sideRail}>
+      {state.glass && <GlassLens selection={state.panel} target="[data-panel]:not([data-panel=copilot])[aria-expanded=true]" />}
       {panelsFor(props).map((item) => (
         <RailItem key={item.id} item={item} state={state} given={props} open={state.panel === item.id}
           onPress={() => dispatch({ type: 'panel', panel: item.id })} />

@@ -19,6 +19,11 @@ export default function ViewPanel({ state, dispatch, lut, run }) {
       {volume.flat && <Direction run={run} />}
       {layout === 'arch' && <ArchSettings state={state} dispatch={dispatch} />}
       {['mpr', 'implant', 'tmj'].includes(layout) && <Slab slab={state.slab} dispatch={dispatch} />}
+      <label className="ws-glass-switch">
+        <span>{copy.glass}</span>
+        <input type="checkbox" role="switch" checked={state.glass}
+          onChange={(event) => dispatch({ type: 'glass', value: event.target.checked })} />
+      </label>
     </>
   );
 }

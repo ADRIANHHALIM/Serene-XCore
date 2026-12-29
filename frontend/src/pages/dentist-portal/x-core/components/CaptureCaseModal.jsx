@@ -21,6 +21,7 @@ const MODE_BADGES = {
 const CaptureCaseModal = ({
   open = false,
   workstation = false,
+  glass = false,
   captureDraft = null,
   saving = false,
   error = '',
@@ -64,6 +65,7 @@ const CaptureCaseModal = ({
     <ModalPortal>
       <div
         data-ws-capture={workstation || undefined}
+        data-glass={workstation ? glass : undefined}
         role="dialog" aria-modal="true" aria-label={copy.title}
         className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         onMouseDown={(e) => e.stopPropagation()}

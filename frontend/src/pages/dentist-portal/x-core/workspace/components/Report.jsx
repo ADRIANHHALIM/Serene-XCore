@@ -116,7 +116,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
   ]);
 
   return createPortal(
-    <div ref={alone} className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
+    <div ref={alone} className="ws-report" data-glass={state.glass} role="dialog" aria-modal="true" aria-label={copy.title}>
       <div className="ws-report-bar">
         <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
         {pendingWords > 0 && (

@@ -20,7 +20,7 @@ export const TOOL_GROUPS = Object.freeze([
 ]);
 
 /** Ways of working rather than tools: each is simply on or off. */
-export const RAIL_MODES = Object.freeze(['keepTool', 'crosshairVisible', 'peek']);
+export const RAIL_MODES = Object.freeze(['keepTool', 'peek']);
 
 /** Members of the family a tool shares its place with, or null when it stands alone. */
 export const familyOf = (kind) => TOOL_GROUPS.flatMap(({ families }) => families).find((family) => family.length > 1 && family.includes(kind)) || null;

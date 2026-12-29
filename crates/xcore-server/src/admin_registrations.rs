@@ -126,10 +126,10 @@ async fn load_counts(pool: &PgPool) -> Result<RegistrationCounts, ApiError> {
     let counts = sqlx::query_as::<_, RegistrationCounts>(
         r#"
         SELECT
-          COUNT(*) FILTER (WHERE registration_status = 'pending')::BIGINT AS pending,
-          COUNT(*) FILTER (WHERE registration_status = 'approved')::BIGINT AS approved,
-          COUNT(*) FILTER (WHERE registration_status = 'rejected')::BIGINT AS rejected,
-          COUNT(*)::BIGINT AS total
+          COUNT(*) FILTER (WHERE registration_status = 'pending') AS pending,
+          COUNT(*) FILTER (WHERE registration_status = 'approved') AS approved,
+          COUNT(*) FILTER (WHERE registration_status = 'rejected') AS rejected,
+          COUNT(*) AS total
         FROM xcore_users
         WHERE NOT ('platform_admin' = ANY(roles))
           AND lower(email) NOT LIKE '%@xcore.test'

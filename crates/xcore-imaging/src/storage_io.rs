@@ -166,14 +166,22 @@ pub fn compress_file_in_place_lossless(path: &Path) -> Result<LosslessWriteOutco
         });
     }
 
-    let raw = fs::read(path)?;
-    if is_zstd_bytes(&raw) {
+    // Avoid allocating the entire source on retries of an already encoded upload.
+    let mut file = File::open(path)?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    if magic == ZSTD_MAGIC {
         return Ok(LosslessWriteOutcome {
-            raw_bytes: raw.len(),
-            stored_bytes: raw.len(),
+            raw_bytes: raw_len,
+            stored_bytes: raw_len,
             compressed: false,
         });
     }
+
+    let mut raw = Vec::with_capacity(raw_len);
+    raw.extend_from_slice(&magic);
+    file.read_to_end(&mut raw)?;
+    drop(file);
 
     let (payload, compressed) = compress_clinical_bytes_if_beneficial(path, &raw)?;
     if !compressed {

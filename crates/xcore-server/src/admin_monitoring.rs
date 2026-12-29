@@ -12,7 +12,7 @@ use crate::AppState;
 pub(crate) fn pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
     let page = page.unwrap_or(1).max(1);
     let page_size = page_size.unwrap_or(25).clamp(1, 100);
-    let offset = (page - 1) * page_size;
+    let offset = (page - 1).saturating_mul(page_size);
     (page, page_size, offset)
 }
 
@@ -591,6 +591,16 @@ mod tests {
     use crate::config::ServerConfig;
     use crate::{build_router, run_migrations};
     use jsonwebtoken::{encode, EncodingKey, Header};
+
+    #[test]
+    fn pagination_bounds_and_overflow() {
+        assert_eq!(pagination(None, None), (1, 25, 0));
+        assert_eq!(pagination(Some(0), Some(-1)), (1, 1, 0));
+        assert_eq!(pagination(Some(-1), Some(0)), (1, 1, 0));
+        assert_eq!(pagination(Some(2), Some(101)), (2, 100, 100));
+        assert_eq!(pagination(Some(i64::MAX), Some(1)), (i64::MAX, 1, i64::MAX - 1));
+        assert_eq!(pagination(Some(i64::MAX), Some(100)), (i64::MAX, 100, i64::MAX));
+    }
 
     fn test_config() -> ServerConfig {
         let mut cfg = ServerConfig::from_env();

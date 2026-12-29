@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setMaxListeners } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, McpOverAcpProvider } from '@agentclientprotocol/sdk/unstable';
 import { fromMcpServer } from '@agentclientprotocol/sdk/experimental/mcp-server';
@@ -10,6 +11,56 @@ const allowed = new Set(toolsFor().map(({ name }) => name));
 const session = methods.agent.session;
 const timed = (ms) => ({ cancellationSignal: AbortSignal.timeout(ms), stopWaitingOnCancel: true });
 
+const DEFAULT_PROMPT_IDLE_MS = 240_000;
+const DEFAULT_PROMPT_MAX_MS = 1_200_000;
+const DEFAULT_TOOL_CALL_MS = 180_000;
+
+// Activity-resetting watchdog: prevents hard wall-clock kills while Copilot is actively calling tools or streaming text.
+export function createTurnWatchdog({ idleMs = DEFAULT_PROMPT_IDLE_MS, maxMs = DEFAULT_PROMPT_MAX_MS } = {}) {
+  const controller = new AbortController();
+  setMaxListeners(100, controller.signal);
+  let idleTimer = null;
+  let maxTimer = null;
+  let stopped = false;
+  let reason = null;
+
+  const abort = (why) => {
+    if (stopped || controller.signal.aborted) return;
+    reason = why;
+    stop();
+    const err = new Error(why);
+    err.name = 'TimeoutError';
+    err.code = why;
+    controller.abort(err);
+  };
+
+  const resetIdle = () => {
+    if (stopped || controller.signal.aborted || !idleMs || idleMs <= 0) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => abort('turn_idle_timeout'), idleMs);
+    idleTimer.unref?.();
+  };
+
+  const stop = () => {
+    stopped = true;
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+  };
+
+  if (maxMs && maxMs > 0) {
+    maxTimer = setTimeout(() => abort('turn_max_timeout'), maxMs);
+    maxTimer.unref?.();
+  }
+  resetIdle();
+
+  return {
+    signal: controller.signal,
+    touch: resetIdle,
+    stop,
+    get reason() { return reason; },
+  };
+}
+
 export function permission(params, calls) {
   const id = params.toolCall.toolCallId;
   const option = params.options.find(({ kind }) => kind === 'allow_once');
@@ -19,17 +70,20 @@ export function permission(params, calls) {
   return { outcome: { outcome: 'cancelled' } };
 }
 
-function connect(adapter, onText, ask) {
+function connect(adapter, onText, ask, onActivity = null) {
   const { child, cwd } = adapter.launch();
   const mcp = new McpOverAcpProvider();
   const calls = new Set();
   let sessionId, bridge;
   const connection = client({ name: 'xcore' })
     .onRequest(methods.client.mcp.message, mcp.handleRequest)
-    .onRequest(methods.client.session.requestPermission, ({ params }) =>
-      permission(params, params.sessionId === sessionId ? calls : new Set()))
+    .onRequest(methods.client.session.requestPermission, ({ params }) => {
+      onActivity?.();
+      return permission(params, params.sessionId === sessionId ? calls : new Set());
+    })
     .onNotification(methods.client.session.update, ({ params }) => {
       if (params.sessionId !== sessionId) return;
+      onActivity?.();
       const u = params.update;
       if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') onText(u.content.text);
       if (u.sessionUpdate === 'tool_call' && u.rawInput?.server === 'case' && allowed.has(u.rawInput.tool)) {
@@ -51,7 +105,7 @@ function connect(adapter, onText, ask) {
     async start() {
       const { agentCapabilities } = await agent.request(methods.agent.initialize, {
         protocolVersion: PROTOCOL_VERSION, clientCapabilities: {},
-      }, timed(8000));
+      }, timed(15000));
       adapter.checkCapabilities?.(agentCapabilities);
       if (adapter.transport === 'http') {
         if (!agentCapabilities.mcpCapabilities?.http) throw new Error('MCP HTTP required');
@@ -59,7 +113,7 @@ function connect(adapter, onText, ask) {
       } else if (!agentCapabilities.mcpCapabilities?.acp) throw new Error('MCP over ACP required');
       const started = await agent.request(session.new, {
         cwd, mcpServers: [bridge?.declaration ?? server.declaration], _meta: adapter.metadata,
-      }, timed(15000));
+      }, timed(25000));
       adapter.checkSession?.(started);
       sessionId = started.sessionId;
       return started.configOptions;
@@ -67,13 +121,13 @@ function connect(adapter, onText, ask) {
     async selectModel(value) {
       const { configOptions } = await agent.request(session.setConfigOption, {
         sessionId, configId: 'model', value,
-      }, timed(5000));
+      }, timed(8000));
       return configOptions;
     },
-    async prompt(question, { files = [], model, effort }) {
+    async prompt(question, { files = [], model, effort }, cancellationSignal = null) {
       calls.clear();
       for (const [configId, value] of [['model', model], [adapter.effortId || 'reasoning_effort', effort]]) {
-        if (value) await agent.request(session.setConfigOption, { sessionId, configId, value }, timed(10000));
+        if (value) await agent.request(session.setConfigOption, { sessionId, configId, value }, timed(15000));
       }
       // Prefix user text so slash commands cannot modify the local agent account.
       const prompt = [{ type: 'text', text: 'Pertanyaan pengguna X-Core:\n' + question }];
@@ -83,7 +137,10 @@ function connect(adapter, onText, ask) {
         else if (type === 'text/plain') prompt.push({ type: 'text', text: 'Lampiran teks:\n' + Buffer.from(data, 'base64').toString('utf8') });
         else throw new Error('Unsupported attachment');
       }
-      return agent.request(session.prompt, { sessionId, prompt }, timed(300000));
+      const options = cancellationSignal
+        ? { cancellationSignal, stopWaitingOnCancel: true }
+        : timed(DEFAULT_PROMPT_MAX_MS);
+      return agent.request(session.prompt, { sessionId, prompt }, options);
     },
     close() {
       connection.close();
@@ -124,6 +181,7 @@ export function openConversation(config, { conversationId, onUsage }) {
     if (!pending) return false;
     waiting.delete(id);
     clearTimeout(pending.timer);
+    current?.touch?.();
     if (value.error && !current?.stopped) {
       // Do not log case data, images, free text or raw tool arguments.
       console.warn(JSON.stringify({ event: 'copilot.tool.error', call: id, provider: config.adapter.provider,
@@ -135,16 +193,21 @@ export function openConversation(config, { conversationId, onUsage }) {
   function call(name, args) {
     if (!current || current.stopped) return { text: 'Dihentikan.', error: true };
     current.calls++;
+    current.touch?.();
     const id = randomUUID();
+    const toolTimeoutMs = config.toolCallTimeoutMs ?? DEFAULT_TOOL_CALL_MS;
     return new Promise(resolve => {
-      const timer = setTimeout(() => answerCall(id, { text: 'Workspace tidak menjawab.', error: true, code: 'timeout' }), 120000);
+      const timer = setTimeout(() => answerCall(id, { text: 'Workspace tidak menjawab.', error: true, code: 'timeout' }), toolTimeoutMs);
       waiting.set(id, { resolve, timer, started: Date.now(),
         info: { tool: name, kind: args.kind, view: args.view, pointCount: args.points?.length, sequence: current.calls } });
       current.tell({ type: 'call', name, args, call: id });
     });
   }
   function close() {
-    if (current) current.stopped = true;
+    if (current) {
+      current.stopped = true;
+      current.stopWatchdog?.();
+    }
     for (const id of waiting.keys()) answerCall(id, { text: 'Dihentikan.', error: true });
     peer?.close();
     peer = null;
@@ -154,22 +217,31 @@ export function openConversation(config, { conversationId, onUsage }) {
     answerCall, stop: close, close,
     async ask(question, tell, how) {
       const started = Date.now();
-      const turn = { tell, calls: 0, stopped: false };
+      const watchdog = createTurnWatchdog({
+        idleMs: config.promptIdleMs ?? DEFAULT_PROMPT_IDLE_MS,
+        maxMs: config.promptMaxMs ?? DEFAULT_PROMPT_MAX_MS,
+      });
+      const turn = { tell, calls: 0, stopped: false, touch: watchdog.touch, stopWatchdog: watchdog.stop };
       current = turn;
       let event, usage;
       try {
         if (!peer) {
-          peer = connect(config.adapter, text => current?.tell({ type: 'text', text }), call);
+          peer = connect(config.adapter, text => current?.tell({ type: 'text', text }), call, () => current?.touch?.());
           await peer.start();
+          watchdog.touch();
         }
-        const reply = await peer.prompt(question, how);
+        const reply = await peer.prompt(question, how, watchdog.signal);
         usage = reply.usage;
         event = reply.stopReason === 'end_turn' ? { type: 'done' }
           : { type: 'error', reason: reply.stopReason === 'cancelled' ? 'stopped' : 'failed' };
       } catch (error) {
-        if (!turn.stopped) config.log?.('ACP request failed ' + (error.code ?? error.name));
+        if (!turn.stopped) {
+          const code = watchdog.reason ?? error.code ?? error.name;
+          config.log?.(`ACP request failed ${code} after ${Math.round((Date.now() - started) / 1000)}s (${turn.calls} tool calls)`);
+        }
         event = { type: 'error', reason: turn.stopped ? 'stopped' : error.code === -32000 ? 'login' : 'failed' };
       } finally {
+        watchdog.stop();
         current = null;
       }
       tell(event);

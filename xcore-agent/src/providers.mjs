@@ -13,7 +13,9 @@ function launch(binary, args, extraEnv) {
     cwd, stdio: ['pipe', 'pipe', 'ignore'],
     env: { PATH: process.env.PATH, HOME: homedir(), ...extraEnv },
   });
-  child.once('close', () => rmSync(cwd, { recursive: true, force: true }));
+  child.once('close', () => {
+    try { rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  });
   return { child, cwd };
 }
 

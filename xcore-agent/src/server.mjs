@@ -1,3 +1,4 @@
+import { localAccess, serviceLoginReady } from './access.mjs';
 import { createServer } from 'node:http';
 import { configuredProviders, providers } from './providers.mjs';
 import { pathToFileURL } from 'node:url';
@@ -48,11 +49,12 @@ function defaultVerifyAuth(config) {
       }
       const data = await resp.json();
       const uid = data?.user?.id ?? data?.id;
-      if (!uid) return { ok: false, status: 401 };
+      if (data.embed_scope || !Number.isSafeInteger(uid) || uid <= 0) return { ok: false, status: 401 };
       return {
         ok: true,
         authenticated: true,
-        userId: Number(uid),
+        userId: uid,
+        admin: Array.isArray(data.user?.roles) && data.user.roles.includes('platform_admin'),
         ownerKey: `user:${uid}`,
         authorization,
       };
@@ -102,7 +104,7 @@ export function createAgentServer(
     const entry = { pending: true };
     entry.promise = models({ ...config, adapter: enabled.get(id) }).then(({ models: list, defaultModel }) => {
       if (!list.length) throw new Error('Empty catalog');
-      entry.expires = Date.now() + 60000;
+      entry.expires = Date.now() + 600000;
       entry.pending = false;
       return {
         provider: id, providers: listProviders(), models: list,
@@ -119,9 +121,12 @@ export function createAgentServer(
     const known = data.models.find(item => item.id === (model || data.model));
     return Boolean(known) && (!effort || known.efforts.includes(effort));
   }
+  const access = config.access;
+  const ready = () => !access || serviceLoginReady(config.serviceHome);
+  const allowed = id => access ? ready() && access.allows(id) : id === config.userId;
   const conversations = new Map();
   const drop = (id) => { const known = conversations.get(id); if (!known) return; clearTimeout(known.timer); conversations.delete(id); known.talk.close(); };
-  const talkOf = (id, ownerKey, provider) => {
+  const talkOf = (id, ownerKey, provider, userId) => {
     if (!conversations.has(id)) {
       const spare = [...conversations].find(([, { talk }]) => !talk.busy);
       if (conversations.size >= MOST && !spare) return null;
@@ -129,7 +134,7 @@ export function createAgentServer(
       conversations.set(id, {
         provider,
         talk: open({ ...config, adapter: enabled.get(provider) }, { conversationId: id, onUsage: emitUsage }),
-        ownerKey,
+        ownerKey, userId,
         timer: null,
         fresh: true,
       });
@@ -144,11 +149,28 @@ export function createAgentServer(
     if (!isLocal(request)) { reply(response, 403, { reason: 'local' }); return; }
     if (request.method === 'GET' && request.url === '/copilot/health') { reply(response, 200, { ok: true, auth: config.auth }); return; }
     const caller = await resolveCaller(request.headers.authorization || '');
-    if (!caller.ok || !caller.authenticated || caller.userId !== config.userId) {
+    if (!caller.ok || !caller.authenticated || !Number.isSafeInteger(caller.userId) || caller.userId <= 0) {
       reply(response, caller.status || 403, { reason: 'unauthorized' });
       return;
     }
 
+    if (access && request.url === '/copilot/access') {
+      response.setHeader('cache-control', 'no-store');
+      if (!caller.admin) return reply(response, 403, { reason: 'forbidden' });
+      if (request.method === 'POST') {
+        if (!/^application\/json\b/.test(request.headers['content-type'] || '')) return reply(response, 415, {});
+        try {
+          const value = await bodyOf(request);
+          if (value?.mode !== 'off' && !ready()) return reply(response, 503, { reason: 'login' });
+          if (!access.save(value)) return reply(response, 400, { reason: 'policy' });
+        } catch { return reply(response, 500, { reason: 'save' }); }
+        for (const [id, session] of conversations) {
+          if (!allowed(session.userId)) drop(id);
+        }
+      } else if (request.method !== 'GET') return reply(response, 405, {});
+      return reply(response, 200, { ...access.get(), provider: primary, configured: ready() });
+    }
+    if (!allowed(caller.userId)) return reply(response, 403, { reason: 'forbidden' });
     if (['GET', 'POST'].includes(request.method) && request.url === '/copilot/models') {
       response.setHeader('cache-control', 'no-store');
       const id = request.method === 'GET' ? primary : (await bodyOf(request))?.provider;
@@ -167,6 +189,7 @@ export function createAgentServer(
     const isResult = request.url === '/copilot/result';
     const given = (isResult ? Result : Question).safeParse(await bodyOf(request));
     if (!given.success) { reply(response, 400, { reason: 'format' }); return; }
+    if (!allowed(caller.userId)) return reply(response, 403, { reason: 'forbidden' });
     if (isResult) {
       const { conversation, call, ...value } = given.data;
       const existing = conversations.get(conversation);
@@ -188,8 +211,10 @@ export function createAgentServer(
 
     let known = null;
     let finished = false;
+    let heartbeat = null;
+    const stopHeartbeat = () => { if (heartbeat) { clearInterval(heartbeat); heartbeat = null; } };
     // Nobody is reading any more: stop, rather than answer into the void.
-    response.on('close', () => { if (!finished) known?.talk.stop(); });
+    response.on('close', () => { stopHeartbeat(); if (!finished) known?.talk.stop(); });
     try {
       if (!await isOffered(provider, how)) { reply(response, 400, { reason: 'model' }); return; }
     } catch {
@@ -197,22 +222,39 @@ export function createAgentServer(
       return;
     }
     if (response.destroyed) return;
-    const found = talkOf(conversation, caller.ownerKey, provider);
+    if (!allowed(caller.userId)) return reply(response, 403, { reason: 'forbidden' });
+    const found = talkOf(conversation, caller.ownerKey, provider, caller.userId);
     if (!found || found.talk.busy) { reply(response, 409, { reason: 'busy' }); return; }
     if (found.provider !== provider) { reply(response, 409, { reason: 'provider' }); return; }
     if (found.ownerKey !== caller.ownerKey) { reply(response, 403, { reason: 'forbidden' }); return; }
     known = found;
     response.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    response.flushHeaders?.();
     const tell = (event) => { if (!response.destroyed) response.write(`${JSON.stringify(event)}\n`); };
+    // Blank NDJSON lines keep browser and reverse-proxy connections alive during extended reasoning.
+    const heartbeatMs = config.heartbeatMs ?? 15000;
+    if (heartbeatMs > 0) {
+      heartbeat = setInterval(() => { if (!response.destroyed && !finished) response.write('\n'); }, heartbeatMs);
+      heartbeat.unref?.();
+    }
     // Said at once: it also opens the line on which a stop is noticed.
     tell({ type: 'start', fresh: known.fresh });
     known.fresh = false;
-    const { type } = await known.talk.ask(question, tell, { ...how, authContext: caller });
-    finished = true;
-    response.end();
+    let type;
+    try {
+      ({ type } = await known.talk.ask(question, tell, { ...how, authContext: caller }));
+    } finally {
+      stopHeartbeat();
+      finished = true;
+      if (!response.destroyed) response.end();
+    }
+    if (conversations.get(conversation) !== known) return;
     if (type === 'error') drop(conversation);
     else known.timer = setTimeout(() => drop(conversation), config.idleMs ?? IDLE_MS).unref();
   });
+  // Disable Node's default 5m requestTimeout so long CBCT Copilot streams are never cut mid-response.
+  server.requestTimeout = 0;
+  server.headersTimeout = 60000;
   server.on('close', () => [...conversations.keys()].forEach(drop));
   return server;
 }
@@ -222,13 +264,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const config = {
     auth: 'login', adapters: configuredProviders(env.XCORE_AGENT_PROVIDERS),
     userId: Number(env.XCORE_AGENT_USER_ID),
+    serviceHome: env.XCORE_SERVICE_CODEX_HOME,
+    access: env.XCORE_AGENT_ACCESS_FILE ? localAccess(env.XCORE_AGENT_ACCESS_FILE) : null,
     model: env.XCORE_AGENT_MODEL,
     effort: env.XCORE_AGENT_EFFORT,
     backendUrl: (env.XCORE_BACKEND_URL || 'http://127.0.0.1:8080').trim(),
     telemetrySecret: (env.AI_TELEMETRY_SECRET || '').trim() || null,
     log: (text) => console.warn(`[xcore-agent] ${text}`),
   };
-  if (!Number.isSafeInteger(config.userId) || config.userId <= 0) throw new Error('Set XCORE_AGENT_USER_ID to your local user ID');
+  if (config.access && (env.XCORE_AGENT_USER_ID || config.adapters.size !== 1 || !config.adapters.has('codex'))) {
+    throw new Error('Managed local access requires Codex only and no personal user ID');
+  }
+  if (!config.access && (!Number.isSafeInteger(config.userId) || config.userId <= 0)) throw new Error('Set XCORE_AGENT_USER_ID to your local user ID');
   const port = Number(env.PORT) || 8787;
   const server = createAgentServer(config);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {

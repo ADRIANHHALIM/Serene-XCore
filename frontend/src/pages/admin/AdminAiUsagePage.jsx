@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import CopilotAccess from './CopilotAccess';
 import AppIcon from '../../components/AppIcon';
 import {
   getAdminAiModels,
@@ -234,7 +235,7 @@ export default function AdminAiUsagePage() {
           </div>
           <div className="border-t border-border/40 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
             <span>
-              Status Copilot: <strong>terbatas pada environment dev yang diotorisasi</strong> (tidak diaktifkan otomatis untuk semua pengguna produksi).
+              Pengaturan Copilot lokal hanya berlaku pada server yang menjalankan agen.
             </span>
             {summary && (
               <span>
@@ -250,6 +251,7 @@ export default function AdminAiUsagePage() {
       </div>
 
       <div className="flex-1 px-4 md:px-8 pt-6 pb-10 space-y-6 bg-background theme-transition">
+        {import.meta.env.DEV && import.meta.env.VITE_COPILOT_MANAGED === 'true' && <CopilotAccess />}
         {/* Filters */}
         <div className="rounded-2xl border border-primary bg-surface-elevated p-4 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center gap-2">

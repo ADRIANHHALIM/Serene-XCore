@@ -3,6 +3,7 @@ import { accessSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serviceLoginReady } from './access.mjs';
 import { INSTRUCTIONS } from './instructions.mjs';
 
 const binary = fileURLToPath(new URL('../node_modules/.bin/codex-acp', import.meta.url));
@@ -10,11 +11,17 @@ const binary = fileURLToPath(new URL('../node_modules/.bin/codex-acp', import.me
 // A separate home per process keeps personal plugins, workspace instructions,
 // history and MCP servers out of the clinical session. Never copy a login into the repo.
 export function launchCodex() {
-  const login = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
+  const managed = process.env.XCORE_AGENT_ACCESS_FILE;
+  const source = managed ? process.env.XCORE_SERVICE_CODEX_HOME : process.env.CODEX_HOME || join(homedir(), '.codex');
+  if (managed && !serviceLoginReady(source)) throw new Error('Dedicated service login required');
+  const login = resolve(source, 'auth.json');
   accessSync(login);
   const home = mkdtempSync(join(tmpdir(), 'xcore-acp-'));
   const cwd = join(home, 'work');
-  const cleanup = () => rmSync(home, { recursive: true, force: true });
+  const cleanup = () => {
+    try { rmSync(join(home, 'auth.json'), { force: true }); } catch {}
+    try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  };
   try {
     mkdirSync(cwd);
     symlinkSync(login, join(home, 'auth.json'));

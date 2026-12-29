@@ -173,11 +173,18 @@ export default defineConfig({
     host: '0.0.0.0',
     strictPort: true,
     proxy: {
-      '/copilot/': { target: process.env.VITE_COPILOT_PROXY || backendTarget, changeOrigin: true },
+      '/copilot/': {
+        target: process.env.VITE_COPILOT_PROXY || backendTarget,
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 0,
+      },
       '/api': {
         target: backendTarget,
         changeOrigin: true,
         secure: false,
+        timeout: 0,
+        proxyTimeout: 0,
       },
       '/ws': {
         target: backendTarget,

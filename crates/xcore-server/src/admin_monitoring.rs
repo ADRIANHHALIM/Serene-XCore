@@ -370,7 +370,7 @@ pub async fn load_admin_overview(
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
                 AND q.storage_usage <= q.storage_limit
-                AND (q.storage_usage::DOUBLE PRECISION / q.storage_limit::DOUBLE PRECISION) >= 0.80
+                AND q.storage_usage >= q.storage_limit * 0.80
             )::BIGINT AS accounts_nearing_quota,
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
@@ -1159,7 +1159,22 @@ mod tests {
             }
         };
 
+        sqlx::query(
+            "INSERT INTO xcore_storage_quotas (user_id, storage_usage, storage_limit)
+             VALUES ($1, 79999, 100000), ($2, 80000, 100000)",
+        )
+        .bind(dentist_id)
+        .bind(student_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let ov = fetch_json("/api/v1/admin/overview?days=30").await;
+        let near = fetch_json(&format!("/api/v1/admin/storage/users?quota_state=nearing&q={tag}")).await;
+        assert_eq!(near["pagination"]["total_items"], 1);
+        assert_eq!(near["users"][0]["user_id"], student_id);
+        let detail = fetch_json(&format!("/api/v1/admin/users/{dentist_id}")).await;
+        assert_eq!(detail["storage"]["is_nearing_quota"], false);
+
         let users_all = fetch_json("/api/v1/admin/users?page=1&page_size=1").await;
         let users_dent = fetch_json("/api/v1/admin/users?role=dentist&page=1&page_size=1").await;
         let users_stud = fetch_json("/api/v1/admin/users?role=student&page=1&page_size=1").await;

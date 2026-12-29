@@ -459,11 +459,14 @@ pub async fn get_cached_physical_storage(
     fresh
 }
 
+pub(crate) fn is_nearing_quota(used: i64, limit: i64) -> bool {
+    limit > 0 && used <= limit && i128::from(used) * 5 >= i128::from(limit) * 4
+}
+
 fn map_storage_user_row(row: StorageUserDbRow) -> AdminStorageUserRow {
     let remaining_bytes = (row.allocated_bytes - row.used_bytes).max(0);
     let is_exceeding_quota = row.allocated_bytes > 0 && row.used_bytes > row.allocated_bytes;
-    let is_nearing_quota =
-        row.allocated_bytes > 0 && !is_exceeding_quota && row.usage_percent >= 80.0;
+    let is_nearing_quota = is_nearing_quota(row.used_bytes, row.allocated_bytes);
     AdminStorageUserRow {
         user_id: row.user_id,
         full_name: row.full_name,
@@ -550,7 +553,7 @@ pub async fn get_admin_storage_summary(
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
                 AND q.storage_usage <= q.storage_limit
-                AND (q.storage_usage::DOUBLE PRECISION / q.storage_limit::DOUBLE PRECISION) >= 0.80
+                AND q.storage_usage >= q.storage_limit * 0.80
             )::BIGINT AS accounts_nearing_quota,
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
@@ -760,8 +763,8 @@ pub async fn list_admin_storage_users(
           AND (
             $3::TEXT IS NULL
             OR ($3 = 'exceeding' AND allocated_bytes > 0 AND used_bytes > allocated_bytes)
-            OR ($3 = 'nearing' AND allocated_bytes > 0 AND used_bytes <= allocated_bytes AND usage_percent >= 80.0)
-            OR ($3 = 'normal' AND (allocated_bytes <= 0 OR usage_percent < 80.0))
+            OR ($3 = 'nearing' AND allocated_bytes > 0 AND used_bytes <= allocated_bytes AND used_bytes >= allocated_bytes * 0.80)
+            OR ($3 = 'normal' AND (allocated_bytes <= 0 OR used_bytes < allocated_bytes * 0.80))
           )
           AND (
             $4::TEXT IS NULL
@@ -961,7 +964,7 @@ pub async fn get_admin_storage_breakdown(
             AND lower(u.email) NOT LIKE '%@example.%'
         )
         SELECT * FROM base
-        WHERE allocated_bytes > 0 AND usage_percent >= 80.0
+        WHERE allocated_bytes > 0 AND used_bytes >= allocated_bytes * 0.80
         ORDER BY usage_percent DESC, used_bytes DESC
         LIMIT 50
         "#,

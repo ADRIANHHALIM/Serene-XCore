@@ -699,8 +699,10 @@ pub async fn get_admin_user_detail(
     };
     let is_exceeding_quota = account_row.storage_limit_bytes > 0
         && account_row.storage_usage_bytes > account_row.storage_limit_bytes;
-    let is_nearing_quota =
-        account_row.storage_limit_bytes > 0 && !is_exceeding_quota && utilization_percent >= 80.0;
+    let is_nearing_quota = crate::admin_storage::is_nearing_quota(
+        account_row.storage_usage_bytes,
+        account_row.storage_limit_bytes,
+    );
 
     let mut activity = Vec::new();
     activity.push(AdminUserActivityEntry {

@@ -16,7 +16,7 @@ use crate::access_policy::require_study_access;
 use crate::admin_registrations::require_platform_admin;
 use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
-use crate::storage_quota::release_quota;
+use crate::storage_quota::release_quota_on;
 use crate::AppState;
 
 pub const BACKUP_RETENTION_NOTICE: &str = "Penghapusan berlaku pada penyimpanan aktif server. Salinan pada cadangan (backup) tidak dihapus secara instan dan mengikuti siklus kedaluwarsa cadangan operator.";
@@ -181,17 +181,19 @@ pub async fn run_deletion_job(
     storage_root: &Path,
     job_id: Uuid,
 ) -> Result<(DeletionJobRow, usize, i64), ApiError> {
+    // Serialize retries and commit quota changes with the job marker.
+    let mut tx = pool.begin().await?;
     let job = sqlx::query_as::<_, DeletionJobRow>(
         r#"
         SELECT id, resource_type, resource_id, requested_by, status,
                storage_targets, remaining_targets, quota_releases, quota_released,
                attempts, last_error, created_at, updated_at, completed_at
         FROM xcore_deletion_jobs
-        WHERE id = $1
+        WHERE id = $1 FOR UPDATE
         "#,
     )
     .bind(job_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::not_found("deletion_job_not_found", "Deletion job not found"))?;
 
@@ -217,12 +219,14 @@ pub async fn run_deletion_job(
     let mut released_total = 0i64;
 
     if !quota_released && cleanup.remaining.is_empty() {
+        // Keep the retry record even when one account update fails.
+        let mut batch = sqlx::Acquire::begin(&mut tx).await?;
         let mut all_ok = true;
         for entry in &quota_entries {
             if entry.bytes <= 0 {
                 continue;
             }
-            match release_quota(pool, entry.user_id, entry.bytes).await {
+            match release_quota_on(&mut batch, entry.user_id, entry.bytes).await {
                 Ok(_) => {
                     released_total = released_total.saturating_add(entry.bytes);
                 }
@@ -234,7 +238,11 @@ pub async fn run_deletion_job(
             }
         }
         if all_ok {
+            batch.commit().await?;
             quota_released = true;
+        } else {
+            batch.rollback().await?;
+            released_total = 0;
         }
     }
 
@@ -272,8 +280,10 @@ pub async fn run_deletion_job(
     .bind(remaining_json)
     .bind(quota_released)
     .bind(&combined_error)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     if updated.status == "completed" {
         tracing::info!(
@@ -1004,4 +1014,59 @@ mod tests {
         assert_eq!(second.removed_count, 1);
         assert_eq!(*attempt.borrow(), 2);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated loopback PostgreSQL with PSO_TEST_PORT"]
+async fn atomic_quota_retry() {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    let port = std::env::var("PSO_TEST_PORT").unwrap().parse().unwrap();
+    let options = PgConnectOptions::new()
+        .host("127.0.0.1")
+        .port(port)
+        .username("pso")
+        .database("postgres");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        r#"
+        CREATE TEMP TABLE xcore_storage_plans(code text, name text, storage_limit_bytes bigint);
+        INSERT INTO xcore_storage_plans VALUES ('free','Free',100);
+        CREATE TEMP TABLE xcore_storage_quotas(user_id bigint PRIMARY KEY, plan_code text,
+            storage_usage bigint, storage_limit bigint,
+            CONSTRAINT fail_second CHECK(user_id <> 2 OR storage_usage = 100));
+        INSERT INTO xcore_storage_quotas VALUES (1,'free',100,100),(2,'free',100,100);
+        CREATE TEMP TABLE xcore_deletion_jobs(id uuid, resource_type text, resource_id text,
+            requested_by bigint, status text, storage_targets jsonb, remaining_targets jsonb,
+            quota_releases jsonb, quota_released boolean, attempts int, last_error text,
+            created_at timestamptz, updated_at timestamptz, completed_at timestamptz);
+        INSERT INTO xcore_deletion_jobs VALUES
+            ('00000000-0000-0000-0000-000000000000','study','sample',1,'pending','[]','[]',
+            '[{"user_id":1,"bytes":20},{"user_id":2,"bytes":30}]',false,0,NULL,now(),now(),NULL);
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let run = || run_deletion_job(&pool, &root, Uuid::nil());
+    let usage = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT storage_usage FROM xcore_storage_quotas ORDER BY user_id",
+        )
+        .fetch_all(&pool)
+    };
+    assert!(!run().await.unwrap().0.quota_released);
+    assert_eq!(usage().await.unwrap(), [100, 100]);
+    sqlx::query("ALTER TABLE xcore_storage_quotas DROP CONSTRAINT fail_second")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(run().await.unwrap().2, 50);
+    assert_eq!(run().await.unwrap().2, 0);
+    assert_eq!(usage().await.unwrap(), [80, 70]);
 }

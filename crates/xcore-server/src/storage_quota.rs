@@ -44,7 +44,10 @@ impl From<QuotaDetailRow> for StorageQuotaDetail {
     }
 }
 
-async fn ensure_quota_row(pool: &PgPool, user_id: i64) -> Result<(), ApiError> {
+async fn ensure_quota_row<'a>(
+    pool: impl sqlx::PgExecutor<'a>,
+    user_id: i64,
+) -> Result<(), ApiError> {
     sqlx::query(
         r#"
         INSERT INTO xcore_storage_quotas (user_id, plan_code, storage_usage, storage_limit)
@@ -125,6 +128,15 @@ pub async fn release_quota(
     user_id: i64,
     bytes_to_release: i64,
 ) -> Result<StorageQuotaDetail, ApiError> {
+    let mut connection = pool.acquire().await?;
+    release_quota_on(&mut connection, user_id, bytes_to_release).await
+}
+
+pub(crate) async fn release_quota_on(
+    connection: &mut sqlx::PgConnection,
+    user_id: i64,
+    bytes_to_release: i64,
+) -> Result<StorageQuotaDetail, ApiError> {
     if bytes_to_release < 0 {
         return Err(ApiError::bad_request(
             "invalid_quota_delta",
@@ -132,7 +144,7 @@ pub async fn release_quota(
         ));
     }
 
-    ensure_quota_row(pool, user_id).await?;
+    ensure_quota_row(&mut *connection, user_id).await?;
 
     let updated = sqlx::query_as::<_, QuotaDetailRow>(
         r#"
@@ -146,7 +158,7 @@ pub async fn release_quota(
     )
     .bind(user_id)
     .bind(bytes_to_release)
-    .fetch_one(pool)
+    .fetch_one(connection)
     .await?;
 
     Ok(StorageQuotaDetail::from(updated))

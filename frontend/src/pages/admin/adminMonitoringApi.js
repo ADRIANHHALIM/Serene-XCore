@@ -8,6 +8,13 @@ export async function getAdminOverview({ days = 30 } = {}) {
   return res.data;
 }
 
+function setPageParams(params, { sortBy, sortDir, page, pageSize }) {
+  if (sortBy) params.set('sort_by', sortBy);
+  if (sortDir) params.set('sort_dir', sortDir);
+  params.set('page', String(page));
+  params.set('page_size', String(pageSize));
+}
+
 export async function listAdminUsers({
   q = '',
   role = 'all',
@@ -25,10 +32,7 @@ export async function listAdminUsers({
     params.set('registration_status', registrationStatus);
   }
   if (enabled && enabled !== 'all') params.set('enabled', enabled);
-  if (sortBy) params.set('sort_by', sortBy);
-  if (sortDir) params.set('sort_dir', sortDir);
-  params.set('page', String(page));
-  params.set('page_size', String(pageSize));
+  setPageParams(params, { sortBy, sortDir, page, pageSize });
   const res = await http.get(`/admin/users?${params.toString()}`);
   return res.data;
 }
@@ -59,10 +63,7 @@ export async function listAdminStudies({
   if (modalityKind && modalityKind !== 'all') params.set('modality_kind', modalityKind);
   if (fromDate) params.set('from_date', fromDate);
   if (toDate) params.set('to_date', toDate);
-  if (sortBy) params.set('sort_by', sortBy);
-  if (sortDir) params.set('sort_dir', sortDir);
-  params.set('page', String(page));
-  params.set('page_size', String(pageSize));
+  setPageParams(params, { sortBy, sortDir, page, pageSize });
   const res = await http.get(`/admin/studies?${params.toString()}`);
   return res.data;
 }
@@ -92,10 +93,7 @@ export async function listAdminStorageUsers({
   if (role && role !== 'all') params.set('role', role);
   if (planCode && planCode !== 'all') params.set('plan_code', planCode);
   if (quotaState && quotaState !== 'all') params.set('quota_state', quotaState);
-  if (sortBy) params.set('sort_by', sortBy);
-  if (sortDir) params.set('sort_dir', sortDir);
-  params.set('page', String(page));
-  params.set('page_size', String(pageSize));
+  setPageParams(params, { sortBy, sortDir, page, pageSize });
   const res = await http.get(`/admin/storage/users?${params.toString()}`);
   return res.data;
 }

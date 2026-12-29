@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import Glyph from './Glyph';
 import GlassLens, { reflectPointer } from './GlassLens';
-import Menu, { openMenuByArrow, Tip } from './Menu';
+import Menu, { openMenuByArrow } from './Menu';
 import { getCommand, isAvailable, RAIL_MODES, TOOL_GROUPS } from '../toolRegistry.mjs';
 import useHand from '../copilot/useHand';
 import { kindDrawn } from '../state/measurements.mjs';
@@ -23,7 +23,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
   const unfold = (id) => ({ currentTarget }) => {
     setOpen(open?.id === id ? null : { id, anchor: currentTarget });
   };
-  const more = (id, name) => <button type="button" className="ws-more" aria-label={name} aria-haspopup="menu" aria-expanded={open?.id === id} onKeyDown={openMenuByArrow} onClick={unfold(id)}><Glyph of="more" size={13} /></button>;
+  const more = (id, name) => <button type="button" className="ws-more" aria-label={name} data-tip={t.toolbar.variants} aria-haspopup="menu" aria-expanded={open?.id === id} onKeyDown={openMenuByArrow} onClick={unfold(id)}><Glyph of="more" size={13} /></button>;
 
   const place = (family) => {
     const inHand = family.includes(kindDrawn(state)) && !bare;
@@ -37,6 +37,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
           className="ws-cell"
           aria-label={nameOf(shown)}
           aria-description={hintOf(shown)}
+          data-tip="" data-tip-keys={keysOf(shown)}
           aria-pressed={inHand}
           onClick={(event) => (many && inHand ? others(event) : take(shown))}
           onContextMenu={(event) => { event.preventDefault(); if (many) others(event); }}
@@ -46,28 +47,29 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
           <span className="ws-caption">{t.toolbar.labels[shown]}</span>
         </button>
         {many && more(family[0], t.moreLike(nameOf(shown)))}
-        <Tip keys={keysOf(shown)} detail={hintOf(shown)}>{nameOf(shown)}</Tip>
       </div>
     );
   };
 
   // Drawings are either shown or not, like the lines.
   const isOn = (id) => (id === 'peek' ? !bare : state[id]);
+  const modeLabel = (id) => {
+    if (id === 'peek') return bare ? t.toolbar.reveal : t.toolbar.peek;
+    return state.keepTool ? t.toolbar.unpin : nameOf(id);
+  };
   const mode = (id) => (
     <div key={id} className="ws-tool is-mode">
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} aria-pressed={isOn(id)} onClick={() => run(id)}>
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} data-tip={modeLabel(id)} data-tip-keys={bare && id === 'peek' ? undefined : getCommand(id).key} aria-pressed={isOn(id)} onClick={() => run(id)}>
         <Glyph of={id === 'peek' && !bare ? 'eye' : id} size={22} />
       </button>
-      <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>
     </div>
   );
 
   const action = (id, disabled = false) => (
     <div className="ws-tool">
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} disabled={disabled} onClick={() => run(id)}>
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} data-tip={disabled ? t.toolbar.unavailable[id] : nameOf(id)} data-tip-keys={disabled ? undefined : getCommand(id).key} disabled={disabled} onClick={() => run(id)}>
         <Glyph of={id} />
       </button>
-      <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>
     </div>
   );
 
@@ -109,8 +111,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare, steps })
         {!readOnly && (
           <div role="group" aria-label={t.clear.name}>
             <div className="ws-tool">
-              <button type="button" className="ws-cell" aria-label={t.clear.name} aria-haspopup="menu" aria-expanded={open?.id === 'clear'} disabled={!found.length} onKeyDown={openMenuByArrow} onClick={unfold('clear')}><Glyph of="trash" size={22} /></button>
-              <Tip>{!found.length && locked > 0 ? t.clear.allLocked : t.clear.name}</Tip>
+              <button type="button" className="ws-cell" aria-label={t.clear.name} data-tip={!found.length ? (locked ? t.clear.allLocked : t.clear.none) : t.clear.name} aria-haspopup="menu" aria-expanded={open?.id === 'clear'} disabled={!found.length} onKeyDown={openMenuByArrow} onClick={unfold('clear')}><Glyph of="trash" size={22} /></button>
             </div>
           </div>
         )}

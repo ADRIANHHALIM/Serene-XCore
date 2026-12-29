@@ -17,7 +17,7 @@ export default function ComparePanel({ state, dispatch, run, compare, there, rea
       <ul className="ws-list" role="radiogroup" aria-label={copy.exams}>
         {exams.map((item) => (
           <li key={item.id} className={`ws-row${item.id === exam?.id ? ' is-selected' : ''}`}>
-            <button type="button" role="radio" aria-checked={item.id === exam?.id} className="ws-row-main ws-exam" title={[item.date, item.image.name].join('. ')} onClick={() => choose(item.id)}>
+            <button type="button" role="radio" aria-checked={item.id === exam?.id} className="ws-row-main ws-exam" data-tip={item.image.name} onClick={() => choose(item.id)}>
               <img src={item.image.thumbnail} alt="" loading="lazy" draggable={false} /><span>{item.date}</span>{!item.own && <output>{item.image.modality || item.image.name}</output>}
             </button>
           </li>
@@ -47,10 +47,10 @@ function Fit({ state, compare }) {
   const trusted = flat || by === 'hand' || isTrusted({ like, left });
   const text = (busy && copy.aligning) || (Number.isFinite(here) && copy.left(formatMm(here))) || '';
   const word = (flat && (by === 'spots' || by === 'hand' ? null : copy.flatNote)) || (failed && copy.failed) || (!busy && !trusted && copy.untrusted) || (!busy && here > 1 && copy.moved) || null;
-  const act = (name, hint, onClick, props = {}) => <button type="button" className="ws-btn" title={hint} onClick={onClick} {...props}>{name}</button>;
+  const act = (name, hint, onClick, props = {}) => <button type="button" className="ws-btn" data-tip={hint} onClick={onClick} {...props}>{name}</button>;
   return (
     <section className="ws-group" aria-busy={busy}>
-      <h3 title={copy.leftHint}>{copy.fit}<span>{text}</span></h3>
+      <h3 data-tip={copy.leftHint}>{copy.fit}<span>{text}</span></h3>
       {word && <p className={`ws-note${trusted ? '' : ' is-warn'}`}>{word}</p>}
       <div className="ws-choices">
         {flat && act(copy.spots, copy.spotsHint, () => takeHand('spots'), { 'aria-pressed': spotting })}
@@ -89,12 +89,12 @@ function Changes({ state, dispatch, run, compare, there, readOnly }) {
           const mayMeasure = !(older && newer) && !locked && (row.here || row.there).kind !== 'segment';
           return (
             <li key={row.id} className="ws-row ws-change">
-              <button type="button" className="ws-row-main" title={t.bar.goTo} onClick={() => show(row)}>
+              <button type="button" className="ws-row-main" data-tip={t.bar.goTo} onClick={() => show(row)}>
                 <span>{name}</span>
                 <small>{[older, newer].map((value) => (value ? formatMeasurement(value) : '–')).join(' → ')}</small>
                 {change && <strong className={change.same ? 'is-same' : ''}>{change.same ? copy.same : formatChange(change)}</strong>}
               </button>
-              {mayMeasure && <button type="button" className="ws-btn is-small" title={copy.measureHint(missing)} onClick={() => measure(row)}>{copy.measure}</button>}
+              {mayMeasure && <button type="button" className="ws-btn is-small" data-tip={copy.measureHint(missing)} onClick={() => measure(row)}>{copy.measure}</button>}
             </li>
           );
         })}

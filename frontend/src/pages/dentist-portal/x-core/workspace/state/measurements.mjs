@@ -192,6 +192,7 @@ export function toRecord(object, volume, studyId = null) {
       severity: 'S1', // asked for by the format of the record, chosen by nobody
       severity_unset: true,
       axis: object.planeId,
+      ...(object.sliceAxes ? { slice_axes: object.sliceAxes } : {}),
       slice_index: sliceIndex,
       coordinate_system: 'world_mm',
       unit: unit === '°' ? 'degree' : (object.kind === 'probe' ? 'grey_value' : unit || null),
@@ -250,6 +251,8 @@ export function fromRecord(record, volume = null) {
     id: metadata.measurement_source_id || (prefixed.startsWith(RECORD_PREFIX) ? prefixed.slice(RECORD_PREFIX.length) : prefixed),
     kind,
     planeId: record.slice_axis || metadata.axis,
+    ...(Array.isArray(metadata.slice_axes) && metadata.slice_axes.length === 2 && metadata.slice_axes.every(isPoint)
+      ? { sliceAxes: metadata.slice_axes } : {}),
     points,
     label: /^[\d.,]+\s*(mm|deg)$/.test(record.label || '') ? '' : record.label || '',
     locked: Boolean(metadata.locked),

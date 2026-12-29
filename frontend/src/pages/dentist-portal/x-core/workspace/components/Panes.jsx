@@ -5,7 +5,7 @@ import SliceRuler from './SliceRuler';
 import { extractPanoramic, extractSection, flatHeight, fromFlat, SECTION_WIDTH_MM, toFlat } from '../volume/arch.mjs';
 import { fitScale } from '../volume/arrange.mjs';
 import { extractFrame, implantFrames, intoFrame, move, outOfFrame, panoramicGeometry, sectionFrame, sliceGeometry } from '../volume/frames.mjs';
-import { scaleBarFor, sliceNumber } from '../volume/planes.mjs';
+import { lettersIn, scaleBarFor, sliceNumber } from '../volume/planes.mjs';
 import { filteredImage, isAbout, isUpright, mmPerUnit, turn, turnedImage, unturn } from '../volume/radiograph.mjs';
 import { extractSlice, indexToWorld, sampleNearest, storedToNative, worldToIndex } from '../volume/sourceVolume.mjs';
 import { jointPane, planesOf, readingOf, shownJoint } from '../state/joints.mjs';
@@ -314,7 +314,7 @@ function ToothRow({ jaw, state, dispatch, here, place, perMm, room }) {
           className={planned.has(tooth) ? 'is-planned' : ''}
           aria-pressed={i === chosen}
           aria-label={t.goToTooth(tooth)}
-          title={t.goToTooth(tooth)}
+          data-tip=""
           style={{ left: at[i], width: wide || Math.max(18, (width * perMm) - 2) }}
           onClick={() => { dispatch({ type: 'jaw', jaw }); dispatch({ type: 'archTo', s: sites[i].s, keepDepth: false }); }}
         >
@@ -327,7 +327,7 @@ function ToothRow({ jaw, state, dispatch, here, place, perMm, room }) {
           tabIndex={0}
           aria-label={t.midline}
           aria-valuenow={Math.round(middle)}
-          title={t.midlineHint}
+          data-tip={t.midlineHint}
           style={{ left: place(middle) }}
           onPointerDown={(event) => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x: event.clientX, middle }; }}
           onPointerMove={(event) => { if (dragRef.current) dragRef.current.next = dragRef.current.middle + ((event.clientX - dragRef.current.x) / perMm); if (dragRef.current?.next !== undefined) event.currentTarget.style.left = `${place(dragRef.current.next)}px`; }}
@@ -404,6 +404,43 @@ const flatSurface = (volume, frame, image) => ({
   valueAt: (x, y) => grey(volume, outOfFrame(frame, [x, y])),
 });
 
+/** A temporary fourth MPR pane for a result outside the three anatomical planes. */
+export function ObliquePane({ pane, ...common }) {
+  const { state, dispatch } = common;
+  const { volume, slab, inspection: { frame, view } } = state;
+  const surface = useMemo(() => ({
+    ...flatSurface(volume, frame, extractFrame(volume, frame, slab)),
+    planeId: 'oblique', near: 0.01, refuses: () => t.refuse.oblique,
+  }), [volume, frame, slab]);
+  return (
+    <ImagePane
+      {...common}
+      id="oblique"
+      surface={surface}
+      scale={fitScale([frame.widthMm, frame.heightMm], pane, 16)}
+      view={view}
+      onView={(next) => dispatch({ type: 'inspectionView', view: next })}
+      label={t.planes.oblique}
+      onAim={(point, { settled }) => dispatch({ type: 'crosshair', index: worldToIndex(volume, point), settled })}
+      onEnlarge={() => dispatch({ type: 'maximize', pane: 'oblique' })}
+      underlay={({ toScreen, size }) => {
+        const at = toScreen(crosshairWorld(state));
+        return state.crosshairVisible && Math.abs(at[2]) <= surface.near && <g className="ws-crosshair"><path d={reticle(at, size)} /></g>;
+      }}
+    >
+      {({ perMm }) => (
+        <>
+          <PaneHead name={t.planes.oblique} known={volume.orientationKnown}>{!frame.original && t.reconstructed}</PaneHead>
+          <PaneTools paneId="oblique" state={state} dispatch={dispatch} />
+          <span className="ws-side is-left">{lettersIn(volume, frame.u.map((value) => -value))}</span>
+          <span className="ws-side is-right">{lettersIn(volume, frame.u)}</span>
+          <ScaleBar perMm={perMm} />
+        </>
+      )}
+    </ImagePane>
+  );
+}
+
 /* ---- planes that follow an implant ---- */
 
 export function AlignedPane({ paneId, pane, canPlan, ...common }) {
@@ -412,7 +449,7 @@ export function AlignedPane({ paneId, pane, canPlan, ...common }) {
   const implant = chosenImplant(state);
   const arch = activeArch(state);
   const [shift, setShift] = useState(0);
-  useEffect(() => { setShift(0); }, [implant?.id, state.resets]);
+  useEffect(() => { setShift(0); }, [implant?.id, state.resets, state.inspection]);
   // While the implant is dragged the picture stands still, so the hand has something to aim at.
   const heldRef = useRef(null);
   const held = state.drag?.id === implant?.id && state.dragging;
@@ -578,7 +615,7 @@ export function PaneHead({ name, known, children = null }) {
   const meaning = known ? t.orientationDot.known : t.orientationDot.unknown;
   return (
     <div className="ws-pane-head">
-      <i className={known ? '' : 'is-hollow'} role="img" aria-label={meaning} title={meaning} />
+      <i className={known ? '' : 'is-hollow'} role="img" aria-label={meaning} data-tip={meaning} />
       <h2>{name}</h2>{children && <span>{children}</span>}
     </div>
   );
@@ -590,7 +627,7 @@ export function PaneTools({ paneId, state, dispatch }) {
   const label = enlarged ? t.restore : t.maximize;
   return (
     <div className={`ws-pane-tools${t.planes[paneId] && state.volume.planes[paneId] ? ' is-beside-ruler' : ''}${enlarged ? ' is-kept' : ''}`} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-      <button type="button" className="ws-btn is-icon is-quiet" aria-label={`${label}: ${t.planes[paneId]}`} title={label} onClick={() => dispatch({ type: 'maximize', pane: paneId })}>
+      <button type="button" className="ws-btn is-icon is-quiet" aria-label={`${label}: ${t.planes[paneId]}`} data-tip={label} onClick={() => dispatch({ type: 'maximize', pane: paneId })}>
         <Glyph of={enlarged ? 'restore' : 'maximize'} size={16} />
       </button>
     </div>

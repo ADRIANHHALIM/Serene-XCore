@@ -3,7 +3,7 @@ import { SIDES, towards } from '../volume/planes.mjs';
 import { openScene } from '../volume/scene.js';
 import { solids } from '../state/measurements.mjs';
 import { t } from '../strings.id.mjs';
-import { DropButton, Tip } from './Menu';
+import { DropButton } from './Menu';
 import Glyph from './Glyph';
 import { PaneHead, PaneTools } from './Panes';
 
@@ -90,10 +90,9 @@ export default function VolumePane({ state, dispatch, snapshotRef, capturing, re
         <div className={`ws-views ws-tips${solo ? ' is-solo' : ''}`}>
           <DropButton sign={!solo} glyph="viewDirection" label={t.view.from} items={directions} className="is-quiet" />
           <span className="ws-tool">
-            <button type="button" className="ws-btn is-quiet" aria-label={t.seeThrough} aria-keyshortcuts="o" aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>
+            <button type="button" className="ws-btn is-quiet" aria-label={t.seeThrough} aria-keyshortcuts="o" data-tip="" data-tip-keys="o" aria-pressed={seeThrough} onClick={() => dispatch({ type: 'seeThrough', value: !seeThrough })}>
               <Glyph of="seeThrough" size={18} />{solo && <span>{t.view.transparent}</span>}
             </button>
-            <Tip keys="o">{t.seeThrough}</Tip>
           </span>
         </div>
       )}

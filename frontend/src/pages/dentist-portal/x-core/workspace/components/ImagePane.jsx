@@ -8,9 +8,11 @@ import { clampZoom } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
 import { newId } from '../ids.mjs';
 import Marks from './Marks';
+import { arms, drawingCursor } from './drawingCursor.mjs';
 
 const SAME_SPOT = 8; // pixels within which a second click means "done"
 const CURSOR = { window: 'ns-resize', pan: 'grab', zoom: 'zoom-in', select: 'default' };
+const DRAG_CURSOR = { pan: 'grabbing', object: 'move', window: 'ns-resize', nudge: 'move', stroke: drawingCursor };
 
 /** Pixels between a place in the window and the line of something drawn. */
 function farFrom(element, x, y) {
@@ -60,9 +62,12 @@ export default function ImagePane({
   const { tool, draft, density = null } = state; // `density`: drawn for paper
   const { image, pixel } = surface;
   const paneRef = useRef(null);
+  const pointerAim = useRef(null);
+  const lastPointer = useRef(null);
   const canvasRef = useRef(null);
   const bufferRef = useRef(null);
   const dragRef = useRef(null);
+  const [dragMode, setDragMode] = useState(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pointer, setPointer] = useState(null);
   const [stroke, setStroke] = useState(null); // millimetres, while the button is down
@@ -77,6 +82,11 @@ export default function ImagePane({
 
   const perMm = scale * view.zoom;
   const [halfX, halfY] = [((image.width - 1) / 2) * pixel[0], ((image.height - 1) / 2) * pixel[1]];
+  // Both drawing and hit testing use the displayed pixel edges, not the pane bounds.
+  const left = size.width / 2 - (halfX + pixel[0] / 2 + view.x) * perMm;
+  const top = size.height / 2 - (halfY + pixel[1] / 2 + view.y) * perMm;
+  const width = image.width * pixel[0] * perMm;
+  const height = image.height * pixel[1] * perMm;
   const toScreen = useMemo(() => (point) => {
     const [x, y, off] = surface.project(point);
     return [(size.width / 2) + ((x - view.x) * perMm), (size.height / 2) + ((y - view.y) * perMm), off];
@@ -111,14 +121,8 @@ export default function ImagePane({
     const [sx, sy] = [pixel[0] * perMm, pixel[1] * perMm];
     context.imageSmoothingEnabled = sx < 6; // show real voxels once they are large
     context.imageSmoothingQuality = 'high';
-    context.drawImage(
-      bufferRef.current,
-      (size.width / 2) + ((-halfX - (pixel[0] / 2) - view.x) * perMm),
-      (size.height / 2) + ((-halfY - (pixel[1] / 2) - view.y) * perMm),
-      image.width * sx,
-      image.height * sy,
-    );
-  }, [density, halfX, halfY, image, lut, perMm, pixel, size, tint, view.x, view.y]);
+    context.drawImage(bufferRef.current, left, top, width, height);
+  }, [density, height, image, left, lut, perMm, pixel, size, tint, top, width]);
 
   const local = (event) => {
     const rect = paneRef.current.getBoundingClientRect();
@@ -143,16 +147,47 @@ export default function ImagePane({
   }, []);
 
   const inHand = kindDrawn(state);
-  const refusal = (POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment', 'joint'].includes(tool) ? surface.refuses?.(tool) : null)
+  const drawing = Boolean(POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment', 'joint'].includes(tool));
+  const refusal = (drawing ? surface.refuses?.(tool) : null)
     || (inHand === 'segmentOutline' && !state.volume.planes[surface.planeId] ? t.refuse.segmentOutline : null)
     || (inHand === 'jointPoles' && surface.planeId !== 'axial' ? t.refuse.jointPoles : null);
 
-  const drawing = Boolean(POINTS_NEEDED[tool] || ['nerve', 'arch', 'segment', 'joint'].includes(tool));
+  const ready = drawing && !readOnly && !refusal && !spaceHeld && !onNudge && !onSpot && !density;
+  const cursor = DRAG_CURSOR[dragMode] || (spaceHeld && 'grab') || (onNudge && 'move') || (onSpot && 'crosshair')
+    || (drawing && !(ready && keyed) ? 'not-allowed' : CURSOR[tool] || 'default');
+  const aiming = ready && !keyed && (!dragMode || dragMode === 'stroke');
+
+  // A custom OS cursor can be replaced by the host in a remote desktop.
+  // Move only the SVG marker, without rendering the entire slice on each event.
+  const positionAim = (x, y, target) => {
+    const marker = pointerAim.current;
+    if (!marker) return;
+    const onImage = target?.classList.contains('ws-draw-zone') || (dragMode === 'stroke' && inside(toMm(x, y)));
+    if (onImage) marker.setAttribute('transform', `translate(${x} ${y})`);
+    else marker.removeAttribute('transform');
+  };
+  useLayoutEffect(() => {
+    // A keyboard shortcut, zoom or resize can change readiness under a still mouse.
+    if (!aiming || !lastPointer.current) return;
+    const { clientX, clientY } = lastPointer.current;
+    const [x, y] = local(lastPointer.current);
+    positionAim(x, y, document.elementFromPoint(clientX, clientY));
+  }, [aiming, dragMode, left, top, width, height]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const trackAim = (event, x, y) => {
+    if (event.pointerType === 'touch') { clearAim(); return; }
+    lastPointer.current = { clientX: event.clientX, clientY: event.clientY };
+    positionAim(x, y, event.target);
+  };
+  const clearAim = () => {
+    lastPointer.current = null;
+    pointerAim.current?.removeAttribute('transform');
+  };
 
   /** One point of the tool in hand, from a click or from the keyboard. `hold` begins a stroke, for a hand that can make one. */
   const put = ([x, y], { add = false, hold = null } = {}) => {
     const mm = toMm(x, y);
-    if (!inside(mm) || refusal) return;
+    if (readOnly || !inside(mm) || refusal) return;
     const point = surface.toWorld(...mm);
     const kind = kindDrawn(state);
     const own = draft?.surfaceId === id && draft.kind === kind ? draft.points : [];
@@ -184,13 +219,18 @@ export default function ImagePane({
   const onPointerDown = (event) => {
     if (event.target.closest?.('button, input')) return;
     const [x, y] = local(event);
+    trackAim(event, x, y);
     const mm = toMm(x, y);
     paneRef.current.focus({ preventScroll: true });
     let mode = tool;
     if (event.button === 2) mode = 'window';
     else if (event.button === 1 || spaceHeld) mode = 'pan';
     else if (event.button !== 0) return;
-    const begin = (drag) => { event.currentTarget.setPointerCapture(event.pointerId); dragRef.current = { x, y, mm, view, surface, window: state.window, ...drag }; };
+    const begin = (drag) => {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = { x, y, mm, view, surface, window: state.window, ...drag };
+      setDragMode(drag.mode);
+    };
 
     if (mode === tool && onSpot) { if (inside(mm)) onSpot(surface.toWorld(...mm)); return; }
     if (mode === tool && onNudge) { begin({ mode: 'nudge' }); return; }
@@ -209,7 +249,8 @@ export default function ImagePane({
     }
     if (mode === tool && drawing) { put([x, y], { add: event.shiftKey, hold: begin }); return; }
     if (mode === 'select') {
-      dispatch({ type: 'select', id: null });
+      // Deselecting would remove the temporary cut before a second click can enlarge it.
+      if (id !== 'oblique') dispatch({ type: 'select', id: null });
       if (!inside(mm)) return;
       onAim?.(surface.toWorld(...mm), { again: event.detail > 1 });
     }
@@ -218,6 +259,7 @@ export default function ImagePane({
 
   const onPointerMove = (event) => {
     const [x, y] = local(event);
+    trackAim(event, x, y);
     const mm = toMm(x, y);
     const drag = dragRef.current;
     if (keyed && !event.movementX && !event.movementY) return; // the picture moved, not the mouse
@@ -256,6 +298,7 @@ export default function ImagePane({
   const endDrag = (event) => {
     const drag = dragRef.current;
     dragRef.current = null;
+    setDragMode(null);
     if (drag?.mode === 'object') dispatch({ type: 'dragEnd' });
     // Only the tool that was chosen: the wheel button and the right one borrow the same gestures.
     if (drag?.moved && drag.mode === tool && ['window', 'pan', 'zoom'].includes(tool)) dispatch({ type: 'handled' });
@@ -329,15 +372,15 @@ export default function ImagePane({
       data-surface={id}
       tabIndex={0}
       aria-label={label}
-      style={{ cursor: spaceHeld ? 'grab' : (onNudge && 'move') || (onSpot && 'crosshair') || (refusal && 'not-allowed') || CURSOR[tool] || 'crosshair' }}
+      style={{ cursor }}
       onPointerDown={onPointerDown}
       // Focus was set above. The browser would set it again after this and take it from a
       // field that the click has just opened.
       onMouseDown={(event) => { if (!event.target.closest?.('button, input')) event.preventDefault(); }}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onPointerLeave={() => { setPointer(null); hover.set(null); light(null); }}
+      onPointerCancel={(event) => { clearAim(); endDrag(event); }}
+      onPointerLeave={() => { clearAim(); setPointer(null); hover.set(null); light(null); }}
       onDoubleClick={(event) => { if (tool === 'select' && !event.target.closest('button, input') && !event.target.dataset?.object) onEnlarge?.(); }}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={onKeyDown}
@@ -345,18 +388,25 @@ export default function ImagePane({
       onBlur={() => { if (keyed) letGo(); }}
     >
       <canvas ref={canvasRef} data-mm-per-px={state.volume.flat || id === 'pano' ? undefined : 1 / perMm} />
-      <svg className="ws-overlay" aria-hidden="true">
+      <svg className="ws-overlay" aria-hidden="true" pointerEvents={ready ? 'none' : undefined}>
+        {/* Match the raster bounds, including pan and zoom. Annotation handles
+            above this transparent target keep their own hit areas and cursors. */}
+        {ready && !dragMode && !keyed && (
+          <rect className="ws-draw-zone" fill="none" pointerEvents="all" style={{ cursor: drawingCursor }}
+            x={left} y={top} width={width} height={height} />
+        )}
         {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
         {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm / (surface.enlarged ?? 1)} size={size} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}
-        {keyed && <Aim at={keyed} />}
+        {aiming && <Aim markerRef={pointerAim} allowed />}
+        {keyed && !spaceHeld && <Aim at={keyed} allowed={(ready || onSpot) && inside(toMm(...keyed))} />}
       </svg>
       {typeof children === 'function' ? children({ perMm, size, toScreen }) : children}
     </section>
   );
 }
 
-/** Where the next point goes when it is put down with Enter. */
-function Aim({ at: [x, y] }) {
-  const cross = `M${x - 14},${y}h10M${x + 4},${y}h10M${x},${y - 14}v10M${x},${y + 4}v10`;
-  return <g className="ws-aim"><path className="ws-mark-halo" d={cross} /><path d={cross} /></g>;
+/** Pointer and keyboard share the same open centre at the next drawing point. */
+function Aim({ at, allowed, markerRef }) {
+  const shape = allowed ? arms : 'M-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M-5-5 5 5';
+  return <g ref={markerRef} className={markerRef ? 'ws-aim ws-pointer-aim' : 'ws-aim'} transform={at && `translate(${at[0]} ${at[1]})`}><path d={shape} /><path d={shape} /></g>;
 }

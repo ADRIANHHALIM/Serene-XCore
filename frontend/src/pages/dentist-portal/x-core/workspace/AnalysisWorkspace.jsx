@@ -1,3 +1,4 @@
+import WorkspaceTooltip from './components/WorkspaceTooltip';
 import { useAuth } from '../../../../contexts/AuthContext';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
@@ -93,6 +94,7 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
   return (
     <div ref={alone} className="ws">
+      <WorkspaceTooltip root={alone} />
       <header className="ws-top">
         <Identity study={study} onBack={onBack} flat={image?.flat ?? flat} />
       </header>
@@ -199,6 +201,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const releaseThere = there?.release;
   const dispatchHere = useCallback((action) => {
     if (CHOOSES.has(action.type) && action.id) releaseThere?.();
+    if (action.type === 'focus' || action.type === 'adopt') setCovered(false);
     dispatch(action);
     // A saved view of two examinations opens both again; any other one is about this alone.
     const view = action.type === 'focus' && stateRef.current.objects.find(({ id, kind }) => id === action.id && kind === 'keyview');
@@ -439,6 +442,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: showLines, bare } : state), [bare, showLines, state]);
   return (
     <div ref={alone} data-glass={state.glass} className={`ws${focusMode ? ' is-focused' : ''}`} onClick={handBack}>
+      <WorkspaceTooltip root={alone} />
       <TopBar {...shared} study={study} save={save} approval={approval} focusMode={focusMode} onBack={onBack}>
         <PanelNavigation {...shared} navigation={navigation} compare={compare} approval={approval} />
       </TopBar>

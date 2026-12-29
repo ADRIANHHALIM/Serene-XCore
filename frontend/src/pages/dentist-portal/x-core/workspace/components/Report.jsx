@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import WorkspaceTooltip from './WorkspaceTooltip';
 import { createPortal } from 'react-dom';
 import Glyph from './Glyph';
 import { StillPane } from './CompareStage';
@@ -117,10 +118,11 @@ export default function Report({ study, state, comparison, far, instance, saved,
 
   return createPortal(
     <div ref={alone} className="ws-report" data-glass={state.glass} role="dialog" aria-modal="true" aria-label={copy.title}>
+      <WorkspaceTooltip root={alone} />
       <div className="ws-report-bar">
         <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
         {pendingWords > 0 && (
-          <button type="button" className="ws-btn" disabled={busy} title={copy.draftsHint} onClick={onReview}>
+          <button type="button" className="ws-btn" disabled={busy} data-tip={copy.draftsHint} onClick={onReview}>
             <Glyph of="assistant" size={16} />{copy.reviewDrafts(pendingWords)}
           </button>
         )}
@@ -152,7 +154,7 @@ export default function Report({ study, state, comparison, far, instance, saved,
             <tbody>{rows.map(({ key, number, teeth, title, text, index, object }) => <tr key={key}><td>{number}</td><td>{Array.isArray(teeth) && teeth.length ? teeth.join(', ') : copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>
               {object?.points?.length ? (
                 <>
-                  <button type="button" className="ws-evidence-link" disabled={busy} title={copy.seeFigure(index + 1)}
+                  <button type="button" className="ws-evidence-link" disabled={busy} data-tip={copy.seeFigure(index + 1)}
                     aria-label={copy.seeFigure(index + 1) + ', ' + (title || text)}
                     onClick={() => setEvidence({ id: object.id, figure: index + 1, label: [title, text].filter(Boolean).join(' · ') })}>
                     {index + 1}<Glyph of="more" size={11} />
@@ -209,6 +211,7 @@ function Evidence({ state, evidence, onBack }) {
   useEffect(() => { alone.current.querySelector('button').focus({ preventScroll: true }); }, [alone]);
   return createPortal(
     <div className="ws ws-evidence" ref={alone} role="dialog" aria-modal="true" aria-label={copy.seeFigure(evidence.figure)}>
+      <WorkspaceTooltip root={alone} />
       <div className="ws-evidence-bar">
         <button type="button" className="ws-btn" onClick={onBack}><Glyph of="back" size={16} />{copy.backToReport}</button>
         <strong>{copy.figure} {evidence.figure}</strong>
@@ -265,7 +268,7 @@ function Figure({ figure, index, state, compared, changes, keep, onLeave }) {
             ? figure.parts.map((part) => <div key={`${part.side}${part.maximized || ''}`} style={{ width, height }}><SidePart state={state} compared={compared} objects={objects} part={part} figure={figure} /></div>)
             : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: figure.tiled ? width : wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
         </div>
-        {onLeave && <button type="button" className="ws-btn is-icon" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
+        {onLeave && <button type="button" className="ws-btn is-icon" aria-label={`${copy.leaveOut}: ${figure.title}`} data-tip={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
       </div>
       <figcaption>
         <strong>{copy.figure} {index + 1}. {figure.title}</strong>

@@ -6,11 +6,6 @@ import { formatKey } from '../toolRegistry.mjs';
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || '');
 export const Key = ({ of }) => <kbd className="ws-key">{of.split(' ').map((key) => formatKey(key, isMac)).join(', ')}</kbd>;
 
-/** Name of a control that shows only a sign. The rail decides when names appear. */
-export const Tip = ({ children, keys = null, detail }) => (
-  <span className="ws-tip" aria-hidden="true">{children}{keys && <Key of={keys} />}{detail && <small>{detail}</small>}</span>
-);
-
 /**
  * The one menu of the workspace: tools of a family, image controls, and what can
  * start at a spot in a picture. `anchor` is the control it belongs to, which may close it
@@ -92,7 +87,7 @@ export default function Menu({ label, items, left, top, anchor = null, onClose, 
           role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
           aria-checked={item.checked}
           className="ws-btn"
-          title={item.hint || undefined}
+          aria-description={item.hint || undefined} data-tip={item.disabled ? item.hint : undefined}
           disabled={item.disabled}
           onClick={() => { leave(); item.onPress(); }}
         >
@@ -129,10 +124,9 @@ export function DropButton({ glyph = null, label, text = null, items, hint = lab
   const name = text === null ? label : `${label}: ${text}`;
   const key = (
     <>
-      <button type="button" className={`ws-btn ${className}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={name} title={sign ? undefined : hint === label ? name : hint} disabled={disabled} onKeyDown={openMenuByArrow} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
+      <button type="button" className={`ws-btn ${className}`} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={name} data-tip={sign || text !== null || hint !== label ? label : undefined} aria-description={hint !== label ? hint : undefined} disabled={disabled} onKeyDown={openMenuByArrow} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
         {glyph && <Glyph of={glyph} size={18} />}{!sign && <span>{text ?? label}</span>}{glyph !== 'dots' && <Opens />}
       </button>
-      {sign && <Tip>{hint}</Tip>}
       {anchor && <Menu className={menuClassName} label={label} items={items} anchor={anchor} onClose={() => setAnchor(null)} />}
     </>
   );

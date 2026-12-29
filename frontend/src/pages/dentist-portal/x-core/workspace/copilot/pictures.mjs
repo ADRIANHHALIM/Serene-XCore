@@ -14,6 +14,7 @@ export const SIDE = 1200;
 const back = (direction) => direction.map((value) => -value);
 /** A flat picture through the scan at any angle, and the way between it and the patient. */
 const onFrame = (frame, image) => ({
+  axes: [frame.u, frame.v],
   toWorld: (x, y) => outOfFrame(frame, [x, y]), project: (point) => intoFrame(frame, point), image, pixel: [image.uSpacing, image.vSpacing], place: frame.centre,
 });
 

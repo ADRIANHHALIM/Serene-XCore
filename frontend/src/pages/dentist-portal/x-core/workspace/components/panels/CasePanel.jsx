@@ -8,6 +8,7 @@ import { isAbout } from '../../volume/radiograph.mjs';
 import { formatMm, t } from '../../strings.id.mjs';
 
 const copy = t.casePanel;
+const matterIcon = { arch: 'arch', scale: 'calibrate', local: 'folder' };
 const ORDER = ['implant', 'nerve', 'arch', 'joint', 'segment', 'distance', 'path', 'angle', 'axes', 'perio', 'probe', 'ellipse', 'region', 'brush', 'arrow', 'text', 'shape', 'keyview'];
 
 /** What the case holds, one line each. How a thing is set lives beside the thing itself. */
@@ -43,9 +44,10 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run, bar
             value={valueOf(object, volume)}
             matter={own[0]}
             about={isAbout(volume)}
-            meaning={own.map(matter => matterShown(matter, state)).join(' ')}
+            warnings={own.map((matter) => matterShown(matter, state))}
             hidden={hiddenIds.includes(object.id)}
             selected={object.id === selectedId}
+            inspecting={!bare && object.id === state.inspection?.id}
             fixed={readOnly || isPeerAnnotation(state, object) || (['implant', 'nerve'].includes(object.kind) && !canPlan)}
             dispatch={dispatch}
           />
@@ -59,17 +61,30 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run, bar
       {general.length > 0 && (
         <ul className="ws-general">
           {general.map((matter) => (
-            <li key={matter.id} title={matterShown(matter, state)}>
-              <Glyph of="open" size={16} /><span>{copy.general[matter.id]}</span>
-              {matter.actions.map((action) => <button key={action} type="button" className="ws-btn is-small" onClick={() => settle(matter, action, { dispatch, run, flat: volume.flat })}>{t.settle[action]}</button>)}
+            <li key={matter.id} aria-description={matterShown(matter, state)}>
+              <span><Glyph of={matterIcon[matter.id] || 'open'} size={17} />{copy.general[matter.id]}</span>
+              {matter.actions.map((action) => <button key={action} type="button" className="ws-btn" onClick={() => settle(matter, action, { dispatch, run, flat: volume.flat })}>{t.settle[action]}</button>)}
             </li>
           ))}
         </ul>
       )}
       {(objects.length === 0 || planning) && (
         <div className="ws-start">
-          {objects.length === 0 && <><h3>{copy.title}</h3><p className="ws-note">{readOnly ? copy.emptyReadOnly : copy.empty}</p></>}
-          {starts.map(([id]) => <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}><Glyph of={id} size={18} />{copy.start[id]}</button>)}
+          {objects.length === 0 && (
+            <div>
+              <h3>{copy.title}</h3>
+              <p className="ws-note">{readOnly ? copy.emptyReadOnly : copy.empty}</p>
+            </div>
+          )}
+          {starts.length > 0 && (
+            <div className="ws-start-actions">
+              {starts.map(([id]) => (
+                <button key={id} type="button" className={`ws-btn${id === 'implant' && planning ? ' is-plate' : ''}`} onClick={() => run(id)}>
+                  <Glyph of={id} size={17} />{copy.start[id]}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {hasMultipleAuthors ? groups.map(([authorId, items]) => {
@@ -89,8 +104,9 @@ export default function CasePanel({ state, dispatch, readOnly, canPlan, run, bar
   );
 }
 
-function Row({ object, name, value, matter, about, meaning, hidden, selected, fixed, dispatch }) {
+function Row({ object, name, value, matter, about, warnings, hidden, selected, inspecting, fixed, dispatch }) {
   const { id, kind, locked } = object;
+  const release = inspecting && !hidden;
   const [lit, pointing] = usePointing(id);
   const { createdByName, updatedByName, createdById, updatedById } = object.collaboration || {};
   const attribution = [
@@ -99,11 +115,13 @@ function Row({ object, name, value, matter, about, meaning, hidden, selected, fi
   ].filter(Boolean).join(' · ');
   const failing = matter?.tone === 'fail';
   const act = (glyph, label, onClick, props = {}) => (
-    <button type="button" className={`ws-btn is-icon is-quiet${glyph === 'trash' ? ' is-delete' : ''}`} aria-label={`${label}: ${name}`} title={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>
+    <button type="button" className={`ws-btn is-icon is-quiet${glyph === 'trash' ? ' is-delete' : ''}`} aria-label={`${label}: ${name}`} data-tip={label} onClick={onClick} {...props}><Glyph of={glyph} size={16} /></button>
   );
   return (
     <li className={`ws-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}${lit ? ' is-lit' : ''}`} {...pointing} data-matter={matter ? matter.tone || 'open' : undefined}>
-      <button type="button" className="ws-row-main" title={meaning || `${name}. ${t.bar.goTo}`} aria-current={selected || undefined} aria-label={[name, value, meaning].filter(Boolean).join('. ')} onClick={() => dispatch({ type: 'focus', id })}>
+      <button type="button" className="ws-row-main" data-tip={release ? t.bar.deselect : warnings[0] || t.bar.goTo}
+        aria-current={selected || undefined} aria-label={[name, value, ...warnings].filter(Boolean).join('. ')}
+        onClick={() => dispatch(release ? { type: 'select', id: null } : { type: 'focus', id })}>
         <Glyph of={kind} size={16} style={kind === 'segment' ? { color: SEGMENT_COLOURS[object.colour % SEGMENT_COLOURS.length] } : undefined} /><span>{name}
           {attribution && <small className="ws-result-author">{attribution}</small>}
         </span>

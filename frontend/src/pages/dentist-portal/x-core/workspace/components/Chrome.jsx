@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Glyph from './Glyph';
 import GlassLens, { reflectPointer } from './GlassLens';
-import Menu, { DropButton, Key, Tip } from './Menu';
+import Menu, { DropButton, Key } from './Menu';
 import { availableOptions, optionFor } from '../commandOptions.mjs';
 import { COMMANDS, getCommand } from '../toolRegistry.mjs';
 import { clampZoom, hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
-import { doubtsAbout, matterShown, nameOf as objectName, offeredScale, scaleText, settle, valueOf } from '../describe.mjs';
+import { doubtsAbout, matterShown, nameOf as objectName, offeredScale, settle, valueOf } from '../describe.mjs';
 import { mainAction, openMatters } from '../state/guidance.mjs';
 import { holdBack } from '../state/approval.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
@@ -33,11 +33,11 @@ export function Identity({ study, onBack, flat, children }) {
   const detail = [study.originalName || study.description, study.seriesDescription].filter((part) => part && part !== patient).join(', ');
   return (
     <div className="ws-study">
-      <div className="ws-tool"><button type="button" className="ws-cell" aria-label={t.back} onClick={onBack}><Glyph of="back" /></button><Tip>{t.back}</Tip></div>
-      <div className="ws-identity" title={[patient, detail].filter(Boolean).join('. ')}>
-        <h1>{patient}</h1>
+      <div className="ws-tool"><button type="button" className="ws-cell" aria-label={t.back} data-tip="" onClick={onBack}><Glyph of="back" /></button></div>
+      <div className="ws-identity">
+        <h1 data-tip={patient} data-tip-clipped="">{patient}</h1>
         <div className="ws-meta">
-          <p><span>{flat ? t.toolbar.picture : t.toolbar.scan}</span>{detail && <span>{detail}</span>}</p>
+          <p><span>{flat ? t.toolbar.picture : t.toolbar.scan}</span>{detail && <span data-tip={detail} data-tip-clipped="">{detail}</span>}</p>
           {children}
         </div>
       </div>
@@ -49,8 +49,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
   const main = mainAction(state, { readOnly, canPlan, approval });
   const icon = (id, props = {}) => (
     <div className="ws-tool">
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} onClick={() => run(id)} {...props}><Glyph of={optionFor(id).glyph} /></button>
-      <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} data-tip="" data-tip-keys={getCommand(id).key} onClick={() => run(id)} {...props}><Glyph of={optionFor(id).glyph} /></button>
     </div>
   );
   return (
@@ -72,17 +71,16 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         <div className="ws-utilities" onPointerMove={reflectPointer}>
           {icon('palette')}
           <div className="ws-tool">
-            <button type="button" className="ws-cell ws-focus" aria-pressed={focusMode}
+            <button type="button" className="ws-cell ws-focus" data-tip="" data-tip-keys={getCommand('focusMode').key} aria-pressed={focusMode}
               aria-label={focusMode ? t.toolbar.exitFocus : nameOf('focusMode')} onClick={() => run('focusMode')}>
               <Glyph of={focusMode ? 'exitFocus' : 'focusMode'} />
               {focusMode && <span>{t.toolbar.exitFocus}</span>}
             </button>
-            <Tip keys={getCommand('focusMode').key}>{focusMode ? t.toolbar.exitFocus : nameOf('focusMode')}</Tip>
           </div>
           {!focusMode && !readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
         </div>
         {!focusMode && approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
-        {!focusMode && <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} aria-label={nameOf('report')} onClick={() => run('report')}><Glyph of="report" size={18} /><span>{nameOf('report')}</span></button>}
+        {!focusMode && <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} data-tip="" data-tip-keys={getCommand('report').key} aria-label={nameOf('report')} onClick={() => run('report')}><Glyph of="report" size={18} /><span>{nameOf('report')}</span></button>}
       </div>
     </header>
   );
@@ -109,7 +107,7 @@ function LayoutControls({ state, run, compare }) {
           <div key={command.id} className="ws-tool">
             <button type="button" role="radio" aria-checked={!compare?.active && layout === command}
               tabIndex={(layout ?? LAYOUT_COMMANDS[0]) === command ? 0 : -1}
-              aria-label={nameOf(command.id)} aria-keyshortcuts={command.key} title={`${nameOf(command.id)} (${command.key})`} className="ws-cell" onClick={() => run(command)}>
+              aria-label={nameOf(command.id)} aria-keyshortcuts={command.key} data-tip={t.toolbar.labels[command.id]} data-tip-keys={command.key} className="ws-cell" onClick={() => run(command)}>
               <Glyph of={command.id} size={22} />
               <span>{t.toolbar.labels[command.id]}</span>
             </button>
@@ -131,7 +129,7 @@ function ImageControls({ state, dispatch, run, compare }) {
       {!volume.flat && (
         <button type="button" className="ws-cell" aria-pressed={state.crosshairVisible}
           aria-label={nameOf('crosshairVisible')} aria-keyshortcuts="x"
-          title={nameOf('crosshairVisible') + ' (X)'} onClick={() => run('crosshairVisible')}>
+          data-tip={state.crosshairVisible ? t.toolbar.hideLines : t.toolbar.showLines} data-tip-keys="x" onClick={() => run('crosshairVisible')}>
           <Glyph of="crosshairVisible" size={18} />
         </button>
       )}
@@ -149,7 +147,7 @@ function ImageControls({ state, dispatch, run, compare }) {
       />
       {volume.flat && <FilterControl filter={filter} dispatch={dispatch} />}
       <button type="button" className="ws-cell" aria-label={nameOf('resetViews')}
-        title={t.commands.resetViews[1]} onClick={() => run('resetViews')}>
+        data-tip="" data-tip-keys={getCommand('resetViews').key} onClick={() => run('resetViews')}>
         <Glyph of="resetViews" size={18} />
       </button>
     </div>
@@ -174,7 +172,7 @@ function FilterControl({ filter, dispatch }) {
 }
 
 /** There only when this patient has something to compare with. */
-const Beside = ({ compare, run }) => <div className="ws-tool"><button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} title={nameOf('compare')} className="ws-cell" onClick={() => run('compare')}><Glyph of="compare" size={22} /></button></div>;
+const Beside = ({ compare, run }) => <div className="ws-tool"><button type="button" aria-pressed={compare.active} aria-label={nameOf('compare')} data-tip="" className="ws-cell" onClick={() => run('compare')}><Glyph of="compare" size={22} /></button></div>;
 
 /** Sends a student's work, or says where it stands. The rest is in its panel. */
 function Submission({ approval: { submission, submit }, save, open }) {
@@ -182,7 +180,7 @@ function Submission({ approval: { submission, submit }, save, open }) {
   const sends = !status || status === 'revision_requested';
   const held = sends && holdBack(save.status);
   const name = status ? (status === 'revision_requested' ? t.approval.resend : t.approval.status[status]) : t.approval.send;
-  return <button type="button" className="ws-btn ws-submit" data-status={status} disabled={Boolean(held)} title={held ? t.approval.held[held] : undefined} onClick={sends ? submit : open}><Glyph of="approval" size={18} /><span>{name}</span></button>;
+  return <button type="button" className="ws-btn ws-submit" data-status={status} disabled={Boolean(held)} data-tip={held ? t.approval.held[held] : name} onClick={sends ? submit : open}><Glyph of="approval" size={18} /><span>{name}</span></button>;
 }
 
 export function createHoverStore() {
@@ -216,7 +214,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
     : notification
       ? <>{notification.text ?? notification}{notification.undo && <> <button type="button" className="ws-link" onClick={() => run('undo')}>{t.clear.undo}</button></>}</>
       : !resting && <><strong>{nameOf(kind)}</strong>{keepTool && ` (${t.status.keep})`}{hint && `: ${hint}`}{reading?.keyed && <span className="ws-message-line">{t.status.keyed}</span>}</>;
-  const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" title={text}><Glyph of={glyph} size={16} />{text}{extra}</span>;
+  const warn = (text, glyph = 'warn', extra = null) => <span className="is-warn" data-tip={text} data-tip-clipped=""><Glyph of={glyph} size={16} />{text}{extra}</span>;
   return (
     <footer className="ws-status">
       {focusMode ? volume.flat && (
@@ -256,7 +254,7 @@ function ZoomControl({ state: { volume, view: { zoom } }, dispatch }) {
   const step = (factor, glyph, label) => {
     const next = clampZoom(zoom * factor);
     return (
-      <button type="button" aria-label={label} title={label} disabled={next === zoom} onClick={() => dispatch({ type: 'view', zoom: next })}>
+      <button type="button" aria-label={label} data-tip="" disabled={next === zoom} onClick={() => dispatch({ type: 'view', zoom: next })}>
         <Glyph of={glyph} size={16} />
       </button>
     );
@@ -265,7 +263,7 @@ function ZoomControl({ state: { volume, view: { zoom } }, dispatch }) {
   return (
     <div className="ws-zoom" role="group" aria-label={nameOf('zoom')}>
       {step(1 / 1.25, 'minus', t.toolbar.zoomOut)}
-      <button type="button" aria-label={t.toolbar.fit} title={t.toolbar.fit} onClick={fit}>{formatNumber(zoom * 100, 0)}%</button>
+      <button type="button" aria-label={t.toolbar.fit} data-tip="" onClick={fit}>{formatNumber(zoom * 100, 0)}%</button>
       {step(1.25, 'plus', t.toolbar.zoomIn)}
     </div>
   );
@@ -280,7 +278,7 @@ function TopMatter({ state, dispatch, run, readOnly, bare, comparing }) {
   const [action] = first.actions;
   return (
     <span className={`ws-top-matter${failing ? ' is-warn' : ''}`}>
-      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span title={matterShown(first, state)}>{matterShown(first, state)}</span>
+      <Glyph of={failing ? 'warn' : 'open'} size={16} /><span data-tip={matterShown(first, state)} data-tip-clipped="">{matterShown(first, state)}</span>
       {!readOnly && action && <button type="button" className="ws-link" onClick={() => settle(first, action, { dispatch, run, flat: state.volume.flat })}>{t.settle[action]}</button>}
       {others.length > 0 && <button type="button" className="ws-link" onClick={() => { if (state.panel !== 'case') dispatch({ type: 'panel', panel: 'case' }); }}>{t.status.more(others.length)}</button>}
     </span>
@@ -291,8 +289,9 @@ function TopMatter({ state, dispatch, run, readOnly, bare, comparing }) {
 function ScaleState({ volume, readOnly, run, saveScale }) {
   const { scale } = volume;
   const offer = readOnly ? null : offeredScale(volume);
+  const accuracy = !scale ? 'none' : scale.upright ? 'upright' : scale.exact ? 'exact' : 'about';
   return (
-    <span className="ws-scale-state" title={scaleText(volume)}>
+    <span className="ws-scale-state" data-tip={t.status.scaleTip[accuracy]}>
       {scale && !scale.exact && '≈ '}{t.status.scale[scale?.source || 'none']}
       {offer && <button type="button" className="ws-link" onClick={() => saveScale({ ...offer, sameSize: true })}>{t.info.borrowScale}</button>}
       {!scale && !readOnly && <button type="button" className="ws-link" onClick={() => run('calibrate')}>{t.settle.calibrate}</button>}
@@ -408,7 +407,17 @@ export function ShortcutHelp({ state: { volume: { flat } }, readOnly, canPlan, r
   const section = (title, commands) => (
     <>
       <h3>{title}</h3>
-      {commands.map(({ id, name, keys, hint }) => <div key={id} title={hint}><span>{name}</span>{keys && <Key of={keys} />}</div>)}
+      {commands.map(({ id, name, keys, hint }) => {
+        const label = <><span>{name}</span>{keys && <Key of={keys} />}</>;
+        return hint ? (
+          <details key={id}>
+            <summary>{label}</summary>
+            <p>{hint}</p>
+            {id === 'joint' && <><p>{t.bar.spacesHint}</p><p>{t.bar.whereHint}</p></>}
+            {id === 'implant' && <><p>{t.bar.topHint}</p>{flat && <p>{t.bar.projection}</p>}</>}
+          </details>
+        ) : <div key={id}>{label}</div>;
+      })}
     </>
   );
   return (

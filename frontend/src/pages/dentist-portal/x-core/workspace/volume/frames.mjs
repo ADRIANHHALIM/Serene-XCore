@@ -73,6 +73,39 @@ export function cutFrame(volume, [a, b], [right, down], offsetMm = 0) {
   return { centre: move(a.map((value, axis) => (value + b[axis]) / 2), n, offsetMm), u: wide, v, n, widthMm: side, heightMm: side };
 }
 
+/** Reslice through the annotation, never flatten it onto an unrelated anatomical plane.
+ * Older records have only points. For a line there are many possible planes through it,
+ * so use an upright section containing the line and identify it as reconstructed. */
+export function inspectionFrame(volume, { points, sliceAxes }) {
+  const [origin] = points;
+  let [u, v] = sliceAxes || [];
+  const original = u && v && Math.abs(Math.hypot(...u) - 1) <= 1e-5 && Math.abs(Math.hypot(...v) - 1) <= 1e-5 && Math.abs(dot(u, v)) <= 1e-5;
+  if (!original) {
+    const vectors = points.map((point) => minus(point, origin));
+    const longest = (list) => list.reduce((a, b) => Math.hypot(...a) > Math.hypot(...b) ? a : b);
+    const line = unit(longest(vectors));
+    if (!Math.hypot(...line)) return null;
+    const down = flatDirection(volume, [0, 0, -1]);
+    let normal = longest(vectors.map((vector) => cross(line, vector)));
+    if (Math.hypot(...normal) < 1e-5) normal = cross(line, down);
+    if (Math.hypot(...normal) < 1e-5) normal = cross(line, flatDirection(volume, [1, 0, 0]));
+    const vertical = cross(down, unit(normal));
+    u = Math.hypot(...vertical) > 1e-5 ? unit(vertical) : line;
+    v = unit(cross(normal, u));
+  }
+  const n = unit(cross(u, v));
+  const frame = { centre: origin, u, v, n };
+  const local = points.map((point) => intoFrame(frame, point));
+  if (local.some(([, , off]) => Math.abs(off) > 0.01)) return null;
+  const bounds = [0, 1].map((i) => {
+    const values = local.map((point) => point[i]);
+    const [a, b] = [Math.min(...values), Math.max(...values)];
+    return { centre: (a + b) / 2, span: b - a };
+  });
+  const side = Math.min(120, Math.max(24, ...bounds.map(({ span }) => span * 1.5)));
+  return { ...frame, original: Boolean(original), centre: outOfFrame(frame, bounds.map((axis) => axis.centre)), widthMm: side, heightMm: side };
+}
+
 /** How the pixels of slice `n` relate to the scan. Shared with the other examination. */
 export function sliceGeometry(volume, plane, n) {
   const [cu, cv] = [(plane.width - 1) / 2, (plane.height - 1) / 2];

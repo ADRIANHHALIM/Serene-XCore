@@ -200,7 +200,12 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
       const on = picture(name);
       identity(side, target, words); // what it would refuse, it refuses before anything is drawn
       await act({ kind, points: spots, ...showing(on, middleOf({ points: spots })) }, signal);
-      return propose(side, { ...identity(sideFor(side.exam), target, words), kind, planeId: on.planeId, points: kind === 'ellipse' ? ellipseEnds(...points).map(on.toWorld) : spots, ...(kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}) }, on);
+      return propose(side, {
+        ...identity(sideFor(side.exam), target, words), kind, planeId: on.planeId,
+        ...(on.axes ? { sliceAxes: on.axes } : {}),
+        points: kind === 'ellipse' ? ellipseEnds(...points).map(on.toWorld) : spots,
+        ...(kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}),
+      }, on);
     },
 
     async implant({ kind, side, name, points = [], target, words, signal }) {

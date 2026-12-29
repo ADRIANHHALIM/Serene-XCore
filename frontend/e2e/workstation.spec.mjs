@@ -68,6 +68,60 @@ for (const query of ['flat', 'readonly', '']) {
   });
 }
 
+test('tooltip keeps the action short, distinguishes variants and leaves instructions in help', async ({ page }) => {
+  const errors = await open(page);
+  const measure = page.locator('[data-tool=distance] .ws-cell');
+  const variants = page.locator('[data-tool=distance] .ws-more');
+  const tip = page.getByRole('tooltip');
+  await expect(page.locator('.ws [title]')).toHaveCount(0);
+  await measure.hover();
+  await expect(tip).toHaveCount(0);
+  await expect(tip.locator('span')).toHaveText('Ukur jarak');
+  await expect(tip.locator('kbd')).toHaveText('D');
+  await tip.hover();
+  await page.waitForTimeout(180);
+  await expect(tip).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
+  await variants.hover();
+  await expect(tip).toHaveText('Varian alat');
+  await variants.click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(tip).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('?');
+  const guide = page.locator('.ws-help details').filter({ hasText: 'Ukur jarak' });
+  await expect(guide.locator('p')).toBeHidden();
+  await guide.locator('summary').click();
+  await expect(guide.locator('p')).toContainText('Klik dua titik');
+  await page.keyboard.press('Escape');
+  expect(errors).toEqual([]);
+});
+
+test('tooltip follows keyboard focus, explains disabled actions and stays within the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const errors = await open(page, 'flat');
+  const tip = page.getByRole('tooltip');
+  const history = page.locator('.ws-history');
+  await history.getByRole('button', { name: 'Urungkan' }).hover();
+  await expect(tip).toHaveText('Belum ada perubahan');
+  expect((await tip.boundingBox()).x).toBeGreaterThanOrEqual(8);
+  await page.keyboard.press('d');
+  const distance = page.locator('[data-tool=distance] .ws-cell');
+  await expect(distance).toHaveAttribute('aria-pressed', 'true');
+  await distance.focus();
+  await expect(tip.locator('span')).toHaveText('Ukur jarak');
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
+  await expect(distance).toBeFocused();
+  await expect(distance).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Tab');
+  await expect(tip).toHaveText('Varian alat');
+  await page.setViewportSize({ width: 980, height: 760 });
+  await expect(tip).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('saved views and image captures use distinct, consistent icons', async ({ page }) => {
   const errors = await open(page, 'flat');
   const save = page.getByRole('button', { name: 'Simpan tampilan', exact: true });
@@ -472,6 +526,18 @@ test('measure, review, undo and redo on a synthetic image', async ({ page }) => 
   await expect(page.locator('.ws-bar')).toBeVisible();
   await expect(result.locator('output')).toBeVisible();
   if (process.env.WORKSTATION_SCREENSHOTS) await page.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/measurement.png' });
+  const dismiss = page.getByRole('button', { name: 'Lepas pilihan', exact: true });
+  const line = page.locator('.ws-overlay .ws-mark').first();
+  const geometry = await line.getAttribute('d');
+  await dismiss.click();
+  await expect(page.locator('.ws-bar')).toHaveCount(0);
+  await expect(line).toHaveAttribute('d', geometry);
+  await expect(page.locator('.ws-overlay .ws-label rect')).toBeVisible();
+  await result.click();
+  await expect(dismiss).toBeVisible();
+  await result.press('Enter');
+  await expect(dismiss).toHaveCount(0);
+  await expect(result).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 
@@ -533,6 +599,288 @@ test('read-only CBCT modes keep the empty views informational', async ({ page })
   for (const key of ['2', '3', '6']) {
     await page.keyboard.press(key);
     await expect(page.locator('.ws-pane.is-empty button')).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
+async function openCopilot(page, calls) {
+  await page.route('**/copilot/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/models')) return route.fulfill({ json: {
+      provider: 'codex', providers: [{ id: 'codex', enabled: true }],
+      models: [{ id: 'sample', name: 'Sample', efforts: ['low'] }],
+    } });
+    if (path.endsWith('/ask')) {
+      const events = [{ type: 'start' }, ...calls().map((call, i) => ({ ...call, call: String(i) })),
+        { type: 'text', text: 'Selesai.' }, { type: 'done' }];
+      return route.fulfill({ contentType: 'application/x-ndjson', body: events.map((e) => JSON.stringify(e)).join('\n') });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.locator('[data-panel=copilot]').click();
+  const panel = page.locator('#ws-copilot');
+  await expect(panel.locator('.ws-talk-start')).toBeVisible();
+  return panel;
+}
+
+test('Copilot shows the actual navigation, folds long runs and keeps rejected steps accessible', async ({ page }) => {
+  const errors = await open(page);
+  const show = (layout) => ({ type: 'call', name: 'show', args: { screen: { layout } } });
+  let layouts = ['mpr', 'volume', 'mpr'];
+  const panel = await openCopilot(page, () => layouts.map(show));
+  const send = async (question) => {
+    await panel.locator('textarea').fill(question);
+    await panel.locator('textarea').press('Enter');
+    const turn = panel.locator('.ws-turn').filter({ hasText: question });
+    await expect(turn).toHaveAttribute('aria-busy', 'false');
+    return turn.locator('.ws-trail');
+  };
+  const trail = await send('Buka 3D dan kembali.');
+  await expect(trail.locator('summary')).toContainText('3 langkah');
+  await expect(trail.locator('ol')).toBeHidden();
+  await expect(panel.getByText('Selesai.', { exact: true })).toBeVisible();
+  await trail.locator('summary').press('Enter');
+  await expect(trail.locator('ol')).toBeVisible();
+  await expect(trail.locator('.ws-step-title')).toHaveText(['Menampilkan MPR', 'Beralih ke Volume 3D', 'Kembali ke MPR']);
+  await page.keyboard.press('Space');
+  await expect(trail.locator('ol')).toBeHidden();
+  layouts = ['mpr', 'volume', 'mpr', 'volume', 'mpr'];
+  const long = await send('Urutan panjang.');
+  await expect(long.locator('ol')).toBeHidden();
+  await long.locator('summary').click();
+  await expect(long.locator('.ws-step-title')).toHaveCount(5);
+  layouts = ['unknown', 'mpr'];
+  const recovered = await send('Coba lagi.');
+  await expect(recovered.locator('summary').first()).toContainText('1 ditolak');
+  await recovered.locator('summary').first().click();
+  await recovered.locator('.ws-step-error summary').press('Space');
+  await expect(recovered.locator('.ws-step-error p')).toBeVisible();
+  await expect(recovered.locator('.ws-step-error p')).toBeInViewport();
+  await expect(recovered.locator('.ws-step-title').last()).toContainText('Menampilkan MPR');
+  expect(errors).toEqual([]);
+});
+
+test('the drawing hotspot follows the image and yields to keyboard, pan and refused surfaces', async ({ page }) => {
+  const errors = await open(page);
+  const axial = page.locator('[data-surface=axial]');
+  const zone = axial.locator('.ws-draw-zone');
+  await expect(zone).toHaveCount(0);
+  await page.locator('[data-tool=distance] .ws-cell').click();
+  await expect(zone).toBeVisible();
+  const cursorAt = (x) => axial.evaluate((el, position) => {
+    const box = el.getBoundingClientRect();
+    return getComputedStyle(document.elementFromPoint(box.x + box.width * position, box.y + box.height / 2)).cursor;
+  }, x);
+  const aim = axial.locator('.ws-pointer-aim');
+  const bounds = await axial.boundingBox();
+  const x = Math.round(bounds.x + bounds.width / 2 + 22);
+  const y = Math.round(bounds.y + bounds.height / 2 - 25);
+  await page.mouse.move(x, y);
+  await expect(aim).toBeVisible();
+  const mark = await aim.boundingBox();
+  expect(mark.x + mark.width / 2).toBeCloseTo(x);
+  expect(mark.y + mark.height / 2).toBeCloseTo(y);
+  expect(await cursorAt(0.5)).toBe('none');
+  if (process.env.WORKSTATION_SCREENSHOTS) await axial.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/aim-pointer.png' });
+  await page.mouse.move(bounds.x + 8, y);
+  await expect(aim).toBeHidden();
+  expect(await cursorAt(0.05)).toBe('not-allowed');
+  await page.keyboard.down('Space');
+  await expect(zone).toHaveCount(0);
+  expect(await cursorAt(0.5)).toBe('grab');
+  await page.keyboard.up('Space');
+  await expect(zone).toBeVisible();
+  await axial.focus();
+  if (!await axial.locator('.ws-aim:not(.ws-pointer-aim)').count()) await page.keyboard.press('Enter');
+  await expect(axial.locator('.ws-aim:not(.ws-pointer-aim)')).toBeVisible();
+  await expect(zone).toHaveCount(0);
+  await axial.hover();
+  await expect(zone).toBeVisible();
+  const before = await zone.boundingBox();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up('Control');
+  await expect.poll(async () => (await zone.boundingBox()).width).toBeGreaterThan(before.width);
+  await page.locator('[data-tool=implant] .ws-cell').click();
+  await expect(zone).toHaveCount(0);
+  await expect(axial).toHaveCSS('cursor', 'not-allowed');
+  await expect(page.getByRole('radio', { name: /panoramik/ })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.ws-draw-zone')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Copilot aims on a draft without taking over the user tool or intercepting clicks', async ({ page }) => {
+  const errors = await open(page, 'flat');
+  const panel = await openCopilot(page, () => [
+    { type: 'call', name: 'look', args: { view: 'photo' } },
+    { type: 'call', name: 'draw', args: { kind: 'distance', picture: 'p1', points: [[400, 550], [800, 650]] } },
+  ]);
+  await panel.locator('textarea').fill('Uji draf lokal');
+  await panel.locator('textarea').press('Enter');
+  await expect(page.locator('.ws-hand-aim')).toBeVisible();
+  await expect(page.locator('.ws-hand')).toHaveCSS('pointer-events', 'none');
+  await expect(page.locator('[data-tool=select] .ws-cell')).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.locator('.ws-turn')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('.ws-hand')).toHaveCount(0);
+  await expect(page.locator('.ws-proposed .ws-mark').first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('empty results actions align and reflow as the panel is resized', async ({ page }) => {
+  const errors = await open(page);
+  await page.keyboard.press('2');
+  await page.locator('[data-panel=case]').click();
+  const panel = page.locator('#ws-panel');
+  const measure = panel.getByRole('button', { name: 'Ukur jarak' });
+  const plan = panel.getByRole('button', { name: 'Tempatkan implan' });
+  await expect(plan).toBeVisible();
+  const bounds = async () => {
+    const [a, b] = await Promise.all([measure.boundingBox(), plan.boundingBox()]);
+    expect(a.height).toBe(b.height);
+    expect(a.width).toBe(b.width);
+    expect(await panel.locator('.ws-panel-body').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    return [a, b];
+  };
+  const [first, second] = await bounds();
+  expect(first.x).toBe(second.x);
+  expect(first.y + first.height).toBeLessThan(second.y);
+  await panel.getByRole('button', { name: 'Perlebar' }).click();
+  const [left, right] = await bounds();
+  expect(left.y).toBe(right.y);
+  expect(left.x + left.width).toBeLessThan(right.x);
+  await plan.click();
+  await expect(page.locator('[data-tool=implant] .ws-cell')).toHaveAttribute('aria-pressed', 'true');
+  await measure.click();
+  await expect(page.locator('[data-tool=distance] .ws-cell')).toHaveAttribute('aria-pressed', 'true');
+  expect(errors).toEqual([]);
+});
+
+test('focus results from comprehensive analysis', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const errors = await open(page);
+  const panel = await openCopilot(page, () => [
+    { type: 'call', name: 'look', args: { view: 'axial' } },
+    { type: 'call', name: 'draw', args: { kind: 'arrow', picture: 'p1', note: 'Titik tepi', points: [[1000, 520], [1140, 570]] } },
+    { type: 'call', name: 'draw', args: { kind: 'distance', picture: 'p1', note: 'Garis tengah', points: [[410, 600], [790, 600]] } },
+    { type: 'call', name: 'look', args: { view: 'cut', line: { picture: 'p1', from: [330, 330], to: [870, 870] } } },
+    { type: 'call', name: 'draw', args: { kind: 'arrow', picture: 'p2', note: 'Titik oblik', points: [[320, 400], [690, 700]] } },
+    { type: 'call', name: 'look', args: { view: 'sagittal' } },
+    { type: 'call', name: 'draw', args: { kind: 'arrow', picture: 'p3', note: 'Titik kedua', points: [[760, 720], [690, 700]] } },
+  ]);
+  await panel.locator('.ws-talk-start button').first().click();
+  await expect(panel.locator('.ws-turn')).toHaveAttribute('aria-busy', 'false');
+  await panel.locator('.ws-review-group summary').click();
+  const oblique = page.locator('[data-surface=oblique]');
+  await panel.locator('.ws-draft-main').filter({ hasText: 'Titik oblik' }).click();
+  await expect(oblique.locator('.ws-proposed .is-selected .ws-mark').first()).toBeVisible();
+  await panel.locator('.ws-drafts-all button').last().click();
+  await page.locator('[data-panel=case]').click();
+  const rows = page.locator('.ws-results .ws-row-main');
+  await expect(rows).toHaveCount(4);
+  const row = (name) => rows.filter({ hasText: name });
+  const clear = async (surface) => {
+    const pane = page.locator(`[data-surface="${surface}"]`);
+    await expect(pane.locator('.is-selected .ws-label rect')).toBeVisible();
+    await expect(page.locator('.ws-bar')).toBeVisible();
+    await expect.poll(() => pane.evaluate((node) => {
+      const bar = node.closest('.ws-stage').querySelector('.ws-bar').getBoundingClientRect();
+      const bounds = node.getBoundingClientRect();
+      const parts = node.querySelectorAll('.is-selected :is(.ws-hit, .ws-label rect)');
+      return parts.length > 1 && [...parts].every((part) => {
+        const r = part.getBoundingClientRect();
+        const inside = r.left >= bounds.left && r.right <= bounds.right && r.top >= bounds.top && r.bottom <= bounds.bottom;
+        return inside && (r.right < bar.left || r.left > bar.right || r.bottom < bar.top || r.top > bar.bottom);
+      });
+    })).toBe(true);
+  };
+  await row('Garis tengah').click();
+  await clear('axial');
+  await clear('coronal');
+  const released = async () => {
+    await expect(page.locator('.ws-bar')).toHaveCount(0);
+    await expect(page.locator('.ws-results .is-selected, .ws-overlay .is-selected')).toHaveCount(0);
+    await expect(oblique).toHaveCount(0);
+    await expect(rows).toHaveCount(4);
+  };
+  await page.locator('.ws-layout-picker').click();
+  await page.getByRole('menuitemradio', { name: 'Volume 3D' }).click();
+  await expect(page.locator('.ws-stage .is-volume')).toBeVisible();
+  await released();
+  await row('Garis tengah').click();
+  await clear('axial');
+  // Move the toolbar onto the second projection. The saved preference must yield to the mark.
+  const grip = page.locator('.ws-bar .ws-grip');
+  const start = await grip.boundingBox();
+  const target = await page.locator('[data-surface=coronal] .is-selected .ws-label rect').boundingBox();
+  await page.mouse.move(start.x + 5, start.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(target.x - 20, target.y);
+  await page.mouse.up();
+  await clear('coronal');
+  await row('Titik oblik').click();
+  await clear('oblique');
+  if (process.env.WORKSTATION_SCREENSHOTS) await page.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/review-oblique.png' });
+  await oblique.locator('.ws-pane-tools button').click();
+  await expect(page.locator('.ws-stage .ws-pane')).toHaveCount(1);
+  await row('Titik kedua').click();
+  await expect(oblique).toHaveCount(0);
+  await expect(page.locator('.ws-stage .is-volume')).toBeVisible();
+  await clear('sagittal');
+  await row('Titik tepi').click();
+  await clear('axial');
+  await page.locator('.ws-results .is-selected .ws-row-acts button').first().click();
+  await page.getByRole('button', { name: 'Anotasi dan rencana', exact: true }).click();
+  await expect(page.locator('.ws-overlay .is-selected')).toHaveCount(0);
+  await row('Titik tepi').press('Enter');
+  await clear('axial');
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ width, height: 768 });
+    await row('Titik oblik').click();
+    await clear('oblique');
+    const bar = page.locator('.ws-bar');
+    if (process.env.WORKSTATION_SCREENSHOTS) await page.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/review-' + width + '.png' });
+    await expect.poll(() => bar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    if (width === 1024) await row('Titik oblik').click();
+    else await bar.getByRole('button', { name: 'Lepas pilihan' }).click();
+    await released();
+  }
+  await row('Titik oblik').press('Enter');
+  await clear('oblique');
+  await page.keyboard.press('Escape');
+  await released();
+  expect(errors).toEqual([]);
+});
+
+test('panel grips resize and reset both inspectors by pointer and keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  const errors = await open(page);
+  await openCopilot(page, () => []);
+  await page.locator('[data-panel=case]').click();
+  for (const id of ['ws-panel', 'ws-copilot']) {
+    const edge = page.locator(`.ws-edge[aria-controls="${id}"]`);
+    const panel = page.locator('#' + id);
+    const width = () => panel.evaluate((el) => el.offsetWidth);
+    const initial = await width();
+    await expect(edge).toHaveAttribute('aria-valuenow', String(initial));
+    await edge.hover();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toBeVisible();
+    await expect(tip).toContainText('Klik dua kali');
+    if (process.env.WORKSTATION_SCREENSHOTS) await page.screenshot({ path: process.env.WORKSTATION_SCREENSHOTS + '/' + id + '-grip.png' });
+    const box = await edge.boundingBox();
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 42, box.y + box.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(width).toBe(initial + 42);
+    await edge.dblclick();
+    await expect.poll(width).toBe(initial);
+    await edge.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(width).toBe(initial + 16);
+    await page.keyboard.press('Enter');
+    await expect.poll(width).toBe(initial);
   }
   expect(errors).toEqual([]);
 });

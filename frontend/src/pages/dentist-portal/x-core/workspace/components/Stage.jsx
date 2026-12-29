@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { arrangePanes, sectionCells } from '../volume/arrange.mjs';
 import { chosenImplant, visiblePanes } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
-import { AlignedPane, JointPane, JointsStart, PanoPane, PicturePane, SectionsPane, SlicePane } from './Panes';
+import { AlignedPane, JointPane, JointsStart, ObliquePane, PanoPane, PicturePane, SectionsPane, SlicePane } from './Panes';
 import ObjectBar, { createPlaces } from './ObjectBar';
 import VolumePane from './VolumePane';
 
@@ -61,6 +61,7 @@ export default function Stage({ state, dispatch, lut, readOnly, canPlan = false,
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {
     image: (rect) => <PicturePane {...common} pane={rect} />,
+    oblique: (rect) => <ObliquePane {...common} pane={rect} />,
     volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane capturing={capturing} renderWidth={volumeWidth} state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
     pano: (rect) => <PanoPane {...common} pane={rect} sectionOffsets={rects.sections ? offsets : [0]} />,
     sections: (rect) => <SectionsPane {...common} pane={rect} sectionOffsets={offsets} sectionScale={sectionScale} />,
@@ -71,7 +72,7 @@ export default function Stage({ state, dispatch, lut, readOnly, canPlan = false,
   };
 
   return (
-    <main ref={stageRef} className={`ws-stage${still ? ' is-still' : ''}`}>
+    <main ref={stageRef} className={`ws-stage${still ? ' is-still' : ''}`} data-inspecting={state.inspection && !state.selectedOn ? '' : undefined}>
       {size.width > 0 && panes.map((pane) => !(awaitingImplant && pane === 'along') && (
         <div key={pane} className="ws-slot" style={rects[pane]}>
           {pictures[pane]?.(rects[pane]) || (

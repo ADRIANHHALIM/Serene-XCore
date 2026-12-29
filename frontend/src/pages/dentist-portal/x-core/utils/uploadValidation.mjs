@@ -147,11 +147,16 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
     };
   }
 
-  if (totalBytes > maxBytes) {
+  // Each FormData file requires at least "Content-Disposition: form-data; " (32 bytes).
+  // Bound only guaranteed overhead. The browser chooses the actual boundary.
+  const cannotFitBody = totalBytes + 32 * validFiles.length > MAX_UPLOAD_BYTES;
+  if (totalBytes > maxBytes || cannotFitBody) {
     return {
       ok: false,
       errorCode: 'exceeds_server_limit',
-      errorMessage: `Selection size (${formatStorageSize(totalBytes)}) exceeds the maximum upload limit of ${formatStorageSize(maxBytes)}.`,
+      errorMessage: cannotFitBody
+        ? `Files and multipart headers exceed the upload limit of ${formatStorageSize(MAX_UPLOAD_BYTES)}.`
+        : `Selection size (${formatStorageSize(totalBytes)}) exceeds the maximum upload limit of ${formatStorageSize(maxBytes)}.`,
       validFiles,
       ignoredFiles,
       ignoredBytes,

@@ -46,3 +46,11 @@ test('keeps original Morita metadata and rejects selections with only unsupporte
     ['photo_proc.txt', 'slice.bmp'],
   );
 });
+
+test('avoids transfers that cannot fit even minimal multipart headers', () => {
+  const limit = 512 * 1024 * 1024;
+  assert.equal(prepareUploadSelection([file('a.vol', limit - 1024)]).ok, true);
+  assert.equal(prepareUploadSelection([file('a.vol', limit)]).ok, false);
+  assert.equal(prepareUploadSelection([file('a.vol', limit - 40), file('b.dcm', 1)]).ok, false);
+  assert.equal(prepareUploadSelection([file('a.vol', 700)], { maxBytes: 700 }).ok, true);
+});

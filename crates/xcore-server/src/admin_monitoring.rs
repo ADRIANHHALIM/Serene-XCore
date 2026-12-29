@@ -9,6 +9,13 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
+pub(crate) fn pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
+    let page = page.unwrap_or(1).max(1);
+    let page_size = page_size.unwrap_or(25).clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    (page, page_size, offset)
+}
+
 pub const DEFAULT_OVERVIEW_DAYS: i32 = 30;
 pub const MAX_OVERVIEW_DAYS: i32 = 365;
 

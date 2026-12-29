@@ -12,9 +12,6 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
-const DEFAULT_PAGE_SIZE: i64 = 25;
-const MAX_PAGE_SIZE: i64 = 100;
-
 #[derive(Debug, Deserialize)]
 pub struct AiUsageFilterQuery {
     #[serde(default)]
@@ -561,12 +558,7 @@ pub async fn get_admin_ai_users(
     let f = resolve_ai_filters(&query)?;
     let pool = state.require_db()?;
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
     let users_sql = format!(
         r#"
@@ -774,12 +766,7 @@ pub async fn list_admin_ai_requests(
     let f = resolve_ai_filters(&query)?;
     let pool = state.require_db()?;
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
     let sql = format!(
         r#"

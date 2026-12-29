@@ -18,8 +18,6 @@ const DEFAULT_ACTIVITY_DAYS: i32 = 14;
 const MAX_ACTIVITY_DAYS: i32 = 90;
 const DEFAULT_ACTIVITY_LIMIT: i64 = 50;
 const MAX_ACTIVITY_LIMIT: i64 = 150;
-const DEFAULT_AUDIT_PAGE_SIZE: i64 = 25;
-const MAX_AUDIT_PAGE_SIZE: i64 = 100;
 
 /// Append-only helper for administrative actions. Never logs clinical/PHI content
 /// and never blocks or breaks the primary operation if logging fails.
@@ -598,12 +596,7 @@ pub async fn list_admin_audit_logs(
         }
     };
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_AUDIT_PAGE_SIZE)
-        .clamp(1, MAX_AUDIT_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
     let rows = sqlx::query_as::<_, AuditLogDbRow>(
         r#"

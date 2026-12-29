@@ -9,8 +9,6 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
-const DEFAULT_PAGE_SIZE: i64 = 25;
-const MAX_PAGE_SIZE: i64 = 100;
 const DEFAULT_FREE_PLAN_CODE: &str = "free";
 const DEFAULT_FREE_PLAN_NAME: &str = "Free";
 const DEFAULT_FREE_LIMIT_BYTES: i64 = 10_737_418_240;
@@ -403,12 +401,7 @@ pub async fn list_admin_users(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
     let order_by = resolve_user_sort_clause(query.sort_by.as_deref(), query.sort_dir.as_deref())?;
 

@@ -7,9 +7,14 @@ xcore-agent/
 uploads/
 docs/
 .env
-.env.local
+.env.*
 frontend/.env
 frontend/.env.local
+*.pem
+*.key
+*.p12
+*.dump
+*.sql.gz
 .git/
 .github/
 .DS_Store

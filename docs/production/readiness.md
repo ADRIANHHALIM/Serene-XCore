@@ -28,7 +28,7 @@
 | 05 | `SAC-02` | Role and Clinical Access Policy | DONE | Lihat `git log` (`fix(authz): enforce consistent clinical...`) | Matriks otorisasi terverifikasi terhadap `access_policy.rs` & regression tests PASS | — |
 | 05 | `SAC-03` | Patient Data Privacy and Logging | DONE | Lihat `git log` (`fix(privacy): protect clinical information...`) | Audit privasi logging, redaksi 500/config/admin PHI, & panduan retensi log lengkap | Kepatuhan hukum UU PDP tetap memerlukan review legal institusi |
 | 05 | `SAC-04` | Browser and API Security Configuration | DONE | Lihat `git log` (`fix(security): enforce production browser...`) | `Permissions-Policy` & `Cache-Control: no-store` `/api/*` + unit test PASS | HSTS diaktifkan di proxy setelah verifikasi HTTPS produksi |
-| 05 | `SAC-05` | Secrets and Dependency Hygiene | PENDING | — | — | — |
+| 05 | `SAC-05` | Secrets and Dependency Hygiene | DONE | Lihat `git log` (`chore(security): strengthen secret handling...`) | `.gitignore` & `.dockerignore` diperkuat; `cargo audit` / `npm audit` online dijadwalkan di CI | — |
 | 06 | `HIS-01` | Infrastructure Architecture Comparison | PENDING | — | — | — |
 | 06 | `HIS-02` | Hosting Provider and Price Comparison | PENDING | — | — | — |
 | 06 | `HIS-03` | Final Server Sizing and Total Cost | PENDING | — | — | — |

@@ -16,6 +16,25 @@ pub(crate) fn pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64
     (page, page_size, offset)
 }
 
+pub(crate) async fn fetch_page<T, F>(
+    page_size: i64,
+    offset: i64,
+    fetch: impl Fn(i64, i64) -> F,
+    total: impl Fn(&T) -> i64,
+) -> Result<(Vec<T>, i64), sqlx::Error>
+where
+    F: std::future::Future<Output = Result<Vec<T>, sqlx::Error>>,
+{
+    let rows = fetch(page_size, offset).await?;
+    let total_items = match rows.first() {
+        Some(row) => total(row),
+        None if offset == 0 => 0,
+        // An empty page carries no COUNT(*) OVER() value. Probe the same filters at offset zero.
+        None => fetch(1, 0).await?.first().map(total).unwrap_or(0),
+    };
+    Ok((rows, total_items))
+}
+
 pub const DEFAULT_OVERVIEW_DAYS: i32 = 30;
 pub const MAX_OVERVIEW_DAYS: i32 = 365;
 
@@ -1174,6 +1193,14 @@ mod tests {
         assert_eq!(near["users"][0]["user_id"], student_id);
         let detail = fetch_json(&format!("/api/v1/admin/users/{dentist_id}")).await;
         assert_eq!(detail["storage"]["is_nearing_quota"], false);
+
+        let beyond = fetch_json(&format!(
+            "/api/v1/admin/users?q={tag}&page=3&page_size=1"
+        ))
+        .await;
+        assert_eq!(beyond["pagination"]["total_items"], 2);
+        assert_eq!(beyond["pagination"]["total_pages"], 2);
+        assert_eq!(beyond["users"].as_array().unwrap().len(), 0);
 
         let users_all = fetch_json("/api/v1/admin/users?page=1&page_size=1").await;
         let users_dent = fetch_json("/api/v1/admin/users?role=dentist&page=1&page_size=1").await;

@@ -490,17 +490,20 @@ pub async fn list_admin_users(
         "#
     );
 
-    let rows = sqlx::query_as::<_, AdminUserListRow>(&list_sql)
-        .bind(role_filter)
-        .bind(reg_status_filter)
-        .bind(enabled_filter)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, AdminUserListRow>(&list_sql)
+            .bind(role_filter)
+            .bind(reg_status_filter)
+            .bind(enabled_filter)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

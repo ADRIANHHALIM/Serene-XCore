@@ -781,17 +781,20 @@ pub async fn list_admin_storage_users(
         "#
     );
 
-    let rows = sqlx::query_as::<_, StorageUserDbRow>(&sql)
-        .bind(role_filter)
-        .bind(plan_filter)
-        .bind(quota_state)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, StorageUserDbRow>(&sql)
+            .bind(role_filter)
+            .bind(plan_filter)
+            .bind(quota_state)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

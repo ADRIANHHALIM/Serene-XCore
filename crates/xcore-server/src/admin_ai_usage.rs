@@ -591,18 +591,22 @@ pub async fn get_admin_ai_users(
         "#
     );
 
-    let rows = sqlx::query_as::<_, UserConsumerDbRow>(&users_sql)
-        .bind(f.from_date)
-        .bind(f.to_date)
-        .bind(f.role.as_deref())
-        .bind(f.user_id)
-        .bind(f.provider.as_deref())
-        .bind(f.model.as_deref())
-        .bind(f.status.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, UserConsumerDbRow>(&users_sql)
+            .bind(f.from_date)
+            .bind(f.to_date)
+            .bind(f.role.as_deref())
+            .bind(f.user_id)
+            .bind(f.provider.as_deref())
+            .bind(f.model.as_deref())
+            .bind(f.status.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
     let by_role_sql = format!(
         r#"
@@ -636,7 +640,6 @@ pub async fn get_admin_ai_users(
         .fetch_all(pool)
         .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {
@@ -801,20 +804,23 @@ pub async fn list_admin_ai_requests(
         "#
     );
 
-    let rows = sqlx::query_as::<_, RequestHistoryDbRow>(&sql)
-        .bind(f.from_date)
-        .bind(f.to_date)
-        .bind(f.role.as_deref())
-        .bind(f.user_id)
-        .bind(f.provider.as_deref())
-        .bind(f.model.as_deref())
-        .bind(f.status.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, RequestHistoryDbRow>(&sql)
+            .bind(f.from_date)
+            .bind(f.to_date)
+            .bind(f.role.as_deref())
+            .bind(f.user_id)
+            .bind(f.provider.as_deref())
+            .bind(f.model.as_deref())
+            .bind(f.status.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

@@ -598,36 +598,40 @@ pub async fn list_admin_audit_logs(
 
     let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
-    let rows = sqlx::query_as::<_, AuditLogDbRow>(
-        r#"
-        SELECT
-          l.id,
-          l.actor_user_id,
-          u.full_name AS actor_name,
-          u.email AS actor_email,
-          l.action,
-          l.resource_type,
-          l.resource_id,
-          l.outcome,
-          l.metadata,
-          l.created_at,
-          COUNT(*) OVER()::BIGINT AS total_filtered
-        FROM xcore_admin_audit_logs l
-        LEFT JOIN xcore_users u ON u.id = l.actor_user_id
-        WHERE ($1::TEXT IS NULL OR l.action = $1)
-          AND ($2::TEXT IS NULL OR l.resource_type = $2)
-          AND ($3::TEXT IS NULL OR l.outcome = $3)
-        ORDER BY l.created_at DESC, l.id DESC
-        LIMIT $4 OFFSET $5
-        "#,
-    )
-    .bind(action_filter)
-    .bind(resource_filter)
-    .bind(outcome_filter)
-    .bind(page_size)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, AuditLogDbRow>(
+            r#"
+            SELECT
+              l.id,
+              l.actor_user_id,
+              u.full_name AS actor_name,
+              u.email AS actor_email,
+              l.action,
+              l.resource_type,
+              l.resource_id,
+              l.outcome,
+              l.metadata,
+              l.created_at,
+              COUNT(*) OVER()::BIGINT AS total_filtered
+            FROM xcore_admin_audit_logs l
+            LEFT JOIN xcore_users u ON u.id = l.actor_user_id
+            WHERE ($1::TEXT IS NULL OR l.action = $1)
+              AND ($2::TEXT IS NULL OR l.resource_type = $2)
+              AND ($3::TEXT IS NULL OR l.outcome = $3)
+            ORDER BY l.created_at DESC, l.id DESC
+            LIMIT $4 OFFSET $5
+            "#,
+        )
+            .bind(action_filter)
+            .bind(resource_filter)
+            .bind(outcome_filter)
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
     let recorded_actions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT action FROM xcore_admin_audit_logs ORDER BY action ASC LIMIT 100",
@@ -635,7 +639,6 @@ pub async fn list_admin_audit_logs(
     .fetch_all(pool)
     .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

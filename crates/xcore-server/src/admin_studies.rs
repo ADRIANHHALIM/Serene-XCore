@@ -594,18 +594,22 @@ pub async fn list_admin_studies(
         "#
     );
 
-    let rows = sqlx::query_as::<_, StudyListRow>(&list_sql)
-        .bind(query.owner_id)
-        .bind(owner_role)
-        .bind(status_filter)
-        .bind(modality_filter)
-        .bind(from_date)
-        .bind(to_date)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, StudyListRow>(&list_sql)
+            .bind(query.owner_id)
+            .bind(owner_role)
+            .bind(status_filter)
+            .bind(modality_filter)
+            .bind(from_date)
+            .bind(to_date)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
     let trend_rows = sqlx::query_as::<_, UploadTrendRow>(
         r#"
@@ -640,7 +644,6 @@ pub async fn list_admin_studies(
     .fetch_all(pool)
     .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

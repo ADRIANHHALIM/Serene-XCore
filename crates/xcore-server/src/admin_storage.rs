@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -246,7 +245,7 @@ fn query_filesystem_space(path: &Path) -> Option<(u64, u64, u64)> {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
     };
-    let canonical = fs::canonicalize(&check_path).unwrap_or(check_path);
+    let canonical = std::fs::canonicalize(&check_path).unwrap_or(check_path);
     let wide: Vec<u16> = canonical
         .as_os_str()
         .encode_wide()
@@ -1023,6 +1022,7 @@ mod tests {
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde_json::Value;
     use sqlx::postgres::PgPoolOptions;
+    use std::fs;
     use tower::ServiceExt;
 
     use crate::auth::JwtClaims;

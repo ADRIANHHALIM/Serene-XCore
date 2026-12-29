@@ -32,18 +32,19 @@ test('formatPercent and formatInteger handle zero denominators and null values s
 });
 
 test('adminNav exposes only valid routes and resolves active destination accurately', () => {
-  assert.ok(ADMIN_NAV_ITEMS.length >= 2);
-  for (const item of ADMIN_NAV_ITEMS) {
-    assert.ok(item.path.startsWith('/admin/'));
-    assert.ok(item.label.length > 0);
+  const ids = [
+    'overview', 'registrations', 'users', 'studies', 'storage',
+    'ai-usage', 'activity', 'system-health', 'audit-logs',
+  ];
+  for (const id of ids) {
+    const path = `/admin/${id}`;
+    assert.equal(resolveActiveAdminNav(path).id, id);
+    assert.equal(resolveActiveAdminNav(path).path, path);
+    assert.equal(resolveActiveAdminNav(`${path}/detail`).id, id);
   }
-  assert.equal(resolveActiveAdminNav('/admin/overview').id, 'overview');
-  assert.equal(resolveActiveAdminNav('/admin/registrations').id, 'registrations');
-  assert.equal(resolveActiveAdminNav('/admin/users').id, 'users');
-  assert.equal(resolveActiveAdminNav('/admin/studies').id, 'studies');
-  assert.equal(resolveActiveAdminNav('/admin/storage').id, 'storage');
-  assert.equal(resolveActiveAdminNav('/admin/ai-usage').id, 'ai-usage');
-  assert.equal(resolveActiveAdminNav('/admin/activity').id, 'activity');
-  assert.equal(resolveActiveAdminNav('/admin/system-health').id, 'system-health');
-  assert.equal(resolveActiveAdminNav('/admin/audit-logs').id, 'audit-logs');
+  for (const { path, label } of ADMIN_NAV_ITEMS) {
+    assert.ok(path.startsWith('/admin/'));
+    assert.ok(label.length > 0);
+  }
+  assert.equal(resolveActiveAdminNav('/admin/users-extra').id, 'overview');
 });

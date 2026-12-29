@@ -161,6 +161,10 @@ pub fn build_router(state: AppState) -> Router {
             get(admin_studies::get_admin_study_summary),
         )
         .route(
+            "/api/v1/admin/storage/research-backup/studies/{study_id}/version",
+            get(admin_research::get_study_version),
+        )
+        .route(
             "/api/v1/admin/storage/research-backup",
             get(admin_research::status).post(admin_research::start),
         )

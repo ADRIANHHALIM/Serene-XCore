@@ -140,6 +140,66 @@ async fn synthetic_image_lifecycle() {
         .await
         .unwrap();
     assert_eq!(first, reopened);
+    if let (Ok(queue), Ok(drive_folder)) = (
+        std::env::var("RESEARCH_QUEUE_DIR"),
+        std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID"),
+    ) {
+        let queue = std::path::Path::new(&queue);
+        fs::write(queue.join("heartbeat"), "").unwrap();
+        let delete_url = format!("{url}/x-core/studies/{id}");
+        let blocked = client
+            .delete(&delete_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(
+            blocked.json::<Value>().await.unwrap()["code"],
+            "study_backup_required"
+        );
+        assert!(queue.join("request").is_file());
+        assert!(folder.exists());
+
+        let mut tx = pool.begin().await.unwrap();
+        let version = crate::admin_research::study_version(&mut tx, id)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        let receipt = queue.join(format!("verified-study-{id}.json"));
+        fs::write(
+            &receipt,
+            json!({"folder": drive_folder, "version": version}).to_string(),
+        )
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE imaging_studies SET description = 'synthetic new version' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let blocked = client
+            .delete(&delete_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT);
+        assert!(folder.exists());
+        let mut tx = pool.begin().await.unwrap();
+        let latest = crate::admin_research::study_version(&mut tx, id)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert_ne!(latest, version);
+        fs::write(
+            receipt,
+            json!({"folder": drive_folder, "version": latest}).to_string(),
+        )
+        .unwrap();
+    }
     client
         .delete(format!("{url}/x-core/studies/{id}"))
         .bearer_auth(token)

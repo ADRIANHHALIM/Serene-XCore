@@ -59,3 +59,24 @@ Configure the research Drive remote once using
 Run `python3 -B deploy/research/worker.py` under a process supervisor. Startup
 checks the remote folder before sending a heartbeat. Do not start the Docker
 worker against the same queue. The upload quota remains unchanged by a copy.
+
+## Require a verified copy before deleting a study
+
+Set RESEARCH_DELETE_BACKUP_FOLDER_ID on the API to the same folder ID as
+RESEARCH_FOLDER_ID on the worker. Set RESEARCH_QUEUE_DIR on the API to the
+worker queue. The shared delete endpoint will then require a current receipt
+after its existing role and study checks.
+
+For a reviewed release dedicated to one study, read its current database
+version from GET /api/v1/admin/storage/research-backup/studies/{study_id}/version
+as a platform admin. Verify the package corresponds to that snapshot. In
+release.json add a studies map keyed by the decimal study ID, with case set
+to the approved case directory and version set to the returned digest.
+Internal study IDs remain in the local approval and receipt.
+
+A delete request without a match queues the published release and returns
+study_backup_required. Retry after the worker reports verification. An
+offline worker blocks deletion. The API does not export or approve clinical
+material. The version digest covers the tracked database records and does
+not detect direct changes to files on disk. Keep source storage immutable
+outside the application while preparing and verifying a release.

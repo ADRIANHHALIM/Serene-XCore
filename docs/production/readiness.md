@@ -21,7 +21,7 @@
 | 03 | `BPH-04` | Health Checks and Graceful Shutdown | DONE | Lihat `git log` (`feat(ops): verify service readiness...`) | `probe_tests` + `cargo test --workspace --lib` PASS | — |
 | 03 | `BPH-05` | Production Docker Runtime | DONE | Lihat `git log` (`build(docker): harden production runtime...`) | `Dockerfile` & `deploy/docker-compose.prod.yml` diperkuat; `docker build`/`up` NOT TESTED (Docker tidak terpasang) | Wajib diuji di host Linux staging |
 | 04 | `DPR-01` | Database Baseline and Query Performance | DONE | Lihat `git log` (`test(database): establish production query...`) | `db-baseline.mjs` pada 10k user / 20k study / 3k capture PASS (< 2ms klinis, 64ms admin) | — |
-| 04 | `DPR-02` | Connection Pool and Resource Tuning | PENDING | — | — | — |
+| 04 | `DPR-02` | Connection Pool and Resource Tuning | DONE | Lihat `git log` (`perf(database): tune configurable connection...`) | `DbPoolConfig` + unit test + panduan profil PG 4/8/16 GiB PASS | — |
 | 04 | `DPR-03` | Transaction and Migration Safety | PENDING | — | — | — |
 | 04 | `DPR-04` | Database Growth and Maintenance | PENDING | — | — | — |
 | 05 | `SAC-01` | Authentication and Session Controls | PENDING | — | — | — |

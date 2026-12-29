@@ -322,6 +322,66 @@ impl ServerConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbPoolConfig {
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout_secs: u64,
+    pub idle_timeout_secs: u64,
+    pub max_lifetime_secs: u64,
+}
+
+impl Default for DbPoolConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: 10,
+            min_connections: 1,
+            acquire_timeout_secs: 3,
+            idle_timeout_secs: 300,
+            max_lifetime_secs: 1800,
+        }
+    }
+}
+
+impl DbPoolConfig {
+    pub fn from_env() -> Self {
+        let defaults = Self::default();
+        let max_connections = env::var("DB_POOL_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(defaults.max_connections)
+            .clamp(2, 50);
+        let min_connections = env::var("DB_POOL_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(defaults.min_connections)
+            .min(max_connections);
+        let acquire_timeout_secs = env::var("DB_POOL_ACQUIRE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(defaults.acquire_timeout_secs)
+            .clamp(1, 30);
+        let idle_timeout_secs = env::var("DB_POOL_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(defaults.idle_timeout_secs)
+            .clamp(30, 3600);
+        let max_lifetime_secs = env::var("DB_POOL_MAX_LIFETIME_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(defaults.max_lifetime_secs)
+            .clamp(60, 7200);
+
+        Self {
+            max_connections,
+            min_connections,
+            acquire_timeout_secs,
+            idle_timeout_secs,
+            max_lifetime_secs,
+        }
+    }
+}
+
 /// One 0.08 mm scan needs several hundred MB, so a small budget would rebuild on every visit.
 pub const DEFAULT_VOLUME_CACHE_MAX_MB: u64 = 8192;
 
@@ -415,5 +475,15 @@ mod tests {
         assert!(!rendered.contains("Str0ngAdm1nBootstrap!"));
         assert!(!rendered.contains("telemetry_secret_value_12345"));
         assert!(rendered.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn db_pool_defaults_are_safe_for_low_memory_servers() {
+        let pool = DbPoolConfig::default();
+        assert_eq!(pool.max_connections, 10);
+        assert!(pool.min_connections <= pool.max_connections);
+        assert!(pool.acquire_timeout_secs >= 1);
+        assert!(pool.idle_timeout_secs >= 30);
+        assert!(pool.max_lifetime_secs >= 60);
     }
 }

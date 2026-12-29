@@ -5,7 +5,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use xcore_imaging::vti::enforce_volume_cache_budget;
-use xcore_server::config::{volume_cache_max_bytes, ServerConfig};
+use xcore_server::config::{volume_cache_max_bytes, DbPoolConfig, ServerConfig};
 use xcore_server::{build_router, run_migrations, AppState};
 
 #[tokio::main]
@@ -50,10 +50,14 @@ async fn main() {
         }
     }
 
+    let db_pool_cfg = DbPoolConfig::from_env();
     let db = match &config.database_url {
         Some(url) => match PgPoolOptions::new()
-            .max_connections(10)
-            .acquire_timeout(Duration::from_secs(3))
+            .max_connections(db_pool_cfg.max_connections)
+            .min_connections(db_pool_cfg.min_connections)
+            .acquire_timeout(Duration::from_secs(db_pool_cfg.acquire_timeout_secs))
+            .idle_timeout(Duration::from_secs(db_pool_cfg.idle_timeout_secs))
+            .max_lifetime(Duration::from_secs(db_pool_cfg.max_lifetime_secs))
             .connect(url)
             .await
         {

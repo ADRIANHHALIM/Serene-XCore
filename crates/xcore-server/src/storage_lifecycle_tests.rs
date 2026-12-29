@@ -30,6 +30,7 @@ async fn synthetic_image_lifecycle() {
         .await
         .unwrap();
     let config = ServerConfig {
+        environment: crate::config::RuntimeEnvironment::Test,
         storage_root: root.clone(),
         database_url: None,
         port: 0,
@@ -42,6 +43,7 @@ async fn synthetic_image_lifecycle() {
         admin_bootstrap_name: None,
         ai_telemetry_secret: None,
         copilot_agent_url: None,
+        allow_private_webhooks: false,
     };
     let state = AppState::new(config, Some(pool.clone()));
     let start = |state| async move {

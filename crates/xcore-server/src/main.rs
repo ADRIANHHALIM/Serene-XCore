@@ -20,6 +20,18 @@ async fn main() {
         .init();
 
     let config = ServerConfig::from_env();
+    if let Err(errors) = config.validate() {
+        for err in &errors {
+            tracing::error!(env = config.environment.as_str(), error = %err, "invalid server configuration");
+        }
+        std::process::exit(1);
+    }
+    if config.environment.is_production() {
+        if let Err(err) = config.validate_storage_writable() {
+            tracing::error!(error = %err, "storage root validation failed in production mode");
+            std::process::exit(1);
+        }
+    }
 
     if let Some(max_bytes) = volume_cache_max_bytes() {
         let prune_root = config.storage_root.clone();
@@ -69,6 +81,10 @@ async fn main() {
                 Some(pool)
             }
             Err(err) => {
+                if config.environment.is_production() {
+                    tracing::error!(error = %err, "PostgreSQL is required in production mode; aborting startup");
+                    std::process::exit(1);
+                }
                 tracing::warn!(error = %err, "PostgreSQL unavailable at startup; continuing in degraded mode");
                 None
             }

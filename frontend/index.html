@@ -16,9 +16,15 @@
         if (isPortal && window.localStorage.getItem('xcore.theme') === 'dark') {
           document.documentElement.classList.add('dark');
         }
+        if (p.indexOf('/x-core/workstation') === 0) {
+          document.documentElement.classList.add('xcore-ws-route');
+        }
       } catch (e) {}
     })();
   </script>
+  <style>
+    html.xcore-ws-route, html.xcore-ws-route body { background: #000; }
+  </style>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link

@@ -48,6 +48,12 @@ function ProtectedRoute({ children }) {
 
   React.useEffect(() => {
     preloadClinicalRouteChunks(location.pathname);
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle(
+        'xcore-ws-route',
+        location.pathname.toLowerCase().startsWith('/x-core/workstation'),
+      );
+    }
   }, [location.pathname]);
 
   if (loading) {

@@ -194,6 +194,12 @@ const XCore = ({
         && requestedStudyId
         && !isWorkstationRequestedOnPhone
     );
+    const isFullscreenWorkstation = Boolean(
+        isDirectWorkstationRoute
+        && searchParams.get('ws') !== '0'
+        && !activeDerivedCapture
+        && comparisonStudies?.length !== 2
+    );
 
     // Direct workstation bootstrap: on hard refresh or deep link to /x-core/workstation/:studyId,
     // load ONLY the target study and preload Viewer3D + AnalysisWorkspace in parallel without
@@ -336,7 +342,7 @@ const XCore = ({
                                 )}
                             </div>
                         </div>
-                    ) : !isWorkstationRequestedOnPhone && (
+                    ) : !isWorkstationRequestedOnPhone && !isFullscreenWorkstation && (
                         <div className="bg-gradient-to-r from-slate-900 to-slate-800 rounded-2xl md:rounded-3xl p-5 md:p-8 text-white relative overflow-hidden shadow-2xl shrink-0">
                             <div className="hidden sm:block absolute top-0 right-0 p-12 opacity-10">
                                 <AppIcon name="Cpu" size={200} />
@@ -405,8 +411,8 @@ const XCore = ({
                             </ErrorBoundary>
                         </div>
                     ) : !effectiveActiveStudy && isDirectWorkstationRoute ? (
-                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
-                            <div className="h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120] shadow-2xl overflow-hidden">
+                        <div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : (isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]')}>
+                            <div className={isFullscreenWorkstation ? 'h-full w-full bg-black' : 'h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120] shadow-2xl overflow-hidden'}>
                                 {directStudyError ? (
                                     <PageLoader
                                         error
@@ -508,9 +514,9 @@ const XCore = ({
                             />
                         </ErrorBoundary>
                     ) : (
-                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
+                        <div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : (isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]')}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <Suspense fallback={<div className="h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120]" />}>
+                                <Suspense fallback={<div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : 'h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120]'} />}>
                                     <Viewer3D
                                         study={{ ...effectiveActiveStudy, readOnly: isStudyReadOnly(effectiveActiveStudy) }}
                                         initialDerivedCapture={activeDerivedCapture}

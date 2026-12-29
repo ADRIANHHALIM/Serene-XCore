@@ -446,7 +446,7 @@ const Viewer3D = ({
                     : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
             }`}
         >
-            <Suspense fallback={<div className="h-full w-full bg-[#0b1120]" />}>
+            <Suspense fallback={<div className="fixed inset-0 z-[60] bg-black" />}>
                 {renderWithStructuredReport(renderActiveViewer())}
             </Suspense>
             {canSubmitToDpjp && (

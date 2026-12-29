@@ -62,4 +62,4 @@ Untuk pilot awal universitas / RSGM (plafon hibah PUF FTI Rp 20 juta/tahun, targ
 ## 4. WORKSTATION FROZEN — OWNER REVIEW REQUIRED
 
 - Seluruh commit PRP Phase 02–07 menjaga **zero diff** pada `frontend/src/pages/dentist-portal/x-core/**` dan `crates/xcore-imaging/**`.
-- Perubahan lokal pemilik yang sudah ada sebelum PRP (`GEMINI.md`, `IMPLANT_PLANNING_ARCHITECTURE.md`, dan 4 file frontend loading workstation) tetap dipertahankan utuh tanpa ikut di-stage.
+- Selama PRP, perubahan lokal pemilik pada dokumentasi dan empat file loading workstation tidak disertakan dalam commit PRP.

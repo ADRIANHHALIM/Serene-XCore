@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
 import AppIcon from '../../../../components/AppIcon';
-import PageLoader from '../../../../components/PageLoader';
 import useSeriesList from '../hooks/useSeriesList';
 import SeriesSidebar from './SeriesSidebar';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
@@ -447,17 +446,7 @@ const Viewer3D = ({
                     : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
             }`}
         >
-            <Suspense
-                fallback={
-                    <PageLoader
-                        surface="dark"
-                        variant="inline"
-                        title="Menyiapkan Modul Viewer"
-                        subtitle="Memuat mesin tampilan radiografi…"
-                        scope="Workstation"
-                    />
-                }
-            >
+            <Suspense fallback={<div className="h-full w-full bg-[#0b1120]" />}>
                 {renderWithStructuredReport(renderActiveViewer())}
             </Suspense>
             {canSubmitToDpjp && (

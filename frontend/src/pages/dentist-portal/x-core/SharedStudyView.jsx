@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
-import PageLoader from '../../../components/PageLoader';
 import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import { buildSharedStudy } from './utils/sharedStudy.mjs';
 import { buildImagingUrl } from './utils/imagingUrl';
@@ -79,14 +78,7 @@ const SharedStudyView = () => {
   };
 
   if (loading) {
-    return (
-      <PageLoader
-        surface="dark"
-        title="Memuat Studi Dibagikan"
-        subtitle="Menyiapkan seri radiografi dalam mode baca-saja (Read-Only)…"
-        scope="Baca-Saja"
-      />
-    );
+    return <div className="min-h-screen bg-slate-950" />;
   }
 
   if (error || !study) {
@@ -171,17 +163,7 @@ const SharedStudyView = () => {
       </div>
 
       <div className="h-[calc(100vh-96px)] p-4 md:p-6">
-        <Suspense
-          fallback={
-            <PageLoader
-              surface="dark"
-              variant="inline"
-              title="Menyiapkan Workstation Baca-Saja"
-              subtitle="Mengunduh modul tampilan 2D dan CBCT 3D…"
-              scope="Baca-Saja"
-            />
-          }
-        >
+        <Suspense fallback={<div className="h-full w-full rounded-3xl bg-[#0b1120]" />}>
           <Viewer3D study={study} />
         </Suspense>
       </div>

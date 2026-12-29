@@ -2,7 +2,6 @@ import React, { createContext, Suspense, useCallback, useContext, useEffect, use
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import AdminSideBar from './AdminSideBar';
 import AppIcon from '../../components/AppIcon';
-import PageLoader from '../../components/PageLoader';
 import { useAuth } from '../../contexts/AuthContext';
 import { listAdminRegistrations } from './adminRegistrationsApi';
 import { ADMIN_NAV_ITEMS, resolveActiveAdminNav } from './adminNav.mjs';
@@ -15,17 +14,6 @@ const AdminLayoutContext = createContext({
 
 export function useAdminLayout() {
   return useContext(AdminLayoutContext);
-}
-
-function AdminContentFallback() {
-  return (
-    <PageLoader
-      variant="inline"
-      title="Memuat Modul Admin"
-      subtitle="Menyiapkan data monitoring Serene X-Core…"
-      scope="Portal Admin"
-    />
-  );
 }
 
 export default function AdminPortalLayout() {
@@ -177,7 +165,7 @@ export default function AdminPortalLayout() {
         {/* Active Admin Route View */}
         <AdminLayoutContext.Provider value={{ pendingCount, setPendingCount, refreshPendingBadge }}>
           <div className="flex-1 min-w-0 flex flex-col">
-            <Suspense fallback={<AdminContentFallback />}>
+            <Suspense fallback={null}>
               <Outlet />
             </Suspense>
           </div>

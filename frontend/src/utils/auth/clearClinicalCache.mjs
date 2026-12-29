@@ -22,6 +22,11 @@ const CLINICAL_STORAGE_EXACT_KEYS = [
 const CLINICAL_SESSION_KEYS = [
   'xcore.annotationQualityScore',
   'gallery-scroll',
+  'xcore.auth.sessionProfile',
+];
+
+const CLINICAL_SESSION_PREFIXES = [
+  'xcore.workstation.study.',
 ];
 
 export function isClinicalStorageKey(key) {
@@ -62,6 +67,23 @@ export function clearClinicalClientCache({
         // Ignore storage errors during logout cleanup
       }
     });
+    if (typeof sessionStore.length === 'number' && typeof sessionStore.key === 'function') {
+      const sessionPrefixed = [];
+      for (let i = 0; i < sessionStore.length; i += 1) {
+        const key = sessionStore.key(i);
+        if (typeof key === 'string' && CLINICAL_SESSION_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          sessionPrefixed.push(key);
+        }
+      }
+      sessionPrefixed.forEach((key) => {
+        try {
+          sessionStore.removeItem(key);
+          removed += 1;
+        } catch {
+          // Ignore storage errors during logout cleanup
+        }
+      });
+    }
   }
 
   if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') {

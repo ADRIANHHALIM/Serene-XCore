@@ -2,7 +2,6 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import SideBar from './SideBar';
 import AppIcon from '../../../components/AppIcon';
-import PageLoader, { resolveRouteLoaderCopy } from '../../../components/PageLoader';
 import { useAuth } from '../../../contexts/AuthContext';
 import { isDentistUser, isStudentUser } from '../../../utils/clinicRoles';
 import {
@@ -12,20 +11,6 @@ import {
   listStudentSupervisors,
 } from '../x-core/utils/studentApprovalsApi';
 import { getCachedApprovalsBadge, setCachedApprovalsBadge } from '../../../utils/portalDataCache.mjs';
-
-function PortalContentFallback() {
-  const location = useLocation();
-  const copy = resolveRouteLoaderCopy(location.pathname);
-  return (
-    <PageLoader
-      variant="inline"
-      surface={copy.surface}
-      title={copy.title}
-      subtitle={copy.subtitle}
-      scope={copy.scope}
-    />
-  );
-}
 
 export default function DentistPortalLayout() {
   const { user, isEmbedMode, logout } = useAuth();
@@ -212,7 +197,7 @@ export default function DentistPortalLayout() {
           </div>
         )}
 
-        <Suspense fallback={<PortalContentFallback />}>
+        <Suspense fallback={null}>
           <Outlet />
         </Suspense>
       </div>

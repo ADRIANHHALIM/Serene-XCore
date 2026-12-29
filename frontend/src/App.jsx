@@ -4,16 +4,28 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider } from './contexts/LanguageContext';
 import { ToastProvider } from './contexts/ToastContext';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
-import PageLoader, { RouteSuspenseFallback } from './components/PageLoader';
+import PageLoader from './components/PageLoader';
 import { resolveEmbedPermissions } from './utils/auth/embedSession.mjs';
 import { getDefaultPortalPath, isPlatformAdminUser } from './utils/clinicRoles';
+
+import DentistPortalLayout from './pages/dentist-portal/ui/DentistPortalLayout';
+import XCore from './pages/dentist-portal/x-core';
+
+const loadViewer3D = () => import('./pages/dentist-portal/x-core/components/Viewer3D');
+const loadAnalysisWorkspace = () => import('./pages/dentist-portal/x-core/workspace/AnalysisWorkspace');
+
+function preloadClinicalRouteChunks(pathname = '') {
+  const path = String(pathname || '').toLowerCase();
+  if (path.startsWith('/x-core/workstation')) {
+    void loadViewer3D();
+    void loadAnalysisWorkspace();
+  }
+}
 
 const Landing = React.lazy(() => import('./pages/Landing'));
 const LoginPage = React.lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = React.lazy(() => import('./pages/auth/RegisterPage'));
 const LegalDocumentPage = React.lazy(() => import('./pages/legal/LegalDocumentPage'));
-const DentistPortalLayout = React.lazy(() => import('./pages/dentist-portal/ui/DentistPortalLayout'));
-const XCore = React.lazy(() => import('./pages/dentist-portal/x-core'));
 
 const SharedStudyView = React.lazy(() => import('./pages/dentist-portal/x-core/SharedStudyView'));
 
@@ -33,15 +45,13 @@ const AdminAuditLogsPage = React.lazy(() => import('./pages/admin/AdminAuditLogs
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isEmbedMode, embedAuthError, authNetworkError, loading, user, refreshProfile } = useAuth();
   const location = useLocation();
+
+  React.useEffect(() => {
+    preloadClinicalRouteChunks(location.pathname);
+  }, [location.pathname]);
+
   if (loading) {
-    return (
-      <PageLoader
-        title="Memverifikasi Sesi X-Core"
-        subtitle="Memeriksa hak akses akun klinis Anda…"
-        scope="Portal Klinis"
-        onRetry={refreshProfile}
-      />
-    );
+    return null;
   }
   if (!isAuthenticated && authNetworkError && !isEmbedMode) {
     return (
@@ -87,14 +97,7 @@ function AdminRoute({ children }) {
   const { isAuthenticated, authNetworkError, loading, user, refreshProfile } = useAuth();
   const location = useLocation();
   if (loading) {
-    return (
-      <PageLoader
-        title="Memverifikasi Sesi Admin"
-        subtitle="Memeriksa hak akses portal administrator…"
-        scope="Portal Admin"
-        onRetry={refreshProfile}
-      />
-    );
+    return null;
   }
   if (!isAuthenticated && authNetworkError) {
     return (
@@ -123,14 +126,7 @@ function GuestOnlyRoute({ children }) {
   const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
   if (loading) {
-    return (
-      <PageLoader
-        surface="light"
-        title="Memeriksa Status Sesi"
-        subtitle="Menyiapkan halaman akses Serene X-Core…"
-        scope="Autentikasi"
-      />
-    );
+    return null;
   }
   if (isAuthenticated) {
     const defaultPath = getDefaultPortalPath(user);
@@ -177,13 +173,7 @@ function WorkspaceEntry({ section = 'gallery', withLayout = true }) {
 function FallbackRoute() {
   const { isAuthenticated, loading, user } = useAuth();
   if (loading) {
-    return (
-      <PageLoader
-        title="Menyiapkan Serene X-Core"
-        subtitle="Mengarahkan Anda ke halaman yang sesuai…"
-        scope="Navigasi"
-      />
-    );
+    return null;
   }
   return <Navigate to={isAuthenticated ? getDefaultPortalPath(user) : '/'} replace />;
 }
@@ -195,7 +185,7 @@ export default function App() {
         <AuthProvider>
           <BrowserRouter>
             <RouteErrorBoundary>
-            <React.Suspense fallback={<RouteSuspenseFallback />}>
+            <React.Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/privacy" element={<LegalDocumentPage docKey="privacy" />} />

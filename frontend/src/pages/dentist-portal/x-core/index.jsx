@@ -10,10 +10,18 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { resolveEmbedPermissions } from '../../../utils/auth/embedSession.mjs';
 import { getCachedStudies, setCachedStudies } from '../../../utils/portalDataCache.mjs';
 import { isDeepDentalAiEnabled } from './config/featureFlags';
+import {
+    findCachedWorkstationStudy,
+    readCachedWorkstationSessionStudy,
+    resolveDirectWorkstationStudy,
+    writeCachedWorkstationSessionStudy,
+} from './utils/directWorkstationStudy.mjs';
 
 import { getAccessToken } from '../../../utils/auth/tokenStorage';
 const Uploader = lazy(() => import('./components/Uploader'));
-const Viewer3D = lazy(() => import('./components/Viewer3D'));
+const loadViewer3D = () => import('./components/Viewer3D');
+const loadAnalysisWorkspace = () => import('./workspace/AnalysisWorkspace');
+const Viewer3D = lazy(loadViewer3D);
 const ComparisonViewer = lazy(() => import('./components/ComparisonViewer'));
 
 const XCore = ({
@@ -43,7 +51,21 @@ const XCore = ({
     const [consumedInitialSeries, setConsumedInitialSeries] = useState(false);
     const [uploadContext, setUploadContext] = useState(null);
     const [uploadedStudyId, setUploadedStudyId] = useState(null);
-    const [activeStudy, setActiveStudy] = useState(null);
+    const [activeStudy, setActiveStudy] = useState(() => {
+        if (isEmbedMode || section !== 'workstation' || !requestedStudyId) return null;
+        const cached = readCachedWorkstationSessionStudy(user?.id, requestedStudyId);
+        if (!cached) return null;
+        return resolveDirectWorkstationStudy({
+            studyPayload: cached,
+            seriesCards: cached.series,
+            totalSeries: cached.totalSeries,
+            requestedSeriesUid,
+            requestedViewMode,
+            isReadOnly: Boolean(
+                effectiveReadOnly || cached?.readOnly || (cached?.xcoreAccessScope === 'shared_with_me' && !cached?.canEditSharedStudy)
+            ),
+        });
+    });
     const [comparisonStudies, setComparisonStudies] = useState(null);
     const studiesCacheKey = `${user?.id || 'anon'}:${studiesEndpoint}:${reviewStudyId || 'all'}`;
     const [studiesCache, setStudiesCacheState] = useState(() => getCachedStudies(studiesCacheKey));
@@ -53,6 +75,9 @@ const XCore = ({
     };
     const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
+    const [directStudyLoading, setDirectStudyLoading] = useState(false);
+    const [directStudyError, setDirectStudyError] = useState(null);
+    const [directStudyRetryCount, setDirectStudyRetryCount] = useState(0);
     const showStorageStats = !effectiveReadOnly && !isEmbedMode;
     const deepDentalAiEnabled = isDeepDentalAiEnabled();
 
@@ -108,7 +133,11 @@ const XCore = ({
         setComparisonStudies(null);
         setConsumedInitialSeries(true);
         setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
-        setActiveStudy(study ? { ...study, readOnly: isStudyReadOnly(study) } : null);
+        const nextStudy = study ? { ...study, readOnly: isStudyReadOnly(study) } : null;
+        if (nextStudy?.id && !isEmbedMode) {
+            writeCachedWorkstationSessionStudy(user?.id, nextStudy);
+        }
+        setActiveStudy(nextStudy);
         if (!isEmbedMode && study?.id) {
             const targetUrl = buildWorkstationUrl(study);
             if (section !== 'workstation' || String(routeStudyId) !== String(study.id)) {
@@ -158,6 +187,117 @@ const XCore = ({
         || Boolean(effectiveActiveStudy)
         || comparisonStudies?.length === 2
     );
+
+    const isDirectWorkstationRoute = Boolean(
+        !isEmbedMode
+        && section === 'workstation'
+        && requestedStudyId
+        && !isWorkstationRequestedOnPhone
+    );
+
+    // Direct workstation bootstrap: on hard refresh or deep link to /x-core/workstation/:studyId,
+    // load ONLY the target study and preload Viewer3D + AnalysisWorkspace in parallel without
+    // mounting Gallery or flashing Study Details first.
+    useEffect(() => {
+        if (!isDirectWorkstationRoute) {
+            setDirectStudyLoading(false);
+            setDirectStudyError(null);
+            return undefined;
+        }
+        if (activeStudy && String(activeStudy.id) === String(requestedStudyId)) {
+            setDirectStudyLoading(false);
+            setDirectStudyError(null);
+            return undefined;
+        }
+
+        let cancelled = false;
+        const preloadChunks = () => Promise.all([
+            loadViewer3D().catch(() => null),
+            loadAnalysisWorkspace().catch(() => null),
+        ]);
+
+        const cachedMatch = findCachedWorkstationStudy(studiesCache, requestedStudyId)
+            || readCachedWorkstationSessionStudy(user?.id, requestedStudyId);
+        if (cachedMatch) {
+            const resolved = resolveDirectWorkstationStudy({
+                studyPayload: cachedMatch,
+                seriesCards: cachedMatch.series,
+                totalSeries: cachedMatch.totalSeries,
+                requestedSeriesUid,
+                requestedViewMode,
+                isReadOnly: isStudyReadOnly(cachedMatch),
+            });
+            setConsumedInitialSeries(true);
+            setGalleryReturnTarget({ studyId: cachedMatch.id, openCaptures: false });
+            setActiveStudy(resolved);
+            setDirectStudyLoading(false);
+            setDirectStudyError(null);
+            void preloadChunks();
+            return () => { cancelled = true; };
+        }
+
+        const controller = new AbortController();
+        setDirectStudyLoading(true);
+        setDirectStudyError(null);
+
+        (async () => {
+            try {
+                const token = getAccessToken();
+                const studyDetailUrl = `/api/v1/x-core/studies/${encodeURIComponent(requestedStudyId)}`;
+                const [response] = await Promise.all([
+                    fetch(studyDetailUrl, {
+                        headers: token ? { Authorization: `Bearer ${token}` } : {},
+                        signal: controller.signal,
+                    }),
+                    preloadChunks(),
+                ]);
+
+                if (!response.ok) {
+                    const errBody = await response.json().catch(() => ({}));
+                    const detail = errBody?.error || errBody?.detail || `Studi tidak dapat dimuat (kode ${response.status}).`;
+                    throw new Error(typeof detail === 'string' ? detail : `Studi tidak dapat dimuat (kode ${response.status}).`);
+                }
+
+                const payload = await response.json();
+                const studyPayload = payload?.study || payload;
+                if (!studyPayload?.id) {
+                    throw new Error('Data studi tidak ditemukan.');
+                }
+
+                if (cancelled) return;
+                const resolved = resolveDirectWorkstationStudy({
+                    studyPayload,
+                    seriesCards: payload?.series_cards ?? studyPayload?.series,
+                    totalSeries: payload?.total_series,
+                    requestedSeriesUid,
+                    requestedViewMode,
+                    isReadOnly: isStudyReadOnly(studyPayload),
+                });
+                writeCachedWorkstationSessionStudy(user?.id, resolved);
+                setConsumedInitialSeries(true);
+                setGalleryReturnTarget({ studyId: studyPayload.id, openCaptures: false });
+                setActiveStudy(resolved);
+                setDirectStudyLoading(false);
+            } catch (err) {
+                if (cancelled || err?.name === 'AbortError') return;
+                setDirectStudyError(err?.message || 'Gagal memuat studi untuk workstation.');
+                setDirectStudyLoading(false);
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            controller.abort();
+        };
+    }, [
+        isDirectWorkstationRoute,
+        requestedStudyId,
+        requestedSeriesUid,
+        requestedViewMode,
+        directStudyRetryCount,
+        studiesCache,
+        effectiveReadOnly,
+    ]);
 
     const handleExitWorkstation = () => {
         if (portal === 'dentist' && !isEmbedMode && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
@@ -256,23 +396,31 @@ const XCore = ({
                     ) : comparisonStudies?.length === 2 ? (
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <Suspense
-                                    fallback={
-                                        <PageLoader
-                                            variant="inline"
-                                            surface="dark"
-                                            title="Menyiapkan Mode Perbandingan"
-                                            subtitle="Mengunduh modul tampilan komparasi studi…"
-                                            scope="Workstation"
-                                        />
-                                    }
-                                >
+                                <Suspense fallback={<div className="h-full w-full rounded-3xl bg-[#0b1120]" />}>
                                     <ComparisonViewer
                                         studies={comparisonStudies.map((s) => ({ ...s, readOnly: isStudyReadOnly(s) }))}
                                         onExit={() => setComparisonStudies(null)}
                                     />
                                 </Suspense>
                             </ErrorBoundary>
+                        </div>
+                    ) : !effectiveActiveStudy && isDirectWorkstationRoute ? (
+                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
+                            <div className="h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120] shadow-2xl overflow-hidden">
+                                {directStudyError ? (
+                                    <PageLoader
+                                        error
+                                        variant="inline"
+                                        surface="dark"
+                                        title="Gagal Membuka Workstation"
+                                        subtitle={directStudyError}
+                                        scope="Workstation"
+                                        onRetry={() => setDirectStudyRetryCount((c) => c + 1)}
+                                        retryLabel="Coba Lagi"
+                                        secondaryAction={{ label: 'Kembali ke Galeri', href: '/x-core' }}
+                                    />
+                                ) : null}
+                            </div>
                         </div>
                     ) : !effectiveActiveStudy ? (
                         <ErrorBoundary>
@@ -362,17 +510,7 @@ const XCore = ({
                     ) : (
                         <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
                             <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <Suspense
-                                    fallback={
-                                        <PageLoader
-                                            variant="inline"
-                                            surface="dark"
-                                            title="Menyiapkan Workstation Radiografi"
-                                            subtitle="Mengunduh modul tampilan 2D dan CBCT 3D…"
-                                            scope="Workstation"
-                                        />
-                                    }
-                                >
+                                <Suspense fallback={<div className="h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120]" />}>
                                     <Viewer3D
                                         study={{ ...effectiveActiveStudy, readOnly: isStudyReadOnly(effectiveActiveStudy) }}
                                         initialDerivedCapture={activeDerivedCapture}
@@ -405,16 +543,7 @@ const XCore = ({
 
             {/* Uploader Modal */}
             {uploadContext && effectiveAllowUpload && (
-                <Suspense
-                    fallback={
-                        <PageLoader
-                            variant="overlay"
-                            title="Menyiapkan Pengunggah Studi"
-                            subtitle="Memuat modul validasi dan unggah berkas DICOM…"
-                            scope="Unggah DICOM"
-                        />
-                    }
-                >
+                <Suspense fallback={null}>
                     <Uploader
                         storageQuota={storageStats}
                         sourceStudy={uploadContext.study}

@@ -23,6 +23,36 @@ const clearAllMemoryCaches = () => {
 
 const AuthContext = createContext(null);
 const AUTH_ME_TIMEOUT_MS = 12000;
+const SESSION_PROFILE_KEY = 'xcore.auth.sessionProfile';
+
+function readCachedSessionProfile() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.user ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSessionProfile(data) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!data?.user) {
+      window.sessionStorage.removeItem(SESSION_PROFILE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(SESSION_PROFILE_KEY, JSON.stringify({
+      user: data.user,
+      memberships: data.memberships || [],
+      storageQuota: data.storageQuota || data.storage_quota || null,
+    }));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
 
 function bootstrapEmbedFromUrl() {
   if (typeof window === 'undefined') {
@@ -58,14 +88,19 @@ function normalizeUserPayload(data) {
 
 export const AuthProvider = ({ children }) => {
   const [embedState] = useState(bootstrapEmbedFromUrl);
-  const [user, setUser] = useState(null);
-  const [memberships, setMemberships] = useState([]);
-  const [activeClinicId, setActiveClinicId] = useState(null);
-  const [storageQuota, setStorageQuota] = useState(null);
+  const initialCachedSession = useMemo(() => {
+    if (embedState.embedMode || !getAccessToken()) return null;
+    return readCachedSessionProfile();
+  }, [embedState.embedMode]);
+
+  const [user, setUser] = useState(() => normalizeUserPayload(initialCachedSession));
+  const [memberships, setMemberships] = useState(() => initialCachedSession?.memberships || []);
+  const [activeClinicId, setActiveClinicId] = useState(() => initialCachedSession?.memberships?.[0]?.clinic_id || null);
+  const [storageQuota, setStorageQuota] = useState(() => initialCachedSession?.storageQuota || null);
   const [embedScope, setEmbedScope] = useState(null);
   const [embedAuthError, setEmbedAuthError] = useState(null);
   const [authNetworkError, setAuthNetworkError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCachedSession);
 
   const applySessionPayload = useCallback((data) => {
     const normalized = normalizeUserPayload(data);
@@ -77,12 +112,16 @@ export const AuthProvider = ({ children }) => {
     setEmbedScope(data?.embed_scope || null);
     setEmbedAuthError(null);
     setAuthNetworkError(null);
+    if (!embedState.embedMode) {
+      writeCachedSessionProfile(data);
+    }
     return normalized;
-  }, []);
+  }, [embedState.embedMode]);
 
-  const refreshProfile = useCallback(async () => {
+  const refreshProfile = useCallback(async ({ silent = false } = {}) => {
     const token = getAccessToken();
     if (!token) {
+      writeCachedSessionProfile(null);
       setUser(null);
       setMemberships([]);
       setActiveClinicId(null);
@@ -96,7 +135,9 @@ export const AuthProvider = ({ children }) => {
       return null;
     }
 
-    setLoading(true);
+    if (!silent) {
+      setLoading(true);
+    }
     setAuthNetworkError(null);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), AUTH_ME_TIMEOUT_MS);
@@ -109,6 +150,7 @@ export const AuthProvider = ({ children }) => {
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
           clearTokens();
+          writeCachedSessionProfile(null);
           clearClinicalClientCache({ onClearMemory: clearAllMemoryCaches });
           setUser(null);
           setMemberships([]);
@@ -120,18 +162,22 @@ export const AuthProvider = ({ children }) => {
           }
           return null;
         }
-        setAuthNetworkError(`Server belum merespons pemeriksaan sesi (kode ${response.status}). Silakan coba lagi.`);
+        if (!silent) {
+          setAuthNetworkError(`Server belum merespons pemeriksaan sesi (kode ${response.status}). Silakan coba lagi.`);
+        }
         return null;
       }
       const data = await response.json();
       return applySessionPayload(data);
     } catch (err) {
-      const isTimeout = err?.name === 'AbortError';
-      setAuthNetworkError(
-        isTimeout
-          ? 'Pemeriksaan sesi melebihi batas waktu karena sinyal lambat. Sesi Anda tetap tersimpan—silakan coba lagi.'
-          : 'Koneksi ke server terputus saat memeriksa sesi. Periksa sinyal Anda lalu coba lagi.',
-      );
+      if (!silent) {
+        const isTimeout = err?.name === 'AbortError';
+        setAuthNetworkError(
+          isTimeout
+            ? 'Pemeriksaan sesi melebihi batas waktu karena sinyal lambat. Sesi Anda tetap tersimpan—silakan coba lagi.'
+            : 'Koneksi ke server terputus saat memeriksa sesi. Periksa sinyal Anda lalu coba lagi.',
+        );
+      }
       return null;
     } finally {
       window.clearTimeout(timeoutId);
@@ -140,8 +186,8 @@ export const AuthProvider = ({ children }) => {
   }, [applySessionPayload, embedState.embedMode]);
 
   useEffect(() => {
-    refreshProfile();
-  }, [refreshProfile]);
+    refreshProfile({ silent: Boolean(initialCachedSession) });
+  }, [refreshProfile, initialCachedSession]);
 
   useEffect(() => {
     if (!embedState.embedMode || typeof window === 'undefined') return undefined;

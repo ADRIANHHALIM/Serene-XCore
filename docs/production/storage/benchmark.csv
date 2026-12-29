@@ -1,0 +1,11 @@
+metric,unit,before,after,scope
+original,bytes,262144,262144,synthetic
+candidate,bytes,131072,131072,synthetic
+serialized,bytes,131498,131498,node_local
+repeated_reference,bytes,16384,12288,one_selection
+level3,bytes,524325,524325,synthetic
+locked_cache_reported_freed,bytes,100,0,windows
+quota_discrepancy_first_account,bytes,-20,0,postgres_failure
+png_http_body,bytes,1063,1063,loopback
+png_persistent,bytes,949,949,loopback
+png_quota_final,bytes,0,0,loopback

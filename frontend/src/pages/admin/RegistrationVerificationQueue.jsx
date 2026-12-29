@@ -3,6 +3,7 @@ import AppIcon from '../../components/AppIcon';
 import ModalPortal from '../../components/ui/ModalPortal';
 import { useToast } from '../../contexts/ToastContext';
 import { decideAdminRegistration } from './adminRegistrationsApi';
+import RegistrationTypeBadge from './RegistrationTypeBadge.jsx';
 
 function formatDate(value) {
   if (!value) return '-';
@@ -24,23 +25,6 @@ function formatDateTime(value) {
         hour: '2-digit',
         minute: '2-digit',
       });
-}
-
-function getAccountTypeBadge(accountType) {
-  if (accountType === 'student') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-1 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
-        <AppIcon name="GraduationCap" size={12} />
-        Mahasiswa
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
-      <AppIcon name="User" size={12} />
-      Dokter Gigi
-    </span>
-  );
 }
 
 export default function RegistrationVerificationQueue({
@@ -250,7 +234,7 @@ export default function RegistrationVerificationQueue({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2.5 mb-2 flex-wrap">
                           <h3 className="text-lg font-semibold text-primary">{item.full_name}</h3>
-                          {getAccountTypeBadge(item.account_type)}
+                          <RegistrationTypeBadge accountType={item.account_type} />
                           <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-medium text-orange-700 dark:bg-orange-900/30 dark:text-orange-300">
                             <AppIcon name="Clock" size={12} />
                             Pending Review
@@ -547,7 +531,7 @@ export default function RegistrationVerificationQueue({
                         <AppIcon name="Clock" size={12} />
                         Pending Review
                       </span>
-                      {getAccountTypeBadge(selectedUser.account_type)}
+                      <RegistrationTypeBadge accountType={selectedUser.account_type} />
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-secondary">

@@ -40,17 +40,18 @@ COPY --from=backend-builder /src/target/release/xcore-server /app/xcore-server
 COPY --from=backend-builder /src/migrations /app/migrations
 COPY --from=frontend-builder /src/frontend/dist /app/public
 
-RUN mkdir -p /data/uploads && chown -R xcore:xcore /app /data
+RUN mkdir -p /data/uploads /data/tmp && chown -R xcore:xcore /app /data
 
 USER xcore
 ENV PORT=8080 \
     STORAGE_ROOT=/data/uploads \
+    TMPDIR=/data/tmp \
     VOLUME_CACHE_MAX_MB=8192 \
     FRONTEND_DIST_DIR=/app/public \
     RUST_LOG=info,xcore_server=info
 
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/api/v1/health/ready || exit 1
 
 ENTRYPOINT ["/app/xcore-server"]

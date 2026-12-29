@@ -1,0 +1,80 @@
+# Serene-XCore — Production Container Deployment Template
+# Does NOT modify local development docker-compose.yml.
+# Provide real secrets via an external env file (e.g. /etc/serene-xcore/prod.env) outside Git.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - ${XCORE_ENV_FILE:-/etc/serene-xcore/prod.env}
+    # No host port mapping: PostgreSQL is reachable only on the internal Docker network.
+    volumes:
+      - xcore_pgdata:/var/lib/postgresql/data
+    networks:
+      - xcore_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  xcore:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ${XCORE_ENV_FILE:-/etc/serene-xcore/prod.env}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256M,mode=1777
+    volumes:
+      - xcore_clinical_storage:/data/uploads
+      - xcore_tmp_storage:/data/tmp
+    networks:
+      - xcore_internal
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 2560M
+
+networks:
+  xcore_internal:
+    driver: bridge
+    internal: true
+
+volumes:
+  xcore_pgdata:
+    driver: local
+  xcore_clinical_storage:
+    driver: local
+  xcore_tmp_storage:
+    driver: local

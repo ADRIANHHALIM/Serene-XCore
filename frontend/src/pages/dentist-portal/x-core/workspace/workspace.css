@@ -245,6 +245,7 @@ html .ws :is(header, aside, footer, nav, section, main) { background: none; colo
 .ws-badge.is-count { top: 3px; right: 3px; width: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--ws-warn); color: var(--ws-ink); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
 
 .ws-rail.is-tools .ws-tip { left: calc(100% + 4px); }
+.ws-rail.is-tools .ws-tip small { display: block; width: 245px; white-space: normal; margin-top: 3px; color: #c5c8d2; font-size: 12px; line-height: 16px; }
 .ws-rail.is-end .ws-tip { left: auto; right: calc(100% + 4px); }
 .ws-top .ws-tip { left: 50%; top: calc(100% + 5px); transform: translateX(-50%); }
 .ws-top > .ws-tool:first-child > .ws-tip { left: 0; transform: none; }
@@ -786,8 +787,8 @@ html .ws .ws-approval-dpjp { width: 100%; min-width: 0; padding: 10px 12px; bord
 .ws-help { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 36px; padding: 4px 20px 20px; }
 .ws-help h3 { grid-column: 1 / -1; margin-top: 14px; color: var(--ws-dim); }
 .ws-help .is-wide { grid-column: 1 / -1; }
-.ws-help div { display: flex; justify-content: space-between; align-items: center; min-height: 24px; }
-.ws-help .ws-key { color: var(--ws-text); }
+.ws-help div { display: flex; gap: 8px; justify-content: space-between; align-items: center; min-height: 24px; }
+.ws-help .ws-key { white-space: nowrap; color: var(--ws-text); }
 .ws-message { flex: 1; display: grid; place-content: center; justify-items: start; gap: 10px; padding: 24px; background: var(--ws-canvas) !important; }
 .ws-message p { max-width: 46ch; color: var(--ws-dim); }
 .ws-progress { width: 300px; height: 2px; overflow: hidden; background: var(--ws-line); }

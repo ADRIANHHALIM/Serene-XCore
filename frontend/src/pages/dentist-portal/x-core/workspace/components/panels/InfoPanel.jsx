@@ -34,7 +34,7 @@ function Picture({ volume, readOnly, run, saveScale }) {
 }
 
 function Scan({ volume }) {
-  const trueHu = Boolean(volume.scalarStats?.is_true_hu);
+  // Histogram classification drives rendering presets only. It does not verify HU calibration.
   const cubic = new Set(volume.spacing.map((value) => value.toFixed(3))).size === 1;
   const voxel = (cubic ? volume.spacing.slice(0, 1) : volume.spacing).map((value) => formatNumber(value, 2)).join(' × ');
   const size = volume.dimensions.map((count, axis) => formatNumber(count * volume.spacing[axis], 0)).join(' × ');
@@ -45,10 +45,10 @@ function Scan({ volume }) {
           [copy.voxel, `${voxel} mm`],
           [copy.coverage, `${size} mm`],
           [copy.orientation, volume.orientationKnown ? copy.orientationKnown : copy.orientationUnknown],
-          [copy.greyScale, trueHu ? copy.trueHu : copy.relative],
+          [copy.greyScale, copy.relative],
         ]}
       />
-      {!trueHu && <p className="ws-note">{copy.relativeNote}</p>}
+      <p className="ws-note">{copy.relativeNote}</p>
     </section>
   );
 }

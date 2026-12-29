@@ -21,7 +21,7 @@ export function nameOf(object, objects) {
   const condition = conditionOf(object.condition)?.name;
   if (condition && !object.label) return `${condition}${object.tooth ? ` ${object.tooth}` : ''}`;
   const what = object.label ? `${object.label}${condition ? ` (${condition})` : ''}` : `${t.kinds[object.kind]} ${number()}`;
-  return object.tooth ? t.bar.toothNamed(object.tooth, object.label ? what : `${what[0].toLowerCase()}${what.slice(1)}`) : what;
+  return object.tooth ? t.bar.toothNamed(object.tooth, what) : what;
 }
 
 export function valueOf(object, volume) {

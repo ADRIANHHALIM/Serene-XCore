@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Glyph from './Glyph';
 import Menu, { DropButton, Key, Tip } from './Menu';
-import { COMMANDS, getCommand, isAvailable } from '../toolRegistry.mjs';
+import { availableOptions, optionFor } from '../commandOptions.mjs';
+import { COMMANDS, getCommand } from '../toolRegistry.mjs';
 import { hiddenCount, toothSitesOf } from '../state/workspaceState.mjs';
 import { kindDrawn, POINTS_NEEDED } from '../state/measurements.mjs';
 import { newId } from '../ids.mjs';
@@ -11,7 +12,7 @@ import { holdBack } from '../state/approval.mjs';
 import { FILTERS } from '../volume/radiograph.mjs';
 import { formatNumber, t } from '../strings.id.mjs';
 
-const nameOf = (id) => t.commands[id]?.[0] || t.kinds[id];
+const nameOf = (id) => optionFor(id).name;
 const LAYOUT_COMMANDS = COMMANDS.filter(({ action }) => action?.type === 'layout');
 const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
@@ -41,7 +42,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
   const share = (value) => (value - darkest) / (brightest - darkest);
   const icon = (id, props = {}) => (
     <div className="ws-tool">
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} onClick={() => run(id)} {...props}><Glyph of={id} /></button>
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} onClick={() => run(id)} {...props}><Glyph of={optionFor(id).glyph} /></button>
       <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>
     </div>
   );
@@ -94,32 +95,7 @@ export function TopBar({ study, state, dispatch, run, save, readOnly, canPlan, a
         )}
         <Line />
         {icon('palette')}
-        {!readOnly && (
-          <div className="ws-tool">
-            <button
-              type="button"
-              className="ws-cell"
-              aria-label={nameOf('capture')}
-              onClick={() => run('capture')}
-            >
-              <Glyph of="keyview" size={20} />
-            </button>
-            <Tip keys={getCommand('capture').key}>{nameOf('capture')}</Tip>
-          </div>
-        )}
-        {!readOnly && (
-          <div className="ws-tool">
-            <button
-              type="button"
-              className="ws-cell"
-              aria-label="Capture 2D Region"
-              onClick={() => run('regionCapture')}
-            >
-              <Glyph of="capture" size={20} />
-            </button>
-            <Tip>Capture 2D Region</Tip>
-          </div>
-        )}
+        {!readOnly && <>{icon('capture')}{icon('regionCapture')}</>}
         {approval?.role === 'student' && <Submission approval={approval} save={save} open={() => { if (state.panel !== 'approval') dispatch({ type: 'panel', panel: 'approval' }); }} />}
         <button type="button" className={`ws-btn ws-report-open${main === 'report' ? ' is-plate' : ''}`} title={t.commands.report[1]} onClick={() => run('report')}>{nameOf('report')}</button>
       </div>
@@ -185,7 +161,7 @@ export function StatusBar({ state, dispatch, run, readOnly, waiting = 0, saveSca
         {volume.flat && <ScaleState volume={volume} readOnly={readOnly} run={run} saveScale={saveScale} />}
         {slab.thicknessMm > 0 && <span>{formatNumber(slab.thicknessMm, 1)} mm {slab.mode === 'max' ? 'MIP' : t.view.slabMean.toLowerCase()}</span>}
         {kind === 'window' && <span className="ws-levels">{t.status.levels(formatNumber(win.width, 0), formatNumber(win.center, 0))}</span>}
-        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${volume.scalarStats?.is_true_hu ? t.info.trueHu : t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
+        <span className="ws-reading">{reading && (reading.outside ? t.status.outside : reading.value !== null && `${t.status.grey} ${formatNumber(reading.value, 0)}`)}</span>
       </span>
     </footer>
   );
@@ -224,7 +200,7 @@ function ScaleState({ volume, readOnly, run, saveScale }) {
 export function PlaceMenu({ menu, run, state, dispatch, canPlan, readOnly, onClose }) {
   const { point, surface, surfaceId } = menu;
   const begin = (tool) => () => {
-    dispatch({ type: 'tool', tool, stay: true });
+    dispatch({ type: 'tool', tool, variant: optionFor(tool).variant, stay: true });
     dispatch({ type: 'draftPoint', surfaceId, planeId: surface.planeId, point, id: newId() });
   };
   const works = (tool) => point && !readOnly && !surface.refuses?.(tool);
@@ -275,10 +251,9 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
       })))
       : [];
     const things = words.length ? state.objects.map((object) => ({ id: object.id, glyph: object.kind, name: objectName(object, state.objects), detail: valueOf(object, state.volume), go: () => dispatch({ type: 'focus', id: object.id }) })).filter(({ name }) => fits(name)) : [];
-    const commands = COMMANDS
-      .filter((command) => command.id !== 'palette' && isAvailable(command, { readOnly, canPlan, flat }))
-      .filter(({ id }) => fits(t.commands[id].join(' ')))
-      .map((command) => ({ id: command.id, glyph: command.id, name: nameOf(command.id), keys: command.key, go: () => run(command) }));
+    const commands = availableOptions({ readOnly, canPlan, flat })
+      .filter(({ id, terms }) => id !== 'palette' && fits(terms))
+      .map(({ id, glyph, name, keys, command, variant }) => ({ id, glyph, name, keys, go: () => run(command, variant) }));
     return [...teeth, ...things, ...commands];
   }, [canPlan, dispatch, query, readOnly, run, state]);
   const current = matches[Math.min(active, matches.length - 1)];
@@ -322,12 +297,12 @@ export function CommandPalette({ run, state, dispatch, readOnly, canPlan, onClos
 const TASKS = ['window', 'distance', 'implant', 'capture', 'report'];
 
 export function ShortcutHelp({ state: { volume: { flat } }, readOnly, canPlan, run, onClose }) {
-  const usable = COMMANDS.filter((command) => isAvailable(command, { readOnly, canPlan, flat }));
-  const tasks = TASKS.map((id) => usable.find((command) => command.id === id)).filter(Boolean);
+  const usable = availableOptions({ readOnly, canPlan, flat });
+  const tasks = TASKS.map((id) => usable.find((option) => option.id === id)).filter(Boolean);
   const section = (title, commands) => (
     <>
       <h3>{title}</h3>
-      {commands.map(({ id, key }) => <div key={id}><span>{nameOf(id)}</span><Key of={key} /></div>)}
+      {commands.map(({ id, name, keys, hint }) => <div key={id} title={hint}><span>{name}</span>{keys && <Key of={keys} />}</div>)}
     </>
   );
   return (
@@ -337,13 +312,14 @@ export function ShortcutHelp({ state: { volume: { flat } }, readOnly, canPlan, r
         <form method="dialog"><button className="ws-btn is-icon" aria-label={t.help.close}><Glyph of="close" size={16} /></button></form>
       </div>
       <ul className="ws-list ws-tasks">
-        {tasks.map((command) => (
-          <li key={command.id} className="ws-row"><button type="button" className="ws-row-main" onClick={() => { onClose(); run(command); }}><Glyph of={command.id} size={18} /><span>{t.help.tasks[command.id]}</span><small>{t.help.how[command.id]}</small></button></li>
+        {tasks.map(({ id, name, glyph, command }) => (
+          <li key={id} className="ws-row"><button type="button" className="ws-row-main" onClick={() => { onClose(); run(command); }}><Glyph of={glyph} size={18} /><span>{name}</span><small>{t.help.how[id]}</small></button></li>
         ))}
       </ul>
       <div className="ws-help">
-        {section(t.help.tools, usable.filter(({ kind }) => kind === 'tool'))}
-        {section(t.help.actions, usable.filter(({ kind }) => kind !== 'tool'))}
+        {!readOnly && <p className="is-wide ws-note">{t.help.cycle}</p>}
+        {section(t.help.tools, usable.filter(({ command }) => command.kind === 'tool'))}
+        {section(t.help.actions, usable.filter(({ command }) => command.kind !== 'tool'))}
         <h3>{t.help.keyboard}</h3>
         {t.keyboard.map(([input, effect]) => <div key={input} className="is-wide"><span>{effect}</span><kbd className="ws-key">{input}</kbd></div>)}
         <h3>{t.help.mouse}</h3>

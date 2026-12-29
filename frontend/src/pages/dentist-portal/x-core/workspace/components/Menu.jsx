@@ -7,7 +7,9 @@ export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || ''
 export const Key = ({ of }) => <kbd className="ws-key">{of.split(' ').map((key) => formatKey(key, isMac)).join(', ')}</kbd>;
 
 /** Name of a control that shows only a sign. The rail decides when names appear. */
-export const Tip = ({ children, keys = null }) => <span className="ws-tip" aria-hidden="true">{children}{keys && <Key of={keys} />}</span>;
+export const Tip = ({ children, keys = null, detail }) => (
+  <span className="ws-tip" aria-hidden="true">{children}{keys && <Key of={keys} />}{detail && <small>{detail}</small>}</span>
+);
 
 /**
  * The one menu of the workspace: tools of a family, choices in the top bar, and what can

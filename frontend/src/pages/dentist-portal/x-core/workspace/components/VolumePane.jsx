@@ -9,7 +9,7 @@ import { PaneHead, PaneTools } from './Panes';
 
 const FRONT = towards(['front']);
 
-export default function VolumePane({ state, dispatch, snapshotRef, renderWidth }) {
+export default function VolumePane({ state, dispatch, snapshotRef, capturing, renderWidth }) {
   const { volume } = state;
   const hostRef = useRef(null);
   const sceneRef = useRef(null);
@@ -58,9 +58,14 @@ export default function VolumePane({ state, dispatch, snapshotRef, renderWidth }
 
   useEffect(() => {
     if (!snapshotRef) return undefined;
-    snapshotRef.current = () => sceneRef.current?.picture(560, 0.72, hostRef.current?.parentElement?.clientWidth)?.url ?? null;
+    snapshotRef.current = sceneRef.current;
     return () => { snapshotRef.current = null; };
-  }, [snapshotRef]);
+  }, [snapshotRef, volume]);
+
+  useEffect(() => {
+    if (capturing && !failed) return sceneRef.current?.beginCapture();
+    return undefined;
+  }, [capturing, failed, volume]);
 
   const directions = Object.keys(SIDES).map((id) => ({ id, name: (!volume.orientationKnown && t.view.unsureSides[id]) || t.view.sides[id], onPress: () => sceneRef.current?.look(towards([id])) }));
   return (

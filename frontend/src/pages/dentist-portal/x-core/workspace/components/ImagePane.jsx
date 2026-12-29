@@ -344,7 +344,7 @@ export default function ImagePane({
       onFocus={(event) => { if (event.target === event.currentTarget && takesPoints && !dragRef.current && event.target.matches(':focus-visible')) aimAt([size.width / 2, size.height / 2]); }}
       onBlur={() => { if (keyed) letGo(); }}
     >
-      <canvas ref={canvasRef} />
+      <canvas ref={canvasRef} data-mm-per-px={state.volume.flat || id === 'pano' ? undefined : 1 / perMm} />
       <svg className="ws-overlay" aria-hidden="true">
         {size.width > 0 && underlay?.({ toScreen, size, perMm, view })}
         {size.width > 0 && <Marks id={id} state={state} surface={surface} toScreen={toScreen} perMm={perMm / (surface.enlarged ?? 1)} size={size} pointer={pointer} stroke={stroke && { ...stroke, line: stroke.line.map(([sx, sy]) => [(size.width / 2) + ((sx - view.x) * perMm), (size.height / 2) + ((sy - view.y) * perMm)]) }} readOnly={readOnly} />}

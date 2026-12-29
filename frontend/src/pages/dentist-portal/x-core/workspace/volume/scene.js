@@ -260,7 +260,33 @@ export function openScene(host, volume, mostVoxels = MOST_VOXELS, { onRenderErro
       actor.getProperty().setScalarOpacity(0, seeThrough ? densities.haze : densities.opacity);
       render();
     },
-    picture(widest, quality, visibleWidth = host.clientWidth) {
+    // An orthographic preview and its export share one scale, independent of depth.
+    beginCapture() {
+      const camera = renderer.getActiveCamera();
+      const parallel = camera.getParallelProjection();
+      const scale = camera.getParallelScale();
+      if (!parallel) {
+        camera.setParallelScale(camera.getDistance() * Math.tan(camera.getViewAngle() * Math.PI / 360));
+        camera.setParallelProjection(true);
+        render();
+      }
+      return () => {
+        if (!parallel && !window3d.isDeleted()) {
+          camera.setParallelProjection(false);
+          camera.setParallelScale(scale);
+          render();
+        }
+      };
+    },
+    mmPerPx() {
+      const camera = renderer.getActiveCamera();
+      return camera.getParallelProjection() ? (2 * camera.getParallelScale()) / host.getBoundingClientRect().height : null;
+    },
+    captureCanvas() {
+      renderNow();
+      return host.querySelector('canvas');
+    },
+    picture(widest, quality, visibleWidth = host.parentElement?.clientWidth || host.clientWidth) {
       const source = host.querySelector('canvas');
       if (!source || !host.clientWidth || !visibleWidth) return null;
       renderNow(); // the drawing buffer is only valid right after this

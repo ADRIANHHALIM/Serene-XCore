@@ -13,7 +13,7 @@ const silent = { set: () => {} };
  * All pictures of the current layout. With `still` it is a picture of a saved view for
  * the report: the same drawing code on the same data, without anything to operate.
  */
-export default function Stage({ state, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, hover = silent, run, onMenu, snapshotRef, review = false, still = false }) {
+export default function Stage({ state, dispatch, lut, readOnly, canPlan = false, saveScale, spaceHeld = false, hover = silent, run, onMenu, snapshotRef, capturing, review = false, still = false }) {
   const stageRef = useRef(null);
   const [places] = useState(createPlaces);
   const [{ beside, ...size }, setSize] = useState({ width: 0, height: 0, beside: 0 });
@@ -58,7 +58,7 @@ export default function Stage({ state, dispatch, lut, readOnly, canPlan = false,
   const common = { state, dispatch, lut, readOnly, spaceHeld, hover, run, onMenu, places };
   const pictures = {
     image: (rect) => <PicturePane {...common} pane={rect} />,
-    volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane renderWidth={volumeWidth} state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
+    volume: () => (still ? <StillVolume image={state.volumeImage} /> : <VolumePane capturing={capturing} renderWidth={volumeWidth} state={state} dispatch={dispatch} snapshotRef={snapshotRef} />),
     pano: (rect) => <PanoPane {...common} pane={rect} sectionOffsets={rects.sections ? offsets : [0]} />,
     sections: (rect) => <SectionsPane {...common} pane={rect} sectionOffsets={offsets} sectionScale={sectionScale} />,
     across: (rect) => <AlignedPane {...common} pane={rect} paneId="across" />,

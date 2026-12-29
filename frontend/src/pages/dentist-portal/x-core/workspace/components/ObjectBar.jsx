@@ -4,7 +4,7 @@ import Menu, { DropButton, Opens, Tip } from './Menu';
 import { nameOf, valueOf } from '../describe.mjs';
 import { extentOf, keepInside, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
-import { HEALTHY_CREST_MM, isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
+import { isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
 import { cornersOf } from '../volume/mask.mjs';
 import { readingOf, SPACES } from '../state/joints.mjs';
 import { activeArch, assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
@@ -188,7 +188,7 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
         {!['nerve', 'segment', 'joint'].includes(kind) && (
           <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}>
             <Glyph of={kind} size={18} />{!inWords && (value || nameOf(object, state.objects))}
-            {lossMm !== null && <small title={lossMm < HEALTHY_CREST_MM ? copy.lossHealthy : undefined}>{copy.lossMm(lossMm, about)}</small>}
+            {lossMm !== null && <small>{copy.lossMm(lossMm, about)}</small>}
           </strong>
         )}
         {inWords && note}

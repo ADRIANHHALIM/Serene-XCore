@@ -29,9 +29,6 @@ export function variantByKey({ tool, variants }, pressed) {
   return tool === pressed ? ways[(ways.indexOf(variants[pressed]) + 1) % ways.length] : ways[0];
 }
 
-/** Crest up to this far below the enamel edge is found at healthy teeth as well. */
-export const HEALTHY_CREST_MM = 2;
-
 /** Points a kind needs before it is complete; a path has as many as the person wants. */
 export const POINTS_NEEDED = Object.freeze({ path: Infinity, region: Infinity, segmentOutline: Infinity, brush: Infinity, ellipse: 2, axes: 4, distance: 2, angle: 3, probe: 1, arrow: 2, text: 1, implant: 2, perio: 3, calibrate: 2, jointPoles: 2 });
 
@@ -149,7 +146,7 @@ export function measure(object, volume = null) {
   if (object.kind === 'segment') return { value: volumeOf(object.mask, volume), unit: 'mm³', extent: extentOfMask(object.mask, volume), about: true };
   if (object.kind === 'probe' && volume) {
     const stored = sampleNearest(volume, worldToIndex(volume, a));
-    return { value: stored === null ? null : storedToNative(volume, stored), unit: '' };
+    return { value: stored === null ? null : storedToNative(volume, stored), unit: 'GV' };
   }
   return { value: null, unit: '' };
 }
@@ -197,7 +194,7 @@ export function toRecord(object, volume, studyId = null) {
       axis: object.planeId,
       slice_index: sliceIndex,
       coordinate_system: 'world_mm',
-      unit: unit === '°' ? 'degree' : unit || (object.kind === 'probe' ? 'grey_value' : null),
+      unit: unit === '°' ? 'degree' : (object.kind === 'probe' ? 'grey_value' : unit || null),
       distance_mm: unit === 'mm' ? value : null,
       angle_degrees: unit === '°' ? value : null,
       grey_value: object.kind === 'probe' ? value : null,

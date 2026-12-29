@@ -3,14 +3,14 @@ import Glyph from './Glyph';
 import Menu, { Tip } from './Menu';
 import { getCommand, isAvailable, RAIL_MODES, TOOL_GROUPS } from '../toolRegistry.mjs';
 import useHand from '../copilot/useHand';
-import { kindDrawn, toolFor } from '../state/measurements.mjs';
+import { kindDrawn } from '../state/measurements.mjs';
 import { clearable } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
+import { optionFor } from '../commandOptions.mjs';
 
-const nameOf = (kind) => t.commands[kind]?.[0] || t.kinds[kind];
-const hintOf = (kind) => t.commands[kind]?.[1] || t.bar.variantHints[toolFor(kind).variant];
-/** A second way of using a tool is the same key pressed again. */
-const keysOf = (kind) => { const { tool } = toolFor(kind); const { key } = getCommand(tool); return tool === kind ? key : `${key} ${key}`; };
+const nameOf = (id) => optionFor(id).name;
+const hintOf = (id) => optionFor(id).hint;
+const keysOf = (id) => optionFor(id).keys;
 
 /**
  * Tools on the left, as signs. The one that is pointed at says its name in a small tip;
@@ -23,11 +23,8 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare }) {
   const agents = useHand((hand) => hand?.tool ?? null); // the tool the assistant is using, beside the person's own
   const [open, setOpen] = useState(null); // { id, anchor, box }: a family by its first member, or 'clear'
   const close = useCallback(() => setOpen(null), []);
-  const usable = (kind) => {
-    const { tool } = toolFor(kind);
-    return isAvailable(getCommand(tool), { readOnly, canPlan, flat: state.volume.flat });
-  };
-  const take = (kind) => { const { tool, variant } = toolFor(kind); run(tool, variant); };
+  const usable = (kind) => isAvailable(optionFor(kind).command, { readOnly, canPlan, flat: state.volume.flat });
+  const take = (kind) => { const { command, variant } = optionFor(kind); run(command, variant); };
   const unfold = (id) => ({ currentTarget }) => {
     const tool = currentTarget.closest('.ws-tool');
     setOpen(open?.id === id ? null : { id, anchor: tool.querySelector('.ws-cell'), box: tool.getBoundingClientRect() });
@@ -45,6 +42,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare }) {
           type="button"
           className="ws-cell"
           aria-label={nameOf(shown)}
+          aria-description={hintOf(shown)}
           aria-pressed={inHand}
           onClick={(event) => (many && inHand ? others(event) : take(shown))}
           onContextMenu={(event) => { event.preventDefault(); if (many) others(event); }}
@@ -53,7 +51,7 @@ export default function ToolRail({ state, run, readOnly, canPlan, bare }) {
           <Glyph of={family.includes(agents) ? agents : shown} size={22} />
         </button>
         {many && more(family[0], t.moreLike(nameOf(shown)))}
-        <Tip keys={keysOf(shown)}>{nameOf(shown)}</Tip>
+        <Tip keys={keysOf(shown)} detail={hintOf(shown)}>{nameOf(shown)}</Tip>
       </div>
     );
   };

@@ -1,0 +1,49 @@
+# Serene-XCore — Production Readiness Progress & Verdict Tracker
+
+**Program:** Production Readiness Engineering Program (PRP) — Phase 02–07  
+**Baseline Awal:** `5b9848062502f7f56bd5ede3056aea497a89824d` (PSO-10 completed)  
+**Target Branch:** `main` (direct commit & push per langkah terverifikasi sesuai otorisasi pemilik)  
+**Catatan Pemilik:** Monitoring eksternal opsional ditangguhkan karena Admin Portal monitoring internal sudah tersedia.
+
+---
+
+## 1. Pelacak Progres (24 Langkah)
+
+| Phase | Step | Deskripsi | Status | Referensi Git | Verifikasi | Catatan / Blocker |
+|---|---|---|---|---|---|---|
+| 02 | `SRPA-01` | Resource Architecture Audit | DONE | Lihat `git log` (`docs(perf): audit server workloads...`) | Audit source code lengkap | Tidak ada perubahan kode produksi |
+| 02 | `SRPA-02` | CPU, Memory and Disk Benchmark | PENDING | — | — | — |
+| 02 | `SRPA-03` | Network and Bandwidth Audit | PENDING | — | — | — |
+| 02 | `SRPA-04` | Concurrent Workload and Capacity Test | PENDING | — | — | — |
+| 03 | `BPH-01` | Production Configuration Validation | PENDING | — | — | — |
+| 03 | `BPH-02` | CPU and Memory Workload Control | PENDING | — | — | — |
+| 03 | `BPH-03` | Request Lifecycle and Error Handling | PENDING | — | — | — |
+| 03 | `BPH-04` | Health Checks and Graceful Shutdown | PENDING | — | — | — |
+| 03 | `BPH-05` | Production Docker Runtime | PENDING | — | — | — |
+| 04 | `DPR-01` | Database Baseline and Query Performance | PENDING | — | — | — |
+| 04 | `DPR-02` | Connection Pool and Resource Tuning | PENDING | — | — | — |
+| 04 | `DPR-03` | Transaction and Migration Safety | PENDING | — | — | — |
+| 04 | `DPR-04` | Database Growth and Maintenance | PENDING | — | — | — |
+| 05 | `SAC-01` | Authentication and Session Controls | PENDING | — | — | — |
+| 05 | `SAC-02` | Role and Clinical Access Policy | PENDING | — | — | — |
+| 05 | `SAC-03` | Patient Data Privacy and Logging | PENDING | — | — | — |
+| 05 | `SAC-04` | Browser and API Security Configuration | PENDING | — | — | — |
+| 05 | `SAC-05` | Secrets and Dependency Hygiene | PENDING | — | — | — |
+| 06 | `HIS-01` | Infrastructure Architecture Comparison | PENDING | — | — | — |
+| 06 | `HIS-02` | Hosting Provider and Price Comparison | PENDING | — | — | — |
+| 06 | `HIS-03` | Final Server Sizing and Total Cost | PENDING | — | — | — |
+| 07 | `DSR-01` | Domain and Network Architecture | PENDING | — | — | — |
+| 07 | `DSR-02` | Reverse Proxy and TLS Configuration | PENDING | — | — | — |
+| 07 | `DSR-03` | End-to-End Production Stack Validation | PENDING | — | — | — |
+
+---
+
+## 2. Status Kesiapan Sementara (Akan Difinalisasi setelah DSR-03)
+
+| Tingkat Kesiapan | Status | Alasan |
+|---|---|---|
+| Engineering readiness | `NOT TESTED` | Program PRP baru dimulai (`SRPA-01`) |
+| Local production-like stack readiness | `NOT TESTED` | Menunggu `BPH-05` & `DSR-03` |
+| Internal staging readiness | `NOT TESTED` | Menunggu hasil Phase 02–07 |
+| Institutional pilot readiness | `NOT TESTED` | Menunggu hasil Phase 02–07 & sizing `HIS-03` |
+| Real patient production readiness | `NO-GO` | Belum diverifikasi backup/restore penuh, kepatuhan hukum, & uji klinis |

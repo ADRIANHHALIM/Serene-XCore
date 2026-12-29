@@ -739,11 +739,11 @@ pub async fn list_admin_storage_users(
             FROM imaging_studies s
             WHERE s.dentist_id = u.id
           ) st ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT COUNT(*)::BIGINT AS capture_count
-            FROM derived_captures c
-            WHERE c.dentist_id = u.id
-          ) cap ON TRUE
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS capture_count
+            FROM derived_captures
+            GROUP BY dentist_id
+          ) cap ON cap.dentist_id = u.id
           WHERE NOT ('platform_admin' = ANY(u.roles))
             AND lower(u.email) NOT LIKE '%@xcore.test'
             AND lower(u.email) NOT LIKE '%@example.%'
@@ -828,11 +828,21 @@ pub async fn get_admin_storage_breakdown(
             END AS role,
             COALESCE(q.storage_limit, fp.storage_limit_bytes, 10737418240)::BIGINT AS allocated_bytes,
             COALESCE(q.storage_usage, 0)::BIGINT AS used_bytes,
-            COALESCE((SELECT COUNT(*) FROM imaging_studies s WHERE s.dentist_id = u.id), 0)::BIGINT AS study_count,
-            COALESCE((SELECT COUNT(*) FROM derived_captures c WHERE c.dentist_id = u.id), 0)::BIGINT AS capture_count
+            COALESCE(st.study_count, 0) AS study_count,
+            COALESCE(cap.capture_count, 0) AS capture_count
           FROM xcore_users u
           LEFT JOIN free_plan fp ON TRUE
           LEFT JOIN xcore_storage_quotas q ON q.user_id = u.id
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS capture_count
+            FROM derived_captures
+            GROUP BY dentist_id
+          ) cap ON cap.dentist_id = u.id
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS study_count
+            FROM imaging_studies
+            GROUP BY dentist_id
+          ) st ON st.dentist_id = u.id
           WHERE NOT ('platform_admin' = ANY(u.roles))
             AND lower(u.email) NOT LIKE '%@xcore.test'
             AND lower(u.email) NOT LIKE '%@example.%'

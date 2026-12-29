@@ -177,6 +177,7 @@ function overview(state, loose) {
   const perMm = (PAGE_WIDTH - 20) / arch.length;
   return {
     id: 'pano',
+    teeth: teethOf(loose),
     title: archObject(state) ? copy.pano : copy.panoProposed,
     size: { width: PAGE_WIDTH, height: Math.min(440, Math.round((flatHeight(volume) * perMm) + 74)) },
     parts: [{ layout: 'arch', maximized: 'pano', frames: { ...state.frames, pano: { zoom: 1, x: 0, y: 0 } } }],
@@ -406,7 +407,7 @@ export function techniqueOf(state) {
   const cubic = new Set(volume.spacing.map((value) => value.toFixed(3))).size === 1;
   const voxel = (cubic ? volume.spacing.slice(0, 1) : volume.spacing).map((value) => formatNumber(value, 2)).join(' × ');
   const size = volume.dimensions.map((count, axis) => formatNumber(count * volume.spacing[axis], 0)).join(' × ');
-  return [copy.volume(voxel, size, volume.planes.axial.depth), !volume.scalarStats?.is_true_hu && copy.relative, !volume.orientationKnown && `${t.status.orientationUnknown}.`].filter(Boolean).join(' ');
+  return [copy.volume(voxel, size, volume.planes.axial.depth), copy.relative, !volume.orientationKnown && `${t.status.orientationUnknown}.`].filter(Boolean).join(' ');
 }
 
 export function openPoints(state) {

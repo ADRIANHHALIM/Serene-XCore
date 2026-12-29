@@ -15,6 +15,13 @@ export const PLANE_IDS = Object.freeze(['axial', 'coronal', 'sagittal']);
  */
 export const TILTED_MM = 1.5;
 
+/** The overlay and its toolbar must agree on which projections actually contain a mark. */
+export function liesOnSlice(object, points, surface) {
+  const tilted = object.planeId === 'oblique' && !object.sliceAxes && surface.planeId !== 'oblique';
+  const near = tilted ? Math.max(TILTED_MM, surface.near) : surface.near;
+  return !surface.curved && points.every(([, , off]) => Math.abs(off) <= near);
+}
+
 const IDENTITY = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const PERMUTATIONS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 

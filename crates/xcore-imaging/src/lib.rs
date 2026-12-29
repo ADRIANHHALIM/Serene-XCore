@@ -3,6 +3,7 @@ pub mod dicom;
 pub mod error;
 pub mod mmap_slice;
 pub mod morita;
+pub mod radiograph;
 pub mod scalar_stats;
 pub mod sr;
 pub mod storage_io;

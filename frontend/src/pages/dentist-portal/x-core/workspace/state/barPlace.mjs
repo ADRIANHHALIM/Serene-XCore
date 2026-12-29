@@ -1,3 +1,4 @@
+import { liesOnSlice } from '../volume/planes.mjs';
 import { cylinderOutline } from '../volume/outline.mjs';
 import { jointPane } from './joints.mjs';
 
@@ -152,16 +153,7 @@ export function extentOf(object, { surface, toScreen, size, units = 1, here = nu
     const points = object.points.map(toScreen);
     // The reference of a calibration is often a ball: its size matters in every direction.
     const room = object.kind === 'line' ? Math.min(80, Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]) / 2) : 0;
-    if (points.every(([, , off]) => Math.abs(off) <= surface.near)) {
-      box = around(points, room);
-      // Its value or words stand beside it, and belong to it.
-      const words = object.kind === 'line' ? null : labelAt(object.kind, points);
-      if (words) {
-        const [x, y] = words;
-        const own = around([[x - (LABEL.width / 2), y - (LABEL.height / 2)], [x + (LABEL.width / 2), y + (LABEL.height / 2)]]);
-        box = { left: Math.min(box.left, own.left), top: Math.min(box.top, own.top), right: Math.max(box.right, own.right), bottom: Math.max(box.bottom, own.bottom) };
-      }
-    }
+    if (liesOnSlice(object, points, surface)) box = around(points, room);
   }
   if (!box || box.right < 0 || box.bottom < 0 || box.left > size.width || box.top > size.height) return null;
   return box;
@@ -173,25 +165,37 @@ export const keepInside = ({ left, top }, { stage, bar }) => ({
   top: Math.max(EDGE, Math.min(stage.height - bar.height - EDGE, top)),
 });
 
-/**
- * Above the object if there is room in its own picture, otherwise below or beside it.
- * Never over the object itself; without any room it goes to the lower edge.
- * `box` and `pane` are in the coordinates of the stage.
- */
-export function placeBar({ box, pane, stage, bar }) {
+/** All instances of the mark and their actual labels are obstacles, in stage pixels.
+ * Review from a list leaves the centre clear. Drawing keeps the controls close by. */
+export function placeBar({ boxes, stage, bar, preferred, reviewing, avoid, topDock = false }) {
   const inside = (at) => keepInside(at, { stage, bar });
-  const docked = { ...inside({ left: (stage.width - bar.width) / 2, top: stage.height }), docked: true };
-  if (!box) return docked;
-  const { left: x, top: y } = inside({ left: ((box.left + box.right) / 2) - (bar.width / 2), top: ((box.top + box.bottom) / 2) - (bar.height / 2) });
-  const above = { left: x, top: box.top - GAP - bar.height };
-  const below = { left: x, top: box.bottom + GAP };
-  const within = ({ top }, { from, to }) => top >= from + EDGE && top + bar.height <= to - EDGE;
-  const own = { from: pane.top, to: pane.bottom };
-  const all = { from: 0, to: stage.height };
-  if (within(above, own)) return above;
-  if (within(below, own)) return below;
-  if (box.right + GAP + bar.width <= stage.width - EDGE) return { left: box.right + GAP, top: y };
-  if (box.left - GAP - bar.width >= EDGE) return { left: box.left - GAP - bar.width, top: y };
-  if (within(above, all)) return above;
-  return within(below, all) ? below : docked;
+  const bottom = inside({ left: (stage.width - bar.width) / 2, top: stage.height });
+  const top = { ...bottom, top: EDGE };
+  const edges = topDock ? [top, bottom] : [bottom, top];
+  if (avoid) edges.splice(1, 0, inside({ left: avoid.right + GAP, top: edges[0].top }));
+  const candidates = preferred ? [inside(preferred)] : [];
+  if (reviewing) candidates.push(...edges);
+  for (const box of boxes) {
+    const x = (box.left + box.right - bar.width) / 2;
+    const y = (box.top + box.bottom - bar.height) / 2;
+    candidates.push(
+      inside({ left: x, top: box.top - GAP - bar.height }),
+      inside({ left: x, top: box.bottom + GAP }),
+      inside({ left: box.right + GAP, top: y }),
+      inside({ left: box.left - GAP - bar.width, top: y }),
+    );
+  }
+  if (!reviewing) candidates.push(...edges);
+  for (const edge of edges) {
+    candidates.push(inside({ left: 0, top: edge.top }), inside({ left: stage.width, top: edge.top }));
+  }
+  let best;
+  let least = Infinity;
+  for (const at of candidates) {
+    const rect = { ...at, right: at.left + bar.width, bottom: at.top + bar.height };
+    const cost = boxes.reduce((sum, box) => sum + overlap(rect, box, GAP), 0) + (avoid ? overlap(rect, avoid, 6) / 10 : 0);
+    if (!cost) return at;
+    if (cost < least) { best = at; least = cost; }
+  }
+  return best;
 }

@@ -19,7 +19,7 @@ import { screenOf, setScreen } from './screen.mjs';
 
 /** Something the assistant can put right by itself, said so that it can. */
 class Refusal extends Error {}
-const refuse = (text) => { throw new Refusal(text); };
+const refuse = (text, code = 'refused') => { throw Object.assign(new Refusal(text), { code }); };
 const LONGEST_MS = 100000; // another examination may have to come from the server first
 const OF_PICTURE = ['window', 'slab', 'pano', 'sections', 'frames']; // how a picture was made, not where it is
 const ONLY_HERE = ['arch', 'nerve', 'implant', 'joint', 'calibrate', 'keyview', 'segment']; // as for a person: with that examination open by itself
@@ -104,7 +104,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
   const isDraft = (object, { state }) => state.proposals.some(({ id }) => id === object.id);
 
   function picture(name) {
-    const on = pictures.get(name) || refuse(`Tidak ada citra ${name}. Panggil look dulu.`);
+    const on = pictures.get(name) || refuse(`Tidak ada citra ${name}. Panggil look dulu.`, 'unknown_picture');
     if (on.image !== desk().image?.key) refuse(`${name} dari citra lain di studi ini. Buka dulu citra itu dengan show.`);
     return on;
   }
@@ -112,9 +112,9 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
   function placesOn(name, points, { exam } = picture(name)) {
     const on = picture(name);
     if (on.exam !== exam) refuse(`${name} dari pemeriksaan yang lain. Semua titiknya harus di pemeriksaan yang sama.`);
-    if (on.solid) refuse('3D hanya untuk melihat. Cari tempatnya di irisan.');
-    if (on.curved) refuse(`${t.refuse.pano} Panggil look dengan view section dan point dari citra ini.`);
-    if (points.some(([x, y]) => !(x >= 0 && y >= 0 && x <= on.width && y <= on.height))) refuse(`Titiknya di luar citra ${name}, yang berukuran ${on.width} × ${on.height}.`);
+    if (on.solid) refuse('3D hanya untuk melihat. Cari tempatnya di irisan.', 'volume_points');
+    if (on.curved) refuse(`${t.refuse.pano} Panggil look dengan view section dan point dari citra ini.`, 'curved_points');
+    if (points.some(([x, y]) => !(x >= 0 && y >= 0 && x <= on.width && y <= on.height))) refuse(`Titiknya di luar citra ${name}, yang berukuran ${on.width} × ${on.height}.`, 'point_bounds');
     return points.map(on.toWorld);
   }
   /** Where to look, in the examination `side`; `state` may have another line of the jaw to find teeth by. */
@@ -133,8 +133,8 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
 
   /** What a drawing is, next to its shape: a new proposal, a better one, or one meant for the place of what a person made. */
   function identity({ state }, target, { tooth, finding, note, locked = false }) {
-    if (tooth && !isTooth(tooth)) refuse(`${tooth} bukan nomor gigi FDI.`);
-    const condition = finding ? CONDITIONS.find((one) => one.name === finding)?.code ?? refuse(`Temuan yang dikenal: ${CONDITIONS.map((one) => one.name).join(', ')}. Selain itu, tulis di note.`) : target?.condition;
+    if (tooth && !isTooth(tooth)) refuse(`${tooth} bukan nomor gigi FDI.`, 'tooth');
+    const condition = finding ? CONDITIONS.find((one) => one.name === finding)?.code ?? refuse(`Temuan yang dikenal: ${CONDITIONS.map((one) => one.name).join(', ')}. Selain itu, tulis di note.`, 'finding') : target?.condition;
     // By its id: while it is being drawn anew, the person may have taken it over, changed it, or thrown it away.
     const isIt = ({ id }) => id === target?.id;
     const draft = state.proposals.find(isIt);
@@ -145,7 +145,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
     const known = draft || (replaces && state.proposals.find((one) => one.replaces === replaces));
     return { id: known ? known.id : newId(), label: note ?? target?.label ?? '', tooth: tooth || target?.tooth || '', locked, ...(condition ? { condition } : {}), ...(replaces ? { replaces } : {}) };
   }
-  const enough = (kind, spots) => { const need = POINTS_NEEDED[kind]; if (Number.isFinite(need) ? spots.length !== need : spots.length < FEWEST[kind]) refuse(`${kind} butuh ${Number.isFinite(need) ? need : `paling sedikit ${FEWEST[kind]}`} titik.`); };
+  const enough = (kind, spots) => { const need = POINTS_NEEDED[kind]; if (Number.isFinite(need) ? spots.length !== need : spots.length < FEWEST[kind]) refuse(`${kind} butuh ${Number.isFinite(need) ? need : `paling sedikit ${FEWEST[kind]}`} titik.`, 'point_count'); };
 
   /** How the screen comes to show what was seen on a picture. Its brightness and the thickness of slices stay the person's. */
   function showing({ look, near, planeId, exam, place }, point = null) {
@@ -200,7 +200,12 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
       const on = picture(name);
       identity(side, target, words); // what it would refuse, it refuses before anything is drawn
       await act({ kind, points: spots, ...showing(on, middleOf({ points: spots })) }, signal);
-      return propose(side, { ...identity(sideFor(side.exam), target, words), kind, planeId: on.planeId, points: kind === 'ellipse' ? ellipseEnds(...points).map(on.toWorld) : spots, ...(kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}) }, on);
+      return propose(side, {
+        ...identity(sideFor(side.exam), target, words), kind, planeId: on.planeId,
+        ...(on.axes ? { sliceAxes: on.axes } : {}),
+        points: kind === 'ellipse' ? ellipseEnds(...points).map(on.toWorld) : spots,
+        ...(kind === 'brush' ? { width: BRUSH_MM / (mmPerUnit(state.volume) ?? 0.1) } : {}),
+      }, on);
     },
 
     async implant({ kind, side, name, points = [], target, words, signal }) {
@@ -299,7 +304,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
     /** A picture as it was seen, kept with the case and in its report. */
     async keyview({ kind, side, name, words }) {
       const on = picture(name);
-      if (on.planeId === 'oblique') refuse('Potongan miring tidak bisa disimpan. Simpan irisan yang memuat tempat yang sama.');
+      if (on.planeId === 'oblique') refuse('Potongan miring tidak bisa disimpan. Simpan irisan yang memuat tempat yang sama.', 'oblique_keyview');
       const { comparison } = desk();
       const pair = comparison?.active && (on.planeId === 'image' || side.state.volume.planes?.[on.planeId]) ? { compare: { exam: comparison.exam.id, stacked: comparison.stacked } } : {}; // with both on the screen it is a view of both
       const made = propose(side, { ...identity(side, null, words), kind, planeId: null, points: [on.place], look: { ...lookOf(side.state), ...on.look, maximized: on.planeId === 'image' ? null : on.planeId, facing: undefined, ...pair, ...(on.solid ? { volumeImage: on.url } : {}) } });
@@ -356,6 +361,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
       const words = at.report ? Object.entries(await at.report().catch(() => ({}))).filter(([, text]) => text) : [];
       return {
         ...briefOf(at.state, refOf),
+        findingNames: CONDITIONS.map(({ name }) => name),
         views: VIEWS[at.state.volume.flat ? 'photo' : 'scan'],
         implantSizesMm: { diameter: DIAMETERS, length: LENGTHS },
         ...screenOf(at, naming),
@@ -390,7 +396,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
         const look = { layout: 'volume', facing, crosshair: worldToIndex(volume, place) };
         pictures.set(name, { ...belongs, solid: true, planeId: 'volume', place, width, height, look, url });
         follow({ kind: 'look', points: [place], ...showing(pictures.get(name)) });
-        return { picture: name, view: t.planes.volume, from: sides, widthPx: width, heightPx: height, image: url.split(',')[1], look: { ...look, ...bring } };
+        return { picture: name, view: t.planes.volume, canMark: false, canSaveView: !side.exam, from: sides, widthPx: width, heightPx: height, image: url.split(',')[1], look: { ...look, ...bring } };
       }
       const from = view === 'cut' && picture(line.picture);
       const over = (point) => carried(point, from.exam, side.exam);
@@ -402,7 +408,9 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
       const on = { ...taken, taking, surface: null, ...belongs }; // the pixels are not needed again, only the way back from them
       pictures.set(name, on);
       follow({ kind: taken.curved ? 'nerve' : 'look', points: [taken.place], ...showing(on) });
-      return { picture: name, ...(side.exam ? { exam: side.exam } : {}), ...taken.says, widthPx: taken.width, heightPx: taken.height, ...(mmPerUnit(volume) ? { mmPerPx: Number((mmPerUnit(volume) / taken.scale).toFixed(4)) } : {}), image: paint(taken, side.state, refOf), look: { ...showing(on).look, ...(about ? { id: about.id } : {}), ...bring } };
+      return { picture: name, ...(side.exam ? { exam: side.exam } : {}), ...taken.says,
+        canMark: !on.curved, canSaveView: !side.exam && on.planeId !== 'oblique',
+        widthPx: taken.width, heightPx: taken.height, ...(mmPerUnit(volume) ? { mmPerPx: Number((mmPerUnit(volume) / taken.scale).toFixed(4)) } : {}), image: paint(taken, side.state, refOf), look: { ...showing(on).look, ...(about ? { id: about.id } : {}), ...bring } };
     },
 
     probe: ({ picture: name, points, along }) => {
@@ -485,7 +493,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
 
     show: async ({ ref, picture: name, image, screen }, signal) => {
       if (!ref && !name && !image && !screen) refuse('Sebutkan ref, picture, image, atau screen.');
-      const on = name && (pictures.get(name) || refuse(`Tidak ada citra ${name}. Panggil look dulu.`));
+      const on = name && (pictures.get(name) || refuse(`Tidak ada citra ${name}. Panggil look dulu.`, 'unknown_picture'));
       if (image) await open(image, signal);
       else if (on && on.image !== desk().image?.key) await open(imagesOf(desk())[desk().images.findIndex(({ key }) => key === on.image)].image, signal);
       const wrong = screen && setScreen(desk(), screen, naming);
@@ -545,7 +553,7 @@ export function createHands({ desk, engines, paint, perform = async () => {}, fo
       return { about, look, sent: { text: JSON.stringify(value), ...(image ? { image } : {}) } };
     } catch (error) {
       if (!(error instanceof Refusal)) console.warn('[Copilot] Alat gagal:', name, error);
-      return { sent: { text: error instanceof Refusal ? error.message : 'Alat ini gagal di workspace.', error: true } };
+      return { sent: { text: error instanceof Refusal ? error.message : 'Alat ini gagal di workspace.', error: true, code: error instanceof Refusal ? error.code : 'workspace_error' } };
     }
   };
 }

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import WorkspaceTooltip from './WorkspaceTooltip';
 import { createPortal } from 'react-dom';
 import Glyph from './Glyph';
 import { StillPane } from './CompareStage';
@@ -9,6 +10,7 @@ import { loadAccessibleCaseReport, makeReport, openCaseReportPdf, patientOf } fr
 import { rasterize } from '../raster.mjs';
 import { comparedNote, comparedOf, comparedRows, inOrder } from '../state/compared.mjs';
 import { drawnOn, findingOf, ON_PAPER, openPoints, planFigures, renumbered, techniqueOf } from '../state/figures.mjs';
+import { workspaceReducer } from '../state/workspaceState.mjs';
 import { toRecord } from '../state/measurements.mjs';
 import { toPictureRecord } from '../state/pictureRecords.mjs';
 import { keepTyped, NO_WORDS, typedFor, wordsFor } from '../state/reportWords.mjs';
@@ -22,9 +24,10 @@ const copy = t.report;
  * the official PDF, which is made from exactly this: every number and picture is worked
  * out now, from the scan and the current plan.
  */
-export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose }) {
+export default function Report({ study, state, comparison, far, instance, saved, readOnly, onClose, onReview, pendingWords = 0 }) {
   const { volume } = state;
   const [words, setWords] = useState(() => typedFor(study) || NO_WORDS);
+  const [evidence, setEvidence] = useState(null);
   const [left, setLeft] = useState([]);
   const [work, setWork] = useState(null); // { step, all } | { version, url } | { problem }
   const [savedReport, setSavedReport] = useState({ caseId: null, reports: [], reportsDenied: false });
@@ -61,12 +64,13 @@ export default function Report({ study, state, comparison, far, instance, saved,
     const onKeyDown = (event) => {
       if (event.key !== 'Escape' || busy) return;
       event.stopPropagation();
-      if (event.target.tagName === 'TEXTAREA') event.target.blur();
+      if (evidence) setEvidence(null);
+      else if (event.target.tagName === 'TEXTAREA') event.target.blur();
       else onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [busy, onClose]);
+  }, [busy, onClose, evidence]);
   useEffect(() => () => { if (work?.url) URL.revokeObjectURL(work.url); }, [work?.url]);
 
   const inWhich = (id) => { const at = shown.findIndex((figure) => figure.pairs?.some(({ here }) => here.id === id)); return (at < 0 ? shown.findIndex(({ objects }) => objects.some((object) => object.id === id)) : at) + 1 || null; };
@@ -113,9 +117,15 @@ export default function Report({ study, state, comparison, far, instance, saved,
   ]);
 
   return createPortal(
-    <div ref={alone} className="ws-report" role="dialog" aria-modal="true" aria-label={copy.title}>
+    <div ref={alone} className="ws-report" data-glass={state.glass} role="dialog" aria-modal="true" aria-label={copy.title}>
+      <WorkspaceTooltip root={alone} />
       <div className="ws-report-bar">
         <button type="button" className="ws-btn" disabled={busy} onClick={onClose}><Glyph of="back" size={16} />{copy.close}</button>
+        {pendingWords > 0 && (
+          <button type="button" className="ws-btn" disabled={busy} data-tip={copy.draftsHint} onClick={onReview}>
+            <Glyph of="assistant" size={16} />{copy.reviewDrafts(pendingWords)}
+          </button>
+        )}
         <p role="status" className={work?.problem ? 'is-problem' : ''}>{work?.problem || (busy && copy.making(work.step, work.all)) || (work?.version && copy.made(work.version)) || waiting || (readOnly && savedReport.reportsDenied && 'Laporan PDF tidak disertakan dalam izin share ini.') || (!patient && !readOnly && copy.noPatient)}</p>
         <button type="button" className="ws-btn" disabled={busy} onClick={() => window.print()}>{copy.print}</button>
         {work?.url
@@ -141,7 +151,18 @@ export default function Report({ study, state, comparison, far, instance, saved,
         {rows.length > 0 && (
           <table>
             <thead><tr><th>{copy.number}</th><th>{copy.place}</th><th>{copy.finding}</th><th>{copy.result}</th><th>{copy.figure}</th></tr></thead>
-            <tbody>{rows.map(({ key, number, teeth, title, text, index }) => <tr key={key}><td>{number}</td><td>{teeth.join(', ') || copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>{index + 1}</td></tr>)}</tbody>
+            <tbody>{rows.map(({ key, number, teeth, title, text, index, object }) => <tr key={key}><td>{number}</td><td>{Array.isArray(teeth) && teeth.length ? teeth.join(', ') : copy.general}</td>{title && isResult(text) ? <><td>{title}</td><td><strong>{text}</strong></td></> : <td colSpan={2}>{title && <strong>{title}</strong>}{text}</td>}<td>
+              {object?.points?.length ? (
+                <>
+                  <button type="button" className="ws-evidence-link" disabled={busy} data-tip={copy.seeFigure(index + 1)}
+                    aria-label={copy.seeFigure(index + 1) + ', ' + (title || text)}
+                    onClick={() => setEvidence({ id: object.id, figure: index + 1, label: [title, text].filter(Boolean).join(' · ') })}>
+                    {index + 1}<Glyph of="more" size={11} />
+                  </button>
+                  <span className="ws-figure-print">{index + 1}</span>
+                </>
+              ) : index + 1}
+            </td></tr>)}</tbody>
           </table>
         )}
         {changes.length > 0 && (
@@ -174,6 +195,29 @@ export default function Report({ study, state, comparison, far, instance, saved,
         ))}
         {left.length > 0 && <button type="button" className="ws-btn ws-report-back" onClick={() => { setWork(null); setLeft([]); }}>{copy.putBack(left.length)}</button>}
       </article>
+      {evidence && <Evidence state={state} evidence={evidence} onBack={() => setEvidence(null)} />}
+    </div>,
+    document.body,
+  );
+}
+
+/** The sheet stays mounted. Navigating the source never edits the study or the report. */
+function Evidence({ state, evidence, onBack }) {
+  const alone = useAlone();
+  const [view, dispatch] = useReducer(workspaceReducer, state, (initial) =>
+    workspaceReducer({ ...initial, ...ON_PAPER, proposals: [], hiddenIds: initial.hiddenIds.filter(id => id !== evidence.id) },
+      { type: 'focus', id: evidence.id }));
+  const lut = useMemo(() => buildWindowLut(view.volume, view.window), [view.volume, view.window]);
+  useEffect(() => { alone.current.querySelector('button').focus({ preventScroll: true }); }, [alone]);
+  return createPortal(
+    <div className="ws ws-evidence" ref={alone} role="dialog" aria-modal="true" aria-label={copy.seeFigure(evidence.figure)}>
+      <WorkspaceTooltip root={alone} />
+      <div className="ws-evidence-bar">
+        <button type="button" className="ws-btn" onClick={onBack}><Glyph of="back" size={16} />{copy.backToReport}</button>
+        <strong>{copy.figure} {evidence.figure}</strong>
+        <span>{evidence.label}</span>
+      </div>
+      <Stage state={view} dispatch={dispatch} lut={lut} readOnly review />
     </div>,
     document.body,
   );
@@ -224,7 +268,7 @@ function Figure({ figure, index, state, compared, changes, keep, onLeave }) {
             ? figure.parts.map((part) => <div key={`${part.side}${part.maximized || ''}`} style={{ width, height }}><SidePart state={state} compared={compared} objects={objects} part={part} figure={figure} /></div>)
             : figure.parts.map((part) => <div key={part.maximized || 'image'} style={{ width: figure.tiled ? width : wide, height }}><Part state={state} objects={objects} part={part} numbers={figure.numbers} /></div>)}
         </div>
-        {onLeave && <button type="button" className="ws-btn is-icon" aria-label={`${copy.leaveOut}: ${figure.title}`} title={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
+        {onLeave && <button type="button" className="ws-btn is-icon" aria-label={`${copy.leaveOut}: ${figure.title}`} data-tip={copy.leaveOut} onClick={onLeave}><Glyph of="close" size={14} /></button>}
       </div>
       <figcaption>
         <strong>{copy.figure} {index + 1}. {figure.title}</strong>

@@ -8,7 +8,7 @@ export default function StudyStrip({ images, current, onChoose }) {
   return (
     <nav className="ws-strip" aria-label={t.strip} ref={ref}>
       {images.map((image, i) => (
-        <button key={image.key} type="button" aria-current={image.key === current?.key} aria-label={t.stripItem(i + 1, images.length, image.name)} title={image.name} onClick={(event) => { onChoose(image.key); event.currentTarget.blur(); }}>
+        <button key={image.key} type="button" aria-current={image.key === current?.key} aria-label={t.stripItem(i + 1, images.length, image.name)} data-tip={image.name} onClick={(event) => { onChoose(image.key); event.currentTarget.blur(); }}>
           <img src={image.thumbnail} alt="" loading="lazy" draggable={false} />
           <span>{image.flat ? i + 1 : image.modality || '3D'}</span>
         </button>

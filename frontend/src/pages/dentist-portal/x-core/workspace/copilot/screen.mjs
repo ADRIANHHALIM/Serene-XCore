@@ -42,7 +42,6 @@ const SETTINGS = {
   page: { can: () => orNone(one(['report', 'help', 'palette'])), now: ({ dialog = null }) => dialog, set: ({ run, setDialog }, page) => (page ? run(page) : setDialog(null)) },
   tool: { can: (desk) => one(COMMANDS.filter((command) => command.kind === 'tool' && isAvailable(command, { readOnly: desk.readOnly, canPlan: desk.canPlan, flat: desk.state.volume.flat })).map(({ id }) => id)), now: ({ state }) => state.tool, set: ({ run }, tool) => run(getCommand(tool)) },
   toolStays: { can: () => flag, now: ({ state }) => state.keepTool, set: ({ dispatch }, value) => dispatch({ type: 'keepTool', value }) },
-  toolNames: { can: () => flag, now: ({ state }) => state.railNames, set: ({ dispatch }, value) => dispatch({ type: 'railNames', value }) },
 };
 
 const settingsFor = ({ state: { volume } }) => Object.entries(SETTINGS).filter(([, { only }]) => !only || only === (volume.flat ? 'picture' : 'scan'));

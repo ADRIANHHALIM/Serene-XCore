@@ -2,15 +2,14 @@ import { needsAttention } from './state/approval.mjs';
 import { openMatters } from './state/guidance.mjs';
 
 /**
- * What the rail on the right can open, one at a time. A new panel is one line here, its
+ * The panels available from the top bar, one at a time. A new panel is one line here, its
  * name in the strings file and its component in `components/SideRail.jsx`.
  *
  * `badge`   what the sign shows while the panel is closed: a number for broken limits,
  *           a dot (0) for things not assessed, or nothing (null)
  * `needs`   what has to be there before the panel exists at all
  *
- * These open toward the pictures. The assistant is not one of them: it opens on the outer
- * side of the rail and may stand next to an open panel.
+ * Copilot has an independent toggle and can stay visible alongside a panel.
  */
 export const PANELS = Object.freeze([
   { id: 'case', badge: caseBadge },
@@ -57,5 +56,5 @@ export function panelFromPrefs(prefs = {}) {
     copilotWidth: Number.isFinite(prefs.copilotWidth) && prefs.copilotWidth !== OLD_START ? clampCopilot(prefs.copilotWidth) : COPILOT_WIDTH.start,
   };
   if ('panel' in prefs) return { panel: isPanel(prefs.panel) ? prefs.panel : null, ...kept };
-  return { panel: prefs.inspectorOpen === false ? null : FIRST_PANEL, ...kept };
+  return { panel: prefs.inspectorOpen === true ? FIRST_PANEL : null, ...kept };
 }

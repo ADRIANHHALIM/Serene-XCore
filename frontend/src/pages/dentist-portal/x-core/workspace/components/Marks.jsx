@@ -10,7 +10,7 @@ import { usePointed } from '../state/pointed';
 import { asIfTaken, isPeerAnnotation, SEGMENT_COLOURS } from '../state/workspaceState.mjs';
 import { fromFlat } from '../volume/arch.mjs';
 import { edgesOn } from '../volume/mask.mjs';
-import { TILTED_MM } from '../volume/planes.mjs';
+import { liesOnSlice } from '../volume/planes.mjs';
 import { mmPerUnit } from '../volume/radiograph.mjs';
 import { implantShape } from '../volume/implantShape.mjs';
 import { cutSurface, facing, partSurfaces, shadowOf } from '../volume/superstructure.mjs';
@@ -50,10 +50,9 @@ export default function Marks({ id, state, surface, toScreen, perMm, size: { wid
   const onPlane = new Map([...shown, ...drafts].filter(({ kind }) => !SHAPED.includes(kind)).map((o) => {
     const points = o.points.map(toScreen);
     // A mark belongs to a picture only when all of it lies in that plane.
-    const near = o.planeId === 'oblique' ? Math.max(TILTED_MM, surface.near) : surface.near;
-    return [o.id, surface.curved || points.some(([, , off]) => Math.abs(off) > near) ? null : points];
+    return [o.id, liesOnSlice(o, points, surface) ? points : null];
   }));
-  const labels = labelsOf([...shown, ...drafts].filter((o) => onPlane.get(o.id) && !numbers?.[o.id]).map((o) => [o, onPlane.get(o.id), wordsOf(o, state.volume, o.id === selectedId)]), { width, height }, [lit, selectedId]);
+  const labels = labelsOf([...shown, ...drafts].filter((o) => onPlane.get(o.id) && !numbers?.[o.id]).map((o) => [o, onPlane.get(o.id), wordsOf(o, state.volume, o.id === selectedId)]), { width, height }, [selectedId, lit]);
   const drawn = (list, still = readOnly) => (
     <>
       {list.filter((o) => o.kind === 'segment').map((o) => <SegmentMark key={o.id} object={o} state={state} surface={surface} toScreen={toScreen} named={id === (state.selectedOn ?? 'axial')} pick={tool === 'select'} selected={o.id === selectedId} lit={o.id === lit} number={numbers?.[o.id]} />)}
@@ -216,6 +215,8 @@ function labelsOf(marks, { width, height }, asked) {
   const right = width - RULER;
   const said = [[70, 17, 140, 34], [width / 2, 33, 28, 46], [width / 2, height - 23, 28, 30], [18, height / 2, 28, 28], [right - 18, height / 2, 28, 28]]
     .map(([x, y, wide, high]) => ({ left: x - (wide / 2), right: x + (wide / 2), top: y - (high / 2), bottom: y + (high / 2) }));
+  // In crowded slices, give the selected finding first choice of readable space.
+  wordy.sort((a, b) => Number(b.id === asked[0]) - Number(a.id === asked[0]));
   const places = placeLabels(wordy, { left: 4, top: 4, right: right - 4, bottom: height - 4 }, said, asked);
   return Object.fromEntries(wordy.filter(({ id }) => places[id]).map(({ id, width: wide, height: high }) => [id, { ...places[id], lines: lines[id], wide, high }]));
 }

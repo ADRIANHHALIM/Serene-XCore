@@ -19,6 +19,11 @@ export default function ViewPanel({ state, dispatch, lut, run }) {
       {volume.flat && <Direction run={run} />}
       {layout === 'arch' && <ArchSettings state={state} dispatch={dispatch} />}
       {['mpr', 'implant', 'tmj'].includes(layout) && <Slab slab={state.slab} dispatch={dispatch} />}
+      <label className="ws-glass-switch">
+        <span>{copy.glass}</span>
+        <input type="checkbox" role="switch" checked={state.glass}
+          onChange={(event) => dispatch({ type: 'glass', value: event.target.checked })} />
+      </label>
     </>
   );
 }
@@ -50,7 +55,7 @@ const Direction = ({ run }) => (
   <section className="ws-group">
     <h3>{copy.direction}</h3>
     <div className="ws-choices">
-      {['rotateLeft', 'rotateRight', 'mirror'].map((id) => <button key={id} type="button" className="ws-btn is-icon" aria-label={t.commands[id][0]} title={t.commands[id].filter(Boolean).join('. ')} onClick={() => run(id)}><Glyph of={id} size={18} /></button>)}
+      {['rotateLeft', 'rotateRight', 'mirror'].map((id) => <button key={id} type="button" className="ws-btn is-icon" aria-label={t.commands[id][0]} data-tip="" onClick={() => run(id)}><Glyph of={id} size={18} /></button>)}
     </div>
   </section>
 );

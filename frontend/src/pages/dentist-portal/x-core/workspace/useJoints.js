@@ -76,7 +76,7 @@ export default function useJoints({ volume, state, dispatch, setMessage }) {
     })().catch((error) => {
       if (!current) return;
       console.error('[Sendi rahang]', error);
-      dispatch({ type: 'jointsFound', id, joints: [] });
+      dispatch({ type: 'jointsFound', id, joints: [], failed: true });
       setMessage(copy.failed);
     });
     return () => { current = false; };

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { formatNumber, t } from '../workspace/strings.id.mjs';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
 
@@ -12,29 +13,42 @@ const MODE_BADGES = {
     color: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
   },
   mpr_native: {
-    label: 'MPR Native • Exact XYZ',
+    label: 'MPR • Planar mm',
     color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
   },
 };
 
 const CaptureCaseModal = ({
   open = false,
+  workstation = false,
+  glass = false,
   captureDraft = null,
   saving = false,
   error = '',
   onConfirm,
   onClose,
 }) => {
+  const copy = workstation ? t.regionCapture : t.legacyCapture;
+  const titleId = useId();
   const [title, setTitle] = useState('');
 
   useEffect(() => {
     if (!open || !captureDraft) return;
-    setTitle(captureDraft.defaultTitle || '2D Region Capture');
-  }, [open, captureDraft]);
+    setTitle(captureDraft.defaultTitle || copy.title);
+  }, [open, captureDraft, copy.title]);
+
+  useEffect(() => {
+    if (!open || saving) return undefined;
+    const cancel = (event) => { if (event.key === 'Escape') onClose?.(); };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [open, saving, onClose]);
 
   if (!open || !captureDraft) return null;
 
-  const badge = MODE_BADGES[captureDraft.captureMode] || MODE_BADGES.ortho_3d;
+  const badge = MODE_BADGES[captureDraft.captureMode];
+  const number = workstation ? formatNumber : (value, digits) => value?.toFixed(digits);
+  const confirmIcon = workstation ? (badge ? 'Save' : 'Download') : 'Check';
   const canSubmit = !saving && title.trim().length > 0;
 
   const submitWith = (openAfterSave) => {
@@ -50,6 +64,9 @@ const CaptureCaseModal = ({
   return (
     <ModalPortal>
       <div
+        data-ws-capture={workstation || undefined}
+        data-glass={workstation ? glass : undefined}
+        role="dialog" aria-modal="true" aria-label={copy.title}
         className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         onMouseDown={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
@@ -58,10 +75,10 @@ const CaptureCaseModal = ({
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <AppIcon name="Camera" size={17} className="text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Simpan Tangkapan 2D Terkalibrasi</h3>
+              <h3 className="text-sm font-semibold text-white">{copy.title}</h3>
             </div>
-            <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${badge.color}`}>
-              {badge.label}
+            <span data-projection="" className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${badge?.color || 'text-slate-300'}`}>
+              {copy.modes?.[captureDraft.captureMode] ?? badge?.label ?? 'PNG'}
             </span>
           </div>
 
@@ -69,23 +86,23 @@ const CaptureCaseModal = ({
             {captureDraft.previewUrl && (
               <img
                 src={captureDraft.previewUrl}
-                alt="Capture preview"
+                alt={t.regionCapture.preview}
                 className="max-h-64 w-auto object-contain"
               />
             )}
           </div>
 
-          <div className="mb-4 grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-center font-mono text-[11px]">
+          {badge ? <div data-dimensions="" className="mb-4 grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-center font-mono text-[11px]">
             <div>
-              <div className="text-[10px] text-slate-400">Ukuran Fisik</div>
+              <div className="text-[10px] text-slate-400">{copy.physicalSize ?? 'Ukuran Fisik'}</div>
               <div className="font-semibold text-white">
-                {captureDraft.physicalWidthMm?.toFixed(1)} × {captureDraft.physicalHeightMm?.toFixed(1)} mm
+                {number(captureDraft.physicalWidthMm, 1)} × {number(captureDraft.physicalHeightMm, 1)} mm
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-400">Skala Kalibrasi</div>
+              <div className="text-[10px] text-slate-400">Skala bidang</div>
               <div className="font-semibold text-emerald-300">
-                {captureDraft.pixelSpacingMm?.toFixed(4)} mm/px
+                {number(captureDraft.pixelSpacingMm, 4)} mm/px
               </div>
             </div>
             <div>
@@ -94,14 +111,16 @@ const CaptureCaseModal = ({
                 {captureDraft.outputWidth || captureDraft.widthPx} × {captureDraft.outputHeight || captureDraft.heightPx} px
               </div>
             </div>
-          </div>
+          </div> : <p className="mb-4 text-sm text-slate-200">{t.regionCapture.local}</p>}
 
           <div className="mb-4">
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Judul Tangkapan 2D
+            <label htmlFor={titleId} className="mb-1 block text-xs font-medium text-slate-300">
+              Judul cuplikan
             </label>
             <input
               type="text"
+              id={titleId}
+              autoFocus={workstation}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Contoh: Bitewing (41×31 mm) — #36–#37"
@@ -122,17 +141,18 @@ const CaptureCaseModal = ({
               onClick={() => onClose?.()}
               className="rounded-lg px-3.5 py-2 text-xs font-semibold text-slate-300 transition hover:bg-slate-800"
             >
-              Batal
+              {copy.cancel}
             </button>
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                data-confirm=""
                 disabled={!canSubmit}
                 onClick={() => submitWith(false)}
                 className="flex items-center gap-1.5 rounded-lg bg-[#483AA0] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#3b2f88] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <AppIcon name={saving ? 'Loader2' : 'Check'} size={14} className={saving ? 'animate-spin' : ''} />
-                <span>{saving ? 'Menyimpan…' : 'Simpan ke 2D Captures'}</span>
+                <AppIcon name={saving ? 'Loader2' : confirmIcon} size={14} className={saving ? 'animate-spin' : ''} />
+                <span>{saving ? 'Menyimpan…' : (badge ? copy.save : copy.download)}</span>
               </button>
             </div>
           </div>

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs::{self, File};
-use std::io::{BufReader, Cursor, Read, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::Path;
 
 use crate::error::ImagingError;
@@ -87,6 +87,29 @@ pub fn read_prefix_transparent(path: &Path, max_bytes: usize) -> Result<Vec<u8>,
         }
         Ok(out)
     }
+}
+
+/// Read a bounded header and measure the complete logical file. Zstd frames can
+/// omit the content size, and even a declared size cannot detect a truncated tail.
+pub(crate) fn read_prefix_and_size(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u64), ImagingError> {
+    let mut file = BufReader::with_capacity(128 * 1024, File::open(path)?);
+    let mut prefix = Vec::with_capacity(max_bytes);
+    let size = if is_zstd_bytes(file.fill_buf()?) {
+        let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
+        decoder
+            .by_ref()
+            .take(max_bytes as u64)
+            .read_to_end(&mut prefix)?;
+        prefix.len() as u64 + io::copy(&mut decoder, &mut io::sink())?
+    } else {
+        let size = file.get_ref().metadata()?.len();
+        file.take(max_bytes as u64).read_to_end(&mut prefix)?;
+        size
+    };
+    Ok((prefix, size))
 }
 
 /// Compresses eligible uncompressed medical bytes with Zstd level 3, enforcing
@@ -215,4 +238,28 @@ pub fn compress_file_in_place_lossless(path: &Path) -> Result<LosslessWriteOutco
         stored_bytes,
         compressed: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_prefix_counts_raw_and_concatenated_zstd_bytes_and_checks_tail() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::write(&path, b"headerpayload").unwrap();
+        let expected = (b"header".to_vec(), 13);
+        assert_eq!(read_prefix_and_size(&path, 6).unwrap(), expected);
+
+        let mut frames = zstd::bulk::compress(b"header", 1).unwrap();
+        frames.extend(zstd::stream::encode_all(&b"payload"[..], 1).unwrap());
+        fs::write(&path, &frames).unwrap();
+        assert_eq!(read_prefix_and_size(&path, 6).unwrap(), expected);
+        assert_eq!(read_prefix_and_size(&path, 32).unwrap().0, b"headerpayload");
+
+        frames.pop();
+        fs::write(&path, frames).unwrap();
+        assert!(read_prefix_and_size(&path, 6).is_err());
+        fs::remove_file(path).unwrap();
+    }
 }

@@ -21,8 +21,8 @@ const doingOf = (name, args) => ({
 export const withStep = (trail, { call, name, args = {} }) => [...trail, { kind: 'step', call, name, args, glyph: glyphOf(name, args), title: doingOf(name, args), more: '', working: true }];
 
 /** What a step came to, in the words of the workspace. */
-function outcome(trail, { name, args }, { text, error }) {
-  if (error) return { more: copy.refused, refused: text };
+function outcome(trail, { name, args }, { text, error, code }) {
+  if (error) return { more: copy.refused, refused: text, code };
   const got = JSON.parse(text);
   const named = (ref) => trail.find((step) => step.ref === ref)?.object || '';
   const about = [got.name, got.value?.replaceAll(' ', '\u00a0')].filter(Boolean).join(', '); // a number stays with its unit
@@ -81,23 +81,5 @@ export function readTrail(trail) {
   }
   const drawn = new Set(trail.flatMap(({ ref }) => ref ?? []));
   trail.filter(({ name, refused }) => name === 'erase' && !refused).forEach(({ args }) => drawn.delete(args.ref));
-  return { answer, groups, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
-}
-
-/** Plain writing as paragraphs and lists: marked lines, and lines under one that ends in a colon. */
-export function blocksOf(writing) {
-  const blocks = [];
-  for (const part of writing.replaceAll('**', '').split(/\n\s*\n/)) {
-    let listed = false;
-    for (const line of part.split('\n').map((one) => one.trim()).filter(Boolean)) {
-      const mark = /^[-•*]\s+/;
-      if (listed || mark.test(line)) {
-        if (!blocks.at(-1)?.items || !listed) blocks.push({ items: [] });
-        listed = true;
-        blocks.at(-1).items.push(line.replace(mark, ''));
-      } else { blocks.push({ text: line }); listed = line.endsWith(':') ? 'next' : false; }
-      if (listed === 'next') { blocks.push({ items: [] }); listed = true; }
-    }
-  }
-  return blocks.filter(({ items }) => !items || items.length);
+  return { answer, groups, refused: trail.filter((step) => step.refused).length, seen: trail.filter(({ image }) => image).length, drawn: drawn.size };
 }

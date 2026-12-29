@@ -1,6 +1,7 @@
 import { clampIndex, indexToWorld, worldToIndex } from '../volume/sourceVolume.mjs';
 import { centreOf, joined, outlined, painted } from '../volume/mask.mjs';
 import { stepSlice } from '../volume/planes.mjs';
+import { inspectionFrame, intoFrame, sectionFrame, implantFrames } from '../volume/frames.mjs';
 import { flatHeight, fromFlat, toFlat } from '../volume/arch.mjs';
 import { FILTERS, mmPerUnit, scaleFrom, UPRIGHT } from '../volume/radiograph.mjs';
 import { FEWEST, kindDrawn, POINTS_NEEDED, reshapeEllipse, VARIANTS } from './measurements.mjs';
@@ -35,7 +36,15 @@ const ZOOM_RANGE = [0.5, 20];
 const REST = Object.freeze({ zoom: 1, x: 0, y: 0 });
 
 export const clampZoom = (zoom) => Math.max(ZOOM_RANGE[0], Math.min(ZOOM_RANGE[1], zoom));
-const middle = (volume) => volume.dimensions.map((size) => Math.floor(size / 2));
+function middle(volume, initialSliceIndex) {
+  const index = volume.dimensions.map((size) => Math.floor(size / 2));
+  // Gaps run along the acquisition axis, regardless of the displayed plane.
+  if (volume.missingSlices > 0 && Number.isInteger(initialSliceIndex)
+      && initialSliceIndex >= 0 && initialSliceIndex < volume.dimensions[2]) {
+    index[2] = initialSliceIndex;
+  }
+  return index;
+}
 const wholeScan = (volume) => ({ zoom: 1, centre: volume.dimensions.map((size) => (size - 1) / 2) });
 const freshFrames = () => ({ pano: REST, sections: REST, aligned: REST, joint: REST });
 
@@ -45,7 +54,7 @@ const isTriple = (value) => Array.isArray(value) && value.length === 3 && value.
 const isPlace = (at) => Boolean(at) && [at.x, at.y].every((share) => Number.isFinite(share) && share >= 0 && share <= 1);
 
 /** `resume` is what the same person last saw of this scan; anything odd in it is ignored. */
-export function createWorkspaceState({ volume, presets, prefs = {}, resume = null, layout = null, proposal = null, proposals = [], peerEditorId = null }) {
+export function createWorkspaceState({ volume, presets, initialSliceIndex = null, prefs = {}, resume = null, layout = null, proposal = null, proposals = [], peerEditorId = null }) {
   const state = {
     peerEditorId,
     volume,
@@ -62,14 +71,16 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
     keepTool: false,
     variants: { distance: 'straight', angle: 'corner', segment: 'click', joint: 'click' },
     brushMm: 2, // radius of the ball that corrects a segment
+    jointSearchIssue: null,
     seeking: null, // jaw joints being looked for: { id, point }, or { id } for both
     seeding: null, // what the segmenter is asked: { id, point } or { id, level }
     tunable: null, // the segment of the last click, whose tolerance can still be changed
     tuning: false,
     lastUsed: prefs.lastUsed && typeof prefs.lastUsed === 'object' ? prefs.lastUsed : {}, // by first member of a family
-    railNames: Boolean(prefs.railNames),
     barAt: isPlace(prefs.barAt) ? prefs.barAt : null, // where a person dragged the bar of the object
-    crosshair: middle(volume),
+    initialSliceIndex,
+    crosshair: middle(volume, initialSliceIndex),
+    glass: prefs.glass !== false,
     crosshairVisible: true,
     window: { preset: 'auto', ...presets.auto, invert: false },
     slab: { thicknessMm: 0, mode: 'mean' },
@@ -101,7 +112,7 @@ export function createWorkspaceState({ volume, presets, prefs = {}, resume = nul
 
 /** The part of the state that describes how things are looked at, not what was made. */
 export const lookOf = ({ layout, maximized, crosshair, window, slab, pano, sections, view, frames, jaw, orientation, filter }) => ({
-  layout, maximized, crosshair, window, slab, pano, sections, view, frames, jaw, orientation, filter,
+  layout, maximized: maximized === 'oblique' ? null : maximized, crosshair, window, slab, pano, sections, view, frames, jaw, orientation, filter,
 });
 
 export function applyLook(state, look) {
@@ -320,7 +331,19 @@ function remember(state, tool = state.tool) {
 }
 
 export function workspaceReducer(state, action) {
-  const next = reduceWorkspace(state, action);
+  let next = reduceWorkspace(state, action);
+  if (next.inspection && (next.inspection.id !== next.selectedId || ['layout', 'look', 'resetViews'].includes(action.type))) {
+    // A new layout ends review. Aligning an implant from its editor keeps it selected.
+    const release = action.type === 'resetViews' || (action.type === 'layout' && !action.keepSelection);
+    next = {
+      ...next, inspection: null, maximized: next.maximized === 'oblique' ? null : next.maximized,
+      ...(release && { selectedId: null, selectedOn: null }),
+    };
+  }
+  if (state.selectedId && !next.selectedId && state.layout === 'implant' && find(state, state.selectedId)?.kind === 'implant') {
+    // Closing the editor must not switch the aligned slices to another implant.
+    next = { ...next, lastImplantId: state.selectedId };
+  }
   if (state.peerEditorId == null || next.objects === state.objects
       || action.type === 'hydrate' || action.type === 'collaboration') return next;
   const preserved = new Set(next.objects);
@@ -333,7 +356,10 @@ function reduceWorkspace(state, action) {
     case 'tool': {
       const elsewhere = !action.stay && !state.volume.flat && NEEDS_ARCH_VIEW.has(action.tool) && !['arch', 'implant'].includes(state.layout);
       const variants = VARIANTS[action.tool]?.[action.variant] ? { ...state.variants, [action.tool]: action.variant } : state.variants;
-      const next = remember({ ...state, tool: action.tool, variants, draft: null, calibrating: null });
+      const next = remember({
+        ...state, tool: action.tool, variants, draft: null, calibrating: null,
+        jointSearchIssue: action.tool === 'joint' ? null : state.jointSearchIssue,
+      });
       return elsewhere ? intoJaw({ ...next, layout: 'arch', maximized: null }) : next;
     }
     case 'keepTool':
@@ -346,7 +372,7 @@ function reduceWorkspace(state, action) {
       if (state.calibrating) return { ...state, calibrating: null };
       if (state.draft) return { ...state, draft: null };
       if (state.tool !== RESTING_TOOL) return { ...state, tool: RESTING_TOOL };
-      if (state.selectedId) return { ...state, selectedId: null };
+      if (state.selectedId) return { ...state, selectedId: null, selectedOn: null };
       return state.maximized ? { ...state, maximized: null } : state;
     }
     case 'layout':
@@ -363,6 +389,8 @@ function reduceWorkspace(state, action) {
     }
     case 'lookAt':
       return lookAt(state, action.point);
+    case 'glass':
+      return { ...state, glass: action.value };
     case 'crosshairVisible':
       return { ...state, crosshairVisible: action.value ?? !state.crosshairVisible };
     case 'scroll': {
@@ -423,10 +451,12 @@ function reduceWorkspace(state, action) {
       };
     case 'frame':
       return { ...state, frames: { ...state.frames, [action.frame]: action.view } };
+    case 'inspectionView':
+      return state.inspection?.frame ? { ...state, inspection: { ...state.inspection, view: action.view } } : state;
     case 'resetViews':
       return intoPlace({
         ...state,
-        crosshair: middle(state.volume),
+        crosshair: middle(state.volume, state.initialSliceIndex),
         view: wholeScan(state.volume),
         frames: freshFrames(),
         resets: state.resets + 1,
@@ -475,10 +505,12 @@ function reduceWorkspace(state, action) {
       // Finished in one go: a stroke, or an ellipse between two corners.
       return drawn(state, action, action);
     case 'jointSeek':
-      return { ...state, seeking: { id: action.id, point: action.point ?? null } };
+      return { ...state, jointSearchIssue: null, seeking: { id: action.id, point: action.point ?? null } };
     case 'jointsFound':
       if (state.seeking?.id !== action.id) return state;
-      return action.joints.length ? withJoints({ ...state, seeking: null }, action.joints) : { ...state, seeking: null };
+      if (action.joints.length) return withJoints({ ...state, seeking: null }, action.joints);
+      // Keep the automatic search outcome next to the controls until the next attempt.
+      return { ...state, seeking: null, jointSearchIssue: state.seeking.point ? null : (action.failed ? 'failed' : 'nothing') };
     case 'jointSpaces':
       // The answer to a moved axis; it belongs to that step and is not one of its own.
       return { ...state, objects: state.objects.map((o) => { if (o !== action.of) return o; return { ...o, pending: false, points: action.points, spaces: action.spaces }; }) };
@@ -600,8 +632,10 @@ function reduceWorkspace(state, action) {
       if (!settled.length && objects.length === state.objects.length) return state;
       return { ...withObjects(state, objects, settled), selectedId: action.ids.includes(state.selectedId) ? null : state.selectedId };
     }
-    case 'discard':
-      return { ...state, proposals: action.id ? state.proposals.filter(({ id }) => id !== action.id) : [] };
+    case 'discard': {
+      const removed = state.proposals.some(({ id }) => id === state.selectedId && (!action.id || action.id === id));
+      return { ...state, selectedId: removed ? null : state.selectedId, proposals: action.id ? state.proposals.filter(({ id }) => id !== action.id) : [] };
+    }
     case 'toggleHidden':
       return {
         ...state,
@@ -666,8 +700,6 @@ function reduceWorkspace(state, action) {
     case 'copilotWidth':
       if (action.width === COPILOT_WIDTH.start) return { ...state, copilotWide: false, copilotWidth: action.width };
       return action.width < COPILOT_WIDTH.least / 2 ? { ...state, copilot: false } : { ...state, copilotWide: false, copilotWidth: clampCopilot(action.width) };
-    case 'railNames':
-      return { ...state, railNames: action.value ?? !state.railNames };
     case 'barAt':
       return { ...state, barAt: isPlace(action.at) ? action.at : null };
     default:
@@ -677,11 +709,34 @@ function reduceWorkspace(state, action) {
 
 const middleOf = (points) => points[0].map((_, axis) => points.reduce((sum, point) => sum + point[axis], 0) / points.length);
 
+/** A result can be opened after a pan at any zoom. Keep the magnification only
+ * while the whole drawing fits, with room around its endpoints. */
+function frameSelection(state, points) {
+  const { volume, view } = state;
+  const indices = points.map((point) => worldToIndex(volume, point));
+  let span = 0;
+  const centre = volume.dimensions.map((size, axis) => {
+    const values = indices.map((p) => p[axis]);
+    const [a, b] = [Math.min(...values), Math.max(...values)];
+    span = Math.max(span, (b - a) / size);
+    return (a + b) / 2;
+  });
+  const next = lookAt(state, indexToWorld(volume, centre));
+  // Small pointers need enough space to distinguish their tip from their tail.
+  const minimum = span ? Math.min(3, 0.15 / span) : 1;
+  const zoom = Math.min(Math.max(minimum, view.zoom), span ? 0.85 / span : view.zoom);
+  return { ...next, view: zoom > 1 ? { zoom, centre } : wholeScan(volume) };
+}
+
 /** Goes to an object, in a layout that can show it. The current layout stays if it can. */
 function focusOn(state, object, pointIndex = null) {
-  const chosen = { ...state, selectedId: object.id, selectedOn: null };
+  const { id, planeId, points } = object;
+  const chosen = {
+    ...state, selectedId: id, selectedOn: null, inspection: { id },
+    hiddenIds: state.hiddenIds.filter((hidden) => hidden !== id),
+  };
   if (object.kind === 'keyview') return object.look ? { ...applyLook(chosen, object.look), selectedId: object.id } : lookAt(chosen, object.points[0]);
-  if (state.volume.flat) return lookAt(chosen, middleOf(object.points));
+  if (state.volume.flat) return frameSelection(chosen, points);
   const within = (...layouts) => (layouts.includes(state.layout) ? { maximized: null } : { layout: layouts[0], maximized: null });
   if (object.kind === 'arch') return { ...chosen, ...within('arch', 'implant') };
   if (object.kind === 'implant') return { ...lookAt(chosen, middleOf(object.points)), ...within('implant', 'arch'), jaw: jawOf(state.volume, object) };
@@ -691,17 +746,38 @@ function focusOn(state, object, pointIndex = null) {
   }
   if (object.kind === 'joint') return { ...lookAt(chosen, centreOfJoint(object)), ...within('tmj') };
   if (object.kind === 'segment') return { ...lookAt(chosen, object.points[0]), ...within('mpr', 'arch', 'implant', 'volume') };
-  const home = { jointRight: ['tmj'], jointLeft: ['tmj'], poleRight: ['tmj'], poleLeft: ['tmj'], sections: ['arch'], across: ['implant'], along: ['implant'], axial: ['mpr', 'arch', 'implant'] }[object.planeId] || ['mpr'];
-  return { ...lookAt(chosen, object.planeId === 'sections' || jointPane(object.planeId) ? middleOf(object.points) : object.points[0]), ...within(...home) };
+  const next = frameSelection(chosen, points);
+  const { volume } = state;
+  const fits = (frame) => frame && points.every((p) => Math.abs(intoFrame(frame, p)[2]) <= 0.6);
+  if (planeId === 'sections') {
+    const position = archPosition(next);
+    if (position && fits(sectionFrame(volume, activeArch(next), position.s))) {
+      return { ...next, ...within('arch'), frames: { ...next.frames, sections: REST } };
+    }
+  } else if (planeId === 'across' || planeId === 'along') {
+    const implant = chosenImplant(next);
+    if (implant && fits(implantFrames(volume, activeArch(next), { collar: implant.points[0], apex: implant.points[1] })[planeId])) {
+      return { ...next, ...within('implant'), frames: { ...next.frames, aligned: REST } };
+    }
+  } else if (jointPane(planeId)) {
+    return { ...next, ...within('tmj'), frames: { ...next.frames, joint: REST } };
+  } else if (!planeId || volume.planes[planeId]) {
+    return { ...next, ...(planeId === 'axial' ? within('mpr', 'arch', 'implant') : within('mpr')) };
+  }
+  // An arbitrary cut (or a section whose reference has since moved) cannot
+  // generally be shown by changing the crosshair on three standard slices.
+  const frame = inspectionFrame(volume, object);
+  return { ...next, ...within('mpr'), inspection: { id, frame, view: REST } };
 }
 
 /** Without a joint there is one place that says how to get them, instead of four empty pictures. */
 export const visiblePanes = (state) => {
   if (state.maximized) return [state.maximized];
+  if (state.layout === 'mpr' && state.inspection?.frame && !state.density) return ['axial', 'oblique', 'coronal', 'sagittal'];
   return state.layout === 'tmj' && !['right', 'left'].some((side) => shownJoint(state, side)) ? ['axial', 'volume', 'joints'] : LAYOUTS[state.layout];
 };
 /** The implant whose planes are shown: the one that is asked for or selected, also when it is only proposed, or else the last. */
-export const chosenImplant = ({ objects, proposals = [], selectedId, shownImplant = selectedId }) => [...objects, ...proposals].find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
+export const chosenImplant = ({ objects, proposals = [], selectedId, lastImplantId, shownImplant = selectedId ?? lastImplantId }) => [...objects, ...proposals].find((o) => o.id === shownImplant && o.kind === 'implant') || objects.filter((o) => o.kind === 'implant').at(-1) || null;
 
 /** The case as it would be with every proposal taken over: what a proposal has to be judged by. */
 export const asIfTaken = (state) => ({ ...state, objects: [...state.objects.filter(({ id }) => !state.proposals.some(({ replaces }) => replaces === id)), ...state.proposals.filter(({ removes }) => !removes)] });

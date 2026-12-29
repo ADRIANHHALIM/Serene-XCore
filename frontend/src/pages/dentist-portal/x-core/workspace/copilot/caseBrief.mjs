@@ -38,7 +38,7 @@ function pictureFacts(volume) {
   return {
     ...(volume.flat
       ? { kindOfPicture: t.info.pictureKinds[volume.modality] || volume.modality || undefined, sizePx: volume.dimensions.slice(0, 2), scale: [scaleText(volume), offeredScale(volume) && t.info.borrowScale].filter(Boolean).join(' ') }
-      : { voxelMm: mm(volume.spacing), coverageMm: mm(volume.dimensions.map((count, axis) => count * volume.spacing[axis])), greys: volume.scalarStats?.is_true_hu ? t.info.trueHu : t.info.relative }),
+      : { voxelMm: mm(volume.spacing), coverageMm: mm(volume.dimensions.map((count, axis) => count * volume.spacing[axis])), greys: t.info.relative }),
     ...(doubts.length ? { doubts } : {}),
   };
 }

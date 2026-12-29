@@ -14,7 +14,7 @@ const reducer = (state, { hand, ...action }) => workspaceReducer(hand ? { ...sta
  */
 export default function OtherExam({ exam, volume, onChange }) {
   const presets = useMemo(() => buildWindowPresets(volume), [volume]);
-  const [state, dispatch] = useReducer(reducer, null, () => createWorkspaceState({ volume, presets }));
+  const [state, dispatch] = useReducer(reducer, null, () => createWorkspaceState({ volume, presets, initialSliceIndex: exam.image.initialSliceIndex }));
   const { study } = exam;
   const planOnly = useMemo(() => ({ ...study, readOnly: true }), [study]);
   const { status, ready, retry } = useStoredObjects({ study, volume: state.volume, instance: exam.image.instance, objects: state.objects, dispatch });

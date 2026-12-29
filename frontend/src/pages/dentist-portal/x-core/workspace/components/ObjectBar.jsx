@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Glyph from './Glyph';
-import Menu, { DropButton, Opens, Tip } from './Menu';
+import Menu, { DropButton, Opens } from './Menu';
 import { nameOf, valueOf } from '../describe.mjs';
 import { extentOf, keepInside, placeBar, surfaceOrder } from '../state/barPlace.mjs';
 import { CONDITIONS, isTooth } from '../state/dentalCodes.mjs';
-import { HEALTHY_CREST_MM, isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
+import { isSegmentBrush, isTextual, kindDrawn, measure, VARIANTS } from '../state/measurements.mjs';
 import { cornersOf } from '../volume/mask.mjs';
 import { readingOf, SPACES } from '../state/joints.mjs';
 import { activeArch, assessImplant, DIAMETERS, LENGTHS } from '../state/plan.mjs';
@@ -21,22 +21,22 @@ const ON_A_TOOTH = ['distance', 'path', 'angle', 'axes', 'perio', 'ellipse', 're
 export const createPlaces = () => ({ surfaces: new Map(), moved: null });
 
 /** A sign or a value; what it is called appears over it when it is pointed at. */
-const Named = ({ name, className = '', children }) => <span className={`ws-tool${className && ` ${className}`}`} role="group" aria-label={name}>{children}<Tip>{name}</Tip></span>;
+const Named = ({ name, tip = name, className = '', children }) => <span className={`ws-tool${className && ` ${className}`}`} role="group" aria-label={name} data-tip={tip}>{children}</span>;
 const Line = () => <i className="ws-sep" aria-hidden="true" />;
 
 /**
  * What can be set on the selected object, beside the object itself: the eye does not have
  * to leave the picture. It is gone while something is drawn or dragged, and waits at the
  * lower edge when a tool is active or the object is on none of the pictures. Dragged by its
- * grip it stays where it was put, for every object, until it is sent back.
+ * grip it keeps that preference whenever the selection would remain visible.
  */
 export default function ObjectBar({ state, dispatch, readOnly, canPlan, run, saveScale, places, stageRef }) {
-  const { selectedId, objects, calibrating, tool, draft, dragging, hiddenIds } = state;
+  const { selectedId, objects, calibrating, draft, dragging, hiddenIds } = state;
   const object = objects.find(({ id }) => id === selectedId);
   const asking = Boolean(calibrating);
   if (!asking && (!object || draft || dragging)) return null;
   const target = asking ? { kind: 'line', points: calibrating } : object;
-  const loose = !asking && (tool !== RESTING_TOOL || hiddenIds.includes(object.id));
+  const loose = !asking && hiddenIds.includes(object.id);
   return (
     <Floating key={asking ? 'scale' : object.id} state={state} target={loose ? null : target} places={places} stageRef={stageRef} dispatch={dispatch} label={asking ? copy.askLength : nameOf(object, objects)}>
       {asking
@@ -53,7 +53,7 @@ function Floating({ state, target, places, stageRef, dispatch, label, children }
     bar.classList.toggle('is-high', top < 40); // no room above for names
     bar.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
   };
-  const keptRef = useRef(null);
+
   // The crown is set from this bar, so the bar must not stand on it.
   const perUnit = mmPerUnit(state.volume);
   const tops = useMemo(
@@ -68,37 +68,56 @@ function Floating({ state, target, places, stageRef, dispatch, label, children }
       const stage = stageRef.current?.getBoundingClientRect();
       if (!bar || !stage?.width || heldRef.current) return;
       const size = { stage, bar: { width: bar.offsetWidth, height: bar.offsetHeight } };
-      if (state.barAt) { put(bar, keepInside({ left: state.barAt.x * stage.width, top: state.barAt.y * stage.height }, size)); return; }
-      let box = null;
-      let pane = null;
-      const here = crosshairWorld(state);
+      const boxes = [];
       if (target) {
-        surfaceOrder([...places.surfaces.keys()], state.selectedOn).some((id) => {
+        const here = crosshairWorld(state);
+        const subject = target.kind === 'segment' ? { ...target, corners: cornersOf(target.mask, state.volume) } : { ...target, tops };
+        const home = target.planeId === 'sections' ? 'section0' : target.planeId;
+        for (const id of surfaceOrder([...places.surfaces.keys()], state.selectedOn ?? home)) {
           const { element, ...view } = places.surfaces.get(id);
-          const extent = view.size.width > 0 && extentOf(target.kind === 'segment' ? { ...target, corners: cornersOf(target.mask, state.volume) } : { ...target, tops }, { ...view, units: perUnit ? 1 / perUnit : 1, here });
-          if (!extent) return false;
+          if (!view.size.width) continue;
+          const extent = extentOf(subject, { ...view, units: perUnit ? 1 / perUnit : 1, here });
+          // The other MPR slices may show only a crosshair at the same finding.
+          const linked = state.inspection && state.volume.planes[id] && state.crosshairVisible;
+          if (!extent && !linked) continue;
           const rect = element.getBoundingClientRect();
-          const words = element.querySelector(`.ws-label [data-object="${target.id}"]`)?.getBoundingClientRect(); // they can be anywhere near it
-          if (words) Object.assign(extent, { left: Math.min(extent.left, words.left - rect.left), right: Math.max(extent.right, words.right - rect.left), top: Math.min(extent.top, words.top - rect.top), bottom: Math.max(extent.bottom, words.bottom - rect.top) });
-          const [dx, dy] = [rect.left - stage.left, rect.top - stage.top];
-          box = { left: extent.left + dx, right: extent.right + dx, top: extent.top + dy, bottom: extent.bottom + dy };
-          pane = { top: dy, bottom: dy + rect.height };
-          return true;
-        });
+          if (linked) {
+            const [x, y] = view.toScreen(here);
+            if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
+              const cx = rect.left + x - stage.left;
+              const cy = rect.top + y - stage.top;
+              boxes.push({ left: cx - 14, right: cx + 14, top: cy - 14, bottom: cy + 14 });
+            }
+          }
+          if (!extent) continue;
+          const words = element.querySelector('.ws-overlay .is-selected > .ws-label rect')?.getBoundingClientRect();
+          boxes.push({
+            left: Math.min(rect.left + extent.left, words?.left ?? Infinity) - stage.left,
+            right: Math.max(rect.left + extent.right, words?.right ?? -Infinity) - stage.left,
+            top: Math.min(rect.top + extent.top, words?.top ?? Infinity) - stage.top,
+            bottom: Math.max(rect.top + extent.bottom, words?.bottom ?? -Infinity) - stage.top,
+          });
+        }
       }
-      const placed = placeBar({ box, pane, ...size });
-      const top = placed.docked && state.layout === 'volume' ? 10 : placed.top; // the views of 3D are along its lower edge
-      let { left } = placed;
-      // While only its own content changes, buttons must not walk away from under the hand.
-      const where = JSON.stringify([box, stage.width, stage.height]);
-      if (keptRef.current?.where === where) left = Math.min(keptRef.current.left, stage.width - bar.offsetWidth - 8);
-      else keptRef.current = { where, left };
-      put(bar, { left, top });
+      const controls = stageRef.current.querySelector('.ws-views')?.getBoundingClientRect();
+      const avoid = controls && {
+        left: controls.left - stage.left, right: controls.right - stage.left,
+        top: controls.top - stage.top, bottom: controls.bottom - stage.top,
+      };
+      const preferred = state.barAt && { left: state.barAt.x * stage.width, top: state.barAt.y * stage.height };
+      const reviewing = Boolean(state.inspection) || state.tool !== RESTING_TOOL;
+      put(bar, placeBar({ boxes, ...size, preferred, reviewing, avoid, topDock: state.layout === 'volume' }));
     };
     position();
     places.moved = position;
     return () => { places.moved = null; };
   });
+
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => places.moved?.());
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [places]);
 
   /** Where the bar would be after moving it, and the same as shares of the stage. */
   const moved = (dx, dy, from = null) => {
@@ -136,8 +155,14 @@ function Floating({ state, target, places, stageRef, dispatch, label, children }
   };
   return (
     <div ref={ref} className="ws-bar ws-tips" role="group" aria-label={label} onContextMenu={(event) => event.preventDefault()}>
-      <span className="ws-tool"><button type="button" className="ws-grip" aria-label={copy.move} {...grip}><Glyph of="grip" size={16} /></button><Tip>{copy.move}</Tip></span>
+      <span className="ws-tool"><button type="button" className="ws-grip" aria-label={copy.move} data-tip="" {...grip}><Glyph of="grip" size={16} /></button></span>
       <div className="ws-bar-body">{children}</div>
+      {!state.calibrating && (
+        <button type="button" className="ws-btn is-icon ws-deselect" aria-label={copy.deselect} data-tip="" data-tip-keys="Esc"
+          onClick={() => dispatch({ type: 'select', id: null })}>
+          <Glyph of="close" size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -159,7 +184,7 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
   const lockable = !notMine && kind !== 'shape';
   // Used now and then: one press away, under a name that says there is more.
   const more = [
-    kind === 'implant' && !volume.flat && state.layout !== 'implant' && { id: 'align', glyph: 'layoutImplant', name: copy.align, onPress: () => dispatch({ type: 'layout', layout: 'implant' }) },
+    kind === 'implant' && !volume.flat && state.layout !== 'implant' && { id: 'align', glyph: 'layoutImplant', name: copy.align, onPress: () => dispatch({ type: 'layout', layout: 'implant', keepSelection: true }) },
     !inWords && !fixed && !['arch', 'shape'].includes(kind) && { id: 'note', glyph: 'text', name: copy.note, onPress: () => setWriting((open) => !open) },
     lockable && !locked && { id: 'lock', glyph: 'lock', name: copy.lock, hint: copy.lockHint, onPress: () => update({ locked: true }) },
     state.barAt && { id: 'moveBack', glyph: 'restore', name: copy.moveBack, onPress: () => dispatch({ type: 'barAt', at: null }) },
@@ -170,8 +195,8 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
       {more.length > 0 && <DropButton sign glyph="dots" label={copy.more} items={more} className="is-icon is-quiet" />}
       {/* While it is locked, the key that unlocks explains why nothing else answers. */}
       {lockable && (locked
-        ? <button type="button" className="ws-btn" title={copy.lockHint} onClick={() => update({ locked: false })}><Glyph of="lock" size={16} />{copy.unlock}</button>
-        : <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.remove} onClick={() => dispatch({ type: 'delete', id })}><Glyph of="trash" size={18} /></button><Tip>{copy.remove}</Tip></span>)}
+        ? <button type="button" className="ws-btn" data-tip={copy.lockTip} aria-description={copy.lockHint} onClick={() => update({ locked: false })}><Glyph of="lock" size={16} />{copy.unlock}</button>
+        : <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-label={copy.remove} data-tip="" onClick={() => dispatch({ type: 'delete', id })}><Glyph of="trash" size={18} /></button></span>)}
     </span>
   );
   const plane = !volume.flat && ['distance', 'path', 'angle', 'axes', 'probe'].includes(kind) && t.planes[object.planeId];
@@ -186,9 +211,9 @@ function Settings({ object, state, dispatch, run, fixed: notMine }) {
         {kind === 'segment' && <SegmentShape segment={object} state={state} dispatch={dispatch} fixed={fixed} update={update} />}
         {kind === 'joint' && <JointReading joint={object} volume={volume} fixed={fixed} update={update} />}
         {!['nerve', 'segment', 'joint'].includes(kind) && (
-          <strong className="ws-bar-name" title={plane ? copy.onPlane(plane) : undefined}>
+          <strong className="ws-bar-name" data-tip={plane ? copy.onPlane(plane) : undefined}>
             <Glyph of={kind} size={18} />{!inWords && (value || nameOf(object, state.objects))}
-            {lossMm !== null && <small title={lossMm < HEALTHY_CREST_MM ? copy.lossHealthy : undefined}>{copy.lossMm(lossMm, about)}</small>}
+            {lossMm !== null && <small>{copy.lossMm(lossMm, about)}</small>}
           </strong>
         )}
         {inWords && note}
@@ -224,7 +249,7 @@ function ToothField({ object, state, fixed, update }) {
     <Named name={`${label} (FDI)`}>
       <span className="ws-bar-tooth">
         <input type="text" inputMode="numeric" maxLength={2} aria-label={label} placeholder={copy.toothEmpty} value={typed ?? tooth} disabled={fixed} onChange={type} onBlur={() => setTyped(null)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-        {guess && typed === null && <button type="button" className="ws-btn" title={copy.toothGuess(guess)} aria-label={copy.toothGuess(guess)} onClick={() => update({ tooth: guess })}>{guess}?</button>}
+        {guess && typed === null && <button type="button" className="ws-btn" data-tip={copy.toothTip(guess)} aria-label={copy.toothGuess(guess)} onClick={() => update({ tooth: guess })}>{guess}?</button>}
       </span>
     </Named>
   );
@@ -236,12 +261,12 @@ function JointReading({ joint, volume, fixed, update }) {
   return (
     <>
       <strong className="ws-bar-name"><Glyph of="joint" size={18} /></strong>
-      <span className="ws-bar-spaces" title={copy.spacesHint} aria-busy={Boolean(joint.pending)}>
-        {SPACES.map((space) => <span key={space} title={reading[space] === null && !joint.pending ? copy.noSpace : undefined}><small>{copy.spaces[space]}</small> <output>{formatNumber(reading[space], 1)}</output></span>)}
+      <span className="ws-bar-spaces" data-tip={copy.spacesTip} aria-description={copy.spacesHint} aria-busy={Boolean(joint.pending)}>
+        {SPACES.map((space) => <span key={space} data-tip={reading[space] === null && !joint.pending ? copy.noSpace : undefined}><small>{copy.spaces[space]}</small> <output>{formatNumber(reading[space], 1)}</output></span>)}
         <small>mm</small>
       </span>
-      {reading.where && <span className="ws-bar-where" title={copy.whereHint}>{t.joint.where(reading.where, reading.share)}</span>}
-      <span className="ws-tool"><button type="button" className="ws-btn is-icon" aria-pressed={joint.checked} aria-label={copy.axisChecked} disabled={fixed || joint.pending} onClick={() => update({ checked: !joint.checked })}><Glyph of={joint.checked ? 'pass' : 'open'} size={18} /></button><Tip>{copy.axisChecked}</Tip></span>
+      {reading.where && <span className="ws-bar-where" data-tip={copy.whereTip} aria-description={copy.whereHint}>{t.joint.where(reading.where, reading.share)}</span>}
+      <span className="ws-tool"><button type="button" className="ws-btn is-icon" aria-pressed={joint.checked} aria-label={copy.axisChecked} data-tip={joint.checked ? copy.uncheck : copy.axisTip} disabled={fixed || joint.pending} onClick={() => update({ checked: !joint.checked })}><Glyph of={joint.checked ? 'pass' : 'open'} size={18} /></button></span>
     </>
   );
 }
@@ -253,26 +278,26 @@ function SegmentShape({ segment, state, dispatch, fixed, update }) {
   const { value, extent } = measure(segment, volume);
   const own = !fixed && !segment.locked && tunable?.id === segment.id ? tunable : null;
   const take = (variant) => () => dispatch({ type: 'tool', tool: inHand === VARIANTS.segment[variant] ? 'select' : 'segment', variant });
-  const hand = (variant) => { const kind = VARIANTS.segment[variant]; return <span className="ws-tool"><button type="button" className="ws-btn is-icon is-hand" aria-label={t.kinds[kind]} aria-pressed={inHand === kind} disabled={fixed || segment.locked} onClick={take(variant)}><Glyph of={kind} size={18} /></button><Tip>{t.kinds[kind]}</Tip></span>; };
+  const hand = (variant) => { const kind = VARIANTS.segment[variant]; return <span className="ws-tool"><button type="button" className="ws-btn is-icon is-hand" aria-label={t.kinds[kind]} data-tip="" aria-pressed={inHand === kind} disabled={fixed || segment.locked} onClick={take(variant)}><Glyph of={kind} size={18} /></button></span>; };
   const done = () => dispatch({ type: 'segmentTuned' });
   // Whatever ended the sliding, a moment of rest is the end of it.
   useEffect(() => { if (!state.tuning || seeding) return undefined; const timer = setTimeout(done, 700); return () => clearTimeout(timer); }); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
-      <strong className="ws-bar-name" title={copy.segmentSize(extent.map((mm) => formatNumber(mm, 1)).join(' × '))} style={{ '--ws-wax': SEGMENT_COLOURS[segment.colour % SEGMENT_COLOURS.length] }}><Glyph of="segment" size={18} />{formatMeasurement({ value, unit: 'mm³', about: true })}</strong>
+      <strong className="ws-bar-name" data-tip={copy.segmentSize(extent.map((mm) => formatNumber(mm, 1)).join(' × '))} style={{ '--ws-wax': SEGMENT_COLOURS[segment.colour % SEGMENT_COLOURS.length] }}><Glyph of="segment" size={18} />{formatMeasurement({ value, unit: 'mm³', about: true })}</strong>
       {own && own.last > own.first && (
-        <input type="range" className="ws-bar-range" aria-label={copy.tolerance} title={copy.tolerance} min={own.first} max={own.last} value={own.level} aria-busy={Boolean(seeding)} onChange={(event) => dispatch({ type: 'segmentTune', id: segment.id, level: Number(event.target.value) })} onPointerUp={done} onKeyUp={done} />
+        <input type="range" className="ws-bar-range" aria-label={copy.tolerance} data-tip={copy.tolerance} min={own.first} max={own.last} value={own.level} aria-busy={Boolean(seeding)} onChange={(event) => dispatch({ type: 'segmentTune', id: segment.id, level: Number(event.target.value) })} onPointerUp={done} onKeyUp={done} />
       )}
       <Line />
       <span className="ws-bar-hands">{hand('paint')}{hand('erase')}{hand('outline')}</span>
       {isSegmentBrush(inHand) && (
-        <span className="ws-stepper" role="group" aria-label={copy.brushSize} title={`${copy.brushSize} ([ ])`}>
+        <span className="ws-stepper" role="group" aria-label={copy.brushSize} data-tip={copy.brushSize} data-tip-keys="[ ]">
           <button type="button" className="ws-btn" aria-label={`${copy.brushSize}: ${copy.smaller}`} onClick={() => dispatch({ type: 'brushSize', by: -1 })}>−</button>
           <output>{formatNumber(brushMm * 2, 0)} mm</output>
           <button type="button" className="ws-btn" aria-label={`${copy.brushSize}: ${copy.larger}`} onClick={() => dispatch({ type: 'brushSize', by: 1 })}>+</button>
         </span>
       )}
-      <span className="ws-tool"><button type="button" className="ws-btn is-icon" aria-pressed={segment.checked} aria-label={copy.edgeChecked} disabled={fixed} onClick={() => update({ checked: !segment.checked })}><Glyph of={segment.checked ? 'pass' : 'open'} size={18} /></button><Tip>{copy.edgeChecked}</Tip></span>
+      <span className="ws-tool"><button type="button" className="ws-btn is-icon" aria-pressed={segment.checked} aria-label={copy.edgeChecked} data-tip={segment.checked ? copy.uncheck : copy.edgeTip} disabled={fixed} onClick={() => update({ checked: !segment.checked })}><Glyph of={segment.checked ? 'pass' : 'open'} size={18} /></button></span>
     </>
   );
 }
@@ -293,7 +318,7 @@ function ImplantSettings({ implant, state, dispatch, run, fixed, update, acts })
       <Line />
       <ImplantTop implant={implant} fixed={fixed} update={update} />
       {acts}
-      <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-pressed={seen} aria-label={`${seen ? copy.wasSeen : copy.seen}. ${meaning}`} disabled={fixed} onClick={() => update({ boneChecked: !seen })}><Glyph of={seen ? 'pass' : 'open'} size={18} /></button><Tip>{meaning}</Tip></span>
+      <span className="ws-tool"><button type="button" className="ws-btn is-icon is-quiet" aria-pressed={seen} data-tip={seen ? copy.uncheck : jaw === 'upper' ? copy.sinusTip : copy.boneTip} aria-label={`${seen ? copy.wasSeen : copy.seen}. ${meaning}`} disabled={fixed} onClick={() => update({ boneChecked: !seen })}><Glyph of={seen ? 'pass' : 'open'} size={18} /></button></span>
     </div>
   );
 }
@@ -302,7 +327,6 @@ const ANGLES = [0, 15, 30];
 /** Crown, abutment and what else can stand on the implant. The crown follows the tooth number. */
 function ImplantTop({ implant, fixed, update }) {
   const [anchor, setAnchor] = useState(null);
-  const box = anchor?.getBoundingClientRect();
   const on = partsOn(implant);
   const angle = on.includes('abutment') ? abutmentAngle(implant) : null;
   const items = PART_IDS.flatMap((id) => (id === 'abutment'
@@ -311,8 +335,8 @@ function ImplantTop({ implant, fixed, update }) {
   const label = [copy.top, on.map((id) => (id === 'abutment' ? copy.abutment(angle) : copy.parts[id])).join(', ')].filter(Boolean).join(': ');
   return (
     <>
-      <span className="ws-tool"><button type="button" className="ws-btn is-sign is-quiet" aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={label} disabled={fixed} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}><Glyph of="crown" size={18} /><Opens /></button><Tip>{`${label}. ${copy.topHint}`}</Tip></span>
-      {anchor && <Menu label={copy.top} left={box.left} top={box.bottom + 5} anchor={anchor} onClose={() => setAnchor(null)} items={items} />}
+      <span className="ws-tool"><button type="button" className="ws-btn is-sign is-quiet" aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={label} aria-description={copy.topHint} data-tip={copy.topTip} disabled={fixed} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}><Glyph of="crown" size={18} /><Opens /></button></span>
+      {anchor && <Menu label={copy.top} anchor={anchor} onClose={() => setAnchor(null)} items={items} />}
     </>
   );
 }
@@ -340,7 +364,11 @@ function ImplantChecks({ checks, state, dispatch, run, fixed }) {
   return (
     <span className="ws-checks">
       {checks.filter(({ id }) => id !== 'bone').map(({ id, verdict, value, reason, side }) => (
-        <Named key={id} className={`is-${verdict}`} name={[`${copy.checks[id]}: ${[t.verdicts[verdict].toLowerCase(), limitOf[id] && t.limit(limitOf[id])].filter(Boolean).join(', ')}`, reason && t.reasons[reason]?.(t.sides[side]), volume.flat && copy.projection].filter(Boolean).join('. ')}>
+        <Named key={id} className={`is-${verdict}`}
+          tip={reason && t.reasons[reason]
+            ? t.reasons[reason](t.sides[side])
+            : [copy.checks[id], t.verdicts[verdict], limitOf[id] && t.limit(limitOf[id])].filter(Boolean).join(' · ')}
+          name={[`${copy.checks[id]}: ${[t.verdicts[verdict].toLowerCase(), limitOf[id] && t.limit(limitOf[id])].filter(Boolean).join(', ')}`, reason && t.reasons[reason]?.(t.sides[side]), volume.flat && copy.projection].filter(Boolean).join('. ')}>
           {id === 'nerve' && verdict === 'open' && !fixed && ['nerveMissing', 'nerveShort'].includes(reason)
             ? <button type="button" className="ws-btn" onClick={trace}>{t.settle.traceNerve}</button>
             : <b>{CHECK_SIGNS[id] && <Glyph of={CHECK_SIGNS[id]} size={18} />}{verdict !== 'pass' && <Glyph of={verdict === 'fail' ? 'warn' : verdict} size={16} />}{!CHECK_SIGNS[id] ? copy.checks[id] : value !== null && verdict !== 'open' ? formatMm(value, isAbout(volume)) : t.verdicts[verdict]}</b>}
@@ -365,8 +393,8 @@ function NerveCheck({ nerve, state, dispatch, fixed }) {
   };
   return (
     <>
-      <strong className="ws-bar-name" title={copy.nerveOpen(current + 1, points.length)}><Glyph of="nerve" size={18} />{current + 1}/{points.length}</strong>
-      <button type="button" className="ws-btn is-plate" title={copy.nerveHint} onClick={confirm}>{copy.nerveRight}</button>
+      <strong className="ws-bar-name" data-tip={copy.nerveOpen(current + 1, points.length)}><Glyph of="nerve" size={18} />{current + 1}/{points.length}</strong>
+      <button type="button" className="ws-btn is-plate" data-tip={copy.nerveHint} onClick={confirm}>{copy.nerveRight}</button>
     </>
   );
 }
@@ -392,8 +420,8 @@ function AskLength({ line, volume, dispatch, saveScale }) {
         <label className="ws-bar-name" htmlFor="ws-true-length"><Glyph of="calibrate" size={18} />{copy.askLength}</label>
         <input ref={inputRef} id="ws-true-length" type="text" inputMode="decimal" className="ws-line-input" value={text} aria-describedby={problem ? 'ws-length-problem' : undefined} aria-invalid={Boolean(problem)} onChange={(event) => { setText(event.target.value); setProblem(null); }} />
         <span>mm</span>
-        <button type="submit" className="ws-btn is-icon is-plate" aria-label={copy.useScale} title={copy.useScale} disabled={saving}><Glyph of="pass" size={16} /></button>
-        <button type="button" className="ws-btn is-icon" aria-label={copy.cancel} title={copy.cancel} onClick={() => dispatch({ type: 'cancelCalibration' })}><Glyph of="close" size={14} /></button>
+        <button type="submit" className="ws-btn is-icon is-plate" aria-label={copy.useScale} data-tip={copy.useScale} disabled={saving}><Glyph of="pass" size={16} /></button>
+        <button type="button" className="ws-btn is-icon" aria-label={copy.cancel} data-tip={copy.cancel} onClick={() => dispatch({ type: 'cancelCalibration' })}><Glyph of="close" size={14} /></button>
       </div>
       {problem && <p id="ws-length-problem" className="ws-bar-row ws-problem" role="alert"><Glyph of="warn" size={16} />{copy.scaleProblem[problem]}</p>}
     </form>

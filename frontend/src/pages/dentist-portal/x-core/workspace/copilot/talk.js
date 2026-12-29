@@ -11,16 +11,6 @@ import { linesOf } from './lines.mjs';
 import { paint } from './paint.js';
 import { endStep, withStep, withWords } from './trail.mjs';
 
-/**
- * Copilot panel is active whenever explicitly enabled (`VITE_ENABLE_COPILOT=true`)
- * or when a dev proxy (`VITE_COPILOT_PROXY`) is configured.
- * In production builds served by `xcore-server`, requests go to `/copilot/*` on the
- * same origin (or `VITE_API_BASE_URL`), which `xcore-server` forwards to `XCORE_AGENT_URL`.
- */
-export const COPILOT_READY =
-  import.meta.env.VITE_ENABLE_COPILOT === 'true'
-  || Boolean(import.meta.env.VITE_COPILOT_PROXY);
-
 const copilotUrl = (path) => {
   if (import.meta.env.DEV && import.meta.env.VITE_COPILOT_PROXY) {
     return `/copilot/${path}`;
@@ -45,8 +35,8 @@ const unlessStopped = (work, signal) => new Promise((resolve, reject) => { signa
  *
  * `desk` is what the picture that is open lets a person do. It is put here anew with every change.
  */
-function openTalk() {
-  let shown = { offer: null, turns: [], written: NOTHING }; // turns: { id, question, files, trail, about, status, reason, fresh, began, took }
+export function createTalk() {
+  let shown = { provider: null, providers: [], offer: null, connection: 'checking', turns: [], written: NOTHING }; // turns: { id, question, files, trail, about, status, reason, fresh, began, took }
   const listeners = new Set();
   const show = (next) => { shown = { ...shown, ...next(shown) }; listeners.forEach((listener) => listener()); };
   const write = (next) => show(({ written }) => ({ written: { ...written, ...next(written) } }));
@@ -56,6 +46,40 @@ function openTalk() {
   let known = null; // { conversation, act, begun }
   let put = null; // the screen as the assistant set it on purpose, while it answers
   let running = null;
+
+  let checking = false;
+  const chats = new Map();
+  async function meet(provider = shown.provider) {
+    if (checking || running) return;
+    checking = true;
+    if (provider && provider !== shown.provider) {
+      chats.set(shown.provider, { known, turns: shown.turns, written: shown.written });
+      const chat = chats.get(provider);
+      known = chat?.known ?? null;
+      show(() => ({ provider, turns: chat?.turns ?? [], written: chat?.written ?? NOTHING, offer: null }));
+    }
+    show(() => ({ connection: 'checking' }));
+    try {
+      const signal = AbortSignal.timeout(20000);
+      const response = provider
+        ? await post('models', { provider }, signal)
+        : await fetch(copilotUrl('models'), { headers: authHeaders(), signal, cache: 'no-store' });
+      const data = await response.json();
+      if (Array.isArray(data?.providers)) show(() => ({ providers: data.providers, provider: data.provider }));
+      if (response.ok && Array.isArray(data?.models) && data.models.length) {
+        show(() => ({ offer: data, connection: 'ready' }));
+      } else {
+        const fallback = [401, 403].includes(response.status) ? 'denied' : 'offline';
+        const connection = data?.code === 'copilot_not_configured' ? 'unconfigured'
+          : ['login', 'missing', 'disabled'].includes(data?.reason) ? data.reason : fallback;
+        show(() => ({ offer: null, connection }));
+      }
+    } catch {
+      show(() => ({ offer: null, connection: 'offline' }));
+    } finally {
+      checking = false;
+    }
+  }
 
   const isBusy = () => shown.turns.at(-1)?.status === 'working';
   const stop = () => running?.abort();
@@ -99,7 +123,11 @@ function openTalk() {
           const { about, look, sent } = await unlessStopped(mine.act(event.name, event.args, signal), signal);
           putDown();
           change((turn) => ({ trail: endStep(turn.trail, event.call, sent, look), about: [...new Set([...turn.about, ...[about ?? []].flat()])] }));
-          await post('result', { conversation: mine.conversation, call: event.call, ...sent }, signal);
+          const result = await post('result', { conversation: mine.conversation, call: event.call, ...sent }, signal);
+          if (!result.ok) {
+            console.warn('[Copilot] Hasil alat tidak diterima', { call: event.call, tool: event.name, status: result.status });
+            return fail('failed');
+          }
           if (event.name === 'show' && !sent.error) { const { layout, maximized, crosshair, view, jaw, filter, facing, selectedId } = desk.state; put = { image: desk.image?.key, look: { layout, maximized, crosshair, view, jaw, filter, facing }, id: selectedId }; }
         } else if (event.type === 'done') {
           ended = true;
@@ -121,7 +149,10 @@ function openTalk() {
   }
   /** What did not arrive is there to be sent again, before anything written since. */
   async function send(question, files, choice) {
-    if (!await ask(question, files, choice)) write(({ draft, files: others }) => ({ draft: [question, draft].filter(Boolean).join('\n'), files: [...files, ...others], unsent: true }));
+    if (shown.connection !== 'ready' || running) return;
+    if (await ask(question, files, choice)) return;
+    meet();
+    write(({ draft, files: others }) => ({ draft: [question, draft].filter(Boolean).join('\n'), files: [...files, ...others], unsent: true }));
   }
 
   /** Whoever says yes: from here on it belongs to the case, or to its report, or is the scale of the picture. */
@@ -155,10 +186,12 @@ function openTalk() {
     draftsOf: (key) => drafts.get(key) || [],
     /** Its place may already have been taken by the next picture; if not, there is nothing to work on until that comes. */
     leave: (key, proposals) => { if (proposals.length) drafts.set(key, proposals); else drafts.delete(key); engines.close(); if (desk?.image?.key === key) desk = { ...desk, away: true }; },
-    /** Without an answer there is nothing to choose, and questions go to what the agent starts with. */
-    meet: () => { if (COPILOT_READY && !shown.offer) fetch(copilotUrl('models'), { headers: authHeaders() }).then((response) => (response.ok ? response.json() : null)).then((told) => { if (told?.models?.length) show(() => ({ offer: told })); }).catch(() => {}); },
+    meet: () => meet(),
+    switchProvider: (id) => {
+      if (id !== shown.provider && !shown.written.reading && shown.providers.some(p => p.id === id && p.enabled)) return meet(id);
+    },
     send,
-    sendWritten: (choice) => { const { draft, files, reading } = shown.written; if (isBusy() || reading || !draft.trim()) return; write(() => ({ ...NOTHING, reading })); send(draft.trim(), files, choice); },
+    sendWritten: (choice) => { const { draft, files, reading } = shown.written; if (shown.connection !== 'ready' || isBusy() || reading || !draft.trim()) return; write(() => ({ ...NOTHING, reading })); send(draft.trim(), files, choice); },
     write: (draft) => write(() => ({ draft, unsent: false })),
     detach: (id) => write(({ files }) => ({ files: files.filter((file) => file.id !== id) })),
     async attach(list) {
@@ -190,8 +223,3 @@ function openTalk() {
     close: () => { stop(); engines.close(); },
   };
 }
-
-const SILENCE = { offer: null, turns: [], written: NOTHING };
-/** Where there is no assistant: nothing is said and nothing proposed, and a build carries none of the above along. */
-const nobody = () => ({ get: () => SILENCE, subscribe: () => () => {}, sit() {}, draftsOf: () => [], leave() {}, meet() {}, close() {} });
-export const createTalk = COPILOT_READY ? openTalk : nobody;

@@ -69,7 +69,7 @@ function Decision({ decide }) {
       <textarea id="ws-decision-note" rows={4} value={note} disabled={busy} onChange={(event) => { setNote(event.target.value); setAsked(null); }} />
       <div>
         {['approve', 'request_revision', 'reject'].map((decision) => (
-          <button key={decision} type="button" className={`ws-btn${asked === decision || (!asked && decision === 'approve') ? ' is-plate' : ''}`} disabled={busy || !canDecide(decision, note)} title={canDecide(decision, note) ? undefined : copy.needsNote} onClick={press(decision)}>
+          <button key={decision} type="button" className={`ws-btn${asked === decision || (!asked && decision === 'approve') ? ' is-plate' : ''}`} disabled={busy || !canDecide(decision, note)} data-tip={canDecide(decision, note) ? undefined : copy.needsNote} onClick={press(decision)}>
             {asked === decision ? copy.sure[decision] : copy.decide[decision]}
           </button>
         ))}

@@ -12,6 +12,7 @@ import AssignStudyPatientModal from './AssignStudyPatientModal';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
 import { galleryStudyDetails, formatGalleryStudy, scan3DGalleryState } from './scan3DGalleryState.mjs';
+import { findGalleryStudy, workstationSelection } from './gallerySelection.mjs';
 import { isScan3DMeshEnabled } from '../config/featureFlags';
 import CaptureGalleryView, { CaptureThumb } from './CaptureGalleryView';
 import { listAllCaptures } from '../utils/capturesApi';
@@ -152,14 +153,6 @@ async function fetchStudySeries(study) {
 
     const studyKey = getStudyKey(study);
 
-    console.log('[Gallery] Fetching series for study:', {
-        id: study.id,
-        folderName: study.folderName,
-        originalName: study.originalName,
-        patientName: study.patientName,
-        studyKey
-    });
-
     try {
         const response = await fetch(buildImagingUrl(`/gallery/${studyKey}`, buildStudyAssetParams(study)));
 
@@ -171,6 +164,7 @@ async function fetchStudySeries(study) {
                 ...study,
                 series,
                 totalSeries: data.total_series || series.length,
+                seriesCacheUpdatedAt: Date.now(),
                 scanning: data.scanning || false,
                 seriesLoadState: data.scanning ? SERIES_LOAD_STATE.READY : (series.length > 0 ? SERIES_LOAD_STATE.READY : SERIES_LOAD_STATE.ORPHAN),
                 seriesLoadError: series.length > 0 || data.scanning ? null : 'No scan files found on disk.'
@@ -299,9 +293,7 @@ const Gallery = ({
     const [allCaptures, setAllCaptures] = useState([]);
     const selectedStudy = useMemo(() => {
         if (initialStudyId) {
-            const byId = studiesWithSeries.find(
-                (s) => String(s.id) === String(initialStudyId) || String(getStudyKey(s)) === String(initialStudyId),
-            );
+            const byId = findGalleryStudy(studiesWithSeries, initialStudyId);
             if (byId) return byId;
             if (selectedStudyDetails && (String(selectedStudyDetails.id) === String(initialStudyId) || String(getStudyKey(selectedStudyDetails)) === String(initialStudyId))) {
                 return selectedStudyDetails;
@@ -354,6 +346,7 @@ const Gallery = ({
     const openedInitialStudyIdRef = useRef(null);
     const openedInitialSeriesKeyRef = useRef(null);
     const fetchGenerationRef = useRef(0);
+    const publishedStudiesRef = useRef(null);
     const deletedStudyIdsRef = useRef(new Set());
     const { latestEvent, connectionStatus } = useConversionSocket();
 
@@ -369,9 +362,7 @@ const Gallery = ({
             setStudyCapturesOpen(false);
             return;
         }
-        const matchingStudy = studiesWithSeries.find(
-            (study) => String(study.id) === String(initialStudyId) || String(getStudyKey(study)) === String(initialStudyId),
-        );
+        const matchingStudy = findGalleryStudy(studiesWithSeries, initialStudyId);
         if (!matchingStudy) return;
 
         if (openedInitialStudyIdRef.current !== String(initialStudyId)) {
@@ -379,23 +370,13 @@ const Gallery = ({
             openedInitialStudyIdRef.current = String(initialStudyId);
         }
 
-        const shouldAutoOpenSeries = Boolean(initialSeriesUid || autoOpenWorkstation);
-        if (shouldAutoOpenSeries && Array.isArray(matchingStudy.series) && matchingStudy.series.length > 0) {
-            const matchedSeries = initialSeriesUid
-                ? matchingStudy.series.find((s) => String(s.series_uid) === String(initialSeriesUid))
-                : (matchingStudy.series.find((s) => s.status === 'ready') || matchingStudy.series[0]);
-            const resolvedSeriesUid = matchedSeries?.series_uid || initialSeriesUid || '';
-            const seriesKey = `${initialStudyId}:${resolvedSeriesUid}:${initialViewMode || ''}`;
-            if (matchedSeries && openedInitialSeriesKeyRef.current !== seriesKey && typeof onSelectStudy === 'function') {
-                openedInitialSeriesKeyRef.current = seriesKey;
-                onSelectStudy({
-                    ...matchingStudy,
-                    selectedSeriesUid: matchedSeries.series_uid,
-                    selectedSeriesType: matchedSeries.type,
-                    classification: matchedSeries.classification || matchingStudy.classification,
-                    ...(initialViewMode ? { preferredViewerType: initialViewMode } : {}),
-                });
-            }
+        if (!initialSeriesUid && !autoOpenWorkstation) return;
+        const selection = workstationSelection(matchingStudy, initialSeriesUid, initialViewMode);
+        if (!selection) return;
+        const seriesKey = `${initialStudyId}:${selection.selectedSeriesUid}:${initialViewMode || ''}`;
+        if (openedInitialSeriesKeyRef.current !== seriesKey && typeof onSelectStudy === 'function') {
+            openedInitialSeriesKeyRef.current = seriesKey;
+            onSelectStudy(selection);
         }
     }, [initialStudyId, initialSeriesUid, initialViewMode, autoOpenWorkstation, onSelectStudy, studiesWithSeries]);
 
@@ -423,7 +404,9 @@ const Gallery = ({
             (study) => !deletedStudyIdsRef.current.has(String(study.id)),
         );
         if (showSpinner) setFetchingSeries(true);
-        const results = await batchFetch(activeInput, fetchStudySeries);
+        const results = await batchFetch(activeInput, study => (
+            study.id === options.loadedStudy?.id ? options.loadedStudy : fetchStudySeries(study)
+        ));
         if (generation !== fetchGenerationRef.current) {
             if (showSpinner) setFetchingSeries(false);
             return studiesRef.current;
@@ -449,6 +432,7 @@ const Gallery = ({
                 ? (currentScans.get(String(study.id)) || study)
                 : study)
             : studiesWithSeriesData;
+        publishedStudiesRef.current = updatedStudies;
         setStudiesWithSeries(updatedStudies);
         if (onStudiesLoaded) onStudiesLoaded(updatedStudies);
         if (showSpinner) setFetchingSeries(false);
@@ -465,9 +449,12 @@ const Gallery = ({
         await fetchSeriesForStudies(sourceStudies);
     };
 
+    const directStudyId = autoOpenWorkstation ? initialStudyId : null;
     React.useEffect(() => {
+        let cancelled = false;
         const fetchStudies = async () => {
-            if (cachedStudies) {
+            const cachedTarget = findGalleryStudy(cachedStudies || [], directStudyId);
+            if (cachedStudies && (!directStudyId || cachedTarget)) {
                 const scan3DAllowed = isScan3DMeshEnabled();
                 const normalizedCache = cachedStudies
                     .filter((study) => scan3DAllowed || study?.modality !== '3D_SCAN')
@@ -477,7 +464,11 @@ const Gallery = ({
                 setLoading(false);
                 restoreScrollPosition();
 
-                if (shouldRevalidateCachedStudies(normalizedCache)) {
+                // The layout effect opens a cached selection immediately.
+                if (workstationSelection(cachedTarget, initialSeriesUid)) return;
+                // Our own result comes straight back as a prop. Revalidating it
+                // would loop forever if even one study is missing on disk.
+                if (cachedStudies !== publishedStudiesRef.current && shouldRevalidateCachedStudies(normalizedCache)) {
                     fetchSeriesForStudies(normalizedCache, { showSpinner: false, preserveCurrentScans: true }).catch((err) => {
                         console.error('[Gallery] Background revalidation failed:', err);
                     });
@@ -485,6 +476,7 @@ const Gallery = ({
                 return;
             }
             setLoading(true);
+            setError(null);
             try {
                 const token = getAccessToken();
                 const response = await fetch(reviewStudyId ? studiesEndpoint + '/' + reviewStudyId : studiesEndpoint, {
@@ -498,6 +490,7 @@ const Gallery = ({
                 }
 
                 const text = await response.text();
+                if (cancelled) return;
                 try {
                     const payload = JSON.parse(text);
                     const data = reviewStudyId ? [payload.study] : payload;
@@ -506,6 +499,17 @@ const Gallery = ({
                         .map(formatGalleryStudy)
                         .filter((study) => scan3DAllowed || study.modality !== '3D_SCAN')
                         .filter((study) => !deletedStudyIdsRef.current.has(String(study.id)));
+                    // A workstation link only needs its own series. Never publish a partial
+                    // list to the gallery cache. Keep the normal gallery fallback on misses.
+                    const target = findGalleryStudy(formattedStudies, directStudyId);
+                    const loadedStudy = target ? await fetchStudySeries(target) : null;
+                    if (cancelled) return;
+                    const selection = workstationSelection(loadedStudy, initialSeriesUid, initialViewMode);
+                    if (selection && typeof onSelectStudy === 'function') {
+                        onSelectStudy(selection);
+                        return;
+                    }
+
                     setStudies(formattedStudies);
                     setSelectedStudyDetails((prev) => (
                         prev && formattedStudies.some((s) => String(s.id) === String(prev.id))
@@ -514,20 +518,25 @@ const Gallery = ({
                     ));
 
                     // Fetch series information for each study
-                    await fetchSeriesForStudies(formattedStudies);
+                    await fetchSeriesForStudies(formattedStudies, { loadedStudy });
                 } catch (e) {
                     throw new Error(`Failed to parse studies data. Please try refreshing the page.`);
                 }
 
             } catch (error) {
+                if (cancelled) return;
                 console.error("[Gallery] Failed to fetch studies:", error.message);
                 setError(error.message);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
         fetchStudies();
-    }, [refreshTrigger, studiesEndpoint, cachedStudies, reviewStudyId]);
+        return () => {
+            cancelled = true;
+            fetchGenerationRef.current += 1;
+        };
+    }, [refreshTrigger, studiesEndpoint, cachedStudies, reviewStudyId, directStudyId, initialSeriesUid, initialViewMode]);
 
     // Keep a ref to current studies so polling doesn't cause infinite re-renders
     const studiesRef = useRef(studiesWithSeries);

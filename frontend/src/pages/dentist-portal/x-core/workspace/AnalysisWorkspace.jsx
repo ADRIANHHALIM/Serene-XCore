@@ -1,3 +1,4 @@
+import WorkspaceTooltip from './components/WorkspaceTooltip';
 import { useAuth } from '../../../../contexts/AuthContext';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { isEditableEventTarget } from '../utils/viewerControls.mjs';
@@ -13,6 +14,8 @@ import { createWorkspaceState, crosshairWorld, lookOf, workspaceReducer } from '
 import { FEWEST, variantByKey } from './state/measurements.mjs';
 import { fromFlat, proposeArch } from './volume/arch.mjs';
 import { readLocalPlan, settleLocalPlan } from './state/localPlan.mjs';
+import { captureRegion } from './regionCapture.mjs';
+import { createStudyCapture } from '../utils/capturesApi';
 import { http } from '../../../../utils/httpClient';
 import { createTalk } from './copilot/talk';
 import { wordsFor } from './state/reportWords.mjs';
@@ -32,10 +35,12 @@ import RegionCaptureOverlay from '../components/RegionCaptureOverlay';
 import CaptureCaseModal from '../components/CaptureCaseModal';
 import Stage from './components/Stage';
 import StudyStrip from './components/StudyStrip';
-import SideRail from './components/SideRail';
+import SideRail, { PanelNavigation } from './components/SideRail';
 import ToolRail from './components/ToolRail';
 import { CommandPalette, createHoverStore, Identity, PlaceMenu, ShortcutHelp, StatusBar, TopBar } from './components/Chrome';
+import './palette.css';
 import './workspace.css';
+import './glass.css';
 
 const PREFS_KEY = 'xcore.workspace.prefs';
 const readStored = (key) => {
@@ -80,22 +85,25 @@ export default function AnalysisWorkspace({ study, flat = false, submission = nu
     if (next) setChosenKey(next.key);
   }, [image?.key, known]);
 
-  if (volume && image && key === sourceKey(study, image)) {
+  // A cached scan can arrive first. Only a gapped stack needs the gallery's
+  // acquisition index before initializing the workspace.
+  if (volume && image && key === sourceKey(study, image) && (!volume.missingSlices || images)) {
     return <LoadedWorkspace key={`${study.id}|${image.key}`} study={study} image={image} images={known} volume={volume} strip={strip} go={go} openImage={setChosenKey} talk={talk} approval={approval} onBack={onBack} />;
   }
 
   const share = progress?.total ? (progress.done / progress.total) * 100 : 0;
   return (
     <div ref={alone} className="ws">
+      <WorkspaceTooltip root={alone} />
       <header className="ws-top">
-        <Identity study={study} onBack={onBack} />
+        <Identity study={study} onBack={onBack} flat={image?.flat ?? flat} />
       </header>
       <div className="ws-center is-alone">
         <main className="ws-message">
           {error ? (
             <>
               <span className="ws-problem"><Glyph of="warn" size={28} /></span>
-              <h2>{t.loadFailed}</h2>
+              <h2 role="alert">{t.loadFailed}</h2>
               <p>{causeOf(error)}</p>
               <button type="button" className="ws-btn is-plate" onClick={retry}>{t.tryAgain}</button>
             </>
@@ -140,6 +148,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const [resume] = useState(() => readStored(resumeKey));
   const [state, dispatch] = useReducer(workspaceReducer, null, () => createWorkspaceState({
     volume,
+    initialSliceIndex: image.initialSliceIndex,
     presets,
     prefs: readStored(PREFS_KEY) || {},
     resume,
@@ -148,6 +157,11 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     proposals: talk.draftsOf(image.key),
     peerEditorId: study.xcoreAccessScope === 'shared_with_me' ? user?.id : null,
   }));
+  const navigation = useRef(null);
+  const [focusMode, setFocusMode] = useState(false);
+  // A command opening an inspector should always reveal it. This transient
+  // display mode never rewrites the saved panel choices.
+  useEffect(() => { setFocusMode(false); }, [state.panel, state.copilot]);
   const [dialog, setDialog] = useState(null);
   const [regionCaptureActive, setRegionCaptureActive] = useState(false);
   const [captureDraft, setCaptureDraft] = useState(null);
@@ -159,6 +173,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const [peeking, setPeeking] = useState(false); // as long as the key is down
   const [covered, setCovered] = useState(false); // until it is switched back
   const bare = peeking || covered;
+  const showLines = state.crosshairVisible && !peeking;
   const snapshotRef = useRef(null);
   const alone = useAlone();
   const hover = useMemo(createHoverStore, []);
@@ -178,7 +193,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const comparing = comparison.active;
   const comparisonRef = useRef(comparison);
   comparisonRef.current = comparison;
-  const far = useOtherSide({ other: comparison.attached ? other : null, comparison, state, dispatch, presets, bare });
+  const far = useOtherSide({ other: comparison.attached ? other : null, comparison, state, dispatch, presets, bare, showLines });
   const there = comparing ? far : null;
   const thereRef = useRef(there);
   thereRef.current = there;
@@ -186,6 +201,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   const releaseThere = there?.release;
   const dispatchHere = useCallback((action) => {
     if (CHOOSES.has(action.type) && action.id) releaseThere?.();
+    if (action.type === 'focus' || action.type === 'adopt') setCovered(false);
     dispatch(action);
     // A saved view of two examinations opens both again; any other one is about this alone.
     const view = action.type === 'focus' && stateRef.current.objects.find(({ id, kind }) => id === action.id && kind === 'keyview');
@@ -258,8 +274,8 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [canPlan, flat, localPlanId, plan.empty, scale, volume]);
 
   useEffect(() => {
-    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, railNames: state.railNames, barAt: state.barAt });
-  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.railNames, state.splits]);
+    store(PREFS_KEY, { ...readStored(PREFS_KEY), ...(flat ? {} : { layout: state.layout }), glass: state.glass, panel: state.panel, lastPanel: state.lastPanel, panelWidth: state.panelWidth, copilot: state.copilot, copilotWidth: state.copilotWidth, copilotModel: state.copilotModel, copilotEffort: state.copilotEffort, splits: state.splits, lastUsed: state.lastUsed, barAt: state.barAt });
+  }, [flat, state.barAt, state.copilot, state.copilotEffort, state.copilotModel, state.copilotWidth, state.glass, state.lastPanel, state.lastUsed, state.layout, state.panel, state.panelWidth, state.splits]);
 
   // Work is interrupted all day: the same scan reopens exactly where it was left.
   const look = lookOf(state);
@@ -277,11 +293,17 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
 
   const run = useCallback((given, variant) => {
     const command = typeof given === 'string' ? getCommand(given) : given;
+    if (command.id === 'focusMode') { setFocusMode((value) => !value); return; }
+    if (command.id === 'panel' && focusMode && stateRef.current.panel) {
+      setFocusMode(false);
+      return;
+    }
     const beside = comparisonRef.current;
     // Another arrangement, or a tool that needs one, is the end of comparing.
     if (command.action?.type === 'layout' || ALONE.has(command.id)) beside.close();
     else if (command.kind === 'tool') beside.rest();
     if (command.id === 'compare') {
+      setFocusMode(false);
       if (beside.active) { beside.close(); return; }
       if (!beside.open()) { setMessage(t.compare.none); return; }
       dispatch({ type: 'tool', tool: 'select' });
@@ -313,7 +335,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
     else if (command.kind === 'action') dispatch(command.action);
     else if (command.id === 'capture') {
       const now = stateRef.current;
-      const volumeImage = snapshotRef.current?.() || null;
+      const volumeImage = snapshotRef.current?.picture(560, 0.72)?.url ?? null;
       dispatch({
         type: 'add',
         object: {
@@ -326,21 +348,22 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       setMessage(t.status.captured);
     } else if (command.id === 'regionCapture') {
       if (readOnly) {
-        setMessage('Mode hanya lihat: tidak dapat menyimpan capture');
+        setMessage(t.readOnly);
       } else {
         setCaptureError('');
         setRegionCaptureActive((prev) => !prev);
       }
     } else setDialog(command.id);
-  }, [go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
+  }, [focusMode, go, image?.seriesUid, readOnly, study?.id, study?.selectedSeriesUid]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .ws-report, .ws-menu')) return;
+      if (regionCaptureActive || captureDraft || event.defaultPrevented || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], .ws-report, .ws-menu')) return;
       const editing = isEditableEventTarget(event.target);
       const far = thereRef.current;
       if (event.key === 'Escape') {
         if (editing) event.target.blur();
+        else if (focusMode && !stateRef.current.draft && !far?.state.draft) setFocusMode(false);
         else if (comparisonRef.current.nudging || comparisonRef.current.spotting) comparisonRef.current.rest();
         else if (far?.state.draft || (far?.state.selectedId && stateRef.current.tool === 'select')) far.dispatch({ type: 'cancel' });
         else dispatch({ type: 'cancel' });
@@ -357,7 +380,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
         far.dispatch({ type: 'finishDraft', id: newId() });
         return;
       }
-      if (event.key === ' ' && !(event.target instanceof HTMLButtonElement)) {
+      if (event.key === ' ' && !(event.target instanceof HTMLButtonElement) && event.target.type !== 'checkbox') {
         event.preventDefault();
         setSpaceHeld(true);
         return;
@@ -384,9 +407,20 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', release);
     };
-  }, [canPlan, flat, readOnly, run]);
+  }, [canPlan, flat, readOnly, run, regionCaptureActive, captureDraft, focusMode]);
 
   const closeDialog = useCallback(() => setDialog(null), []);
+  const reviewWords = () => {
+    closeDialog();
+    if (!state.copilot) dispatch({ type: 'copilot' });
+    requestAnimationFrame(() => {
+      const group = [...document.querySelectorAll('#ws-copilot [data-review="report"]')].at(-1);
+      if (!group) return;
+      group.open = true;
+      group.querySelector('summary').focus({ preventScroll: true });
+      group.scrollIntoView({ block: 'start' });
+    });
+  };
   const closeMenu = useCallback(() => setMenu(null), []);
   // Moving the old plan over also answers the offer for good.
   const adopting = useRef(false);
@@ -396,6 +430,7 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   }, [localPlanId, plan.empty, state.localPlan]);
 
   const shared = { state, dispatch: dispatchHere, run, readOnly, canPlan };
+  const compare = comparison.exams.length ? comparison : null;
   // Whatever a person can reach here, the assistant can: this is all it gets, as it is now.
   talk.sit({ ...shared, study, image, images, openImage, ready: notes.ready && plan.ready, covered, setCovered, dialog, setDialog, comparison, compare: comparison.exams.length > 0, other, there, saveScale, approval, report: () => wordsFor(study) });
   useEffect(() => () => talk.leave(image.key, stateRef.current.proposals), [image.key, talk]);
@@ -404,11 +439,14 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
   // Pressed with the mouse, a button gives the keys back to the pictures: Space moves them again
   // instead of pressing it once more, and its name does not come up over them.
   const handBack = ({ detail }) => { if (detail > 0 && document.activeElement?.matches('.ws-tips button')) document.activeElement.blur(); };
-  const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: false, bare } : state), [bare, state]);
+  const shownHere = useMemo(() => (bare ? { ...state, hiddenIds: state.objects.map(({ id }) => id), crosshairVisible: showLines, bare } : state), [bare, showLines, state]);
   return (
-    <div ref={alone} className={`ws${state.railNames ? ' has-names' : ''}`} onClick={handBack}>
-      <TopBar study={study} state={state} dispatch={dispatch} run={run} steps={steps} compare={comparison.exams.length ? comparison : null} save={save} readOnly={readOnly} canPlan={canPlan} approval={approval} onBack={onBack} />
-      <ToolRail {...shared} bare={bare} />
+    <div ref={alone} data-glass={state.glass} className={`ws${focusMode ? ' is-focused' : ''}`} onClick={handBack}>
+      <WorkspaceTooltip root={alone} />
+      <TopBar {...shared} study={study} save={save} approval={approval} focusMode={focusMode} onBack={onBack}>
+        <PanelNavigation {...shared} navigation={navigation} compare={compare} approval={approval} />
+      </TopBar>
+      <ToolRail {...shared} state={shownHere} bare={bare} steps={steps} />
       <div className="ws-center">
         {comparing ? (
           <CompareStage
@@ -422,167 +460,65 @@ function LoadedWorkspace({ study, image, images, volume, strip, go, openImage, t
             saveScale={saveScale}
             canPlan={canPlan}
           />
-        ) : <Stage {...shared} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} bare={bare} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} />}
+        ) : <Stage {...shared} state={shownHere} lut={lut} saveScale={saveScale} spaceHeld={spaceHeld} hover={hover} onMenu={setMenu} snapshotRef={snapshotRef} capturing={regionCaptureActive} />}
         {comparison.loaded && <OtherExam key={comparison.attached.id} exam={comparison.attached} volume={comparison.loaded} onChange={setOther} />}
         {strip}
-        <StatusBar {...shared} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
+        <StatusBar {...shared} compare={compare} focusMode={focusMode} waiting={plan.waiting} saveScale={saveScale} hover={hover} hint={hint} message={message} bare={bare} onShow={covered ? () => setCovered(false) : null} />
       </div>
-      <SideRail {...shared} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={comparison.exams.length ? comparison : null} there={there} other={other} talk={talk} />
+      <SideRail {...shared} bare={bare} navigation={navigation} lut={lut} saveScale={saveScale} approval={approval} save={save} compare={compare} there={there} other={other} talk={talk} />
       {menu && <PlaceMenu {...shared} menu={menu} onClose={closeMenu} />}
       {dialog === 'palette' && <CommandPalette {...shared} onClose={closeDialog} />}
       {dialog === 'help' && <ShortcutHelp {...shared} onClose={closeDialog} />}
-      {dialog === 'report' && <Report study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
+      {dialog === 'report' && <Report onReview={reviewWords} pendingWords={state.proposals.filter((o) => o.kind === 'words' && talk.get().turns.some((turn) => turn.about.includes(o.id))).length} study={study} state={state} comparison={comparison} far={far} instance={image.instance} saved={['saved', 'idle'].includes(save.status)} readOnly={readOnly} onClose={closeDialog} />}
       <RegionCaptureOverlay
+        workstation
+        aspectOnly
         active={regionCaptureActive}
         capturing={captureSaving}
         error={captureError}
         onCancel={() => { setRegionCaptureActive(false); setCaptureError(''); }}
-        onCapture={async (rect, preset) => {
-          const wsEl = document.querySelector('.ws');
-          const wsRect = wsEl?.getBoundingClientRect();
-          const canvases = [...document.querySelectorAll('.ws canvas')];
-          if (!wsRect || !canvases.length || !rect || rect.width < 8 || rect.height < 8) {
-            setCaptureError('Area capture tidak valid.');
-            return;
+        onCapture={(selection) => {
+          try {
+            const draft = captureRegion(alone.current, selection, state.volume, snapshotRef.current, comparing);
+            setCaptureError('');
+            setCaptureDraft(draft);
+            setRegionCaptureActive(false);
+          } catch (error) {
+            setCaptureError(error.message === t.regionCapture.empty ? error.message : t.regionCapture.failed);
           }
-          const selLeft = wsRect.left + rect.x;
-          const selTop = wsRect.top + rect.y;
-          const selRight = selLeft + rect.width;
-          const selBottom = selTop + rect.height;
-
-          // Composite all intersecting canvases at full native device-pixel resolution
-          const dpr = window.devicePixelRatio || 1;
-          const outW = Math.max(16, Math.round(rect.width * dpr));
-          const outH = Math.max(16, Math.round(rect.height * dpr));
-          const out = document.createElement('canvas');
-          out.width = outW;
-          out.height = outH;
-          const ctx = out.getContext('2d');
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(0, 0, outW, outH);
-
-          let drewAny = false;
-          for (const c of canvases) {
-            const cr = c.getBoundingClientRect();
-            if (cr.width <= 0 || cr.height <= 0 || c.width <= 0 || c.height <= 0) continue;
-            const ix1 = Math.max(selLeft, cr.left);
-            const iy1 = Math.max(selTop, cr.top);
-            const ix2 = Math.min(selRight, cr.right);
-            const iy2 = Math.min(selBottom, cr.bottom);
-            if (ix2 <= ix1 || iy2 <= iy1) continue;
-            const scaleX = c.width / cr.width;
-            const scaleY = c.height / cr.height;
-            const sx = (ix1 - cr.left) * scaleX;
-            const sy = (iy1 - cr.top) * scaleY;
-            const sw = (ix2 - ix1) * scaleX;
-            const sh = (iy2 - iy1) * scaleY;
-            const dx = (ix1 - selLeft) * dpr;
-            const dy = (iy1 - selTop) * dpr;
-            const dw = (ix2 - ix1) * dpr;
-            const dh = (iy2 - iy1) * dpr;
-            try {
-              ctx.drawImage(c, sx, sy, sw, sh, dx, dy, dw, dh);
-              drewAny = true;
-            } catch { /* ignore tainted canvas */ }
-          }
-
-          const now = stateRef.current;
-          const snap3d = now?.layout === '3d' ? snapshotRef.current?.() : null;
-          if (snap3d) {
-            const snapImg = await new Promise((resolve) => {
-              const im = new Image();
-              im.onload = () => resolve(im);
-              im.onerror = () => resolve(null);
-              im.src = snap3d;
-            });
-            const c3d = canvases[0];
-            const cr = c3d?.getBoundingClientRect();
-            if (snapImg && cr && cr.width > 0 && cr.height > 0) {
-              const ix1 = Math.max(selLeft, cr.left);
-              const iy1 = Math.max(selTop, cr.top);
-              const ix2 = Math.min(selRight, cr.right);
-              const iy2 = Math.min(selBottom, cr.bottom);
-              if (ix2 > ix1 && iy2 > iy1) {
-                const scaleX = snapImg.naturalWidth / cr.width;
-                const scaleY = snapImg.naturalHeight / cr.height;
-                ctx.drawImage(
-                  snapImg,
-                  (ix1 - cr.left) * scaleX,
-                  (iy1 - cr.top) * scaleY,
-                  (ix2 - ix1) * scaleX,
-                  (iy2 - iy1) * scaleY,
-                  (ix1 - selLeft) * dpr,
-                  (iy1 - selTop) * dpr,
-                  (ix2 - ix1) * dpr,
-                  (iy2 - iy1) * dpr,
-                );
-                drewAny = true;
-              }
-            }
-          }
-
-          if (!drewAny) {
-            setCaptureError('Tidak ada citra di area yang dipilih.');
-            return;
-          }
-
-          const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/png'));
-          const previewUrl = out.toDataURL('image/png');
-          const spacing = Number(now?.volume?.spacing?.[0]);
-          const pixelSpacingMm = Number.isFinite(spacing) && spacing >= 0.001 && spacing <= 5.0 ? spacing : 0.25;
-          const captureMode = now?.layout === '3d' ? 'ortho_3d' : 'mpr_native';
-          const presetLabel = preset?.label ? `${preset.label} ` : '';
-          setRegionCaptureActive(false);
-          setCaptureError('');
-          setCaptureDraft({
-            blob,
-            previewUrl,
-            width: outW,
-            height: outH,
-            widthPx: outW,
-            heightPx: outH,
-            physicalWidthMm: outW * pixelSpacingMm,
-            physicalHeightMm: outH * pixelSpacingMm,
-            pixelSpacingMm,
-            captureMode,
-            radiographType: (preset?.id || 'OTHER').toUpperCase(),
-            defaultTitle: `${presetLabel}Capture ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`.trim(),
-          });
         }}
       />
       <CaptureCaseModal
+        workstation
+        glass={state.glass}
         open={Boolean(captureDraft)}
         captureDraft={captureDraft}
         saving={captureSaving}
         error={captureError}
         onClose={() => { if (!captureSaving) { setCaptureDraft(null); setCaptureError(''); } }}
         onConfirm={async ({ title, createCase, caseId }) => {
-          if (!captureDraft?.blob || !study?.id) return;
+          if (!captureDraft || !study?.id || readOnly || captureSaving) return;
+          if (!captureDraft.captureMode) {
+            const link = document.createElement('a');
+            link.download = `${title}.png`;
+            link.href = captureDraft.previewUrl;
+            link.click();
+            setCaptureDraft(null);
+            return;
+          }
           setCaptureSaving(true);
           setCaptureError('');
           try {
-            const targetSeriesUid = image?.seriesUid || study?.selectedSeriesUid || '';
-            const form = new FormData();
-            form.append('image', captureDraft.blob, 'capture.png');
-            form.append('payload', JSON.stringify({
-              series_uid: targetSeriesUid,
-              title: title || captureDraft.defaultTitle,
-              capture_mode: captureDraft.captureMode,
-              pixel_spacing_mm: captureDraft.pixelSpacingMm,
-              radiograph_type: ['BITEWING', 'PERIAPICAL', 'PANORAMIC', 'OCCLUSAL', 'CEPHALOMETRIC', 'OTHER'].includes(captureDraft.radiographType)
-                ? captureDraft.radiographType
-                : 'OTHER',
-              provenance: {},
-              create_case: Boolean(createCase),
-              case_id: caseId || null,
-            }));
-            await http.post(`/x-core/studies/${study.id}/captures`, form, {
-              headers: { 'Content-Type': 'multipart/form-data' },
+            await createStudyCapture({
+              studyId: study.id, seriesUid: image?.seriesUid || study.selectedSeriesUid,
+              imageBlob: await captureDraft.toBlob(), title, createCase, caseId,
+              captureMode: captureDraft.captureMode, pixelSpacingMm: captureDraft.pixelSpacingMm,
+              provenance: captureDraft.provenance, radiographType: captureDraft.radiographType,
             });
             setCaptureDraft(null);
-            setMessage('2D Region Capture tersimpan di Gallery');
-          } catch (err) {
-            setCaptureError(err?.response?.data?.error || 'Gagal menyimpan capture');
+            setMessage(t.regionCapture.saved);
+          } catch (error) {
+            setCaptureError(error.message || t.regionCapture.saveFailed);
           } finally {
             setCaptureSaving(false);
           }
@@ -610,8 +546,8 @@ const ITS_OWN = new Set(['draftPoint', 'drawn', 'finishDraft', 'dragStart', 'dra
  * The other examination as the pictures see it: its own drawings and greys, with the tool,
  * the window and the way of looking of the one that is open.
  */
-function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
-  const { tool, variants, keepTool, crosshairVisible, window: win } = state;
+function useOtherSide({ other, comparison, state, dispatch, presets, bare, showLines }) {
+  const { tool, variants, keepTool, window: win } = state;
   const { back, date } = comparison;
   const hand = useMemo(() => ({ tool, variants, keepTool }), [keepTool, tool, variants]);
   const window = useMemo(() => (other ? windowAcross(win, presets, other.presets) : null), [other?.presets, presets, win]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -642,12 +578,12 @@ function useOtherSide({ other, comparison, state, dispatch, presets, bare }) {
     if (!other) return null;
     const { objects, hiddenIds } = other.state;
     return {
-      state: { ...other.state, ...hand, window, crosshairVisible: crosshairVisible && !bare, bare, layout: 'mpr', hiddenIds: bare ? objects.map(({ id }) => id) : hiddenIds },
+      state: { ...other.state, ...hand, window, crosshairVisible: showLines, bare, layout: 'mpr', hiddenIds: bare ? objects.map(({ id }) => id) : hiddenIds },
       dispatch: act,
       release,
       lut,
       readOnly: other.readOnly,
       date,
     };
-  }, [act, bare, crosshairVisible, date, hand, lut, other?.readOnly, other?.state, release, window]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [act, bare, showLines, date, hand, lut, other?.readOnly, other?.state, release, window]); // eslint-disable-line react-hooks/exhaustive-deps
 }

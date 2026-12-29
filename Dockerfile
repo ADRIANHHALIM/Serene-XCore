@@ -7,11 +7,9 @@ COPY frontend/ ./
 # Empty base URLs make the SPA call the same origin served by xcore-server
 ARG VITE_PUBLIC_MEDIA_BASE_URL=""
 ARG BUNDLE_PUBLIC_FILMS=true
-ARG VITE_ENABLE_COPILOT=true
 ENV VITE_API_BASE_URL=""
 ENV VITE_WS_BASE_URL=""
 ENV VITE_PUBLIC_MEDIA_BASE_URL=${VITE_PUBLIC_MEDIA_BASE_URL}
-ENV VITE_ENABLE_COPILOT=${VITE_ENABLE_COPILOT}
 RUN npm run build \
     && if [ "${BUNDLE_PUBLIC_FILMS}" = "false" ] && [ -n "${VITE_PUBLIC_MEDIA_BASE_URL}" ]; then \
          rm -rf dist/films/*.mp4; \

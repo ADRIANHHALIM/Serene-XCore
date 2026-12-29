@@ -1,39 +1,29 @@
 import React, { useCallback, useState } from 'react';
 import Glyph from './Glyph';
-import Menu, { Tip } from './Menu';
+import GlassLens, { reflectPointer } from './GlassLens';
+import Menu, { openMenuByArrow } from './Menu';
 import { getCommand, isAvailable, RAIL_MODES, TOOL_GROUPS } from '../toolRegistry.mjs';
 import useHand from '../copilot/useHand';
-import { kindDrawn, toolFor } from '../state/measurements.mjs';
+import { kindDrawn } from '../state/measurements.mjs';
 import { clearable } from '../state/workspaceState.mjs';
 import { t } from '../strings.id.mjs';
+import { optionFor } from '../commandOptions.mjs';
 
-const nameOf = (kind) => t.commands[kind]?.[0] || t.kinds[kind];
-const hintOf = (kind) => t.commands[kind]?.[1] || t.bar.variantHints[toolFor(kind).variant];
-/** A second way of using a tool is the same key pressed again. */
-const keysOf = (kind) => { const { tool } = toolFor(kind); const { key } = getCommand(tool); return tool === kind ? key : `${key} ${key}`; };
+const nameOf = (id) => optionFor(id).name;
+const hintOf = (id) => optionFor(id).hint;
+const keysOf = (id) => optionFor(id).keys;
 
-/**
- * Tools on the left, as signs. The one that is pointed at says its name in a small tip;
- * who wants all names at once can pin them. Every place shows one tool and selects it
- * with one press; a small mark at its edge unfolds the rest of the family. Pressing a tool
- * that is already in hand unfolds them as well, so they can be found without knowing.
- * At the end, what takes many drawings away: it says how many before it does.
- */
-export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare }) {
-  const { railNames } = state;
+// Keep the last used member visible. Primary action and variant picker have separate targets.
+export default function ToolRail({ state, run, readOnly, canPlan, bare, steps }) {
   const agents = useHand((hand) => hand?.tool ?? null); // the tool the assistant is using, beside the person's own
-  const [open, setOpen] = useState(null); // { id, anchor, box }: a family by its first member, or 'clear'
+  const [open, setOpen] = useState(null); // { id, anchor }: a family by its first member, or 'clear'
   const close = useCallback(() => setOpen(null), []);
-  const usable = (kind) => {
-    const { tool } = toolFor(kind);
-    return isAvailable(getCommand(tool), { readOnly, canPlan, flat: state.volume.flat });
-  };
-  const take = (kind) => { const { tool, variant } = toolFor(kind); run(tool, variant); };
+  const usable = (kind) => isAvailable(optionFor(kind).command, { readOnly, canPlan, flat: state.volume.flat });
+  const take = (kind) => { const { command, variant } = optionFor(kind); run(command, variant); };
   const unfold = (id) => ({ currentTarget }) => {
-    const tool = currentTarget.closest('.ws-tool');
-    setOpen(open?.id === id ? null : { id, anchor: tool.querySelector('.ws-cell'), box: tool.getBoundingClientRect() });
+    setOpen(open?.id === id ? null : { id, anchor: currentTarget });
   };
-  const more = (id, name) => <button type="button" className="ws-more" tabIndex={-1} aria-label={name} title={railNames ? name : undefined} aria-haspopup="menu" aria-expanded={open?.id === id} onClick={unfold(id)}><Glyph of="more" size={9} /></button>;
+  const more = (id, name) => <button type="button" className="ws-more" aria-label={name} data-tip={t.toolbar.variants} aria-haspopup="menu" aria-expanded={open?.id === id} onKeyDown={openMenuByArrow} onClick={unfold(id)}><Glyph of="more" size={13} /></button>;
 
   const place = (family) => {
     const inHand = family.includes(kindDrawn(state)) && !bare;
@@ -46,27 +36,40 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
           type="button"
           className="ws-cell"
           aria-label={nameOf(shown)}
+          aria-description={hintOf(shown)}
+          data-tip="" data-tip-keys={keysOf(shown)}
           aria-pressed={inHand}
           onClick={(event) => (many && inHand ? others(event) : take(shown))}
           onContextMenu={(event) => { event.preventDefault(); if (many) others(event); }}
-          onKeyDown={(event) => { if (many && event.key === 'ArrowRight') { event.preventDefault(); others(event); } }}
+          onKeyDown={(event) => { if (many && ['ArrowRight', 'ArrowUp'].includes(event.key)) { event.preventDefault(); others(event); } }}
         >
-          <Glyph of={family.includes(agents) ? agents : shown} size={railNames ? 20 : 22} />{railNames && <span>{t.short[shown]}</span>}
+          <Glyph of={family.includes(agents) ? agents : shown} size={22} />
+          <span className="ws-caption">{t.toolbar.labels[shown]}</span>
         </button>
         {many && more(family[0], t.moreLike(nameOf(shown)))}
-        {!railNames && <Tip keys={keysOf(shown)}>{nameOf(shown)}</Tip>}
       </div>
     );
   };
 
-  // Drawings are either shown or not, like the lines; what is on carries a tick.
+  // Drawings are either shown or not, like the lines.
   const isOn = (id) => (id === 'peek' ? !bare : state[id]);
+  const modeLabel = (id) => {
+    if (id === 'peek') return bare ? t.toolbar.reveal : t.toolbar.peek;
+    return state.keepTool ? t.toolbar.unpin : nameOf(id);
+  };
   const mode = (id) => (
     <div key={id} className="ws-tool is-mode">
-      <button type="button" className="ws-cell" aria-label={nameOf(id)} aria-pressed={isOn(id)} onClick={() => run(id)}>
-        <Glyph of={id === 'peek' && !bare ? 'eye' : id} size={railNames ? 20 : 22} />{railNames && <><span>{t.short[id]}</span><i className="ws-tick">{isOn(id) && <Glyph of="pass" size={12} />}</i></>}
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} data-tip={modeLabel(id)} data-tip-keys={bare && id === 'peek' ? undefined : getCommand(id).key} aria-pressed={isOn(id)} onClick={() => run(id)}>
+        <Glyph of={id === 'peek' && !bare ? 'eye' : id} size={22} />
       </button>
-      {!railNames && <Tip keys={getCommand(id).key}>{nameOf(id)}</Tip>}
+    </div>
+  );
+
+  const action = (id, disabled = false) => (
+    <div className="ws-tool">
+      <button type="button" className="ws-cell" aria-label={nameOf(id)} data-tip={disabled ? t.toolbar.unavailable[id] : nameOf(id)} data-tip-keys={disabled ? undefined : getCommand(id).key} disabled={disabled} onClick={() => run(id)}>
+        <Glyph of={id} />
+      </button>
     </div>
   );
 
@@ -74,6 +77,7 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
     .map(({ id, families }) => ({ id, families: families.map((family) => family.filter(usable)).filter((family) => family.length > 0) }))
     .filter(({ families }) => families.length > 0);
 
+  const tools = groups.flatMap(({ families }) => families);
   const familyItems = (family) => [
     ...family.map((kind) => ({ id: kind, glyph: kind, name: nameOf(kind), keys: keysOf(kind), hint: hintOf(kind), checked: kindDrawn(state) === kind, onPress: () => take(kind) })),
     ...(family.includes('zoom') ? [null, { id: 'resetViews', glyph: 'resetViews', name: nameOf('resetViews'), keys: getCommand('resetViews').key, hint: hintOf('resetViews'), onPress: () => run('resetViews') }] : []),
@@ -89,27 +93,35 @@ export default function ToolRail({ state, dispatch, run, readOnly, canPlan, bare
     ];
   };
   return (
-    <nav className="ws-rail is-tools ws-tips" aria-label={t.rail}>
-      {groups.map(({ id, families }) => <div key={id} role="group" aria-label={t.groups[id]}>{families.map(place)}</div>)}
-      <div role="group" aria-label={t.groups.modes}>{RAIL_MODES.filter((id) => isAvailable(getCommand(id), { readOnly, flat: state.volume.flat })).map(mode)}</div>
-      {!readOnly && (
-        <div role="group" aria-label={t.clear.name}>
-          <div className="ws-tool">
-            <button type="button" className="ws-cell" aria-label={t.clear.name} aria-haspopup="menu" aria-expanded={open?.id === 'clear'} disabled={!found.length} onClick={unfold('clear')}><Glyph of="trash" size={railNames ? 20 : 22} />{railNames && <span>{t.clear.short}</span>}</button>
-            {found.length > 0 && more('clear', t.clear.name)}
-            {!railNames && <Tip>{!found.length && locked > 0 ? t.clear.allLocked : t.clear.name}</Tip>}
+    <nav className="ws-rail is-tools ws-tips" aria-label={t.rail}
+      style={{
+        '--ws-tool-count': tools.length, '--ws-dividers': groups.length - 1,
+        '--ws-split-count': tools.filter((family) => family.length > 1).length,
+      }}>
+      <div className="ws-history" onPointerMove={reflectPointer} role="group" aria-label={t.toolbar.history}>
+        {action('help')}
+        {!readOnly && <>{action('undo', !steps.past)}{action('redo', !steps.future)}</>}
+      </div>
+      <div className="ws-instruments" data-editable={!readOnly || undefined} onPointerMove={reflectPointer}>
+        {groups.map(({ id, families }) => <div key={id} role="group" aria-label={t.groups[id]}>{families.map(place)}</div>)}
+        {state.glass && <GlassLens selection={bare ? null : kindDrawn(state)} target=".ws-tool:has(> [aria-pressed=true])" />}
+      </div>
+      <div className="ws-modes" onPointerMove={reflectPointer}>
+        <div role="group" aria-label={t.groups.modes}>{RAIL_MODES.filter((id) => isAvailable(getCommand(id), { readOnly, flat: state.volume.flat })).map(mode)}</div>
+        {!readOnly && (
+          <div role="group" aria-label={t.clear.name}>
+            <div className="ws-tool">
+              <button type="button" className="ws-cell" aria-label={t.clear.name} data-tip={!found.length ? (locked ? t.clear.allLocked : t.clear.none) : t.clear.name} aria-haspopup="menu" aria-expanded={open?.id === 'clear'} disabled={!found.length} onKeyDown={openMenuByArrow} onClick={unfold('clear')}><Glyph of="trash" size={22} /></button>
+            </div>
           </div>
-        </div>
-      )}
-      <button type="button" className="ws-rail-names" aria-expanded={railNames} aria-label={railNames ? t.hideNames : t.showNames} title={railNames ? t.hideNames : t.showNames} onClick={() => dispatch({ type: 'railNames' })}><Glyph of="more" size={12} />{railNames && <span>{t.fold}</span>}</button>
+        )}
+      </div>
       {open && (
         <Menu
           label={open.id === 'clear' ? t.clear.name : t.moreLike(nameOf(open.id))}
-          left={open.box.right + 2}
-          top={open.box.top}
           anchor={open.anchor}
           onClose={close}
-          items={open.id === 'clear' ? clearItems() : familyItems(groups.flatMap(({ families }) => families).find(([first]) => first === open.id) || [])}
+          items={open.id === 'clear' ? clearItems() : familyItems(tools.find(([first]) => first === open.id) || [])}
         />
       )}
     </nav>

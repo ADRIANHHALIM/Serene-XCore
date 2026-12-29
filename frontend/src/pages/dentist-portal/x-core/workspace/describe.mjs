@@ -21,7 +21,7 @@ export function nameOf(object, objects) {
   const condition = conditionOf(object.condition)?.name;
   if (condition && !object.label) return `${condition}${object.tooth ? ` ${object.tooth}` : ''}`;
   const what = object.label ? `${object.label}${condition ? ` (${condition})` : ''}` : `${t.kinds[object.kind]} ${number()}`;
-  return object.tooth ? t.bar.toothNamed(object.tooth, object.label ? what : `${what[0].toLowerCase()}${what.slice(1)}`) : what;
+  return object.tooth ? t.bar.toothNamed(object.tooth, what) : what;
 }
 
 export function valueOf(object, volume) {
@@ -67,6 +67,7 @@ export const doubtsAbout = (volume) => [
 export function settle(matter, action, { dispatch, run, flat }) {
   if (action === 'calibrate') run('calibrate');
   else if (action === 'adoptLocalPlan') dispatch({ type: 'adoptLocalPlan' });
+  else if (action === 'reviewArch') run('layoutArch');
   else if (action === 'acceptArch') dispatch({ type: 'acceptArch' });
   else if (action === 'editArch') run('arch');
   else if (action === 'traceNerve') {

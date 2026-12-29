@@ -25,7 +25,7 @@
 | 04 | `DPR-03` | Transaction and Migration Safety | DONE | Lihat `git log` (`fix(database): strengthen transaction...`) | Audit transaksi + 18 migrasi terverifikasi pada DB terisolasi | Upgrade dari snapshot versi lama ke baru diuji di staging Linux |
 | 04 | `DPR-04` | Database Growth and Maintenance | DONE | Lihat `git log` (`docs(database): establish maintenance...`) | Proyeksi 100→10,000 user + query monitoring & kebijakan durabilitas lengkap | — |
 | 05 | `SAC-01` | Authentication and Session Controls | DONE | Lihat `git log` (`fix(auth): enforce production authentication...`) | Argon2id async, HS256+exp, DB active check per request, secret validation terverifikasi | — |
-| 05 | `SAC-02` | Role and Clinical Access Policy | PENDING | — | — | — |
+| 05 | `SAC-02` | Role and Clinical Access Policy | DONE | Lihat `git log` (`fix(authz): enforce consistent clinical...`) | Matriks otorisasi terverifikasi terhadap `access_policy.rs` & regression tests PASS | — |
 | 05 | `SAC-03` | Patient Data Privacy and Logging | PENDING | — | — | — |
 | 05 | `SAC-04` | Browser and API Security Configuration | PENDING | — | — | — |
 | 05 | `SAC-05` | Secrets and Dependency Hygiene | PENDING | — | — | — |

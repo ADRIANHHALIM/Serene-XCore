@@ -101,7 +101,9 @@ async fn main() {
         .map(|pool| xcore_server::webhooks::spawn_webhook_dispatcher(pool.clone(), shutdown_rx));
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
-    let app = build_router(AppState::new(config, db));
+    let state = AppState::new(config, db.clone());
+    let shutdown_state = state.clone();
+    let app = build_router(state);
 
     let listener = TcpListener::bind(addr)
         .await
@@ -112,13 +114,23 @@ async fn main() {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
+            shutdown_state.mark_shutting_down();
             let _ = shutdown_tx.send(true);
         })
         .await
         .expect("axum server terminated unexpectedly");
 
     if let Some(handle) = webhook_worker {
-        let _ = handle.await;
+        if tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .is_err()
+        {
+            tracing::warn!("webhook dispatcher did not stop within 10s shutdown budget");
+        }
+    }
+
+    if let Some(pool) = db {
+        pool.close().await;
     }
 }
 

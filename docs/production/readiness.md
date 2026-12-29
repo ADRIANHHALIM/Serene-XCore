@@ -18,7 +18,7 @@
 | 03 | `BPH-01` | Production Configuration Validation | DONE | Lihat `git log` (`fix(config): validate production settings...`) | Unit tests `config::tests` + `cargo test --workspace --lib` PASS | — |
 | 03 | `BPH-02` | CPU and Memory Workload Control | DONE | Lihat `git log` (`perf(backend): bound expensive imaging workloads...`) | Semaphore konversi, async Argon2, dan streaming VTI terverifikasi lewat `cargo test --workspace --lib` | — |
 | 03 | `BPH-03` | Request Lifecycle and Error Handling | DONE | Lihat `git log` (`fix(backend): harden request cancellation...`) | `error::tests` + `cargo test --workspace --lib` PASS | — |
-| 03 | `BPH-04` | Health Checks and Graceful Shutdown | PENDING | — | — | — |
+| 03 | `BPH-04` | Health Checks and Graceful Shutdown | DONE | Lihat `git log` (`feat(ops): verify service readiness...`) | `probe_tests` + `cargo test --workspace --lib` PASS | — |
 | 03 | `BPH-05` | Production Docker Runtime | PENDING | — | — | — |
 | 04 | `DPR-01` | Database Baseline and Query Performance | PENDING | — | — | — |
 | 04 | `DPR-02` | Connection Pool and Resource Tuning | PENDING | — | — | — |

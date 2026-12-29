@@ -30,12 +30,14 @@ pub mod student_approvals;
 pub mod studies;
 pub mod webhooks;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderName, HeaderValue, Method};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -59,6 +61,7 @@ pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub db: Option<PgPool>,
     pub conversions: ConversionManager,
+    pub shutting_down: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -67,7 +70,16 @@ impl AppState {
             config: Arc::new(config),
             db,
             conversions: ConversionManager::new(),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn mark_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     pub fn require_db(&self) -> Result<&PgPool, ApiError> {
@@ -92,6 +104,8 @@ pub fn build_router(state: AppState) -> Router {
 
     let mut router = Router::new()
         .route("/api/v1/health", get(health_check))
+        .route("/api/v1/health/live", get(liveness_check))
+        .route("/api/v1/health/ready", get(readiness_check))
         .route("/api/v1/public/stats", get(public_stats::get))
         .route(
             "/api/v1/experiences",
@@ -576,6 +590,126 @@ async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
             xcore_report::CRATE_NAME,
         ],
     })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProbeResponse {
+    pub status: &'static str,
+    pub service: &'static str,
+    pub database: &'static str,
+    pub storage: &'static str,
+}
+
+async fn liveness_check(State(state): State<AppState>) -> impl IntoResponse {
+    if state.is_shutting_down() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "status": "shutting_down", "service": "xcore-server" })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "status": "alive", "service": "xcore-server" })),
+    )
+}
+
+async fn readiness_check(State(state): State<AppState>) -> impl IntoResponse {
+    if state.is_shutting_down() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ProbeResponse {
+                status: "shutting_down",
+                service: "xcore-server",
+                database: "draining",
+                storage: "draining",
+            }),
+        );
+    }
+
+    let database = match &state.db {
+        None => "unconfigured",
+        Some(pool) => match tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(pool),
+        )
+        .await
+        {
+            Ok(Ok(_)) => "connected",
+            _ => "disconnected",
+        },
+    };
+
+    let storage = if state.config.storage_root.exists() {
+        "accessible"
+    } else {
+        "unavailable"
+    };
+
+    let ready = database == "connected" && storage == "accessible";
+    let status_code = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    (
+        status_code,
+        Json(ProbeResponse {
+            status: if ready { "ready" } else { "not_ready" },
+            service: "xcore-server",
+            database,
+            storage,
+        }),
+    )
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use axum::http::Request as HttpRequest;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn liveness_and_readiness_reflect_shutdown_and_db_state() {
+        let state = AppState::new(ServerConfig::from_env(), None);
+        let app = build_router(state.clone());
+
+        let live_ok = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/api/v1/health/live")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(live_ok.status(), StatusCode::OK);
+
+        let ready_no_db = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/api/v1/health/ready")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ready_no_db.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        state.mark_shutting_down();
+        let live_draining = app
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/api/v1/health/live")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(live_draining.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
 
 #[cfg(test)]

@@ -25,3 +25,11 @@ serene-logo.png
 playwright-report/
 test-results/
 scratch/
+
+# Repository-only files outside all Dockerfile COPY sources
+.agents/
+AGENTS.md
+README.md
+tools/
+deploy/
+docker-compose.yml

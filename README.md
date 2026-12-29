@@ -8,7 +8,7 @@ Standalone pure-Rust + React/VTK.js clinical imaging workspace for dental radiog
 ![React](https://img.shields.io/badge/React%20%2B%20Vite-18%20%2F%205-20232a?logo=react&logoColor=61dafb)
 ![VTK.js](https://img.shields.io/badge/VTK.js-3D%20Volume%20Rendering-0f766e)
 
-> **Phase 8 Workflow Readiness:** Lihat [docs/phase-8/README.md](docs/phase-8/README.md) untuk dokumentasi Academic & Clinical Workflow, Authorization Matrix, Concurrency, Testing Runbook, dan Acceptance Report.
+> **Production readiness** — [Status dan hasil pengujian](docs/production/readiness.md) · [Panduan deployment](docs/production/deployment-runbook.md) · [Checklist operator](docs/privacy/operator-checklist.md)
 
 ## Core Capabilities
 

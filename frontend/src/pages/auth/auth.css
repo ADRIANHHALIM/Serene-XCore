@@ -8,7 +8,7 @@
   font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif;
 }
 
-.xc-auth :is(header, main, aside, footer, h1, h2) {
+.xc-auth :is(header, main, aside, footer, nav, section, article, h1, h2) {
   background: transparent;
   color: inherit;
 }

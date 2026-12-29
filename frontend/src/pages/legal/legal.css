@@ -9,6 +9,11 @@
   flex-direction: column;
 }
 
+.xc-legal :is(main, section, aside, nav) {
+  background: transparent;
+  color: inherit;
+}
+
 .xc-legal-header {
   position: sticky;
   top: 0;

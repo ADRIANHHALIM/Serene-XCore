@@ -529,6 +529,7 @@ async fn apply_security_headers(
     req: Request,
     next: Next,
 ) -> Response {
+    let is_api_path = req.uri().path().starts_with("/api/");
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     let csp = format!("frame-ancestors {}", state.config.embed_frame_ancestors);
@@ -543,6 +544,16 @@ async fn apply_security_headers(
         HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
+    );
+    if is_api_path && !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+    }
     response
 }
 
@@ -700,6 +711,7 @@ mod probe_tests {
 
         state.mark_shutting_down();
         let live_draining = app
+            .clone()
             .oneshot(
                 HttpRequest::builder()
                     .uri("/api/v1/health/live")
@@ -709,6 +721,21 @@ mod probe_tests {
             .await
             .unwrap();
         assert_eq!(live_draining.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            live_draining
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            live_draining
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(live_draining.headers().contains_key("permissions-policy"));
     }
 }
 

@@ -31,7 +31,7 @@
 | 05 | `SAC-05` | Secrets and Dependency Hygiene | DONE | Lihat `git log` (`chore(security): strengthen secret handling...`) | `.gitignore` & `.dockerignore` diperkuat; `cargo audit` / `npm audit` online dijadwalkan di CI | — |
 | 06 | `HIS-01` | Infrastructure Architecture Comparison | DONE | Lihat `git log` (`docs(infra): compare production architecture...`) | Perbandingan 5 arsitektur berbasis bukti `SRPA`/`DPR`/`PSO` selesai | — |
 | 06 | `HIS-02` | Hosting Provider and Price Comparison | DONE | Lihat `git log` (`docs(infra): compare hosting providers...`) | Harga publik Biznet Gio, Rumahweb, & IDCloudHost terverifikasi (2026-12-29) | Konfirmasi DPA, tarif snapshot/add-on volume sebelum kontrak |
-| 06 | `HIS-03` | Final Server Sizing and Total Cost | PENDING | — | — | — |
+| 06 | `HIS-03` | Final Server Sizing and Total Cost | DONE | Lihat `git log` (`docs(infra): establish measured server sizing...`) | Model TCO 10→250 user & 5 plafon anggaran selesai; Recommended `~Rp 675k–720k/bln` | — |
 | 07 | `DSR-01` | Domain and Network Architecture | PENDING | — | — | — |
 | 07 | `DSR-02` | Reverse Proxy and TLS Configuration | PENDING | — | — | — |
 | 07 | `DSR-03` | End-to-End Production Stack Validation | PENDING | — | — | — |

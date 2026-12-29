@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|---|
 | 02 | `SRPA-01` | Resource Architecture Audit | DONE | Lihat `git log` (`docs(perf): audit server workloads...`) | Audit source code lengkap | Tidak ada perubahan kode produksi |
 | 02 | `SRPA-02` | CPU, Memory and Disk Benchmark | DONE | Lihat `git log` (`test(perf): add reproducible server resource benchmarks`) | Release binary diukur pada PG terisolasi; cgroup/CBCT 3D klinis NOT TESTED | Docker tidak terpasang di host Windows |
-| 02 | `SRPA-03` | Network and Bandwidth Audit | PENDING | — | — | — |
+| 02 | `SRPA-03` | Network and Bandwidth Audit | DONE | Lihat `git log` (`perf(network): measure clinical transfer costs...`) | Payload & header aktual terukur; throttle 10–100 Mbps dihitung analitis | Header `no-store` JSON klinis dijadwalkan di `SAC-04` |
 | 02 | `SRPA-04` | Concurrent Workload and Capacity Test | PENDING | — | — | — |
 | 03 | `BPH-01` | Production Configuration Validation | PENDING | — | — | — |
 | 03 | `BPH-02` | CPU and Memory Workload Control | PENDING | — | — | — |

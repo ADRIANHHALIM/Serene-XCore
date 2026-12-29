@@ -33,7 +33,7 @@
 | 06 | `HIS-02` | Hosting Provider and Price Comparison | DONE | Lihat `git log` (`docs(infra): compare hosting providers...`) | Harga publik Biznet Gio, Rumahweb, & IDCloudHost terverifikasi (2026-12-29) | Konfirmasi DPA, tarif snapshot/add-on volume sebelum kontrak |
 | 06 | `HIS-03` | Final Server Sizing and Total Cost | DONE | Lihat `git log` (`docs(infra): establish measured server sizing...`) | Model TCO 10→250 user & 5 plafon anggaran selesai; Recommended `~Rp 675k–720k/bln` | — |
 | 07 | `DSR-01` | Domain and Network Architecture | DONE | Lihat `git log` (`docs(network): define production domain...`) | Single-origin architecture + inventaris seluruh route backend lengkap | — |
-| 07 | `DSR-02` | Reverse Proxy and TLS Configuration | PENDING | — | — | — |
+| 07 | `DSR-02` | Reverse Proxy and TLS Configuration | DONE | Lihat `git log` (`build(proxy): prepare secure TLS...`) | `deploy/Caddyfile` & `deploy/docker-compose.prod.yml` siap; uji live TLS NOT TESTED (tanpa Docker/domain) | Uji `caddy validate` di Linux staging |
 | 07 | `DSR-03` | End-to-End Production Stack Validation | PENDING | — | — | — |
 
 ---

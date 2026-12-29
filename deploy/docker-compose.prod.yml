@@ -66,7 +66,38 @@ services:
         limits:
           memory: 2560M
 
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      xcore:
+        condition: service_healthy
+    environment:
+      XCORE_DOMAIN: ${XCORE_DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@example.invalid}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - xcore_caddy_data:/data
+      - xcore_caddy_config:/config
+    networks:
+      - xcore_edge
+      - xcore_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
 networks:
+  xcore_edge:
+    driver: bridge
   xcore_internal:
     driver: bridge
     internal: true
@@ -77,4 +108,8 @@ volumes:
   xcore_clinical_storage:
     driver: local
   xcore_tmp_storage:
+    driver: local
+  xcore_caddy_data:
+    driver: local
+  xcore_caddy_config:
     driver: local

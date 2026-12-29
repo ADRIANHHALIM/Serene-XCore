@@ -1,0 +1,48 @@
+# Serene-XCore — Production Reverse Proxy Configuration (Caddy 2)
+# Set XCORE_DOMAIN in the deployment environment (e.g., xcore.example.edu).
+# For isolated local/staging testing without a public domain, use `localhost` with `tls internal`.
+
+{
+	# Avoid requesting public certificates when using an unowned placeholder domain
+	email {$ACME_EMAIL:ops@example.invalid}
+}
+
+{$XCORE_DOMAIN:localhost} {
+	# Match backend 512 MiB upload limit + multipart boundary overhead
+	request_body {
+		max_size 520MB
+	}
+
+	# Compress only text/JSON/JS/CSS; never recompress PNG/JPEG/PDF/VTI/RAW binary streams
+	encode zstd gzip
+
+	# Sanitized operational access log (redacts query strings such as ?share_token= / ?token=)
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace REDACTED
+				}
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+
+	# Do NOT duplicate CSP / Referrer-Policy / Permissions-Policy / Cache-Control set by xcore-server.
+	# Enable HSTS ONLY after verified HTTPS deployment and explicit operator approval:
+	# header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	reverse_proxy xcore:8080 {
+		# Unbuffered streaming for large CBCT uploads/downloads and WebSocket upgrades
+		flush_interval -1
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 120s
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

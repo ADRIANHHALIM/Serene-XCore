@@ -113,7 +113,8 @@ export function prepareUploadSelection(rawFiles = [], options = {}) {
     ? Math.max(0, Number(options.quotaRemainingBytes))
     : null;
 
-  const list = Array.from(rawFiles || []).filter(Boolean);
+  // File identity is local to this selection. Never infer equality from a name or UID.
+  const list = Array.from(new Set(Array.from(rawFiles || []).filter(Boolean)));
   const validFiles = [];
   const ignoredFiles = [];
   let totalBytes = 0;

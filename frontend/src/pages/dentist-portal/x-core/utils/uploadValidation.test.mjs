@@ -54,3 +54,13 @@ test('avoids transfers that cannot fit even minimal multipart headers', () => {
   assert.equal(prepareUploadSelection([file('a.vol', limit - 40), file('b.dcm', 1)]).ok, false);
   assert.equal(prepareUploadSelection([file('a.vol', 700)], { maxBytes: 700 }).ok, true);
 });
+
+test('collapses only repeated references in a single selection', () => {
+  const first = file('a/1.dcm', 4096);
+  const second = file('a/1.dcm', 4096);
+  const other = file('b/1.dcm', 4096);
+  const selection = prepareUploadSelection([first, first, second, other]);
+  assert.equal(selection.totalBytes, 12288);
+  assert.deepEqual(selection.validFiles, [first, second, other]);
+  assert.equal(prepareUploadSelection([first]).totalBytes, 4096);
+});

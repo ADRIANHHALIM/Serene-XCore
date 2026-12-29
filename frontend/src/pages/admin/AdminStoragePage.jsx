@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import ResearchBackup from './ResearchBackup';
 import AppIcon from '../../components/AppIcon';
 import {
   getAdminStorageBreakdown,
@@ -175,6 +176,7 @@ export default function AdminStoragePage() {
             </div>
           )}
         </section>
+        <ResearchBackup />
       </div>
 
       <div className="flex-1 px-4 md:px-8 pt-6 pb-10 space-y-6 bg-background theme-transition">

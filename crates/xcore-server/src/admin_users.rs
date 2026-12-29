@@ -9,8 +9,6 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
-const DEFAULT_PAGE_SIZE: i64 = 25;
-const MAX_PAGE_SIZE: i64 = 100;
 const DEFAULT_FREE_PLAN_CODE: &str = "free";
 const DEFAULT_FREE_PLAN_NAME: &str = "Free";
 const DEFAULT_FREE_LIMIT_BYTES: i64 = 10_737_418_240;
@@ -403,12 +401,7 @@ pub async fn list_admin_users(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
 
     let order_by = resolve_user_sort_clause(query.sort_by.as_deref(), query.sort_dir.as_deref())?;
 
@@ -497,17 +490,20 @@ pub async fn list_admin_users(
         "#
     );
 
-    let rows = sqlx::query_as::<_, AdminUserListRow>(&list_sql)
-        .bind(role_filter)
-        .bind(reg_status_filter)
-        .bind(enabled_filter)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, AdminUserListRow>(&list_sql)
+            .bind(role_filter)
+            .bind(reg_status_filter)
+            .bind(enabled_filter)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {
@@ -706,8 +702,10 @@ pub async fn get_admin_user_detail(
     };
     let is_exceeding_quota = account_row.storage_limit_bytes > 0
         && account_row.storage_usage_bytes > account_row.storage_limit_bytes;
-    let is_nearing_quota =
-        account_row.storage_limit_bytes > 0 && !is_exceeding_quota && utilization_percent >= 80.0;
+    let is_nearing_quota = crate::admin_storage::is_nearing_quota(
+        account_row.storage_usage_bytes,
+        account_row.storage_limit_bytes,
+    );
 
     let mut activity = Vec::new();
     activity.push(AdminUserActivityEntry {

@@ -9,6 +9,32 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
+pub(crate) fn pagination(page: Option<i64>, page_size: Option<i64>) -> (i64, i64, i64) {
+    let page = page.unwrap_or(1).max(1);
+    let page_size = page_size.unwrap_or(25).clamp(1, 100);
+    let offset = (page - 1).saturating_mul(page_size);
+    (page, page_size, offset)
+}
+
+pub(crate) async fn fetch_page<T, F>(
+    page_size: i64,
+    offset: i64,
+    fetch: impl Fn(i64, i64) -> F,
+    total: impl Fn(&T) -> i64,
+) -> Result<(Vec<T>, i64), sqlx::Error>
+where
+    F: std::future::Future<Output = Result<Vec<T>, sqlx::Error>>,
+{
+    let rows = fetch(page_size, offset).await?;
+    let total_items = match rows.first() {
+        Some(row) => total(row),
+        None if offset == 0 => 0,
+        // An empty page carries no COUNT(*) OVER() value. Probe the same filters at offset zero.
+        None => fetch(1, 0).await?.first().map(total).unwrap_or(0),
+    };
+    Ok((rows, total_items))
+}
+
 pub const DEFAULT_OVERVIEW_DAYS: i32 = 30;
 pub const MAX_OVERVIEW_DAYS: i32 = 365;
 
@@ -363,7 +389,7 @@ pub async fn load_admin_overview(
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
                 AND q.storage_usage <= q.storage_limit
-                AND (q.storage_usage::DOUBLE PRECISION / q.storage_limit::DOUBLE PRECISION) >= 0.80
+                AND q.storage_usage >= q.storage_limit * 0.80
             )::BIGINT AS accounts_nearing_quota,
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
@@ -584,6 +610,16 @@ mod tests {
     use crate::config::ServerConfig;
     use crate::{build_router, run_migrations};
     use jsonwebtoken::{encode, EncodingKey, Header};
+
+    #[test]
+    fn pagination_bounds_and_overflow() {
+        assert_eq!(pagination(None, None), (1, 25, 0));
+        assert_eq!(pagination(Some(0), Some(-1)), (1, 1, 0));
+        assert_eq!(pagination(Some(-1), Some(0)), (1, 1, 0));
+        assert_eq!(pagination(Some(2), Some(101)), (2, 100, 100));
+        assert_eq!(pagination(Some(i64::MAX), Some(1)), (i64::MAX, 1, i64::MAX - 1));
+        assert_eq!(pagination(Some(i64::MAX), Some(100)), (i64::MAX, 100, i64::MAX));
+    }
 
     fn test_config() -> ServerConfig {
         let mut cfg = ServerConfig::from_env();
@@ -1142,7 +1178,30 @@ mod tests {
             }
         };
 
+        sqlx::query(
+            "INSERT INTO xcore_storage_quotas (user_id, storage_usage, storage_limit)
+             VALUES ($1, 79999, 100000), ($2, 80000, 100000)",
+        )
+        .bind(dentist_id)
+        .bind(student_id)
+        .execute(&pool)
+        .await
+        .unwrap();
         let ov = fetch_json("/api/v1/admin/overview?days=30").await;
+        let near = fetch_json(&format!("/api/v1/admin/storage/users?quota_state=nearing&q={tag}")).await;
+        assert_eq!(near["pagination"]["total_items"], 1);
+        assert_eq!(near["users"][0]["user_id"], student_id);
+        let detail = fetch_json(&format!("/api/v1/admin/users/{dentist_id}")).await;
+        assert_eq!(detail["storage"]["is_nearing_quota"], false);
+
+        let beyond = fetch_json(&format!(
+            "/api/v1/admin/users?q={tag}&page=3&page_size=1"
+        ))
+        .await;
+        assert_eq!(beyond["pagination"]["total_items"], 2);
+        assert_eq!(beyond["pagination"]["total_pages"], 2);
+        assert_eq!(beyond["users"].as_array().unwrap().len(), 0);
+
         let users_all = fetch_json("/api/v1/admin/users?page=1&page_size=1").await;
         let users_dent = fetch_json("/api/v1/admin/users?role=dentist&page=1&page_size=1").await;
         let users_stud = fetch_json("/api/v1/admin/users?role=student&page=1&page_size=1").await;

@@ -10,9 +10,6 @@ use crate::auth::AuthenticatedUser;
 use crate::error::ApiError;
 use crate::AppState;
 
-const DEFAULT_PAGE_SIZE: i64 = 25;
-const MAX_PAGE_SIZE: i64 = 100;
-
 #[derive(Debug, Deserialize)]
 pub struct ListAdminStudiesQuery {
     #[serde(default)]
@@ -416,12 +413,7 @@ pub async fn list_admin_studies(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
     let order_by = resolve_study_sort_clause(query.sort_by.as_deref(), query.sort_dir.as_deref())?;
 
     let summary_row = sqlx::query_as::<_, StudiesSummaryRow>(
@@ -602,18 +594,22 @@ pub async fn list_admin_studies(
         "#
     );
 
-    let rows = sqlx::query_as::<_, StudyListRow>(&list_sql)
-        .bind(query.owner_id)
-        .bind(owner_role)
-        .bind(status_filter)
-        .bind(modality_filter)
-        .bind(from_date)
-        .bind(to_date)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, StudyListRow>(&list_sql)
+            .bind(query.owner_id)
+            .bind(owner_role)
+            .bind(status_filter)
+            .bind(modality_filter)
+            .bind(from_date)
+            .bind(to_date)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
     let trend_rows = sqlx::query_as::<_, UploadTrendRow>(
         r#"
@@ -648,7 +644,6 @@ pub async fn list_admin_studies(
     .fetch_all(pool)
     .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {

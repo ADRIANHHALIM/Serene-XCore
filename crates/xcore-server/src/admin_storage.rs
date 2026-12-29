@@ -16,8 +16,6 @@ use crate::config::volume_cache_max_bytes;
 use crate::error::ApiError;
 use crate::AppState;
 
-const DEFAULT_PAGE_SIZE: i64 = 25;
-const MAX_PAGE_SIZE: i64 = 100;
 const PHYSICAL_SCAN_CACHE_TTL: Duration = Duration::from_secs(60);
 const PHYSICAL_SCAN_MIN_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_SCAN_ENTRIES: usize = 250_000;
@@ -461,11 +459,14 @@ pub async fn get_cached_physical_storage(
     fresh
 }
 
+pub(crate) fn is_nearing_quota(used: i64, limit: i64) -> bool {
+    limit > 0 && used <= limit && i128::from(used) * 5 >= i128::from(limit) * 4
+}
+
 fn map_storage_user_row(row: StorageUserDbRow) -> AdminStorageUserRow {
     let remaining_bytes = (row.allocated_bytes - row.used_bytes).max(0);
     let is_exceeding_quota = row.allocated_bytes > 0 && row.used_bytes > row.allocated_bytes;
-    let is_nearing_quota =
-        row.allocated_bytes > 0 && !is_exceeding_quota && row.usage_percent >= 80.0;
+    let is_nearing_quota = is_nearing_quota(row.used_bytes, row.allocated_bytes);
     AdminStorageUserRow {
         user_id: row.user_id,
         full_name: row.full_name,
@@ -552,7 +553,7 @@ pub async fn get_admin_storage_summary(
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
                 AND q.storage_usage <= q.storage_limit
-                AND (q.storage_usage::DOUBLE PRECISION / q.storage_limit::DOUBLE PRECISION) >= 0.80
+                AND q.storage_usage >= q.storage_limit * 0.80
             )::BIGINT AS accounts_nearing_quota,
             COUNT(*) FILTER (
               WHERE q.storage_limit > 0
@@ -700,12 +701,7 @@ pub async fn list_admin_storage_users(
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{}%", s.to_lowercase()));
 
-    let page = query.page.unwrap_or(1).max(1);
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let offset = (page - 1) * page_size;
+    let (page, page_size, offset) = crate::admin_monitoring::pagination(query.page, query.page_size);
     let order_by = resolve_storage_user_sort(query.sort_by.as_deref(), query.sort_dir.as_deref())?;
 
     let sql = format!(
@@ -746,11 +742,11 @@ pub async fn list_admin_storage_users(
             FROM imaging_studies s
             WHERE s.dentist_id = u.id
           ) st ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT COUNT(*)::BIGINT AS capture_count
-            FROM derived_captures c
-            WHERE c.dentist_id = u.id
-          ) cap ON TRUE
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS capture_count
+            FROM derived_captures
+            GROUP BY dentist_id
+          ) cap ON cap.dentist_id = u.id
           WHERE NOT ('platform_admin' = ANY(u.roles))
             AND lower(u.email) NOT LIKE '%@xcore.test'
             AND lower(u.email) NOT LIKE '%@example.%'
@@ -767,8 +763,8 @@ pub async fn list_admin_storage_users(
           AND (
             $3::TEXT IS NULL
             OR ($3 = 'exceeding' AND allocated_bytes > 0 AND used_bytes > allocated_bytes)
-            OR ($3 = 'nearing' AND allocated_bytes > 0 AND used_bytes <= allocated_bytes AND usage_percent >= 80.0)
-            OR ($3 = 'normal' AND (allocated_bytes <= 0 OR usage_percent < 80.0))
+            OR ($3 = 'nearing' AND allocated_bytes > 0 AND used_bytes <= allocated_bytes AND used_bytes >= allocated_bytes * 0.80)
+            OR ($3 = 'normal' AND (allocated_bytes <= 0 OR used_bytes < allocated_bytes * 0.80))
           )
           AND (
             $4::TEXT IS NULL
@@ -785,17 +781,20 @@ pub async fn list_admin_storage_users(
         "#
     );
 
-    let rows = sqlx::query_as::<_, StorageUserDbRow>(&sql)
-        .bind(role_filter)
-        .bind(plan_filter)
-        .bind(quota_state)
-        .bind(search_pattern.as_deref())
-        .bind(page_size)
-        .bind(offset)
-        .fetch_all(pool)
-        .await?;
+    let fetch = |limit, start| {
+        sqlx::query_as::<_, StorageUserDbRow>(&sql)
+            .bind(role_filter)
+            .bind(plan_filter)
+            .bind(quota_state)
+            .bind(search_pattern.as_deref())
+            .bind(limit)
+            .bind(start)
+            .fetch_all(pool)
+    };
+    let (rows, total_items) =
+        crate::admin_monitoring::fetch_page(page_size, offset, fetch, |row| row.total_filtered)
+            .await?;
 
-    let total_items = rows.first().map(|r| r.total_filtered).unwrap_or(0);
     let total_pages = if total_items == 0 {
         1
     } else {
@@ -835,11 +834,21 @@ pub async fn get_admin_storage_breakdown(
             END AS role,
             COALESCE(q.storage_limit, fp.storage_limit_bytes, 10737418240)::BIGINT AS allocated_bytes,
             COALESCE(q.storage_usage, 0)::BIGINT AS used_bytes,
-            COALESCE((SELECT COUNT(*) FROM imaging_studies s WHERE s.dentist_id = u.id), 0)::BIGINT AS study_count,
-            COALESCE((SELECT COUNT(*) FROM derived_captures c WHERE c.dentist_id = u.id), 0)::BIGINT AS capture_count
+            COALESCE(st.study_count, 0) AS study_count,
+            COALESCE(cap.capture_count, 0) AS capture_count
           FROM xcore_users u
           LEFT JOIN free_plan fp ON TRUE
           LEFT JOIN xcore_storage_quotas q ON q.user_id = u.id
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS capture_count
+            FROM derived_captures
+            GROUP BY dentist_id
+          ) cap ON cap.dentist_id = u.id
+          LEFT JOIN (
+            SELECT dentist_id, COUNT(*) AS study_count
+            FROM imaging_studies
+            GROUP BY dentist_id
+          ) st ON st.dentist_id = u.id
           WHERE NOT ('platform_admin' = ANY(u.roles))
             AND lower(u.email) NOT LIKE '%@xcore.test'
             AND lower(u.email) NOT LIKE '%@example.%'
@@ -958,7 +967,7 @@ pub async fn get_admin_storage_breakdown(
             AND lower(u.email) NOT LIKE '%@example.%'
         )
         SELECT * FROM base
-        WHERE allocated_bytes > 0 AND usage_percent >= 80.0
+        WHERE allocated_bytes > 0 AND used_bytes >= allocated_bytes * 0.80
         ORDER BY usage_percent DESC, used_bytes DESC
         LIMIT 50
         "#,

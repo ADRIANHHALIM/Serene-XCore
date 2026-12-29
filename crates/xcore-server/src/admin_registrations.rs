@@ -27,7 +27,7 @@ pub struct RegistrationDecisionRequest {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct RegistrationCounts {
     pub pending: i64,
     pub approved: i64,
@@ -84,14 +84,6 @@ struct RegistrationRow {
     registration_rejection_reason: Option<String>,
 }
 
-#[derive(Debug, FromRow)]
-struct CountsRow {
-    pending: i64,
-    approved: i64,
-    rejected: i64,
-    total: i64,
-}
-
 impl From<RegistrationRow> for RegistrationRecordView {
     fn from(row: RegistrationRow) -> Self {
         let account_type = if row.roles.iter().any(|r| r == "student") {
@@ -131,13 +123,13 @@ pub fn require_platform_admin(user: &AuthenticatedUser) -> Result<(), ApiError> 
 }
 
 async fn load_counts(pool: &PgPool) -> Result<RegistrationCounts, ApiError> {
-    let row = sqlx::query_as::<_, CountsRow>(
+    let counts = sqlx::query_as::<_, RegistrationCounts>(
         r#"
         SELECT
-          COUNT(*) FILTER (WHERE registration_status = 'pending')::BIGINT AS pending,
-          COUNT(*) FILTER (WHERE registration_status = 'approved')::BIGINT AS approved,
-          COUNT(*) FILTER (WHERE registration_status = 'rejected')::BIGINT AS rejected,
-          COUNT(*)::BIGINT AS total
+          COUNT(*) FILTER (WHERE registration_status = 'pending') AS pending,
+          COUNT(*) FILTER (WHERE registration_status = 'approved') AS approved,
+          COUNT(*) FILTER (WHERE registration_status = 'rejected') AS rejected,
+          COUNT(*) AS total
         FROM xcore_users
         WHERE NOT ('platform_admin' = ANY(roles))
           AND lower(email) NOT LIKE '%@xcore.test'
@@ -147,12 +139,7 @@ async fn load_counts(pool: &PgPool) -> Result<RegistrationCounts, ApiError> {
     .fetch_one(pool)
     .await?;
 
-    Ok(RegistrationCounts {
-        pending: row.pending,
-        approved: row.approved,
-        rejected: row.rejected,
-        total: row.total,
-    })
+    Ok(counts)
 }
 
 async fn load_registration_by_id(

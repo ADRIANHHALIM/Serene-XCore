@@ -1,28 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import AppIcon from '../../components/AppIcon';
 import ModalPortal from '../../components/ui/ModalPortal';
-
-function formatDate(value) {
-  if (!value) return '-';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? '-'
-    : d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
-}
-
-function formatDateTime(value) {
-  if (!value) return '-';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime())
-    ? '-'
-    : d.toLocaleString('id-ID', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-}
+import RegistrationTypeBadge from './RegistrationTypeBadge.jsx';
+import { formatDate, formatDateTime } from './registrationDates.mjs';
 
 function getStatusBadge(status) {
   if (status === 'approved') {
@@ -45,23 +25,6 @@ function getStatusBadge(status) {
     <span className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-2.5 py-1 text-xs font-medium text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">
       <AppIcon name="Clock" size={12} />
       Pending
-    </span>
-  );
-}
-
-function getTypeBadge(accountType) {
-  if (accountType === 'student') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-1 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300">
-        <AppIcon name="GraduationCap" size={12} />
-        Mahasiswa
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
-      <AppIcon name="User" size={12} />
-      Dokter Gigi
     </span>
   );
 }
@@ -224,7 +187,7 @@ export default function RegistrationDirectory({
                         <div className="flex items-center gap-2.5 mb-2 flex-wrap">
                           <h3 className="text-lg font-semibold text-primary truncate">{item.full_name}</h3>
                           {getStatusBadge(item.registration_status)}
-                          {getTypeBadge(item.account_type)}
+                          <RegistrationTypeBadge accountType={item.account_type} />
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm text-secondary">
@@ -362,7 +325,7 @@ export default function RegistrationDirectory({
                     <div className="flex items-center gap-2.5 flex-wrap">
                       <h3 className="text-2xl font-bold text-primary">{selectedUser.full_name}</h3>
                       {getStatusBadge(selectedUser.registration_status)}
-                      {getTypeBadge(selectedUser.account_type)}
+                      <RegistrationTypeBadge accountType={selectedUser.account_type} />
                     </div>
                     <p className="text-sm text-secondary">{selectedUser.email}</p>
                   </div>

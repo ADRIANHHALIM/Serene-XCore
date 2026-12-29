@@ -43,3 +43,19 @@ A failed batch may be partial. Retry the same release to fill missing files. No 
 move or remote cleanup runs. Verify the exact batch and manifest before use. Inspect
 scratch after abrupt shutdown for orphaned temporary snapshots. Worker status describes
 the last run only. Remove the overlay to disable the feature.
+
+## Native worker without Docker
+
+Use a dedicated service account on the host with no access to clinical storage.
+Install Python 3.10+ and rclone. Set RESEARCH_WORKER_ROOT to a private absolute
+directory outside the repository with the same queue, approved, auth and scratch
+subdirectories described above. In the backend environment set RESEARCH_QUEUE_DIR
+to the absolute path of that queue and restart the backend. Share only the queue.
+The backend needs read/write permission there. Keep the OAuth config worker-only.
+
+Set RESEARCH_FOLDER_ID to the verified destination ID in the worker environment.
+Configure the research Drive remote once using
+`rclone config --config "$RESEARCH_WORKER_ROOT/auth/rclone.conf"`.
+Run `python3 -B deploy/research/worker.py` under a process supervisor. Startup
+checks the remote folder before sending a heartbeat. Do not start the Docker
+worker against the same queue. The upload quota remains unchanged by a copy.

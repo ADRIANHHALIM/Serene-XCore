@@ -3,9 +3,17 @@ use crate::{
 };
 use axum::Json;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-const QUEUE: &str = "/run/research-queue";
+fn queue() -> PathBuf {
+    std::env::var_os("RESEARCH_QUEUE_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/run/research-queue"))
+}
 
 fn status_at(dir: &Path) -> &'static str {
     let live = fs::metadata(dir.join("heartbeat"))
@@ -29,13 +37,13 @@ fn status_at(dir: &Path) -> &'static str {
 
 pub async fn status(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
     require_platform_admin(&user)?;
-    Ok(Json(json!({"status":status_at(Path::new(QUEUE))})))
+    Ok(Json(json!({"status":status_at(&queue())})))
 }
 
 pub async fn start(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
     require_platform_admin(&user)?;
-    let dir = Path::new(QUEUE);
-    if status_at(dir) == "offline" {
+    let dir = queue();
+    if status_at(&dir) == "offline" {
         return Err(ApiError::bad_request(
             "research_offline",
             "Layanan arsip riset belum aktif.",

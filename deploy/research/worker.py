@@ -9,8 +9,10 @@ import tempfile
 import threading
 import time
 
-QUEUE = Path("/queue")
-SOURCE = Path("/approved")
+ROOT = Path(os.environ.get("RESEARCH_WORKER_ROOT", "/"))
+QUEUE = ROOT / "queue"
+SOURCE = ROOT / "approved"
+CONFIG = ROOT / "auth" / "rclone.conf"
 REQUIRED = {"case.json", "annotations.json", "snapshots.json", "plans.json",
             "reports.json", "features.json", "series.json"}
 
@@ -57,14 +59,14 @@ def transfer():
     validate(not approval.is_symlink())
     raw = approval.read_bytes()
     release = json.loads(raw)
-    with tempfile.TemporaryDirectory(dir="/scratch") as temp:
+    with tempfile.TemporaryDirectory(dir=ROOT / "scratch") as temp:
         snapshot(SOURCE, release, Path(temp))
         validate(approval.read_bytes() == raw)
         folder = os.environ["RESEARCH_FOLDER_ID"]
         validate(re.fullmatch(r"[A-Za-z0-9_-]{10,128}", folder))
         remote = "research:" + release["batch"] + "-" + hashlib.sha256(raw).hexdigest()
         for action, flags in [("copy", ["--immutable", "--checksum"]), ("check", ["--download"])]:
-            subprocess.run(["rclone", action, temp, remote, "--config", "/auth/rclone.conf",
+            subprocess.run(["rclone", action, temp, remote, "--config", str(CONFIG),
                             "--drive-root-folder-id", folder, "--drive-skip-shortcuts",
                             "--timeout", "2m", *flags], check=True, timeout=86400,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -86,6 +88,13 @@ def heartbeat():
 
 
 if __name__ == "__main__":
+    folder = os.environ.get("RESEARCH_FOLDER_ID", "")
+    validate(ROOT.is_absolute() and re.fullmatch(r"[A-Za-z0-9_-]{10,128}", folder))
+    validate(CONFIG.is_file() and SOURCE.is_dir() and (ROOT / "scratch").is_dir())
+    # Only advertise readiness after a successful read of the configured Drive folder.
+    subprocess.run(["rclone", "lsf", "research:", "--dirs-only", "--config", str(CONFIG),
+                    "--drive-root-folder-id", folder], check=True, timeout=60,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     threading.Thread(target=heartbeat, daemon=True).start()
     request = QUEUE / "request"
     while True:

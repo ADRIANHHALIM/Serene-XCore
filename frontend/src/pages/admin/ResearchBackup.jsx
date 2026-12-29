@@ -4,7 +4,7 @@ import { http } from '../../utils/httpClient';
 const endpoint = '/admin/storage/research-backup';
 const messages = {
   loading: 'Memeriksa koneksi…',
-  offline: 'Layanan salinan riset belum terhubung.',
+  offline: 'Server belum terhubung. Periksa proses penyalinan dan otorisasi Google Drive di server.',
   ready: 'Siap menyalin paket yang sudah disetujui.',
   running: 'Memeriksa dan menyalin paket. Anda boleh meninggalkan halaman ini.',
   empty: 'Belum ada paket riset yang disetujui.',
@@ -43,7 +43,7 @@ export default function ResearchBackup() {
     <section className="mt-5 rounded-2xl border border-border p-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
       <div className="space-y-1">
         <h2 className="font-semibold text-primary">Arsip riset · Google Drive</h2>
-        <p className="text-sm text-secondary">Salin semua folder riset terdeidentifikasi yang disetujui ke SereneXcore-Backup. Data asli tetap di server.</p>
+        <p className="text-sm text-secondary">Salin paket riset dari unggahan pengguna yang telah terdeidentifikasi dan disetujui ke SereneXcore-Backup. Data asli dan pemakaian kuota tetap sama.</p>
         <p role="status" className="text-xs text-secondary">{messages[status] || messages.error}</p>
       </div>
       <button type="button" onClick={copy} disabled={!['ready', 'verified', 'failed', 'empty'].includes(status)}

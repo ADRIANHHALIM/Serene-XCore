@@ -16,7 +16,7 @@
 | 02 | `SRPA-03` | Network and Bandwidth Audit | DONE | Lihat `git log` (`perf(network): measure clinical transfer costs...`) | Payload & header aktual terukur; throttle 10–100 Mbps dihitung analitis | Header `no-store` JSON klinis dijadwalkan di `SAC-04` |
 | 02 | `SRPA-04` | Concurrent Workload and Capacity Test | DONE | Lihat `git log` (`test(perf): establish concurrent workload...`) | Ramp 1→100 concurrent users PASS (0% error, P95 171.25ms, 51.9 MiB RSS) | Soak test & CBCT 3D serentak penuh belum diuji di staging Linux |
 | 03 | `BPH-01` | Production Configuration Validation | DONE | Lihat `git log` (`fix(config): validate production settings...`) | Unit tests `config::tests` + `cargo test --workspace --lib` PASS | — |
-| 03 | `BPH-02` | CPU and Memory Workload Control | PENDING | — | — | — |
+| 03 | `BPH-02` | CPU and Memory Workload Control | DONE | Lihat `git log` (`perf(backend): bound expensive imaging workloads...`) | Semaphore konversi, async Argon2, dan streaming VTI terverifikasi lewat `cargo test --workspace --lib` | — |
 | 03 | `BPH-03` | Request Lifecycle and Error Handling | PENDING | — | — | — |
 | 03 | `BPH-04` | Health Checks and Graceful Shutdown | PENDING | — | — | — |
 | 03 | `BPH-05` | Production Docker Runtime | PENDING | — | — | — |

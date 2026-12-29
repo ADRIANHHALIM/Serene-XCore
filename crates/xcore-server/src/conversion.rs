@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, watch, Mutex};
+use tokio::sync::{broadcast, watch, Mutex, Semaphore};
 use xcore_imaging::types::SeriesInfo;
 use xcore_imaging::vti::{
     convert_series_to_vti, enforce_volume_cache_budget, find_cached_vti_for_quality,
@@ -37,11 +37,31 @@ pub struct ConversionEvent {
 
 type JobOutcome = Result<ConvertedVolume, String>;
 
+pub fn default_max_concurrent_conversions() -> usize {
+    if let Ok(raw) = std::env::var("MAX_CONCURRENT_CONVERSIONS") {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            return parsed.clamp(1, 8);
+        }
+    }
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    if cpus <= 2 {
+        1
+    } else if cpus <= 6 {
+        2
+    } else {
+        3
+    }
+}
+
 #[derive(Clone)]
 pub struct ConversionManager {
     tx: broadcast::Sender<ConversionEvent>,
     in_flight: Arc<Mutex<HashMap<String, watch::Receiver<Option<JobOutcome>>>>>,
     latest_status: Arc<Mutex<HashMap<String, ConversionEvent>>>,
+    concurrency_limit: Arc<Semaphore>,
+    max_concurrent: usize,
 }
 
 impl Default for ConversionManager {
@@ -52,12 +72,23 @@ impl Default for ConversionManager {
 
 impl ConversionManager {
     pub fn new() -> Self {
+        Self::with_max_concurrent(default_max_concurrent_conversions())
+    }
+
+    pub fn with_max_concurrent(max_concurrent: usize) -> Self {
+        let clamped = max_concurrent.clamp(1, 8);
         let (tx, _) = broadcast::channel(256);
         Self {
             tx,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             latest_status: Arc::new(Mutex::new(HashMap::new())),
+            concurrency_limit: Arc::new(Semaphore::new(clamped)),
+            max_concurrent: clamped,
         }
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        self.max_concurrent
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ConversionEvent> {
@@ -106,11 +137,22 @@ impl ConversionManager {
                 let tx_clone = self.tx.clone();
                 let in_flight_clone = self.in_flight.clone();
                 let latest_clone = self.latest_status.clone();
+                let semaphore_clone = self.concurrency_limit.clone();
                 let key_clone = key.clone();
                 let study_id_clone = study_id.clone();
                 let series_uid_clone = series_uid.clone();
 
                 tokio::spawn(async move {
+                    let _permit = match semaphore_clone.acquire_owned().await {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            let _ = watch_tx.send(Some(Err(
+                                "Conversion concurrency limiter closed".to_string(),
+                            )));
+                            in_flight_clone.lock().await.remove(&key_clone);
+                            return;
+                        }
+                    };
                     let started = ConversionEvent {
                         study_id: study_id_clone.clone(),
                         series_uid: Some(series_uid_clone.clone()),
@@ -294,5 +336,49 @@ async fn handle_conversion_socket(mut socket: WebSocket, manager: ConversionMana
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn conversion_manager_enforces_global_concurrency_bound() {
+        let manager = ConversionManager::with_max_concurrent(1);
+        assert_eq!(manager.max_concurrent(), 1);
+
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        let mut handles = Vec::new();
+        for idx in 0..3 {
+            let mgr = manager.clone();
+            let running = running.clone();
+            let peak = peak.clone();
+            handles.push(tokio::spawn(async move {
+                mgr.run_singleflight(
+                    format!("study_{idx}"),
+                    format!("series_{idx}"),
+                    QualityPreset::Standard,
+                    move |_| {
+                        let current = running.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(current, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(25));
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        Err("synthetic_done".to_string())
+                    },
+                )
+                .await
+            }));
+        }
+
+        for h in handles {
+            let res = h.await.unwrap();
+            assert_eq!(res.unwrap_err(), "synthetic_done");
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 }

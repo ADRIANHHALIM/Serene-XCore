@@ -485,9 +485,10 @@ pub async fn ensure_bootstrap_admin(
     .await?;
 
     if let Some((user_id, current_hash, roles)) = existing {
-        if roles.iter().any(|r| r == "platform_admin") && !verify_password(password, &current_hash)
+        if roles.iter().any(|r| r == "platform_admin")
+            && !verify_password_async(password.to_string(), current_hash.clone()).await
         {
-            let password_hash = hash_password(password)?;
+            let password_hash = hash_password_async(password.to_string()).await?;
             sqlx::query(
                 r#"
                 UPDATE xcore_users
@@ -503,7 +504,7 @@ pub async fn ensure_bootstrap_admin(
         return Ok(());
     }
 
-    let password_hash = hash_password(password)?;
+    let password_hash = hash_password_async(password.to_string()).await?;
     let display_name = if full_name.trim().is_empty() {
         "Admin Serene X-Core"
     } else {
@@ -542,6 +543,22 @@ pub fn verify_password(password: &str, password_hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+/// Offloads CPU/memory-intensive Argon2 password hashing to Tokio's blocking pool
+/// so concurrent registrations do not starve async HTTP worker threads.
+pub async fn hash_password_async(password: String) -> Result<String, ApiError> {
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| ApiError::internal("Password hashing worker failed"))?
+}
+
+/// Offloads CPU/memory-intensive Argon2 password verification to Tokio's blocking pool
+/// so concurrent logins do not starve async HTTP worker threads.
+pub async fn verify_password_async(password: String, password_hash: String) -> bool {
+    tokio::task::spawn_blocking(move || verify_password(&password, &password_hash))
+        .await
+        .unwrap_or(false)
 }
 
 pub fn sign_access_token(
@@ -836,7 +853,7 @@ pub async fn register(
     };
 
     let pool = state.require_db()?;
-    let password_hash = hash_password(&payload.password)?;
+    let password_hash = hash_password_async(payload.password.clone()).await?;
 
     let mut roles = vec![account_type.to_string()];
     if clinic_name.is_some() {
@@ -1015,7 +1032,7 @@ pub async fn login(
 
     // Verify password before checking registration status so unauthenticated
     // callers cannot enumerate pending/rejected accounts without valid credentials.
-    if !verify_password(&payload.password, &user.password_hash) {
+    if !verify_password_async(payload.password.clone(), user.password_hash.clone()).await {
         return Err(ApiError::unauthorized(
             "invalid_credentials",
             "Email atau password tidak valid.",

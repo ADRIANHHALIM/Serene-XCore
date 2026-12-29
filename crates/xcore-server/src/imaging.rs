@@ -1165,14 +1165,20 @@ pub async fn get_volume_vti(
         return Ok((StatusCode::PARTIAL_CONTENT, headers, buf).into_response());
     }
 
-    let bytes = tokio::fs::read(&vti_path)
+    let served = ServeFile::new(&vti_path)
+        .try_call(Request::new(Body::empty()))
         .await
         .map_err(|_| ApiError::not_found("volume_not_found", "Volume VTI file not found"))?;
-    if let Ok(cl) = HeaderValue::from_str(&bytes.len().to_string()) {
-        headers.insert(header::CONTENT_LENGTH, cl);
+    let mut response = served.map(Body::new);
+    let resp_headers = response.headers_mut();
+    for (name, value) in &headers {
+        resp_headers.insert(name, value.clone());
+    }
+    if let Ok(cl) = HeaderValue::from_str(&total_len.to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, cl);
     }
 
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    Ok(response)
 }
 
 /// Finds one picture of a series: by SOP instance, by position, or the first.

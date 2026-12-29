@@ -1,0 +1,22 @@
+# Overlay paths are relative to deploy/docker-compose.prod.yml.
+services:
+  xcore:
+    volumes:
+      - /etc/serene-xcore/research/queue:/run/research-queue
+  research-copy:
+    build: ./research
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      RESEARCH_FOLDER_ID: ${RESEARCH_FOLDER_ID:?Set the approved Google Drive folder ID}
+    volumes:
+      - /etc/serene-xcore/research/queue:/queue
+      - /etc/serene-xcore/research/approved:/approved:ro
+      - /etc/serene-xcore/research/auth:/auth
+      - /etc/serene-xcore/research/scratch:/scratch
+    networks: [research_out]
+networks:
+  research_out:
+    driver: bridge

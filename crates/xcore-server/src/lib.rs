@@ -3,6 +3,7 @@ pub mod admin_ai_usage;
 pub mod admin_monitoring;
 pub mod admin_operations;
 pub mod admin_registrations;
+mod admin_research;
 pub mod admin_storage;
 pub mod admin_studies;
 pub mod admin_users;
@@ -158,6 +159,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/studies/{study_id}/summary",
             get(admin_studies::get_admin_study_summary),
+        )
+        .route(
+            "/api/v1/admin/storage/research-backup",
+            get(admin_research::status).post(admin_research::start),
         )
         .route(
             "/api/v1/admin/storage/summary",

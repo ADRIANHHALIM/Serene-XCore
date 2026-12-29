@@ -202,9 +202,10 @@ pub async fn run_deletion_job(
     }
 
     let remaining_targets: Vec<StorageTarget> =
-        serde_json::from_value(job.remaining_targets.clone()).unwrap_or_default();
-    let quota_entries: Vec<QuotaReleaseEntry> =
-        serde_json::from_value(job.quota_releases.clone()).unwrap_or_default();
+        serde_json::from_value(job.remaining_targets.clone())
+            .map_err(|_| ApiError::internal("Invalid deletion targets"))?;
+    let quota_entries: Vec<QuotaReleaseEntry> = serde_json::from_value(job.quota_releases.clone())
+        .map_err(|_| ApiError::internal("Invalid deletion quota entries"))?;
 
     let root_owned = storage_root.to_path_buf();
     let targets_clone = remaining_targets.clone();
@@ -259,7 +260,8 @@ pub async fn run_deletion_job(
         "partial_cleanup_failed"
     };
 
-    let remaining_json = serde_json::to_value(&cleanup.remaining).unwrap_or_else(|_| json!([]));
+    let remaining_json = serde_json::to_value(&cleanup.remaining)
+        .map_err(|_| ApiError::internal("Cannot encode remaining deletion targets"))?;
     let updated = sqlx::query_as::<_, DeletionJobRow>(
         r#"
         UPDATE xcore_deletion_jobs
@@ -1069,4 +1071,18 @@ async fn atomic_quota_retry() {
     assert_eq!(run().await.unwrap().2, 50);
     assert_eq!(run().await.unwrap().2, 0);
     assert_eq!(usage().await.unwrap(), [80, 70]);
+
+    for statement in [
+        "UPDATE xcore_deletion_jobs SET status='pending', quota_released=false, remaining_targets='{}'",
+        "UPDATE xcore_deletion_jobs SET remaining_targets='[]', quota_releases='{}'",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+        assert!(run().await.is_err());
+        assert_eq!(usage().await.unwrap(), [80, 70]);
+        let status: String = sqlx::query_scalar("SELECT status FROM xcore_deletion_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+    }
 }

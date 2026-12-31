@@ -623,6 +623,45 @@ async function openCopilot(page, calls) {
   return panel;
 }
 
+test('Copilot switches to DeepSeek Flash and keeps drafts and turns with their provider', async ({ page }) => {
+  const errors = await open(page);
+  const providers = [{ id: 'codex', enabled: true }, { id: 'deepseek', enabled: true }];
+  const requests = [];
+  await page.route('**/copilot/**', route => {
+    const request = route.request();
+    const data = request.postDataJSON();
+    if (request.url().endsWith('/models')) {
+      const provider = data?.provider ?? 'codex';
+      const model = provider === 'deepseek' ? { id: 'deepseek-flash', name: 'Flash' } : { id: 'sample', name: 'Sample' };
+      return route.fulfill({ json: { provider, providers, models: [{ ...model, efforts: [] }] } });
+    }
+    requests.push(data);
+    return route.fulfill({ contentType: 'application/x-ndjson', body: '{"type":"start"}\n{"type":"text","text":"Siap."}\n{"type":"done"}\n' });
+  });
+  await page.locator('[data-panel=copilot]').click();
+  const panel = page.locator('#ws-copilot');
+  const input = panel.locator('textarea');
+  const select = async name => {
+    await panel.locator('.ws-provider').click();
+    await page.getByRole('menuitemradio', { name, exact: true }).click();
+    await expect(panel.locator('.ws-provider')).toHaveText(name);
+  };
+  await input.fill('Draf lokal');
+  await select('DeepSeek');
+  await expect(input).toHaveValue('');
+  await expect(panel.getByText('Flash', { exact: true })).toBeVisible();
+  await input.fill('Uji Flash');
+  await input.press('Enter');
+  await expect(panel.locator('.ws-turn')).toHaveAttribute('aria-busy', 'false');
+  expect(requests).toMatchObject([{ provider: 'deepseek', model: 'deepseek-flash', question: 'Uji Flash' }]);
+  await select('OpenAI');
+  await expect(input).toHaveValue('Draf lokal');
+  await expect(panel.locator('.ws-turn')).toHaveCount(0);
+  await select('DeepSeek');
+  await expect(panel.locator('.ws-turn')).toContainText('Siap.');
+  expect(errors).toEqual([]);
+});
+
 test('Copilot shows the actual navigation, folds long runs and keeps rejected steps accessible', async ({ page }) => {
   const errors = await open(page);
   const show = (layout) => ({ type: 'call', name: 'show', args: { screen: { layout } } });

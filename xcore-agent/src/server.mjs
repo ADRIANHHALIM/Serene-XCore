@@ -13,7 +13,7 @@ const HOME = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** Strict on purpose: a field nobody agreed on does not leave this machine. */
 const File = z.strictObject({ type: z.enum(['image/jpeg', 'text/plain']), data: z.base64().min(1) });
-const Provider = z.enum(['codex', 'claude', 'gemini']);
+const Provider = z.enum(Object.keys(providers));
 const Question = z.strictObject({ provider: Provider.optional(), conversation: z.uuid(), question: z.string().trim().min(1).max(20000), model: z.string().optional(), effort: z.string().optional(), files: z.array(File).optional() });
 /** What came of one call: words for the assistant and, when it looked, the picture. */
 const Result = z.strictObject({ conversation: z.uuid(), call: z.uuid(), text: z.string().max(200000), image: z.base64().optional(), error: z.boolean().optional(),
@@ -147,7 +147,7 @@ export function createAgentServer(
 
   const server = createServer(async (request, response) => {
     if (!isLocal(request)) { reply(response, 403, { reason: 'local' }); return; }
-    if (request.method === 'GET' && request.url === '/copilot/health') { reply(response, 200, { ok: true, auth: config.auth }); return; }
+    if (request.method === 'GET' && request.url === '/copilot/health') { reply(response, 200, { ok: true, auth: enabled.get(primary).authMode ?? config.auth }); return; }
     const caller = await resolveCaller(request.headers.authorization || '');
     if (!caller.ok || !caller.authenticated || !Number.isSafeInteger(caller.userId) || caller.userId <= 0) {
       reply(response, caller.status || 403, { reason: 'unauthorized' });

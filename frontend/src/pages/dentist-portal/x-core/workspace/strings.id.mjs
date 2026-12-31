@@ -306,7 +306,7 @@ export const t = Object.freeze({
   copilot: {
     title: 'AI Copilot', wide: 'Perlebar', narrow: 'Kembalikan lebar', close: 'Tutup',
     provider: 'Penyedia AI',
-    providers: { codex: 'OpenAI', claude: 'Anthropic', gemini: 'Google' },
+    providers: { codex: 'OpenAI', claude: 'Anthropic', gemini: 'Google', deepseek: 'DeepSeek' },
     disabledProvider: 'Belum aktif',
     providerHint: 'Minta admin mengaktifkan penyedia ini',
     switchHint: 'Setiap penyedia memiliki percakapan dan lampiran sendiri.',

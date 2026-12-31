@@ -71,6 +71,7 @@ export function permission(params, calls) {
 }
 
 function connect(adapter, onText, ask, onActivity = null) {
+  if (adapter.connect) return adapter.connect(onText, ask, onActivity);
   const { child, cwd } = adapter.launch();
   const mcp = new McpOverAcpProvider();
   const calls = new Set();
@@ -236,8 +237,8 @@ export function openConversation(config, { conversationId, onUsage }) {
           : { type: 'error', reason: reply.stopReason === 'cancelled' ? 'stopped' : 'failed' };
       } catch (error) {
         if (!turn.stopped) {
-          const code = watchdog.reason ?? error.code ?? error.name;
-          config.log?.(`ACP request failed ${code} after ${Math.round((Date.now() - started) / 1000)}s (${turn.calls} tool calls)`);
+          const code = watchdog.reason ?? (config.adapter.authMode === 'key' ? error.status ?? 'failed' : error.code ?? error.name);
+          config.log?.(`Agent request failed ${code} after ${Math.round((Date.now() - started) / 1000)}s (${turn.calls} tool calls)`);
         }
         event = { type: 'error', reason: turn.stopped ? 'stopped' : error.code === -32000 ? 'login' : 'failed' };
       } finally {
@@ -246,7 +247,8 @@ export function openConversation(config, { conversationId, onUsage }) {
       }
       tell(event);
       void onUsage(usageRecord({ conversationId, requestId: randomUUID(), provider: config.adapter.provider,
-        model: how.model, usage, event, duration: Date.now() - started, calls: turn.calls }), how.authContext);
+        model: how.model ?? config.adapter.defaultModel, authMode: config.adapter.authMode,
+        accountingSource: config.adapter.accountingSource, usage, event, duration: Date.now() - started, calls: turn.calls }), how.authContext);
       return event;
     },
   };

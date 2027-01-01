@@ -8,7 +8,7 @@ use axum::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -30,12 +30,6 @@ fn queue() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/run/research-queue"))
 }
 
-fn approved_dir() -> Option<PathBuf> {
-    std::env::var_os("RESEARCH_APPROVED_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-
 fn status_at(dir: &Path) -> &'static str {
     let live = fs::metadata(dir.join("heartbeat"))
         .and_then(|m| m.modified())
@@ -45,7 +39,7 @@ fn status_at(dir: &Path) -> &'static str {
     if !live {
         return "offline";
     }
-    if dir.join("request").exists() {
+    if dir.join("request").exists() || BATCH.try_lock().is_err() {
         return "running";
     }
     match fs::read_to_string(dir.join("status")).as_deref() {
@@ -54,100 +48,6 @@ fn status_at(dir: &Path) -> &'static str {
         Ok("empty") => "empty",
         _ => "ready",
     }
-}
-
-fn receipt_matches(
-    queue_dir: &Path,
-    study_id: i64,
-    folder: &std::ffi::OsStr,
-    version: &str,
-) -> bool {
-    let receipt = queue_dir.join(format!("verified-study-{study_id}.json"));
-    let Ok(raw) = fs::read_to_string(receipt) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    value["version"].as_str() == Some(version)
-        && value["folder"].as_str().is_some_and(|id| folder == id)
-}
-
-fn sanitize_drive_folder_name(raw: &str, fallback_study_id: i64) -> String {
-    let trimmed = raw.trim();
-    let mut out = String::with_capacity(trimmed.len().min(128));
-    for ch in trimmed.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ' ') {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    let collapsed = out.trim().replace("..", "_");
-    let mut clean = collapsed.trim_end_matches(' ').to_string();
-    if clean.is_empty() || !clean.as_bytes()[0].is_ascii_alphanumeric() {
-        clean = format!("study_{fallback_study_id}");
-    }
-    if clean.len() > 128 {
-        clean.truncate(128);
-        clean = clean.trim_end_matches(' ').to_string();
-    }
-    clean
-}
-
-fn sanitize_segment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(128));
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() || !out.as_bytes()[0].is_ascii_alphanumeric() {
-        out.insert_str(0, "f_");
-    }
-    if out.len() > 128 {
-        out.truncate(128);
-    }
-    out
-}
-
-fn unique_rel_path(used: &mut HashSet<String>, segments: &[String]) -> String {
-    let base = segments.join("/");
-    if used.insert(base.clone()) {
-        return base;
-    }
-    let last = segments
-        .last()
-        .cloned()
-        .unwrap_or_else(|| "file".to_string());
-    let prefix = &segments[..segments.len().saturating_sub(1)];
-    for idx in 1u32..=100_000 {
-        let suffix = format!("_{idx}");
-        let mut candidate_last = last.clone();
-        if let Some(dot) = last.rfind('.') {
-            if dot > 0 && dot + 1 < last.len() {
-                let stem = &last[..dot];
-                let ext = &last[dot..];
-                let max_stem = 128usize.saturating_sub(suffix.len() + ext.len());
-                let trimmed = &stem[..stem.len().min(max_stem)];
-                candidate_last = format!("{trimmed}{suffix}{ext}");
-            }
-        }
-        if candidate_last == last {
-            let max_base = 128usize.saturating_sub(suffix.len());
-            let trimmed = &last[..last.len().min(max_base)];
-            candidate_last = format!("{trimmed}{suffix}");
-        }
-        let mut next_segments = prefix.to_vec();
-        next_segments.push(sanitize_segment(&candidate_last));
-        let candidate = next_segments.join("/");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    format!("images/f_{}", Uuid::new_v4().simple())
 }
 
 fn write_hashed_bytes(dest: &Path, bytes: &[u8]) -> std::io::Result<String> {
@@ -180,6 +80,7 @@ fn copy_and_hash_file(src: &Path, dest: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[cfg(test)]
 const CRC32_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -200,6 +101,7 @@ const CRC32_TABLE: [u32; 256] = {
     table
 };
 
+#[cfg(test)]
 fn update_crc32(mut crc: u32, data: &[u8]) -> u32 {
     for &b in data {
         crc = (crc >> 8) ^ CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize];
@@ -207,6 +109,7 @@ fn update_crc32(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
+#[cfg(test)]
 fn hash_and_crc_file(path: &Path) -> std::io::Result<(u64, u32, String)> {
     let mut reader = fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -225,6 +128,7 @@ fn hash_and_crc_file(path: &Path) -> std::io::Result<(u64, u32, String)> {
     Ok((total, !crc, format!("{:x}", hasher.finalize())))
 }
 
+#[cfg(test)]
 struct ZipEntryMeta {
     name: String,
     crc32: u32,
@@ -235,6 +139,7 @@ struct ZipEntryMeta {
 /// Losslessly packs many DICOM/image files into a standard PKZIP (STORE, method 0) archive
 /// so Google Drive performs 1 fast resumable upload while remaining natively previewable
 /// in Google Drive web, macOS Finder, and Windows Explorer.
+#[cfg(test)]
 fn pack_files_as_zip(
     dest: &Path,
     items: &[(PathBuf, String)],
@@ -382,51 +287,196 @@ fn pack_files_as_zip(
     Ok((format!("{:x}", zip_hasher.finalize()), index))
 }
 
-fn collect_study_files(
-    dir: &Path,
-    prefix: &[String],
-    out: &mut Vec<(PathBuf, Vec<String>)>,
-) -> std::io::Result<()> {
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        // Skip hidden cache/metadata dirs such as .xcore-cache and .DS_Store
-        if name_str.starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let seg = sanitize_segment(&name_str);
-        let mut next = prefix.to_vec();
-        next.push(seg);
-        if meta.is_dir() {
-            collect_study_files(&path, &next, out)?;
-        } else if meta.is_file() {
-            out.push((path, next));
-        }
-    }
-    Ok(())
+static ACTIVE_BACKUP_IDS: OnceLock<std::sync::Mutex<std::collections::HashSet<i64>>> =
+    OnceLock::new();
+
+fn active_backup_ids() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
+    ACTIVE_BACKUP_IDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
-fn resolve_safe_subpath(root: &Path, rel: &str) -> Option<PathBuf> {
-    let mut out = root.to_path_buf();
-    for comp in Path::new(rel).components() {
-        match comp {
-            Component::Normal(part) => out.push(part),
-            _ => return None,
+#[derive(serde::Deserialize, Default)]
+pub struct StartBackupRequest {
+    #[serde(default)]
+    pub study_ids: Vec<i64>,
+}
+
+fn read_verified_receipt(dir: &Path, study_id: i64) -> Option<(Value, Option<String>)> {
+    let path = dir.join(format!("verified-study-{study_id}.json"));
+    let bytes = fs::read(&path).ok()?;
+    let receipt: Value = serde_json::from_slice(&bytes).ok()?;
+    let modified = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+    Some((receipt, modified))
+}
+
+async fn study_version_readonly(pool: &sqlx::PgPool, study_id: i64) -> Result<String, ApiError> {
+    let snapshot: String = sqlx::query_scalar(
+        "SELECT jsonb_build_array(
+          to_jsonb(s),
+          ARRAY(SELECT to_jsonb(r) FROM imaging_series r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          ARRAY(SELECT to_jsonb(r) FROM imaging_study_patient_assignments r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          ARRAY(SELECT to_jsonb(r) FROM study_annotations r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          ARRAY(SELECT to_jsonb(r) FROM annotation_snapshots r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          ARRAY(SELECT to_jsonb(r) FROM study_implant_plans r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          ARRAY(SELECT to_jsonb(r) FROM derived_captures r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          (SELECT to_jsonb(p) FROM xcore_patients p WHERE p.id = s.patient_id),
+          (SELECT jsonb_build_object(
+              'id', u.id,
+              'email', u.email,
+              'full_name', u.full_name,
+              'roles', u.roles
+           ) FROM xcore_users u WHERE u.id = s.dentist_id),
+          (SELECT to_jsonb(c) FROM xcore_clinics c WHERE c.id = s.clinic_id),
+          ARRAY(
+            SELECT DISTINCT to_jsonb(rep)
+            FROM xcore_analysis_case_items ci
+            JOIN xcore_analysis_reports rep ON rep.case_id = ci.case_id
+            WHERE ci.study_id = s.id
+            ORDER BY to_jsonb(rep)
+          )
+        )::text FROM imaging_studies s WHERE s.id = $1",
+    )
+    .bind(study_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
+    Ok(format!("{:x}", Sha256::digest(snapshot.as_bytes())))
+}
+
+pub async fn list_studies_backup_status(
+    State(state): State<crate::AppState>,
+    user: AuthenticatedUser,
+) -> Result<Json<Value>, ApiError> {
+    require_platform_admin(&user)?;
+    let pool = state.require_db()?;
+    let dir = queue();
+    let configured_folder = std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let rows: Vec<(
+        i64,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        i64,
+    )> = sqlx::query_as(
+        "SELECT
+            s.id,
+            s.original_name,
+            s.description,
+            s.folder_name,
+            s.modality,
+            s.size_in_bytes,
+            u.full_name,
+            u.email,
+            p.full_name,
+            s.updated_at,
+            (SELECT COUNT(*) FROM study_annotations a WHERE a.study_id = s.id)
+         FROM imaging_studies s
+         LEFT JOIN xcore_users u ON u.id = s.dentist_id
+         LEFT JOIN xcore_patients p ON p.id = s.patient_id
+         ORDER BY s.updated_at DESC
+         LIMIT 500",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let active_ids: std::collections::HashSet<i64> = active_backup_ids()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let mut studies = Vec::with_capacity(rows.len());
+    for (
+        id,
+        original_name,
+        description,
+        raw_folder,
+        modality,
+        size_in_bytes,
+        owner_name,
+        owner_email,
+        patient_name,
+        updated_at,
+        annotation_count,
+    ) in rows
+    {
+        // Only list studies whose imaging folder actually exists on disk and can be backed up.
+        let has_disk_folder = safe_path(&state.config.storage_root, &raw_folder)
+            .map(|p| p.is_dir())
+            .unwrap_or(false);
+        if !has_disk_folder {
+            continue;
         }
+        let display_name = original_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| description.as_deref().filter(|s| !s.trim().is_empty()))
+            .unwrap_or(&raw_folder);
+        let drive_folder_name = sanitize_drive_folder_name(display_name, id);
+        let current_version = study_version_readonly(pool, id).await.unwrap_or_default();
+        let receipt_info = read_verified_receipt(&dir, id);
+
+        let (backup_status, last_backed_up_at, remote) = if active_ids.contains(&id) {
+            let (ts, rem) = receipt_info
+                .as_ref()
+                .map(|(r, t)| (t.clone(), r["remote"].as_str().map(String::from)))
+                .unwrap_or((None, None));
+            ("syncing", ts, rem)
+        } else if let Some((receipt, modified)) = receipt_info {
+            let folder_matches = configured_folder
+                .as_deref()
+                .map(|f| receipt["folder"].as_str() == Some(f))
+                .unwrap_or(true);
+            let version_matches =
+                !current_version.is_empty() && receipt["version"].as_str() == Some(&current_version);
+            let st = if folder_matches && version_matches {
+                "backed_up"
+            } else {
+                "outdated"
+            };
+            (st, modified, receipt["remote"].as_str().map(String::from))
+        } else {
+            ("not_backed_up", None, None)
+        };
+
+        studies.push(json!({
+            "id": id,
+            "folder_name": drive_folder_name,
+            "modality": modality.unwrap_or_else(|| "DICOM".to_string()),
+            "size_in_bytes": size_in_bytes,
+            "owner_name": owner_name,
+            "owner_email": owner_email,
+            "patient_name": patient_name,
+            "updated_at": updated_at.to_rfc3339(),
+            "annotation_count": annotation_count,
+            "backup_status": backup_status,
+            "last_backed_up_at": last_backed_up_at,
+            "remote": remote,
+        }));
     }
-    Some(out)
+
+    let worker_status = if !active_ids.is_empty() {
+        "running"
+    } else {
+        status_at(&dir)
+    };
+
+    Ok(Json(json!({
+        "worker_status": worker_status,
+        "configured": configured_folder.is_some(),
+        "studies": studies,
+    })))
 }
 
 pub async fn status(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
@@ -434,7 +484,13 @@ pub async fn status(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"status":status_at(&queue())})))
 }
 
-pub async fn start(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
+static BATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn start(
+    State(state): State<crate::AppState>,
+    user: AuthenticatedUser,
+    payload: Option<Json<StartBackupRequest>>,
+) -> Result<Json<Value>, ApiError> {
     require_platform_admin(&user)?;
     let dir = queue();
     if status_at(&dir) == "offline" {
@@ -443,12 +499,88 @@ pub async fn start(user: AuthenticatedUser) -> Result<Json<Value>, ApiError> {
             "Layanan arsip riset belum aktif.",
         ));
     }
-    match fs::File::create_new(dir.join("request")) {
-        Ok(_) => tracing::info!(admin_id = user.id, "Research backup requested"),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(_) => return Err(ApiError::internal("Research queue unavailable")),
+    let Ok(batch) = BATCH.try_lock() else {
+        return Ok(Json(json!({"status":"running"})));
+    };
+
+    let pool = state.require_db()?.clone();
+    let requested_ids: Vec<i64> = payload
+        .map(|Json(req)| req.study_ids)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| *id > 0)
+        .collect();
+
+    let candidate_ids: Vec<i64> = if !requested_ids.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        requested_ids
+            .into_iter()
+            .filter(|id| seen.insert(*id))
+            .collect()
+    } else {
+        sqlx::query_scalar("SELECT id FROM imaging_studies ORDER BY updated_at DESC LIMIT 200")
+            .fetch_all(&pool)
+            .await?
+    };
+
+    // Skip studies that are already verified on Google Drive with the exact same version.
+    let configured_folder = std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let mut ids_to_sync = Vec::new();
+    for id in candidate_ids {
+        let current_version = match study_version_readonly(&pool, id).await {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let already_up_to_date = read_verified_receipt(&dir, id).is_some_and(|(receipt, _)| {
+            let folder_matches = configured_folder
+                .as_deref()
+                .map(|f| receipt["folder"].as_str() == Some(f))
+                .unwrap_or(true);
+            folder_matches && receipt["version"].as_str() == Some(current_version.as_str())
+        });
+        if !already_up_to_date {
+            ids_to_sync.push(id);
+        }
     }
-    Ok(Json(json!({"status":"running"})))
+
+    if ids_to_sync.is_empty() {
+        return Ok(Json(json!({
+            "status": "verified",
+            "queued": 0,
+        })));
+    }
+
+    if let Ok(mut guard) = active_backup_ids().lock() {
+        for &id in &ids_to_sync {
+            guard.insert(id);
+        }
+    }
+    let queued_count = ids_to_sync.len();
+    let root = state.config.storage_root.clone();
+    tokio::spawn(async move {
+        let _batch = batch;
+        let mut failed = false;
+        for id in ids_to_sync {
+            let res = backup_study(&pool, &root, id).await;
+            if res.is_err() {
+                failed = true;
+            }
+            if let Ok(mut guard) = active_backup_ids().lock() {
+                guard.remove(&id);
+            }
+        }
+        if failed {
+            let _ = fs::write(dir.join("status"), "failed");
+        }
+    });
+    tracing::info!(admin_id = user.id, queued = queued_count, "Selective Drive backup started");
+    Ok(Json(json!({
+        "status": "running",
+        "queued": queued_count,
+    })))
 }
 
 pub async fn get_study_version(
@@ -463,10 +595,10 @@ pub async fn get_study_version(
     Ok(Json(json!({"study_id": study_id, "version": version})))
 }
 
-pub(crate) async fn study_version(
+async fn study_snapshot(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     study_id: i64,
-) -> Result<String, ApiError> {
+) -> Result<(String, Value), ApiError> {
     // Hold these locks through DELETE so concurrent changes cannot invalidate the receipt.
     sqlx::query(
         "LOCK TABLE imaging_series, imaging_study_patient_assignments, study_annotations,
@@ -482,421 +614,540 @@ pub(crate) async fn study_version(
           ARRAY(SELECT to_jsonb(r) FROM study_annotations r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
           ARRAY(SELECT to_jsonb(r) FROM annotation_snapshots r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
           ARRAY(SELECT to_jsonb(r) FROM study_implant_plans r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
-          ARRAY(SELECT to_jsonb(r) FROM derived_captures r WHERE r.study_id = s.id ORDER BY to_jsonb(r))
+          ARRAY(SELECT to_jsonb(r) FROM derived_captures r WHERE r.study_id = s.id ORDER BY to_jsonb(r)),
+          (SELECT to_jsonb(p) FROM xcore_patients p WHERE p.id = s.patient_id),
+          (SELECT jsonb_build_object(
+              'id', u.id,
+              'email', u.email,
+              'full_name', u.full_name,
+              'roles', u.roles
+           ) FROM xcore_users u WHERE u.id = s.dentist_id),
+          (SELECT to_jsonb(c) FROM xcore_clinics c WHERE c.id = s.clinic_id),
+          ARRAY(
+            SELECT DISTINCT to_jsonb(rep)
+            FROM xcore_analysis_case_items ci
+            JOIN xcore_analysis_reports rep ON rep.case_id = ci.case_id
+            WHERE ci.study_id = s.id
+            ORDER BY to_jsonb(rep)
+          )
         )::text FROM imaging_studies s WHERE s.id = $1",
     )
     .bind(study_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| ApiError::not_found("study_not_found", "Study not found"))?;
-    Ok(format!("{:x}", Sha256::digest(snapshot.as_bytes())))
+    let rows = serde_json::from_str(&snapshot).map_err(|_| blocked())?;
+    Ok((format!("{:x}", Sha256::digest(snapshot.as_bytes())), rows))
 }
 
-pub(crate) struct StagedStudyBackup {
-    study_id: i64,
-    folder: std::ffi::OsString,
-    version: String,
-    case_id: String,
-    pending_dir: PathBuf,
-    approved_dir: PathBuf,
-    queue_dir: PathBuf,
-    already_verified: bool,
+async fn study_version(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i64,
+) -> Result<String, ApiError> {
+    Ok(study_snapshot(tx, id).await?.0)
 }
 
-impl StagedStudyBackup {
-    pub(crate) fn discard_pending(&self) {
-        if !self.already_verified {
-            let _ = fs::remove_dir_all(&self.pending_dir);
+fn blocked() -> ApiError {
+    ApiError::conflict(
+        "study_backup_required",
+        "Study belum dihapus. Backup Drive untuk versi ini belum terverifikasi.",
+    )
+}
+
+fn default_case_id(id: i64) -> String {
+    let digest = format!("{:x}", Sha256::digest(format!("xcore-research-study:{id}").as_bytes()));
+    digest[..32].to_owned()
+}
+
+fn resolve_case_id(id: i64) -> String {
+    let dir = queue();
+    if let Some(parent) = dir.parent() {
+        let path = parent.join("approved/studies").join(format!("{id}.json"));
+        if let Ok(bytes) = fs::read(path) {
+            if let Ok(a) = serde_json::from_slice::<Value>(&bytes) {
+                let case = a["case"].as_str().unwrap_or_default();
+                if case.len() == 32
+                    && case
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return case.to_owned();
+                }
+            }
         }
     }
+    default_case_id(id)
 }
 
-/// When RESEARCH_DELETE_BACKUP_FOLDER_ID and RESEARCH_APPROVED_DIR are both configured,
-/// quickly snapshots the study's DB records and imaging files into a durable local pending
-/// directory (< 1s on local disk) so the HTTP DELETE can complete immediately while the
-/// actual Google Drive upload + hash verification runs in the background.
-pub(crate) async fn stage_study_backup_for_delete(
-    pool: &sqlx::PgPool,
-    storage_root: &Path,
-    study_id: i64,
-) -> Result<Option<StagedStudyBackup>, ApiError> {
-    let Some(folder) = std::env::var_os("RESEARCH_DELETE_BACKUP_FOLDER_ID") else {
-        return Ok(None);
-    };
-    let Some(approved) = approved_dir() else {
-        return Ok(None);
-    };
-    let queue_dir = queue();
-    if status_at(&queue_dir) == "offline" {
-        return Err(ApiError::service_unavailable(
-            "research_offline",
-            "Study belum dihapus karena layanan backup Google Drive tidak terhubung.",
-        ));
+// Retain only known numeric geometry. Never serialize arbitrary keys, strings or identifiers.
+#[cfg(test)]
+fn geometry(v: &Value) -> Value {
+    match v {
+        Value::Number(_) | Value::Bool(_) => v.clone(),
+        Value::Array(items) => Value::Array(items.iter().map(geometry).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| {
+                    matches!(
+                        k.as_str(),
+                        "series_number"
+                            | "slice_thickness"
+                            | "num_slices"
+                            | "slice_index"
+                            | "instance_number"
+                            | "frame_index"
+                            | "image_index"
+                            | "confidence_score"
+                            | "coordinates"
+                            | "annotations"
+                            | "feature_state"
+                            | "implants"
+                            | "nerve_canals"
+                            | "points"
+                            | "handles"
+                            | "position"
+                            | "direction"
+                            | "center"
+                            | "start"
+                            | "end"
+                            | "x"
+                            | "y"
+                            | "z"
+                            | "radius"
+                            | "diameter"
+                            | "length"
+                            | "angle"
+                            | "width"
+                            | "height"
+                            | "depth"
+                            | "rotation"
+                            | "scale"
+                            | "spacing"
+                            | "sliceIndex"
+                            | "distance"
+                            | "area"
+                            | "volume"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), geometry(v)))
+                .collect(),
+        ),
+        _ => Value::Null,
     }
+}
 
-    let mut tx = pool.begin().await?;
-    let version = study_version(&mut tx, study_id).await?;
-    let case_id = format!(
-        "{:x}",
-        Sha256::digest(format!("study:{study_id}").as_bytes())
-    )[..32]
-        .to_string();
+fn safe_path(root: &Path, rel: &str) -> std::io::Result<PathBuf> {
+    let mut p = root.to_owned();
+    for c in Path::new(rel).components() {
+        let Component::Normal(part) = c else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        p.push(part);
+        if p.symlink_metadata()?.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    if p == root {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(p)
+}
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let e = entry?;
+        if matches!(e.file_name().to_str(), Some(".xcore-cache" | ".DS_Store")) {
+            continue;
+        }
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            collect(&e.path(), out)?
+        } else if kind.is_file() {
+            out.push(e.path())
+        } else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(())
+}
+fn media(root: &Path, rows: &Value) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = vec![];
+    collect(
+        &safe_path(root, rows[0]["folder_name"].as_str().unwrap_or_default())?,
+        &mut paths,
+    )?;
+    if paths.is_empty() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    for capture in rows[6].as_array().into_iter().flatten() {
+        let key = capture["storage_key"].as_str().unwrap_or_default();
+        paths.push(safe_path(&safe_path(root, "captures")?, key)?);
+    }
+    paths.sort();
+    Ok(paths)
+}
+fn sanitize_drive_folder_name(raw: &str, fallback_id: i64) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ' ') {
+            cleaned.push(ch);
+        } else {
+            cleaned.push('_');
+        }
+    }
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "_");
+    }
+    let trimmed = cleaned.trim().trim_matches(|c| c == '.' || c == '-' || c == ' ');
+    let candidate = if trimmed.is_empty() || !trimmed.as_bytes()[0].is_ascii_alphanumeric() {
+        format!("study_{fallback_id}")
+    } else {
+        trimmed.chars().take(120).collect::<String>()
+    };
+    candidate.trim_end().to_owned()
+}
 
-    if receipt_matches(&queue_dir, study_id, &folder, &version) {
-        tx.rollback().await?;
-        return Ok(Some(StagedStudyBackup {
-            study_id,
-            folder,
-            version,
-            case_id,
-            pending_dir: approved.join("_pending"),
-            approved_dir: approved,
-            queue_dir,
-            already_verified: true,
+fn sanitize_archive_segment(raw: &str, index: usize) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    while out.contains("..") {
+        out = out.replace("..", "_");
+    }
+    let trimmed = out.trim_matches('.');
+    if trimmed.is_empty() || !trimmed.as_bytes()[0].is_ascii_alphanumeric() {
+        format!("file_{index:06}.bin")
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn study_drive_folder_name(rows: &Value, study_id: i64) -> String {
+    let study = &rows[0];
+    let preferred = study["original_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| study["description"].as_str().filter(|s| !s.trim().is_empty()))
+        .or_else(|| study["folder_name"].as_str().filter(|s| !s.trim().is_empty()))
+        .unwrap_or("");
+    let suffix = format!("__{study_id}");
+    let base = sanitize_drive_folder_name(preferred, study_id);
+    if base.ends_with(&suffix) {
+        return base;
+    }
+    let max_base = 128usize.saturating_sub(suffix.len());
+    let truncated: String = base.chars().take(max_base).collect();
+    format!("{}{}", truncated.trim_end(), suffix)
+}
+
+fn package(
+    stage: &Path,
+    root: &Path,
+    rows: &Value,
+    study_id: i64,
+    case: &str,
+    version: &str,
+    folder: &str,
+) -> std::io::Result<Vec<String>> {
+    let study = &rows[0];
+    let study_folder = safe_path(root, study["folder_name"].as_str().unwrap_or_default())?;
+    let paths = media(root, rows)?;
+    let mut files = BTreeMap::new();
+    let mut hashes = vec![];
+    let mut file_index = vec![];
+    let mut used_paths = std::collections::HashSet::new();
+
+    for (i, path) in paths.iter().enumerate() {
+        let rel = path
+            .strip_prefix(&study_folder)
+            .ok()
+            .and_then(|p| p.to_str())
+            .map(|s| {
+                s.split('/')
+                    .enumerate()
+                    .map(|(j, seg)| sanitize_archive_segment(seg, i + j))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_else(|| {
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| sanitize_archive_segment(s, i))
+                    .unwrap_or_else(|| format!("capture-{i:06}.bin"));
+                format!("captures/{fname}")
+            });
+        let mut rel_path = rel.clone();
+        if !used_paths.insert(rel_path.clone()) {
+            rel_path = format!("dup_{i:06}_{rel}");
+            used_paths.insert(rel_path.clone());
+        }
+        let key = format!("{case}/images/{rel_path}");
+        let hash = copy_and_hash_file(path, &stage.join(&key))?;
+        let bytes = path.metadata()?.len();
+        hashes.push(hash.clone());
+        files.insert(key, hash.clone());
+        file_index.push(json!({
+            "name": rel_path,
+            "bytes": bytes,
+            "sha256": hash,
         }));
     }
 
-    let bundle: Option<(String, Option<String>, Option<String>, Value, Value, Value, Value, Value, Value, Value)> = sqlx::query_as(
-        r#"
-        SELECT
-          s.folder_name,
-          s.original_name,
-          (SELECT p.full_name FROM xcore_patients p WHERE p.id = s.patient_id) AS patient_full_name,
-          jsonb_build_object(
-            'uploaded_folder_name', s.original_name,
-            'patient_name', COALESCE(
-              (SELECT p.full_name FROM xcore_patients p WHERE p.id = s.patient_id),
-              NULLIF(TRIM(s.metadata->>'patientName'), ''),
-              NULLIF(TRIM(s.metadata->>'patient_name'), ''),
-              NULLIF(TRIM(s.original_name), '')
-            ),
-            'patient', (SELECT to_jsonb(p) FROM xcore_patients p WHERE p.id = s.patient_id),
-            'owner', (
-              SELECT jsonb_build_object(
-                'id', u.id,
-                'full_name', u.full_name,
-                'email', u.email,
-                'roles', u.roles,
-                'title', u.title,
-                'specialization', u.specialization,
-                'str_number', u.str_number,
-                'nidn', u.nidn,
-                'nim', u.nim
-              )
-              FROM xcore_users u WHERE u.id = s.dentist_id
-            ),
-            'clinic', (SELECT to_jsonb(cl) FROM xcore_clinics cl WHERE cl.id = s.clinic_id),
-            'study', to_jsonb(s),
-            'exported_at', now()
-          ) AS case_doc,
-          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM imaging_series r WHERE r.study_id = s.id), '[]'::jsonb) AS series_doc,
-          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.created_at, r.id) FROM study_annotations r WHERE r.study_id = s.id), '[]'::jsonb) AS annotations_doc,
-          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.snapshot_at, r.id) FROM annotation_snapshots r WHERE r.study_id = s.id), '[]'::jsonb) AS snapshots_doc,
-          COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM study_implant_plans r WHERE r.study_id = s.id), '[]'::jsonb) AS plans_doc,
-          jsonb_build_object(
-            'cases', COALESCE((
-              SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id)
-              FROM xcore_analysis_cases c
-              WHERE c.id IN (
-                SELECT ci.case_id FROM xcore_analysis_case_items ci WHERE ci.study_id = s.id
-                UNION
-                SELECT sa.analysis_case_id FROM student_supervisor_approvals sa
-                WHERE sa.study_id = s.id AND sa.analysis_case_id IS NOT NULL
-              )
-            ), '[]'::jsonb),
-            'case_items', COALESCE((SELECT jsonb_agg(to_jsonb(ci) ORDER BY ci.id) FROM xcore_analysis_case_items ci WHERE ci.study_id = s.id), '[]'::jsonb),
-            'reports', COALESCE((
-              SELECT jsonb_agg(to_jsonb(rp) ORDER BY rp.id)
-              FROM xcore_analysis_reports rp
-              WHERE rp.case_id IN (
-                SELECT ci.case_id FROM xcore_analysis_case_items ci WHERE ci.study_id = s.id
-                UNION
-                SELECT sa.analysis_case_id FROM student_supervisor_approvals sa
-                WHERE sa.study_id = s.id AND sa.analysis_case_id IS NOT NULL
-              )
-            ), '[]'::jsonb)
-          ) AS reports_doc,
-          jsonb_build_object(
-            'captures', COALESCE((SELECT jsonb_agg(to_jsonb(dc) ORDER BY dc.id) FROM derived_captures dc WHERE dc.study_id = s.id), '[]'::jsonb),
-            'patient_assignments', COALESCE((SELECT jsonb_agg(to_jsonb(pa) ORDER BY pa.id) FROM imaging_study_patient_assignments pa WHERE pa.study_id = s.id), '[]'::jsonb),
-            'student_approvals', COALESCE((SELECT jsonb_agg(to_jsonb(sa) ORDER BY sa.id) FROM student_supervisor_approvals sa WHERE sa.study_id = s.id), '[]'::jsonb),
-            'shares', COALESCE((SELECT jsonb_agg(to_jsonb(sh) ORDER BY sh.id) FROM study_dentist_shares sh WHERE sh.study_id = s.id), '[]'::jsonb)
-          ) AS features_doc
-        FROM imaging_studies s
-        WHERE s.id = $1
-        "#,
-    )
-    .bind(study_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let capture_keys: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT storage_key FROM derived_captures WHERE study_id = $1 AND storage_key <> ''",
-    )
-    .bind(study_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.rollback().await?;
-
-    let Some((
-        folder_name,
-        original_name,
-        patient_full_name,
-        case_doc,
-        series_doc,
-        annotations_doc,
-        snapshots_doc,
-        plans_doc,
-        reports_doc,
-        features_doc,
-    )) = bundle
-    else {
-        return Err(ApiError::not_found("study_not_found", "Study not found"));
-    };
-
-    let preferred_name = original_name
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or(patient_full_name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty()))
-        .unwrap_or("");
-    let drive_folder_name = sanitize_drive_folder_name(preferred_name, study_id);
-
-    let batch_id = Uuid::new_v4().simple().to_string();
-    let pending_dir = approved.join("_pending").join(&batch_id);
-    let pending_clone = pending_dir.clone();
-    let storage_clone = storage_root.to_path_buf();
-    let version_clone = version.clone();
-    let case_id_clone = case_id.clone();
-
-    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let case_dir = pending_clone.join(&case_id_clone);
-        fs::create_dir_all(&case_dir)?;
-
-        let mut files: BTreeMap<String, String> = BTreeMap::new();
-        let json_entries = [
-            ("metadata/case.json", case_doc),
-            ("metadata/series.json", series_doc),
-            ("metadata/annotations.json", annotations_doc),
-            ("metadata/snapshots.json", snapshots_doc),
-            ("metadata/plans.json", plans_doc),
-            ("metadata/reports.json", reports_doc),
-            ("metadata/features.json", features_doc),
-        ];
-        for (name, doc) in json_entries {
-            let bytes = serde_json::to_vec_pretty(&doc)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let digest = write_hashed_bytes(&case_dir.join(name), &bytes)?;
-            files.insert(format!("{case_id_clone}/{name}"), digest);
-        }
-
-        let mut used_paths: HashSet<String> = HashSet::new();
-        let mut all_media: Vec<(PathBuf, String)> = Vec::new();
-
-        if !folder_name.trim().is_empty() {
-            if let Some(study_src) = resolve_safe_subpath(&storage_clone, folder_name.trim()) {
-                let mut found = Vec::new();
-                collect_study_files(&study_src, &[String::from("images")], &mut found)?;
-                for (src_path, segments) in found {
-                    let rel = unique_rel_path(&mut used_paths, &segments);
-                    all_media.push((src_path, rel));
-                }
-            }
-        }
-
-        let captures_root = storage_clone.join("captures");
-        for key in capture_keys {
-            if let Some(src_path) = resolve_safe_subpath(&captures_root, key.trim()) {
-                if src_path.is_file() {
-                    let mut segments = vec![String::from("images"), String::from("captures")];
-                    for comp in Path::new(key.trim()).components() {
-                        if let Component::Normal(part) = comp {
-                            segments.push(sanitize_segment(&part.to_string_lossy()));
-                        }
-                    }
-                    let rel = unique_rel_path(&mut used_paths, &segments);
-                    all_media.push((src_path, rel));
-                }
-            }
-        }
-
-        if all_media.is_empty() {
-            let rel = "images/no_source_files.json";
-            let bytes = br#"{"note":"no_source_files_on_disk"}"#;
-            let digest = write_hashed_bytes(&case_dir.join(rel), bytes)?;
-            files.insert(format!("{case_id_clone}/{rel}"), digest);
-        } else if all_media.len() > 10 {
-            // Multi-slice CBCT studies upload 10-30x faster to Google Drive as a single lossless .zip.
-            let zip_rel = "images/study_images.zip";
-            let (zip_digest, index) = pack_files_as_zip(&case_dir.join(zip_rel), &all_media)?;
-            files.insert(format!("{case_id_clone}/{zip_rel}"), zip_digest);
-            let idx_rel = "images/file_index.json";
-            let idx_bytes = serde_json::to_vec_pretty(&index)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let idx_digest = write_hashed_bytes(&case_dir.join(idx_rel), &idx_bytes)?;
-            files.insert(format!("{case_id_clone}/{idx_rel}"), idx_digest);
-        } else {
-            for (src_path, rel) in all_media {
-                let digest = copy_and_hash_file(&src_path, &case_dir.join(&rel))?;
-                files.insert(format!("{case_id_clone}/{rel}"), digest);
-            }
-        }
-
-        let mut studies_map = serde_json::Map::new();
-        studies_map.insert(
-            study_id.to_string(),
-            json!({ "case": case_id_clone, "version": version_clone }),
-        );
-        let release = json!({
-            "approved": true,
-            "deidentified": true,
-            "batch": batch_id,
-            "folder_name": drive_folder_name,
-            "files": files,
-            "studies": studies_map,
-        });
-        let release_bytes = serde_json::to_vec_pretty(&release)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        write_hashed_bytes(&pending_clone.join("release.json"), &release_bytes)?;
-        Ok(())
-    })
-    .await
-    .map_err(|_| ApiError::internal("Gagal menyiapkan paket backup studi."))?
-    .map_err(|err| {
-        let _ = fs::remove_dir_all(&pending_dir);
-        tracing::error!(study_id, error = %err, "Failed staging study backup for background Drive upload");
-        ApiError::internal("Gagal menyiapkan berkas backup studi ke Google Drive.")
-    })?;
-
-    Ok(Some(StagedStudyBackup {
-        study_id,
-        folder,
-        version,
-        case_id,
-        pending_dir,
-        approved_dir: approved,
-        queue_dir,
-        already_verified: false,
+    let index_key = format!("{case}/images/file_index.json");
+    let index_bytes = serde_json::to_vec_pretty(&json!({
+        "study_id": study_id,
+        "file_count": file_index.len(),
+        "files": file_index,
     }))
-}
+    .unwrap_or_else(|_| b"{}".to_vec());
+    files.insert(
+        index_key.clone(),
+        write_hashed_bytes(&stage.join(index_key), &index_bytes)?,
+    );
 
-/// Runs the Google Drive upload + checksum verification in the background after the user's
-/// DELETE request has already returned cleanly. Preserves local staging if upload fails.
-pub(crate) fn spawn_background_drive_upload(staged: StagedStudyBackup) {
-    if staged.already_verified {
-        return;
-    }
-    tokio::spawn(async move {
-        let _guard = auto_export_lock().lock().await;
-        let study_id = staged.study_id;
+    hashes.sort();
 
-        // Wait for any previous worker transfer to finish before publishing approved/release.json.
-        let pre_wait = Instant::now();
-        while staged.queue_dir.join("request").exists() {
-            if pre_wait.elapsed() > Duration::from_secs(1800) {
-                tracing::error!(
-                    study_id,
-                    "Background Drive backup timed out waiting for queue; staged copy preserved"
-                );
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-
-        let live_case_dir = staged.approved_dir.join(&staged.case_id);
-        let live_release = staged.approved_dir.join("release.json");
-        let pending_case_dir = staged.pending_dir.join(&staged.case_id);
-        let pending_release = staged.pending_dir.join("release.json");
-
-        if live_case_dir.exists() {
-            let _ = fs::remove_dir_all(&live_case_dir);
-        }
-        if let Err(err) = fs::rename(&pending_case_dir, &live_case_dir) {
-            tracing::error!(study_id, error = %err, "Failed activating staged case dir for Drive worker");
-            return;
-        }
-        if let Err(err) = fs::rename(&pending_release, &live_release) {
-            let _ = fs::rename(&live_case_dir, &pending_case_dir);
-            tracing::error!(study_id, error = %err, "Failed activating staged release.json for Drive worker");
-            return;
-        }
-
-        if let Err(err) = fs::File::create_new(staged.queue_dir.join("request")) {
-            if err.kind() != std::io::ErrorKind::AlreadyExists {
-                let _ = fs::rename(&live_case_dir, &pending_case_dir);
-                let _ = fs::rename(&live_release, &pending_release);
-                tracing::error!(study_id, error = %err, "Failed queuing Drive backup request");
-                return;
-            }
-        }
-        tracing::info!(study_id, "Background Drive backup queued to worker");
-
-        let started = Instant::now();
-        while staged.queue_dir.join("request").exists() {
-            if started.elapsed() > Duration::from_secs(1800) {
-                tracing::error!(study_id, "Background Drive backup wait exceeded 30m");
-                return;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-
-        if receipt_matches(&staged.queue_dir, study_id, &staged.folder, &staged.version) {
-            let _ = fs::remove_file(&live_release);
-            let _ = fs::remove_dir_all(&live_case_dir);
-            let _ = fs::remove_dir_all(&staged.pending_dir);
-            tracing::info!(
-                study_id,
-                elapsed_s = started.elapsed().as_secs(),
-                "Background Drive backup verified and local staging cleaned up"
-            );
-        } else {
-            // Keep staged files safe in _pending so nothing is lost if Drive failed transiently.
-            let _ = fs::rename(&live_case_dir, &pending_case_dir);
-            let _ = fs::rename(&live_release, &pending_release);
-            let last_status =
-                fs::read_to_string(staged.queue_dir.join("status")).unwrap_or_default();
-            tracing::error!(
-                study_id,
-                worker_status = %last_status.trim(),
-                "Background Drive backup did not verify; local staged copy preserved in _pending"
-            );
-        }
+    let case_doc = json!({
+        "case": case,
+        "study_id": study_id,
+        "version": version,
+        "exported_at": chrono::Utc::now().to_rfc3339(),
+        "study": study,
+        "patient": rows.get(7).cloned().unwrap_or(Value::Null),
+        "patient_assignments": rows.get(2).cloned().unwrap_or_else(|| json!([])),
+        "owner": rows.get(8).cloned().unwrap_or(Value::Null),
+        "clinic": rows.get(9).cloned().unwrap_or(Value::Null),
     });
+    let reports_doc = json!({
+        "analysis_reports": rows.get(10).cloned().unwrap_or_else(|| json!([])),
+        "typed_report": study.get("metadata").and_then(|m| m.get("typedReport")).cloned().unwrap_or(Value::Null),
+        "study_metadata_reports": study.get("metadata").and_then(|m| m.get("reports")).cloned().unwrap_or(Value::Null),
+    });
+    let features_doc = json!({
+        "study_metadata": study.get("metadata").cloned().unwrap_or_else(|| json!({})),
+        "derived_captures": rows.get(6).cloned().unwrap_or_else(|| json!([])),
+    });
+
+    for (name, data) in [
+        ("case", case_doc),
+        ("series", rows.get(1).cloned().unwrap_or_else(|| json!([]))),
+        ("annotations", rows.get(3).cloned().unwrap_or_else(|| json!([]))),
+        ("snapshots", rows.get(4).cloned().unwrap_or_else(|| json!([]))),
+        ("plans", rows.get(5).cloned().unwrap_or_else(|| json!([]))),
+        ("reports", reports_doc),
+        ("features", features_doc),
+    ] {
+        let key = format!("{case}/metadata/{name}.json");
+        let pretty = serde_json::to_vec_pretty(&data).unwrap_or_else(|_| data.to_string().into_bytes());
+        files.insert(key.clone(), write_hashed_bytes(&stage.join(key), &pretty)?);
+    }
+
+    let id = study_id.to_string();
+    let folder_name = study_drive_folder_name(rows, study_id);
+    let release = json!({
+        "approved": true,
+        "deidentified": true,
+        "folder": folder,
+        "folder_name": folder_name,
+        "batch": case,
+        "files": files,
+        "studies": { (id): { "case": case, "version": version } },
+    });
+    let release_bytes = serde_json::to_vec_pretty(&release).unwrap_or_else(|_| release.to_string().into_bytes());
+    write_hashed_bytes(&stage.join("release.json"), &release_bytes)?;
+    Ok(hashes)
 }
 
-pub(crate) async fn require_verified_study(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    study_id: i64,
+pub(crate) struct Verified {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+    case: String,
+    folder: String,
+    version: String,
+}
+impl Verified {
+    pub(crate) async fn recheck(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: i64,
+    ) -> Result<(), ApiError> {
+        if study_version(tx, id).await? != self.version {
+            return Err(blocked());
+        }
+        let receipt: Value = serde_json::from_slice(
+            &fs::read(queue().join(format!("verified-study-{id}.json"))).map_err(|_| blocked())?,
+        )
+        .map_err(|_| blocked())?;
+        if receipt["version"] != self.version
+            || receipt["folder"] != self.folder
+            || receipt["case"] != self.case
+        {
+            return Err(blocked());
+        }
+        Ok(())
+    }
+}
+
+/// Stages a complete self-contained backup package (full DB metadata, annotations,
+/// segmentations, snapshots, implant/nerve plans, reports, and original imaging files)
+/// into the local research queue so the user's DELETE returns immediately while
+/// `worker.py` uploads and verifies it to Google Drive in the background.
+pub(crate) async fn queue_study_backup_for_delete(
+    pool: &sqlx::PgPool,
+    root: &Path,
+    id: i64,
 ) -> Result<(), ApiError> {
-    let Some(folder) = std::env::var_os("RESEARCH_DELETE_BACKUP_FOLDER_ID") else {
+    let _guard = auto_export_lock().lock().await;
+    let dir = queue();
+    let Ok(folder) = std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID") else {
         return Ok(());
     };
-    let dir = queue();
+    if folder.trim().is_empty() {
+        return Ok(());
+    }
     if status_at(&dir) == "offline" {
         return Err(ApiError::service_unavailable(
             "research_offline",
-            "Study belum dihapus karena layanan backup tidak terhubung.",
+            "Study belum dihapus. Worker Google Drive tidak aktif.",
         ));
     }
-    let version = study_version(tx, study_id).await?;
-    if receipt_matches(&dir, study_id, &folder, &version) {
-        return Ok(());
+    let mut tx = pool.begin().await?;
+    let (version, rows) = study_snapshot(&mut tx, id).await?;
+    tx.rollback().await?;
+    let case = resolve_case_id(id);
+    let job = Uuid::new_v4().simple().to_string();
+    let stage = dir.join(format!("stage-{job}"));
+    let ready = dir.join(format!("job-{job}"));
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        fs::create_dir(&stage).map_err(|_| blocked())?;
+        let result = package(&stage, &root, &rows, id, &case, &version, &folder)
+            .and_then(|_| fs::rename(&stage, &ready));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(stage);
+        }
+        result.map_err(|_| blocked())
+    })
+    .await
+    .map_err(|_| blocked())??;
+    tracing::info!(study_id = id, job = %job, "Queued complete study backup for background Drive upload");
+    Ok(())
+}
+
+pub(crate) async fn backup_study(
+    pool: &sqlx::PgPool,
+    root: &Path,
+    id: i64,
+) -> Result<Verified, ApiError> {
+    let guard = auto_export_lock().lock().await;
+    let dir = queue();
+    let folder = std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID").map_err(|_| blocked())?;
+    if status_at(&dir) == "offline" {
+        return Err(ApiError::service_unavailable(
+            "research_offline",
+            "Study belum dihapus. Worker Google Drive tidak aktif.",
+        ));
     }
-    match fs::File::create_new(dir.join("request")) {
-        Ok(_) => (),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-        Err(_) => return Err(ApiError::internal("Research queue unavailable")),
+    let mut tx = pool.begin().await?;
+    let (version, rows) = study_snapshot(&mut tx, id).await?;
+    tx.rollback().await?;
+    let case = resolve_case_id(id);
+    let job = Uuid::new_v4().simple().to_string();
+    let stage = dir.join(format!("stage-{job}"));
+    let ready = dir.join(format!("job-{job}"));
+    let done = dir.join(format!("done-{job}"));
+    let source = root.to_owned();
+    let original = rows.clone();
+    let root = root.to_owned();
+    let case_for_pkg = case.clone();
+    let version_for_pkg = version.clone();
+    let dest = folder.clone();
+    let packaged_hashes = tokio::task::spawn_blocking(move || {
+        fs::create_dir(&stage).map_err(|_| blocked())?;
+        let result = package(
+            &stage,
+            &root,
+            &rows,
+            id,
+            &case_for_pkg,
+            &version_for_pkg,
+            &dest,
+        )
+        .and_then(|hashes| fs::rename(&stage, &ready).map(|_| hashes));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(stage);
+        }
+        result.map_err(|_| blocked())
+    })
+    .await
+    .map_err(|_| blocked())??;
+    let start = Instant::now();
+    loop {
+        if let Ok(result) = fs::read_to_string(&done) {
+            let _ = fs::remove_file(&done);
+            if result != "verified" {
+                return Err(blocked());
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(3600) || status_at(&dir) == "offline" {
+            return Err(blocked());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    Err(ApiError::conflict(
-        "study_backup_required",
-        "Study belum dihapus. Backup versi ini harus terverifikasi sebelum mencoba lagi.",
-    ))
+    // The database version cannot detect direct file replacements during upload.
+    let hashes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+        let mut hashes = vec![];
+        for path in media(&source, &original)? {
+            let mut file = fs::File::open(path)?;
+            let mut digest = Sha256::new();
+            std::io::copy(&mut file, &mut digest)?;
+            hashes.push(format!("{:x}", digest.finalize()));
+        }
+        hashes.sort();
+        Ok(hashes)
+    })
+    .await
+    .map_err(|_| blocked())?
+    .map_err(|_| blocked())?;
+    if hashes != packaged_hashes {
+        return Err(blocked());
+    }
+    Ok(Verified {
+        _guard: guard,
+        case,
+        folder,
+        version,
+    })
+}
+pub async fn manual_backup(
+    State(state): State<crate::AppState>,
+    user: AuthenticatedUser,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    require_platform_admin(&user)?;
+    let pool = state.require_db()?;
+    let backup = backup_study(pool, &state.config.storage_root, id).await?;
+    let mut tx = pool.begin().await?;
+    backup.recheck(&mut tx, id).await?;
+    tx.rollback().await?;
+    Ok(Json(json!({"status":"verified"})))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_excludes_identifiers_and_free_text() {
+        let input = json!({"id":57,"patient_name":"sample","coordinates":[{"x":1,"label":"secret","y":2}],"email":"a","metadata":{"id":2}});
+        assert_eq!(geometry(&input), json!({"coordinates":[{"x":1,"y":2}]}));
+    }
 
     #[test]
     fn pack_files_as_zip_produces_valid_lossless_archive() {

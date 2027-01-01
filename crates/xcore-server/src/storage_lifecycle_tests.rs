@@ -140,66 +140,61 @@ async fn synthetic_image_lifecycle() {
         .await
         .unwrap();
     assert_eq!(first, reopened);
-    if let (Ok(queue), Ok(drive_folder)) = (
-        std::env::var("RESEARCH_QUEUE_DIR"),
-        std::env::var("RESEARCH_DELETE_BACKUP_FOLDER_ID"),
-    ) {
-        let queue = std::path::Path::new(&queue);
-        fs::write(queue.join("heartbeat"), "").unwrap();
-        let delete_url = format!("{url}/x-core/studies/{id}");
-        let blocked = client
-            .delete(&delete_url)
-            .bearer_auth(&token)
-            .send()
+    let queue = std::path::PathBuf::from(std::env::var("RESEARCH_QUEUE_DIR").unwrap());
+    let tmp = queue.parent().unwrap();
+    assert!(tmp
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("study-backup-test."));
+    let url_admin = format!("{url}/admin/storage/research-backup/studies/{id}");
+    let receipt = queue.join(format!("verified-study-{id}.json"));
+    for role in ["dentist", "student", "platform_admin"] {
+        sqlx::query("UPDATE xcore_users SET roles=ARRAY[$1]::text[] WHERE email=$2")
+            .bind(role)
+            .bind(email)
+            .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT);
-        assert_eq!(
-            blocked.json::<Value>().await.unwrap()["code"],
-            "study_backup_required"
-        );
-        assert!(queue.join("request").is_file());
+        if role != "platform_admin" {
+            let denied = client
+                .post(format!("{url_admin}/backup"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+    }
+    for round in 0..2 {
         assert!(folder.exists());
-
-        let mut tx = pool.begin().await.unwrap();
-        let version = crate::admin_research::study_version(&mut tx, id)
+        if round == 0 {
+            for _ in 0..2 {
+                let resp = client
+                    .post(format!("{url_admin}/backup"))
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(resp.json::<Value>().await.unwrap()["status"], "verified");
+                assert!(folder.exists());
+            }
+            fs::copy(&receipt, tmp.join("first.json")).unwrap();
+            sqlx::query(
+                "UPDATE imaging_studies SET description='synthetic new version' WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&pool)
             .await
             .unwrap();
-        tx.rollback().await.unwrap();
-        let receipt = queue.join(format!("verified-study-{id}.json"));
-        fs::write(
-            &receipt,
-            json!({"folder": drive_folder, "version": version}).to_string(),
-        )
-        .unwrap();
-
-        sqlx::query(
-            "UPDATE imaging_studies SET description = 'synthetic new version' WHERE id = $1",
-        )
-        .bind(id)
+        }
+    }
+    sqlx::query("UPDATE xcore_users SET roles=ARRAY['student']::text[] WHERE email=$1")
+        .bind(email)
         .execute(&pool)
         .await
         .unwrap();
-        let blocked = client
-            .delete(&delete_url)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(blocked.status(), reqwest::StatusCode::CONFLICT);
-        assert!(folder.exists());
-        let mut tx = pool.begin().await.unwrap();
-        let latest = crate::admin_research::study_version(&mut tx, id)
-            .await
-            .unwrap();
-        tx.rollback().await.unwrap();
-        assert_ne!(latest, version);
-        fs::write(
-            receipt,
-            json!({"folder": drive_folder, "version": latest}).to_string(),
-        )
-        .unwrap();
-    }
     client
         .delete(format!("{url}/x-core/studies/{id}"))
         .bearer_auth(token)

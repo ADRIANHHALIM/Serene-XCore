@@ -461,12 +461,8 @@ pub async fn delete_study_safely(
         ));
     }
 
-    let staged_backup = crate::admin_research::stage_study_backup_for_delete(
-        pool,
-        &state.config.storage_root,
-        study_id,
-    )
-    .await?;
+    crate::admin_research::queue_study_backup_for_delete(pool, &state.config.storage_root, study_id)
+        .await?;
 
     let mut tx = pool.begin().await?;
 
@@ -478,15 +474,8 @@ pub async fn delete_study_safely(
     .await?;
 
     let Some((folder_name, size_in_bytes, owner_dentist_id)) = study_row else {
-        if let Some(staged) = staged_backup {
-            staged.discard_pending();
-        }
         return Err(ApiError::not_found("study_not_found", "Study not found"));
     };
-
-    if staged_backup.is_none() {
-        crate::admin_research::require_verified_study(&mut tx, study_id).await?;
-    }
 
     // Snapshot derived captures before cascading delete so we can remove orphaned blobs safely
     let study_captures: Vec<(String, i64, i64)> = sqlx::query_as(
@@ -501,9 +490,6 @@ pub async fn delete_study_safely(
         .execute(&mut *tx)
         .await
         .map_err(|err| {
-            if let Some(ref staged) = staged_backup {
-                staged.discard_pending();
-            }
             if let sqlx::Error::Database(ref db_err) = err {
                 if db_err.code().as_deref() == Some("23503") {
                     return ApiError::conflict(
@@ -574,10 +560,6 @@ pub async fn delete_study_safely(
     .await?;
 
     tx.commit().await?;
-
-    if let Some(staged) = staged_backup {
-        crate::admin_research::spawn_background_drive_upload(staged);
-    }
 
     let (updated, removed_count, released_bytes) =
         run_deletion_job(pool, &state.config.storage_root, job_id).await?;

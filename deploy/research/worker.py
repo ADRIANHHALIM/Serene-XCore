@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import shutil
+import zipfile
 
 ROOT = Path(os.environ.get("RESEARCH_WORKER_ROOT", "/"))
 QUEUE = ROOT / "queue"
@@ -63,10 +65,6 @@ def snapshot(root, release, target, flatten_single_case=False):
         has_metadata_dir = {f"metadata/{r}" for r in REQUIRED} <= names
         validate((has_root or has_metadata_dir) and any(n.startswith("images/") for n in names))
     manifest_doc = {"batch": release["batch"], "files": manifest_files}
-    if "folder_name" in release:
-        manifest_doc["folder_name"] = validate_folder_name(release["folder_name"])
-    if "studies" in release:
-        manifest_doc["studies"] = release["studies"]
     (target / "manifest.json").write_text(json.dumps(manifest_doc, indent=2, sort_keys=True))
 
 
@@ -84,29 +82,59 @@ def approved_studies(release):
     return studies
 
 
-def transfer():
-    approval = SOURCE / "release.json"
+def review_job(release, target, folder, flatten_single_case=False):
+    studies = approved_studies(release)
+    validate(len(studies) == 1 and release["folder"] == folder)
+    study, mapping = next(iter(studies.items()))
+    validate(mapping["case"] == release["batch"])
+    has_media = False
+    for name in release["files"]:
+        case, path = name.split("/", 1)
+        validate(case == mapping["case"])
+        if path in REQUIRED or (path.startswith("metadata/") and path[len("metadata/"):] in REQUIRED):
+            continue
+        if path.startswith("images/"):
+            has_media = True
+            local_rel = path if flatten_single_case else name
+            if path.endswith(".zip"):
+                with zipfile.ZipFile(target / local_rel) as archive:
+                    validate(len(archive.infolist()) > 0)
+            continue
+        raise ValueError("Unexpected file in release: " + path)
+    validate(has_media)
+    return None, None
+
+
+def transfer(source=SOURCE):
+    approval = source / "release.json"
     if not approval.exists():
         return "empty"
     validate(not approval.is_symlink())
     raw = approval.read_bytes()
     release = json.loads(raw)
-    named_folder = validate_folder_name(release["folder_name"]) if "folder_name" in release else None
+    folder_name = validate_folder_name(release["folder_name"]) if "folder_name" in release else None
+    flatten = folder_name is not None
     with tempfile.TemporaryDirectory(dir=ROOT / "scratch") as temp:
-        snapshot(SOURCE, release, Path(temp), flatten_single_case=bool(named_folder))
+        snapshot(source, release, Path(temp), flatten_single_case=flatten)
         studies = approved_studies(release)
         validate(approval.read_bytes() == raw)
         folder = os.environ["RESEARCH_FOLDER_ID"]
         validate(re.fullmatch(r"[A-Za-z0-9_-]{10,128}", folder))
-        if named_folder:
-            remote = "research:" + named_folder
+        review, reviewed = (
+            review_job(release, Path(temp), folder, flatten_single_case=flatten)
+            if source != SOURCE
+            else (approval, raw)
+        )
+        if folder_name is not None:
+            remote = "research:" + folder_name
         else:
             remote = "research:" + release["batch"] + "-" + hashlib.sha256((Path(temp) / "manifest.json").read_bytes()).hexdigest()
 
         def drive(action, *args):
             subprocess.run(["rclone", action, *args, "--config", str(CONFIG),
                             "--drive-root-folder-id", folder, "--drive-skip-shortcuts",
-                            "--timeout", "60s", "--retries", "3",
+                            "--timeout", "60s", "--retries", "3", "--checkers", "2",
+                            "--transfers", "2", "--tpslimit", "4",
                             "--low-level-retries", "3"], check=True, timeout=86400,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL)
@@ -121,22 +149,34 @@ def transfer():
             receipt_path = QUEUE / receipt_name
             if receipt_path.exists():
                 previous = json.loads(receipt_path.read_text())
-                validate(previous["folder"] == folder and previous["case"] == mapping["case"])
-                if not named_folder:
-                    validate(re.fullmatch(r"research:[a-f0-9]{32}-[a-f0-9]{64}", previous["remote"]))
-                if previous["version"] == mapping["version"] and not named_folder:
-                    validate(previous["remote"] == remote)
+                if previous.get("folder") != folder or previous.get("case") != mapping["case"]:
+                    previous = None
             receipt = {"remote": remote, "folder": folder, **mapping}
-            if named_folder:
-                receipt["folder_name"] = named_folder
 
-        if named_folder:
-            drive("sync", temp, remote, "--checksum", "--drive-use-trash=true")
-        elif not previous or previous["remote"] != remote:
-            drive("copy", temp, remote, "--immutable", "--checksum")
-        drive("check", temp, remote, "--download")
+        if review is not None:
+            validate(review.read_bytes() == reviewed)
+        same_verified = bool(
+            previous
+            and previous.get("remote") == remote
+            and previous.get("version") == (next(iter(studies.values()))["version"] if dedicated else None)
+        )
+        if not same_verified:
+            if folder_name is not None:
+                drive("sync", temp, remote, "--checksum", "--drive-use-trash=true")
+            else:
+                drive("copy", temp, remote, "--immutable", "--checksum")
+        for attempt in range(3):
+            try:
+                drive("check", temp, remote, "--download")
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 2:
+                    raise
+                time.sleep(5 * (attempt + 1))
+        if review is not None:
+            validate(review.read_bytes() == reviewed)
         if dedicated:
-            if previous and previous["remote"] != remote:
+            if previous and previous.get("remote") and previous["remote"] != remote:
                 drive("purge", previous["remote"], "--drive-use-trash=true")
             publish(receipt_name, json.dumps(receipt, sort_keys=True))
         if studies:
@@ -169,6 +209,16 @@ if __name__ == "__main__":
     threading.Thread(target=heartbeat, daemon=True).start()
     request = QUEUE / "request"
     while True:
+        for job in sorted(QUEUE.glob("job-*")):
+            if not re.fullmatch(r"job-[a-f0-9]{32}", job.name) or job.is_symlink() or not job.is_dir():
+                continue
+            try:
+                result = transfer(job)
+            except Exception:
+                result = "failed"
+            shutil.rmtree(job)
+            publish("status", result)
+            publish("done-" + job.name[4:], result)
         if request.is_file():
             try:
                 result = transfer()

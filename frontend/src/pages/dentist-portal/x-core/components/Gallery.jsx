@@ -234,7 +234,6 @@ const Gallery = ({
     onStudyDeleted,
     cachedStudies,
     onStudiesLoaded,
-    onCompareSelected,
     onOpenCapture = null,
     onOpenSourceView = null,
     onCaptureDeleted = null,
@@ -286,8 +285,6 @@ const Gallery = ({
     const activeShare = shareGrants?.find(grant => grant.email.toLowerCase() === shareEmail.trim().toLowerCase());
     const shareCanEdit = shareEditChoice ?? activeShare?.canEdit ?? false;
     const [recentShareDentists, setRecentShareDentists] = useState([]);
-    const [compareMode, setCompareMode] = useState(false);
-    const [selectedCompareIds, setSelectedCompareIds] = useState([]);
     const [selectedStudyDetails, setSelectedStudyDetails] = useState(null);
     const [studyCapturesOpen, setStudyCapturesOpen] = useState(false);
     const [allCaptures, setAllCaptures] = useState([]);
@@ -821,31 +818,6 @@ const Gallery = ({
         study => study.seriesLoadState === SERIES_LOAD_STATE.READY && study.series && study.series.length > 0
     );
 
-    // Flatten to series cards for gallery display (Smart Series Grouping)
-    const seriesCards = healthyStudies.flatMap(study =>
-        (study.series || [])
-            .filter(series => scan3DMeshEnabled || (study.modality !== '3D_SCAN' && series.modality !== '3D_SCAN'))
-            .map(series => {
-                const thumbnailPath = series.thumbnail_url || `/thumbnail/${study.folderName || study.id}/${series.series_uid}`;
-                const is3DScan = study.modality === '3D_SCAN' || series.modality === '3D_SCAN';
-                const thumbnailUrl = is3DScan
-                    ? (series.thumbnail_url || `/api/v1/x-core/3d-scans/${encodeURIComponent(study.id)}/assets/preview.png`)
-                    : buildImagingUrl(thumbnailPath, buildStudyAssetParams(study));
-
-                return {
-                    ...series,
-                    study: study,
-                    // Use series info to build card
-                    id: `${study.id}-${series.series_uid}`,
-                    patientName: study.patientName,
-                    patientIdDisplay: study.patientIdDisplay,
-                    dateDisplay: study.dateDisplay,
-                    statusDisplay: study.statusDisplay,
-                    thumbnailUrl
-                };
-            })
-    );
-
     const formatBytes = (bytes) => {
         if (!bytes) return '0 MB';
         const num = Number(bytes);
@@ -933,30 +905,12 @@ const Gallery = ({
     };
 
 
-    const selectedCompareCards = seriesCards.filter((card) => selectedCompareIds.includes(card.id));
     const buildStudyFromCard = (card) => ({
         ...card.study,
         selectedSeriesUid: card.series_uid,
         selectedSeriesType: card.type,
-        comparisonTitle: card.title,
-        comparisonPatientName: card.patientName,
+        classification: card.classification || card.study?.classification || null,
     });
-    const toggleCompareSelection = (card) => {
-        if (card.status !== 'ready') return;
-        setSelectedCompareIds((current) => {
-            if (current.includes(card.id)) {
-                return current.filter((id) => id !== card.id);
-            }
-            if (current.length >= 2) {
-                return [current[1], card.id];
-            }
-            return [...current, card.id];
-        });
-    };
-    const handleCompareSelected = () => {
-        if (selectedCompareCards.length !== 2 || !onCompareSelected) return;
-        onCompareSelected(selectedCompareCards.map(buildStudyFromCard));
-    };
 
     const emptyState = (() => {
         if (serviceErrorStudies.length > 0) {
@@ -1666,25 +1620,6 @@ const Gallery = ({
                             >
                                 <AppIcon name="List" size={18} />
                             </button>
-                            <button
-                                onClick={() => {
-                                    setCompareMode((current) => !current);
-                                    setSelectedCompareIds([]);
-                                }}
-                                className={`min-h-[40px] flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition ${compareMode ? 'border-cyan-500 bg-cyan-500/10 text-cyan-600' : 'border-primary/20 text-muted hover:text-primary'}`}
-                            >
-                                <AppIcon name="Columns2" size={17} />
-                                <span>Compare</span>
-                            </button>
-                            {compareMode && selectedCompareCards.length === 2 && (
-                                <button
-                                    onClick={handleCompareSelected}
-                                    className="min-h-[40px] flex items-center gap-2 rounded-xl bg-cyan-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-cyan-500"
-                                >
-                                    <AppIcon name="GitCompare" size={17} />
-                                    <span>Compare Selected</span>
-                                </button>
-                            )}
                             {allowUpload && (
                                 <button
                                     onClick={() => onUploadClick?.()}
@@ -1850,122 +1785,6 @@ const Gallery = ({
                             )}
 
                             {viewMode === 'grid' ? (
-                                compareMode ? (
-                                    // Series Grid (For Comparison Mode)
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                                        {seriesCards.length === 0 ? (
-                                            <div className="col-span-full flex flex-col items-center justify-center py-24 px-4 text-center rounded-3xl border-2 border-dashed border-primary/10 bg-surface/50">
-                                                <div className="w-20 h-20 bg-accent/10 rounded-full flex items-center justify-center mb-6 ring-8 ring-accent/5">
-                                                    <AppIcon name={emptyState.icon} size={40} className="text-accent" />
-                                                </div>
-                                                <h3 className="text-xl font-semibold text-primary mb-2">
-                                                    {emptyState.title}
-                                                </h3>
-                                                <p className="text-secondary max-w-sm mb-8 text-sm leading-relaxed">
-                                                    {emptyState.description}
-                                                </p>
-                                            </div>
-                                        ) : seriesCards.map(card => {
-                                            const isReady = card.status === 'ready';
-                                            const isFailed = card.status === 'failed';
-                                            const isUnavailable = card.status === 'unavailable';
-                                            const isCompareSelected = selectedCompareIds.includes(card.id);
-
-                                            return (
-                                                <div
-                                                    key={card.id}
-                                                    onClick={() => {
-                                                        if (!isReady) return;
-                                                        toggleCompareSelection(card);
-                                                    }}
-                                                    className={`group relative bg-surface-elevated rounded-2xl border overflow-hidden transition ${isCompareSelected ? 'border-cyan-500 ring-2 ring-cyan-500/20' : 'border-primary/10'} ${isReady
-                                                        ? 'hover:shadow-theme-lg cursor-pointer'
-                                                        : 'opacity-75 cursor-not-allowed'
-                                                        }`}
-                                                >
-                                                    <div className="absolute right-3 top-3 z-20 rounded-xl border border-white/20 bg-black/65 p-2 backdrop-blur">
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={isCompareSelected}
-                                                            readOnly
-                                                            className="h-4 w-4 accent-cyan-500"
-                                                            aria-label="Select for comparison"
-                                                        />
-                                                    </div>
-                                                    {/* Series Thumbnail */}
-                                                    <div className="aspect-video bg-gray-900 flex items-center justify-center relative overflow-hidden">
-                                                        {isReady ? (
-                                                            <>
-                                                                <img
-                                                                    src={card.thumbnailUrl}
-                                                                    alt={card.title}
-                                                                    className="w-full h-full object-cover"
-                                                                    onError={(e) => {
-                                                                        e.target.style.display = 'none';
-                                                                        e.target.nextSibling.style.display = 'flex';
-                                                                    }}
-                                                                />
-                                                                <div className="absolute inset-0 items-center justify-center hidden">
-                                                                    <AppIcon name={card.type === '3D Volume' ? 'Box' : 'Image'} size={48} className="text-gray-700" />
-                                                                </div>
-                                                            </>
-                                                        ) : isFailed || isUnavailable ? (
-                                                            <div className="absolute inset-0 bg-red-950/60 flex flex-col items-center justify-center gap-2 text-white">
-                                                                <AppIcon name="AlertCircle" size={24} className="text-red-300" />
-                                                                <span className="text-xs font-semibold">{isUnavailable ? 'Status tidak tersedia' : 'Rekonstruksi gagal'}</span>
-                                                            </div>
-                                                        ) : (
-                                                            <div className="absolute inset-0 bg-black/60 flex items-center justify-center px-6">
-                                                                <div className="flex flex-col items-center gap-3 w-full">
-                                                                    <AppIcon name="Loader2" size={24} className="text-accent animate-spin" />
-                                                                    <div className="w-full space-y-1.5">
-                                                                        <div className="flex justify-between text-[10px] text-white font-medium uppercase tracking-wider">
-                                                                            <span>{card.conversionStage?.replace('_', ' ') || (card.status === 'converting' ? 'Processing' : 'Queued')}</span>
-                                                                            {card.conversionProgress > 0 && <span>{card.conversionProgress}%</span>}
-                                                                        </div>
-                                                                        <div className="h-1 w-full bg-white/20 rounded-full overflow-hidden">
-                                                                            <div
-                                                                                className="h-full bg-accent transition-all duration-500 ease-out shadow-[0_0_8px_rgba(var(--accent-rgb),0.5)]"
-                                                                                style={{ width: `${card.conversionProgress || 5}%` }}
-                                                                            />
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        )}
-
-                                                        {/* Type Badge */}
-                                                        <span className="absolute top-2 left-2 px-2 py-1 bg-black/70 text-white text-xs rounded-md backdrop-blur-sm flex items-center gap-1">
-                                                            <AppIcon name={card.type === '3D Volume' ? 'Box' : 'Image'} size={12} />
-                                                            {card.type}
-                                                        </span>
-
-                                                        {/* Modality Badge */}
-                                                        <span className="absolute top-2 right-2 px-2 py-1 bg-black/50 text-white text-xs rounded-md backdrop-blur-sm">
-                                                            {card.modality}
-                                                        </span>
-
-                                                        {card.num_slices > 1 && (
-                                                            <span className="absolute bottom-2 right-2 px-2 py-1 bg-cyan-500/80 text-white text-xs rounded-md backdrop-blur-sm font-medium">
-                                                                {card.num_slices} slices
-                                                            </span>
-                                                        )}
-                                                    </div>
-
-                                                    <div className="p-4 space-y-2">
-                                                        <div className="flex justify-between items-start">
-                                                            <div>
-                                                                <h3 className="font-semibold text-primary">{card.patientName}</h3>
-                                                                <p className="text-xs text-cyan-500 font-medium">{card.title}</p>
-                                                                <p className="text-xs text-secondary">{card.patientIdDisplay}</p>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                ) : (
                                     // Patient Study Grid (Default Gallery Mode)
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
                                         {healthyStudies.length === 0 ? (
@@ -2134,70 +1953,7 @@ const Gallery = ({
                                             );
                                         })}
                                     </div>
-                                )
                             ) : (
-                                compareMode ? (
-                                    // Series List Table (For Comparison Mode)
-                                    <div className="bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden">
-                                        <table className="w-full text-left text-sm">
-                                            <thead className="bg-surface border-b border-primary/10">
-                                                <tr>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Status</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Patient</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Series</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Type</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Modality</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Slices</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Access</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Date</th>
-                                                    <th className="px-6 py-4 font-medium text-secondary">Action</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-primary/5">
-                                                {seriesCards.map(card => {
-                                                    const isCompareSelected = selectedCompareIds.includes(card.id);
-                                                    return (
-                                                        <tr key={card.id} className="hover:bg-primary/5 transition">
-                                                            <td className="px-6 py-4">
-                                                                <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${card.statusDisplay === 'Analyzed' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'
-                                                                    }`}>
-                                                                    <span className={`w-1.5 h-1.5 rounded-full ${card.statusDisplay === 'Analyzed' ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`}></span>
-                                                                    {card.statusDisplay}
-                                                                </span>
-                                                            </td>
-                                                            <td className="px-6 py-4 font-medium text-primary">{card.patientName}</td>
-                                                            <td className="px-6 py-4 text-cyan-600 font-medium text-xs">{card.title}</td>
-                                                            <td className="px-6 py-4">
-                                                                <span className="flex items-center gap-1 text-xs">
-                                                                    <AppIcon name={card.type === '3D Volume' ? 'Box' : 'Image'} size={14} className="text-accent" />
-                                                                    {card.type}
-                                                                </span>
-                                                            </td>
-                                                            <td className="px-6 py-4">
-                                                                <span className="px-2 py-1 rounded bg-secondary/10 text-secondary text-xs">{card.modality}</span>
-                                                            </td>
-                                                            <td className="px-6 py-4 text-secondary">{card.num_slices}</td>
-                                                            <td className="px-6 py-4">
-                                                                {renderAccessBadge(card.study?.xcoreAccessScope)}
-                                                            </td>
-                                                            <td className="px-6 py-4 text-secondary">{card.dateDisplay}</td>
-                                                            <td className="px-6 py-4">
-                                                                <button
-                                                                    onClick={() => toggleCompareSelection(card)}
-                                                                    className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${isCompareSelected ? 'bg-cyan-500 text-white' : 'bg-slate-100 text-slate-600 hover:bg-cyan-50 hover:text-cyan-600'}`}
-                                                                >
-                                                                    <AppIcon name={isCompareSelected ? 'CheckSquare' : 'Square'} size={16} />
-                                                                    Select
-                                                                </button>
-                                                            </td>
-                                                        </tr>
-                                                    );
-                                                })}
-                                            </tbody>
-
-                                        </table>
-                                    </div>
-                                ) : (
                                     // Patient Study Table (Default Gallery Mode)
                                     <div className="bg-surface-elevated rounded-2xl border border-primary/10 overflow-hidden">
                                         <table className="w-full text-left text-sm">
@@ -2319,7 +2075,6 @@ const Gallery = ({
                                             </tbody>
                                         </table>
                                     </div>
-                                )
                             )}
                         </div>
                     )}

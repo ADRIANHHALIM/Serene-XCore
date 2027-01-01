@@ -1,7 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState, useCallback, useRef } from 'react';
 import AppIcon from '../../../../components/AppIcon';
-import useSeriesList from '../hooks/useSeriesList';
-import SeriesSidebar from './SeriesSidebar';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
 import { submissionOf } from '../workspace/state/approval.mjs';
@@ -9,17 +7,8 @@ import { useAuth } from '../../../../contexts/AuthContext';
 import { useToast } from '../../../../contexts/ToastContext';
 import { isStudentUser } from '../../../../utils/clinicRoles';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
-import { isScan3DMeshEnabled } from '../config/featureFlags';
 
-const VolumeViewer3D = lazy(() => import('./VolumeViewer3D'));
-const ImageViewer2D = lazy(() => import('./ImageViewer2D'));
-const SliceViewer = lazy(() => import('./SliceViewer'));
-const LinkedViewer = lazy(() => import('./LinkedViewer'));
 const AnalysisWorkspace = lazy(() => import('../workspace/AnalysisWorkspace'));
-const Scan3DMeshViewer = lazy(() => import('./3D/Scan3DMeshViewer'));
-
-// The older viewer stays reachable with ?ws=0 while cases and comparison still depend on it.
-const NEW_WORKSPACE = new URLSearchParams(window.location.search).get('ws') !== '0';
 
 const isStudySeries3D = (studyObj) => {
     const seriesType = studyObj?.selectedSeriesType;
@@ -30,45 +19,23 @@ const isStudySeries3D = (studyObj) => {
     return studyObj?.classification === '3D';
 };
 
-const resolveInitialViewMode = (activeStudy, scan3DEnabled = isScan3DMeshEnabled()) => {
-    const seriesType = activeStudy?.selectedSeriesType;
-    const modality = activeStudy?.modality;
-    const preferred = activeStudy?.preferredViewerType;
-
-    if (scan3DEnabled && (modality === '3D_SCAN' || seriesType === '3D Mesh')) return '3d-scan';
-    const is3D = isStudySeries3D(activeStudy);
-    const is2D = !is3D || modality === 'Panoramic' || modality === 'Cephalometric' || modality === 'OPG';
-
-    if (is3D && (preferred === '3d' || preferred === 'slice' || preferred === 'linked')) {
-        return preferred;
-    }
-    if (preferred === '2d') return '2d';
-    if (is3D) return '3d';
-    if (is2D) return '2d';
-    return '2d';
-};
-
 const Viewer3D = ({
     study,
     onBack,
-    comparisonPaneId = null,
-    comparisonSyncEnabled = false,
-    initialDerivedCapture = null,
-    openedFromGallery = false,
 }) => {
     const { user } = useAuth();
     const toast = useToast();
     const [activeStudy, setActiveStudy] = useState(study);
-    const { allSeries } = useSeriesList(activeStudy);
-    const [showSeriesSelector, setShowSeriesSelector] = useState(false);
-    const [viewMode, setViewMode] = useState(() => (initialDerivedCapture ? '2d' : resolveInitialViewMode(study)));
-    const [linkedInitialCrosshairWorld, setLinkedInitialCrosshairWorld] = useState(null);
-    const [activeCapture, setActiveCapture] = useState(initialDerivedCapture);
-    const [restoreCameraProvenance, setRestoreCameraProvenance] = useState(null);
     const [dpjpModalOpen, setDpjpModalOpen] = useState(false);
     const [dpjpSubmission, setDpjpSubmission] = useState(null);
     const parentWrapperRef = useRef(null);
-    const [isFullscreen, setIsFullscreen] = useState(false);
+    const [srReport, setSrReport] = useState(null);
+    const [showSrPanel, setShowSrPanel] = useState(false);
+    const studyKey = activeStudy?.folderName || activeStudy?.id || '';
+
+    useEffect(() => {
+        setActiveStudy(study);
+    }, [study]);
 
     const canSubmitToDpjp = Boolean(
         isStudentUser(user)
@@ -76,7 +43,6 @@ const Viewer3D = ({
         && !activeStudy?.readOnly
         && activeStudy?.xcoreAccessScope !== 'shared_with_me'
         && activeStudy?.xcoreAccessScope !== 'clinic'
-        && comparisonPaneId === null
     );
 
     const refreshDpjpSubmission = useCallback(async () => {
@@ -98,54 +64,6 @@ const Viewer3D = ({
     }, [refreshDpjpSubmission]);
 
     const openDpjpSubmitModal = canSubmitToDpjp ? () => setDpjpModalOpen(true) : null;
-
-    const toggleFullscreen = useCallback(() => {
-        const target = parentWrapperRef.current;
-        if (!target) return;
-
-        if (!(document.fullscreenElement || document.webkitFullscreenElement)) {
-            const requestFS = target.requestFullscreen || target.webkitRequestFullscreen;
-            if (requestFS) {
-                Promise.resolve(requestFS.call(target)).catch(console.error);
-            }
-        } else {
-            const exitFS = document.exitFullscreen || document.webkitExitFullscreen;
-            if (exitFS) {
-                Promise.resolve(exitFS.call(document)).catch(console.error);
-            }
-        }
-    }, []);
-
-    useEffect(() => {
-        const handleFSChange = () => {
-            setIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
-        };
-        document.addEventListener('fullscreenchange', handleFSChange);
-        document.addEventListener('webkitfullscreenchange', handleFSChange);
-        return () => {
-            document.removeEventListener('fullscreenchange', handleFSChange);
-            document.removeEventListener('webkitfullscreenchange', handleFSChange);
-        };
-    }, []);
-    const [srReport, setSrReport] = useState(null);
-    const [showSrPanel, setShowSrPanel] = useState(false);
-    const studyKey = activeStudy?.folderName || activeStudy?.id || '';
-
-    const prevStudyKeyRef = useRef(study?.id || study?.folderName || '');
-
-    useEffect(() => {
-        const nextKey = study?.id || study?.folderName || '';
-        setActiveStudy(study);
-        if (nextKey !== prevStudyKeyRef.current) {
-            prevStudyKeyRef.current = nextKey;
-            setActiveCapture(initialDerivedCapture || null);
-            setRestoreCameraProvenance(null);
-            setViewMode(initialDerivedCapture ? '2d' : resolveInitialViewMode(study));
-        } else if (initialDerivedCapture && initialDerivedCapture.id !== activeCapture?.id) {
-            setActiveCapture(initialDerivedCapture);
-            setViewMode('2d');
-        }
-    }, [study, initialDerivedCapture, activeCapture?.id]);
 
     useEffect(() => {
         let cancelled = false;
@@ -198,7 +116,7 @@ const Viewer3D = ({
             {srReport?.hasReport && (
                 <button
                     onClick={() => setShowSrPanel((current) => !current)}
-                    className="absolute right-4 top-4 z-40 inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 shadow-2xl backdrop-blur transition hover:bg-emerald-500/30"
+                    className="fixed right-4 top-16 z-[70] inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/20 px-3 py-2 text-xs font-semibold text-emerald-200 shadow-2xl backdrop-blur transition hover:bg-emerald-500/30"
                 >
                     <AppIcon name="ClipboardList" size={16} />
                     Report
@@ -206,7 +124,7 @@ const Viewer3D = ({
             )}
 
             {showSrPanel && srReport?.hasReport && (
-                <aside className="absolute right-0 top-0 z-50 flex h-full w-[320px] flex-col border-l border-slate-700 bg-slate-900 text-slate-100 shadow-2xl">
+                <aside className="fixed right-0 top-0 z-[75] flex h-full w-[320px] flex-col border-l border-slate-700 bg-slate-900 text-slate-100 shadow-2xl">
                     <div className="flex items-center justify-between border-b border-slate-700 px-4 py-3">
                         <div>
                             <h3 className="text-sm font-semibold text-white">DICOM SR</h3>
@@ -267,184 +185,56 @@ const Viewer3D = ({
         </div>
     ), [copyStructuredReport, showSrPanel, srReport]);
 
-    // Handle series switching from any viewer component (strict 2D vs 3D classification)
-    const handleSwitchSeries = useCallback((series) => {
-        const nextIs3D = series.type === '3D Volume' || series.classification === '3D';
-        const newStudy = {
-            ...activeStudy,
-            selectedSeriesUid: series.series_uid,
-            selectedSeriesType: series.type,
-            classification: series.classification || (nextIs3D ? '3D' : '2D'),
-        };
-        setActiveStudy(newStudy);
-        setViewMode(nextIs3D ? '3d' : '2d');
-    }, [activeStudy]);
-
-    const isComparisonPane = comparisonPaneId !== null;
     const renderActiveViewer = () => {
         const seriesType = activeStudy?.selectedSeriesType;
         const is3D = isStudySeries3D(activeStudy);
+        const isUnsupported = activeStudy?.modality === '3D_SCAN'
+            || seriesType === '3D Mesh'
+            || seriesType === 'Structured Report'
+            || seriesType === 'Non-image';
 
-        // 3D Surface Reconstruction Scan Viewer (gated behind VITE_ENABLE_3D_MESH)
-        if (activeStudy?.modality === '3D_SCAN' || seriesType === '3D Mesh' || viewMode === '3d-scan') {
-            if (!isScan3DMeshEnabled()) {
-                return (
-                    <div className="flex h-full flex-col items-center justify-center gap-4 bg-slate-950 p-8 text-center text-slate-200">
-                        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 text-slate-400">
-                            <AppIcon name="Box" size={26} />
-                        </div>
-                        <div className="max-w-sm space-y-1">
-                            <h3 className="text-base font-semibold text-white">3D Surface Mesh Viewer Disabled</h3>
-                            <p className="text-xs text-slate-400">
-                                This workspace does not have the experimental 3D mesh module enabled.
-                            </p>
-                        </div>
-                        {typeof onBack === 'function' && (
-                            <button
-                                type="button"
-                                onClick={onBack}
-                                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-700"
-                            >
-                                <AppIcon name="ArrowLeft" size={14} />
-                                Back to Gallery
-                            </button>
-                        )}
+        if (isUnsupported) {
+            return (
+                <div className="flex h-full flex-col items-center justify-center gap-4 bg-slate-950 p-8 text-center text-slate-200">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 text-slate-400">
+                        <AppIcon name="FileText" size={26} />
                     </div>
-                );
-            }
-            return (
-                <Scan3DMeshViewer
-                    study={activeStudy}
-                    onBack={onBack}
-                    isFullscreen={isFullscreen}
-                    toggleFullscreen={toggleFullscreen}
-                />
-            );
-        }
-
-        const isPicture = !is3D && !['Structured Report', 'Non-image'].includes(seriesType);
-        if (NEW_WORKSPACE && (is3D || isPicture) && !activeCapture && !isComparisonPane && viewMode !== '3d-scan') {
-            return <AnalysisWorkspace key={activeStudy?.id} study={activeStudy} flat={isPicture} submission={dpjpSubmission} onSubmit={openDpjpSubmitModal} onBack={onBack} />;
-        }
-
-        // Strict guard: non-3D series (2D radiographs, SR) NEVER mount VolumeViewer3D, LinkedViewer, or SliceViewer
-        if (!is3D || viewMode === '2d' || activeCapture) {
-            const seriesInfo = allSeries.find(s => s.series_uid === activeStudy?.selectedSeriesUid) || {
-                series_uid: activeStudy?.selectedSeriesUid,
-                series_description: 'Panoramic Image',
-                modality: 'OPG',
-            };
-            return (
-                <ImageViewer2D
-                    study={activeStudy}
-                    seriesInfo={seriesInfo}
-                    derivedCapture={activeCapture}
-                    onReopenCaptureSource={activeCapture ? (cap) => {
-                        setActiveCapture(null);
-                        setRestoreCameraProvenance(cap);
-                        setViewMode(cap.capture_mode === 'mpr_native' ? 'slice' : '3d');
-                    } : null}
-                    onOpenCapture={(cap) => {
-                        setActiveCapture(cap);
-                        setViewMode('2d');
-                    }}
-                    onBack={(activeCapture && !openedFromGallery) ? () => {
-                        setActiveCapture(null);
-                        if (is3D) setViewMode('3d');
-                    } : onBack}
-                    onSwitchSeries={(series) => {
-                        setActiveCapture(null);
-                        handleSwitchSeries(series);
-                    }}
-                    comparisonPaneId={comparisonPaneId}
-                    comparisonSyncEnabled={comparisonSyncEnabled}
-                    isFullscreen={isFullscreen}
-                    toggleFullscreen={toggleFullscreen}
-                    onSubmitToDpjp={openDpjpSubmitModal}
-                    dpjpSubmission={dpjpSubmission}
-                />
-            );
-        }
-
-        if (viewMode === '3d') {
-            return (
-                <VolumeViewer3D
-                    study={activeStudy}
-                    onBack={onBack}
-                    onSwitchToSliceMode={() => setViewMode('slice')}
-                    onSwitchToLinkedMode={(focusWorldPoint = null) => {
-                        setLinkedInitialCrosshairWorld(
-                            Array.isArray(focusWorldPoint) && focusWorldPoint.length >= 3
-                                ? focusWorldPoint.slice(0, 3)
-                                : null,
-                        );
-                        setViewMode('linked');
-                    }}
-                    onOpenCapture={(cap) => {
-                        setActiveCapture(cap);
-                        setViewMode('2d');
-                    }}
-                    restoreCameraProvenance={restoreCameraProvenance}
-                    onSwitchSeries={handleSwitchSeries}
-                    comparisonPaneId={comparisonPaneId}
-                    comparisonSyncEnabled={comparisonSyncEnabled}
-                    isFullscreen={isFullscreen}
-                    toggleFullscreen={toggleFullscreen}
-                    onSubmitToDpjp={openDpjpSubmitModal}
-                    dpjpSubmission={dpjpSubmission}
-                />
-            );
-        }
-
-        if (viewMode === 'linked') {
-            return (
-                <LinkedViewer
-                    study={activeStudy}
-                    onBack={onBack}
-                    onExit={() => {
-                        setLinkedInitialCrosshairWorld(null);
-                        setViewMode('3d');
-                    }}
-                    onSwitchSeries={handleSwitchSeries}
-                    initialCrosshairWorld={linkedInitialCrosshairWorld}
-                    isFullscreen={isFullscreen}
-                    comparisonPaneId={comparisonPaneId}
-                    onSubmitToDpjp={openDpjpSubmitModal}
-                    dpjpSubmission={dpjpSubmission}
-                />
+                    <div className="max-w-sm space-y-1">
+                        <h3 className="text-base font-semibold text-white">Seri Tidak Didukung di Workstation</h3>
+                        <p className="text-xs text-slate-400">
+                            Workstation mendukung radiografi 2D dan volume CBCT 3D. Pilih seri radiografi lain dari galeri studi.
+                        </p>
+                    </div>
+                    {typeof onBack === 'function' && (
+                        <button
+                            type="button"
+                            onClick={onBack}
+                            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-700"
+                        >
+                            <AppIcon name="ArrowLeft" size={14} />
+                            Kembali ke Galeri
+                        </button>
+                    )}
+                </div>
             );
         }
 
         return (
-            <SliceViewer
+            <AnalysisWorkspace
+                key={activeStudy?.id}
                 study={activeStudy}
+                flat={!is3D}
+                submission={dpjpSubmission}
+                onSubmit={openDpjpSubmitModal}
                 onBack={onBack}
-                onSwitchTo3D={() => setViewMode('3d')}
-                onOpenCapture={(cap) => {
-                    setActiveCapture(cap);
-                    setViewMode('2d');
-                }}
-                initialSliceRestore={restoreCameraProvenance}
-                onSwitchSeries={handleSwitchSeries}
-                comparisonPaneId={comparisonPaneId}
-                comparisonSyncEnabled={comparisonSyncEnabled}
-                isFullscreen={isFullscreen}
-                toggleFullscreen={toggleFullscreen}
-                onSubmitToDpjp={openDpjpSubmitModal}
-                dpjpSubmission={dpjpSubmission}
             />
         );
     };
 
-
     return (
         <div
             ref={parentWrapperRef}
-            className={`h-full w-full bg-slate-950 transition-all duration-300 ${
-                isComparisonPane
-                    ? 'rounded-none border-none shadow-none'
-                    : 'rounded-3xl border border-slate-800 shadow-2xl overflow-hidden'
-            }`}
+            className="h-full w-full bg-slate-950 transition-all duration-300 rounded-3xl border border-slate-800 shadow-2xl overflow-hidden"
         >
             <Suspense fallback={<div className="fixed inset-0 z-[60] bg-black" />}>
                 {renderWithStructuredReport(renderActiveViewer())}

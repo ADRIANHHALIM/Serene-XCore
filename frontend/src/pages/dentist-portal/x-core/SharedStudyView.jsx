@@ -164,7 +164,7 @@ const SharedStudyView = () => {
 
       <div className="h-[calc(100vh-96px)] p-4 md:p-6">
         <Suspense fallback={<div className="h-full w-full rounded-3xl bg-[#0b1120]" />}>
-          <Viewer3D study={study} />
+          <Viewer3D study={study} onBack={() => { window.location.assign('/'); }} />
         </Suspense>
       </div>
     </div>

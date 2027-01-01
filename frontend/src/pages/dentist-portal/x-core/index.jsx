@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import PageLoader from '../../../components/PageLoader';
 import SideBar from '../ui/SideBar';
+import CapturePreviewModal from './components/CapturePreviewModal';
 import Gallery from './components/Gallery';
 import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -22,7 +23,6 @@ const Uploader = lazy(() => import('./components/Uploader'));
 const loadViewer3D = () => import('./components/Viewer3D');
 const loadAnalysisWorkspace = () => import('./workspace/AnalysisWorkspace');
 const Viewer3D = lazy(loadViewer3D);
-const ComparisonViewer = lazy(() => import('./components/ComparisonViewer'));
 
 const XCore = ({
     section = 'gallery',
@@ -66,14 +66,13 @@ const XCore = ({
             ),
         });
     });
-    const [comparisonStudies, setComparisonStudies] = useState(null);
+    const [previewCapture, setPreviewCapture] = useState(null);
     const studiesCacheKey = `${user?.id || 'anon'}:${studiesEndpoint}:${reviewStudyId || 'all'}`;
     const [studiesCache, setStudiesCacheState] = useState(() => getCachedStudies(studiesCacheKey));
     const setStudiesCache = (next) => {
         setCachedStudies(studiesCacheKey, next);
         setStudiesCacheState(next);
     };
-    const [activeDerivedCapture, setActiveDerivedCapture] = useState(null);
     const [galleryReturnTarget, setGalleryReturnTarget] = useState(null);
     const [directStudyLoading, setDirectStudyLoading] = useState(false);
     const [directStudyError, setDirectStudyError] = useState(null);
@@ -108,14 +107,12 @@ const XCore = ({
         if (isEmbedMode) return;
         if (section === 'gallery') {
             setActiveStudy(null);
-            setActiveDerivedCapture(null);
-            setComparisonStudies(null);
+            setPreviewCapture(null);
             setGalleryReturnTarget(null);
             setConsumedInitialSeries(false);
         } else if (section === 'study' || section === 'captures') {
             setActiveStudy(null);
-            setActiveDerivedCapture(null);
-            setComparisonStudies(null);
+            setPreviewCapture(null);
             setConsumedInitialSeries(false);
             if (routeStudyId) {
                 setGalleryReturnTarget({ studyId: routeStudyId, openCaptures: section === 'captures' });
@@ -124,13 +121,36 @@ const XCore = ({
             setConsumedInitialSeries(false);
             if (activeStudy && routeStudyId && String(activeStudy.id) !== String(routeStudyId)) {
                 setActiveStudy(null);
-                setActiveDerivedCapture(null);
             }
         }
     }, [section, routeStudyId, isEmbedMode]);
 
+    const handleOpenCaptureInWorkstation = (capture, study) => {
+        setPreviewCapture(null);
+        setConsumedInitialSeries(true);
+        setGalleryReturnTarget({ studyId: capture?.study_id ?? study?.id, openCaptures: true });
+        const matchedSeries = Array.isArray(study?.series)
+            ? study.series.find((item) => String(item.series_uid) === String(capture?.series_uid))
+            : null;
+        const nextStudy = study ? {
+            ...study,
+            selectedSeriesUid: matchedSeries?.series_uid || capture?.series_uid || study.selectedSeriesUid,
+            selectedSeriesType: matchedSeries?.type || study.selectedSeriesType || null,
+            classification: matchedSeries?.classification || study.classification || null,
+            preferredViewerType: capture?.capture_mode === 'mpr_native' ? 'slice' : '3d',
+            readOnly: isStudyReadOnly(study),
+        } : null;
+        if (nextStudy?.id && !isEmbedMode) {
+            writeCachedWorkstationSessionStudy(user?.id, nextStudy);
+        }
+        setActiveStudy(nextStudy);
+        if (!isEmbedMode && nextStudy?.id) {
+            navigate(buildWorkstationUrl(nextStudy));
+        }
+    };
+
     const handleStudySelect = (study) => {
-        setComparisonStudies(null);
+        setPreviewCapture(null);
         setConsumedInitialSeries(true);
         setGalleryReturnTarget(study?.id ? { studyId: study.id, openCaptures: false } : null);
         const nextStudy = study ? { ...study, readOnly: isStudyReadOnly(study) } : null;
@@ -185,7 +205,6 @@ const XCore = ({
     const isWorkstationRequestedOnPhone = isSmartphone && (
         section === 'workstation'
         || Boolean(effectiveActiveStudy)
-        || comparisonStudies?.length === 2
     );
 
     const isDirectWorkstationRoute = Boolean(
@@ -194,12 +213,7 @@ const XCore = ({
         && requestedStudyId
         && !isWorkstationRequestedOnPhone
     );
-    const isFullscreenWorkstation = Boolean(
-        isDirectWorkstationRoute
-        && searchParams.get('ws') !== '0'
-        && !activeDerivedCapture
-        && comparisonStudies?.length !== 2
-    );
+    const isFullscreenWorkstation = Boolean(isDirectWorkstationRoute);
 
     // Direct workstation bootstrap: on hard refresh or deep link to /x-core/workstation/:studyId,
     // load ONLY the target study and preload Viewer3D + AnalysisWorkspace in parallel without
@@ -313,8 +327,7 @@ const XCore = ({
         const returnStudyId = effectiveActiveStudy?.id || galleryReturnTarget?.studyId || routeStudyId;
         const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
         setActiveStudy(null);
-        setActiveDerivedCapture(null);
-        setComparisonStudies(null);
+        setPreviewCapture(null);
         if (!isEmbedMode) {
             if (returnStudyId) {
                 navigate(openedCaptures
@@ -383,13 +396,9 @@ const XCore = ({
                                 activeStudy?.patientName
                                 || activeStudy?.description
                                 || activeStudy?.originalName
-                                || (comparisonStudies?.length === 2 ? 'Perbandingan dua studi radiografi' : (routeStudyId ? `Studi #${routeStudyId}` : ''))
+                                || (routeStudyId ? `Studi #${routeStudyId}` : '')
                             }
-                            modeLabel={
-                                comparisonStudies?.length === 2
-                                    ? 'Perbandingan studi radiografi'
-                                    : 'Workstation Radiografi 2D & CBCT 3D'
-                            }
+                            modeLabel="Workstation Radiografi 2D & CBCT 3D"
                             backLabel={
                                 portal === 'dentist' && /^[1-9][0-9]*$/.test(returnApprovalId || '')
                                     ? 'Kembali ke Pengajuan Mahasiswa'
@@ -399,17 +408,6 @@ const XCore = ({
                             }
                             onBack={handleExitWorkstation}
                         />
-                    ) : comparisonStudies?.length === 2 ? (
-                        <div className={isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]'}>
-                            <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
-                                <Suspense fallback={<div className="h-full w-full rounded-3xl bg-[#0b1120]" />}>
-                                    <ComparisonViewer
-                                        studies={comparisonStudies.map((s) => ({ ...s, readOnly: isStudyReadOnly(s) }))}
-                                        onExit={() => setComparisonStudies(null)}
-                                    />
-                                </Suspense>
-                            </ErrorBoundary>
-                        </div>
                     ) : !effectiveActiveStudy && isDirectWorkstationRoute ? (
                         <div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : (isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]')}>
                             <div className={isFullscreenWorkstation ? 'h-full w-full bg-black' : 'h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120] shadow-2xl overflow-hidden'}>
@@ -479,35 +477,10 @@ const XCore = ({
                                 allowUpload={effectiveAllowUpload}
                                 allowDelete={!effectiveReadOnly}
                                 allowShare={!effectiveReadOnly}
-                                onCompareSelected={(studies) => {
-                                    setActiveStudy(null);
-                                    setComparisonStudies(studies);
+                                onOpenCapture={(capture, study) => {
+                                    setPreviewCapture({ capture, study });
                                 }}
-                                onOpenCapture={(capture, study, sourceContext = null) => {
-                                    setComparisonStudies(null);
-                                    setGalleryReturnTarget(sourceContext || { studyId: capture.study_id, openCaptures: true });
-                                    setActiveDerivedCapture(capture);
-                                    const nextStudy = study ? { ...study, selectedSeriesUid: capture.series_uid, readOnly: isStudyReadOnly(study) } : null;
-                                    setActiveStudy(nextStudy);
-                                    if (!isEmbedMode && nextStudy?.id) {
-                                        navigate(buildWorkstationUrl(nextStudy));
-                                    }
-                                }}
-                                onOpenSourceView={(capture, study) => {
-                                    setComparisonStudies(null);
-                                    setGalleryReturnTarget({ studyId: capture.study_id, openCaptures: true });
-                                    setActiveDerivedCapture(null);
-                                    const nextStudy = study ? {
-                                        ...study,
-                                        selectedSeriesUid: capture.series_uid,
-                                        preferredViewerType: capture.capture_mode === 'mpr_native' ? 'slice' : '3d',
-                                        readOnly: isStudyReadOnly(study),
-                                    } : null;
-                                    setActiveStudy(nextStudy);
-                                    if (!isEmbedMode && nextStudy?.id) {
-                                        navigate(buildWorkstationUrl(nextStudy));
-                                    }
-                                }}
+                                onOpenSourceView={handleOpenCaptureInWorkstation}
                                 onCaptureDeleted={() => {
                                     fetchStorage();
                                 }}
@@ -515,12 +488,10 @@ const XCore = ({
                         </ErrorBoundary>
                     ) : (
                         <div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : (isEmbedMode ? 'h-[calc(100vh-64px)]' : 'h-[calc(100vh-200px)]')}>
-                            <ErrorBoundary onCleanup={() => { window.__volumeCache?.clear?.(); }}>
+                            <ErrorBoundary>
                                 <Suspense fallback={<div className={isFullscreenWorkstation ? 'fixed inset-0 z-[60] bg-black' : 'h-full w-full rounded-3xl border border-slate-800 bg-[#0b1120]'} />}>
                                     <Viewer3D
                                         study={{ ...effectiveActiveStudy, readOnly: isStudyReadOnly(effectiveActiveStudy) }}
-                                        initialDerivedCapture={activeDerivedCapture}
-                                        openedFromGallery={Boolean(galleryReturnTarget)}
                                         onBack={() => {
                                             if (portal === 'dentist' && !isEmbedMode && /^[1-9][0-9]*$/.test(returnApprovalId || '')) {
                                                 navigate(`/student-approvals?approvalId=${returnApprovalId}`, { replace: true });
@@ -529,7 +500,6 @@ const XCore = ({
                                             const returnStudyId = activeStudy?.id || galleryReturnTarget?.studyId;
                                             const openedCaptures = Boolean(galleryReturnTarget?.openCaptures);
                                             setActiveStudy(null);
-                                            setActiveDerivedCapture(null);
                                             if (!isEmbedMode) {
                                                 if (returnStudyId) {
                                                     navigate(openedCaptures
@@ -546,6 +516,14 @@ const XCore = ({
                         </div>
                     )}
                 </div>
+
+            {/* Lightweight 2D Capture Preview Modal */}
+            <CapturePreviewModal
+                capture={previewCapture?.capture || null}
+                study={previewCapture?.study || null}
+                onClose={() => setPreviewCapture(null)}
+                onOpenInWorkstation={handleOpenCaptureInWorkstation}
+            />
 
             {/* Uploader Modal */}
             {uploadContext && effectiveAllowUpload && (

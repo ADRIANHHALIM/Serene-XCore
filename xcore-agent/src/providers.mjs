@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codex } from './codex.mjs';
+import { deepseek } from './deepseek.mjs';
 import { INSTRUCTIONS } from './instructions.mjs';
 import { toolsFor } from './tools.mjs';
 
@@ -41,8 +42,8 @@ const gemini = {
   instructions: INSTRUCTIONS,
 };
 
-// Only probe explicitly enabled login sessions. A client cannot supply an executable or environment.
-export const providers = { codex, claude, gemini };
+// Only probe explicitly enabled providers. Credentials always come from the server.
+export const providers = { codex, claude, gemini, deepseek };
 export function configuredProviders(value = 'codex') {
   const keys = [...new Set(value.split(',').map(key => key.trim()).filter(Boolean))];
   if (!keys.length || keys.some(key => !Object.hasOwn(providers, key))) throw new Error('Invalid XCORE_AGENT_PROVIDERS');

@@ -13,6 +13,7 @@
     "@agentclientprotocol/claude-agent-acp": "^0.120.1",
     "@agentclientprotocol/codex-acp": "^2.18.0",
     "@agentclientprotocol/sdk": "^2.16.1",
+    "@anthropic-ai/sdk": "1.25.0",
     "@modelcontextprotocol/server": "^2.6.0",
     "zod": "^4.6.7"
   }

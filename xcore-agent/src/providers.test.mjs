@@ -7,6 +7,7 @@ import { openToolBridge } from './mcp-http.mjs';
 
 test('only Codex is enabled by default and unknown providers fail closed', () => {
   assert.deepEqual([...configuredProviders().keys()], ['codex']);
+  assert.equal(configuredProviders('codex,deepseek').get('deepseek').provider, 'deepseek');
   assert.throws(() => configuredProviders('unknown'));
 });
 
@@ -49,11 +50,13 @@ test('provider choice is explicit and an existing conversation cannot move betwe
   assert.equal(catalog.provider, 'codex');
   assert.equal(catalog.providers.find(p => p.id === 'gemini').enabled, false);
   assert.equal((await post('models', { provider: 'gemini' })).status, 403);
+  assert.equal((await post('models', { provider: 'deepseek' })).status, 403);
   assert.equal((await post('models', { provider: 'claude' })).status, 200);
   const body = { conversation: crypto.randomUUID(), question: 'test', model: 'same' };
   assert.equal((await post('ask', { ...body, provider: 'claude' })).status, 200);
   assert.equal((await post('ask', { ...body, provider: 'codex' })).status, 409);
   assert.equal((await post('ask', { ...body, provider: 'gemini' })).status, 403);
+  assert.equal((await post('ask', { ...body, provider: 'deepseek' })).status, 403);
   assert.deepEqual(sent, ['anthropic']);
   assert.deepEqual(probes, ['openai', 'anthropic']);
 });

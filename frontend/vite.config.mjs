@@ -169,7 +169,7 @@ export default defineConfig({
   },
   plugins: [staticMediaRangePlugin(), landingPreloadPlugin(), tsconfigPaths(), react()],
   server: {
-    port: 5174,
+    port: 5176,
     host: '0.0.0.0',
     strictPort: true,
     proxy: {

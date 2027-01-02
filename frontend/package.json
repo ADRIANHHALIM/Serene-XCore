@@ -7,7 +7,7 @@
     "dev": "vite",
     "start": "vite",
     "build": "vite build",
-    "preview": "vite preview --port 5174"
+    "preview": "vite preview --port 5176"
   },
   "dependencies": {
     "@kitware/vtk.js": "^34.16.3",

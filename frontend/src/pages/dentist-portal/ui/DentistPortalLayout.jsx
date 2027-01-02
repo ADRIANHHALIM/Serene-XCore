@@ -145,6 +145,25 @@ export default function DentistPortalLayout() {
                   <AppIcon name="Cpu" size={18} className={location.pathname.startsWith('/x-core') ? 'text-white' : 'text-accent'} />
                   <span>X-Core Gallery</span>
                 </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    onClick={() => { setMobileMenuOpen(false); navigate('/scan'); }}
+                    className={`w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium ${
+                      location.pathname === '/scan'
+                        ? 'bg-accent text-white'
+                        : 'text-primary hover:bg-surface-hover'
+                    }`}
+                  >
+                    <AppIcon name="QrCode" size={18} className={location.pathname === '/scan' ? 'text-white' : 'text-accent'} />
+                    <span className="text-left leading-tight">
+                      <span className="block">Scan</span>
+                      <span className={`block text-[11px] font-normal ${location.pathname === '/scan' ? 'text-white/80' : 'text-secondary'}`}>
+                        3D Reconstruction with Smartphone
+                      </span>
+                    </span>
+                  </button>
+                )}
                 {(isDentist || isStudent) && (
                   <button
                     type="button"

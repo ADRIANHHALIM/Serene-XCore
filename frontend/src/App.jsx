@@ -22,6 +22,9 @@ function preloadClinicalRouteChunks(pathname = '') {
   }
 }
 
+const ScanPage = React.lazy(() => import('./pages/dentist-portal/scan/ScanPage'));
+const MobileScanPage = React.lazy(() => import('./pages/dentist-portal/scan/MobileScanPage'));
+
 const Landing = React.lazy(() => import('./pages/Landing'));
 const LoginPage = React.lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = React.lazy(() => import('./pages/auth/RegisterPage'));
@@ -216,6 +219,9 @@ export default function App() {
                   </GuestOnlyRoute>
                 }
               />
+              {import.meta.env.DEV && (
+                <Route path="/scan/mobile" element={<ProtectedRoute><MobileScanPage /></ProtectedRoute>} />
+              )}
               <Route path="/share/:token" element={<SharedStudyView />} />
               <Route
                 element={
@@ -228,6 +234,7 @@ export default function App() {
                 <Route path="/x-core/studies/:studyId" element={<WorkspaceEntry section="study" withLayout={false} />} />
                 <Route path="/x-core/studies/:studyId/captures" element={<WorkspaceEntry section="captures" withLayout={false} />} />
                 <Route path="/x-core/workstation/:studyId" element={<WorkspaceEntry section="workstation" withLayout={false} />} />
+                {import.meta.env.DEV && <Route path="/scan" element={<ScanPage />} />}
                 <Route path="/student-approvals" element={<StudentApprovalsPage />} />
               </Route>
               <Route

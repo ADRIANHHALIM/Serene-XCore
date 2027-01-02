@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { QrCode } from 'lucide-react';
 import Icon from '../../../components/AppIcon';
 import { useAuth } from '../../../contexts/AuthContext';
 import { isDentistUser, isStudentUser } from '../../../utils/clinicRoles';
@@ -241,6 +242,42 @@ const SideBar = () => {
                 </div>
               )}
             </div>
+
+            {import.meta.env.DEV && (
+              <div className="relative group">
+                <button
+                  type="button"
+                  aria-label="Scan"
+                  aria-current={location.pathname === '/scan' ? 'page' : undefined}
+                  title={isCollapsed ? 'Scan — 3D Reconstruction with Smartphone' : undefined}
+                  onClick={() => navigate('/scan')}
+                  className={`w-full flex items-center rounded-lg transition ${
+                    location.pathname === '/scan'
+                      ? 'bg-accent text-white shadow-lg'
+                      : 'border border-primary bg-surface hover:bg-surface-hover text-primary'
+                  } ${isCollapsed ? 'justify-center p-3' : 'px-3 py-2.5 space-x-3'}`}
+                >
+                  <div className="w-5 h-5 flex items-center justify-center shrink-0">
+                    <QrCode size={20} aria-hidden="true" />
+                  </div>
+                  {!isCollapsed && (
+                    <div className="flex-1 text-left min-w-0">
+                      <div className="font-medium text-sm truncate">Scan</div>
+                      <div className={`text-[11px] leading-tight ${location.pathname === '/scan' ? 'opacity-80' : 'text-secondary'}`}>
+                        3D Reconstruction with Smartphone
+                      </div>
+                    </div>
+                  )}
+                </button>
+
+                {isCollapsed && (
+                  <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 px-2.5 py-1.5 text-xs rounded-md shadow-theme-lg opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-50 bg-surface-elevated border border-primary text-primary">
+                    <div className="font-medium">Scan</div>
+                    <div className="text-xs opacity-70 mt-0.5">3D Reconstruction with Smartphone</div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {(isDentist || isStudent) && (
               <div className="relative group">

@@ -2120,36 +2120,56 @@ const Gallery = ({
 
             {shareTarget !== null && (
                 <ModalPortal>
-                    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => { if (!shareLoading) setShareTarget(null); }}>
+                    <div className="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-black/60 p-4 pt-[8vh] backdrop-blur-sm" onClick={() => { if (!shareLoading) setShareTarget(null); }}>
                         <div className="w-full max-w-md rounded-3xl border border-primary/10 bg-white p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-                            <div className="mb-5 flex items-start justify-between gap-4">
-                                <div>
+                            <div className="mb-4 flex items-start justify-between gap-4">
+                                <div className="min-w-0">
                                     <h3 className="text-xl font-bold text-gray-900">Share Study</h3>
-                                    <p className="mt-1 text-sm text-gray-600">
-                                        {patientMode ? 'Pasien dapat melihat studi ini tanpa akun.' : 'Bagikan studi kepada dokter terdaftar dan pilih izin aksesnya.'}
+                                    <p className="mt-1 min-h-[2.5rem] text-sm leading-snug text-gray-600">
+                                        {patientMode ? 'Pasien dapat melihat studi ini tanpa akun menggunakan tautan & PIN.' : 'Bagikan studi kepada dokter terdaftar dan pilih izin aksesnya.'}
                                     </p>
                                 </div>
                                 <button
+                                    type="button"
                                     onClick={() => { if (!shareLoading) setShareTarget(null); }}
-                                    className="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+                                    className="shrink-0 rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
                                 >
                                     <AppIcon name="X" size={18} />
                                 </button>
                             </div>
 
                             {!isStudent && isDentistUser(user) && (
-                                <div className="mb-4 flex rounded-xl bg-gray-100 p-1">
-                                    {['Dokter', 'Tautan pasien'].map((label, index) => (
-                                        <button key={label} type="button" disabled={shareLoading}
-                                            aria-pressed={patientMode === Boolean(index)}
-                                            onClick={() => setPatientMode(Boolean(index))}
-                                            className={`flex-1 rounded-lg py-2 text-sm font-semibold transition ${patientMode === Boolean(index) ? 'bg-white text-accent shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-                                            {label}
-                                        </button>
-                                    ))}
+                                <div className="relative mb-4 grid grid-cols-2 rounded-xl bg-gray-100 p-1">
+                                    <span
+                                        aria-hidden="true"
+                                        className="pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-lg bg-white shadow-sm transition-transform duration-200 ease-out"
+                                        style={{ transform: patientMode ? 'translateX(100%)' : 'translateX(0%)' }}
+                                    />
+                                    {['Dokter', 'Tautan pasien'].map((label, index) => {
+                                        const active = patientMode === Boolean(index);
+                                        return (
+                                            <button
+                                                key={label}
+                                                type="button"
+                                                disabled={shareLoading}
+                                                aria-pressed={active}
+                                                onClick={() => setPatientMode(Boolean(index))}
+                                                className={`relative z-10 rounded-lg py-2 text-sm font-semibold transition-colors duration-150 ${active ? 'text-accent' : 'text-gray-500 hover:text-gray-700'}`}
+                                            >
+                                                {label}
+                                            </button>
+                                        );
+                                    })}
                                 </div>
                             )}
-                            {patientMode ? <PatientLinks studyId={shareTarget.id} /> : <>
+
+                            {/* Keep both panels mounted so switching tabs never unmounts, refetches, or collapses height */}
+                            {!isStudent && isDentistUser(user) && (
+                                <div className={patientMode ? 'block' : 'hidden'}>
+                                    <PatientLinks key={shareTarget.id} studyId={shareTarget.id} />
+                                </div>
+                            )}
+                            <div className={patientMode ? 'hidden' : 'block'}>
                             <div className="space-y-4">
                                 <div>
                                     {recentShareDentists.length > 0 && (
@@ -2177,7 +2197,7 @@ const Gallery = ({
                                         value={shareEmail}
                                         onChange={event => { setShareEmail(event.target.value); setShareEditChoice(null); setShareResult(null); }}
                                         disabled={shareLoading}
-                                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
+                                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400"
                                     />
                                     <p className="mt-2 text-xs text-gray-500">
                                         Pilih penerima sebelumnya atau masukkan email dokter yang terdaftar.
@@ -2261,13 +2281,13 @@ const Gallery = ({
                                 <button
                                     onClick={handleCreateShare}
                                     disabled={shareLoading || !shareGrants || !shareEmail.trim()}
-                                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                                    className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                     <AppIcon name={shareLoading ? 'Loader2' : 'Share2'} size={16} className={shareLoading ? 'animate-spin' : ''} />
                                     <span>{shareLoading ? 'Sharing...' : 'Share Study'}</span>
                                 </button>
                             </div>
-                            </>}
+                            </div>
                         </div>
                     </div>
                 </ModalPortal>

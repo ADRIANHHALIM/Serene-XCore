@@ -13,6 +13,7 @@ const CLINICAL_STORAGE_PREFIXES = [
   'xcore.clipPlane.',
   'xcore.brushRadius.',
   'xcore.student.seenApprovalDecisions.',
+  'xcore.patientSharePins.',
 ];
 
 const CLINICAL_STORAGE_EXACT_KEYS = [

@@ -1,3 +1,4 @@
+import PatientLinks from './PatientLinks';
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import AppIcon from '../../../../components/AppIcon';
 import ModalPortal from '../../../../components/ui/ModalPortal';
@@ -7,7 +8,7 @@ import useConversionSocket from '../hooks/useConversionSocket';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 import { useToast } from '../../../../contexts/ToastContext';
 import { useAuth } from '../../../../contexts/AuthContext';
-import { isStudentUser } from '../../../../utils/clinicRoles';
+import { isDentistUser, isStudentUser } from '../../../../utils/clinicRoles';
 import AssignStudyPatientModal from './AssignStudyPatientModal';
 import SubmitToDpjpModal from './SubmitToDpjpModal';
 import { listStudentSupervisors } from '../utils/studentApprovalsApi';
@@ -279,6 +280,7 @@ const Gallery = ({
     const [shareLoading, setShareLoading] = useState(false);
     const [shareError, setShareError] = useState(null);
     const [shareResult, setShareResult] = useState(null);
+    const [patientMode, setPatientMode] = useState(false);
     const [shareEmail, setShareEmail] = useState('');
     const [shareEditChoice, setShareEditChoice] = useState(null);
     const [shareGrants, setShareGrants] = useState(null);
@@ -1021,6 +1023,7 @@ const Gallery = ({
     }, [shareTargetId]);
 
     const openShareModal = (study) => {
+        setPatientMode(false);
         setShareTarget(study);
         setShareError(null);
         setShareResult(null);
@@ -2123,7 +2126,7 @@ const Gallery = ({
                                 <div>
                                     <h3 className="text-xl font-bold text-gray-900">Share Study</h3>
                                     <p className="mt-1 text-sm text-gray-600">
-                                        Bagikan {shareTarget.patientName || 'studi ini'} kepada dokter terdaftar dan pilih izin aksesnya.
+                                        {patientMode ? 'Pasien dapat melihat studi ini tanpa akun.' : 'Bagikan studi kepada dokter terdaftar dan pilih izin aksesnya.'}
                                     </p>
                                 </div>
                                 <button
@@ -2134,6 +2137,19 @@ const Gallery = ({
                                 </button>
                             </div>
 
+                            {!isStudent && isDentistUser(user) && (
+                                <div className="mb-4 flex rounded-xl bg-gray-100 p-1">
+                                    {['Dokter', 'Tautan pasien'].map((label, index) => (
+                                        <button key={label} type="button" disabled={shareLoading}
+                                            aria-pressed={patientMode === Boolean(index)}
+                                            onClick={() => setPatientMode(Boolean(index))}
+                                            className={`flex-1 rounded-lg py-2 text-sm font-semibold transition ${patientMode === Boolean(index) ? 'bg-white text-accent shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+                                            {label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            {patientMode ? <PatientLinks studyId={shareTarget.id} /> : <>
                             <div className="space-y-4">
                                 <div>
                                     {recentShareDentists.length > 0 && (
@@ -2251,6 +2267,7 @@ const Gallery = ({
                                     <span>{shareLoading ? 'Sharing...' : 'Share Study'}</span>
                                 </button>
                             </div>
+                            </>}
                         </div>
                     </div>
                 </ModalPortal>

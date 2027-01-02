@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react';
 import { buildImagingUrl, buildStudyAssetParams } from '../utils/imagingUrl';
 
 const read = async (path, study, signal) => {
-  const response = await fetch(buildImagingUrl(path, buildStudyAssetParams(study)), { signal });
+  const options = study.shareToken
+    ? { signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }
+    : { signal };
+  const patientPath = path.replace(/^\/instances\/([^/]+)\/(.+)$/, '/studies/$1/series/$2/instances');
+  const url = study.shareToken?.startsWith('p_')
+    ? `/api/v1/x-core${patientPath}?share_token=${encodeURIComponent(study.shareToken)}`
+    : buildImagingUrl(path, buildStudyAssetParams(study));
+  const response = await fetch(url, options);
   if (!response.ok) throw Object.assign(new Error(`Server menjawab ${response.status}.`), { status: response.status });
   return response.json();
 };

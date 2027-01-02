@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import AppIcon from '../../../components/AppIcon';
 import WorkstationMobileNotice, { useIsSmartphone } from './components/WorkstationMobileNotice';
 import { buildSharedStudy } from './utils/sharedStudy.mjs';
@@ -7,7 +7,22 @@ import { buildImagingUrl } from './utils/imagingUrl';
 
 const Viewer3D = lazy(() => import('./components/Viewer3D'));
 
+const PatientView = lazy(() => import('./PatientView'));
+
 const SharedStudyView = () => {
+  const { token: pathToken = '' } = useParams();
+  const { hash } = useLocation();
+  // New links keep the secret out of the initial HTTP request. Retain existing links.
+  const token = pathToken === 'p_view' ? hash.slice(1) : pathToken;
+  if (pathToken.startsWith('p_') && !/^p_[a-f0-9]{64}$/.test(token)) {
+    return <div role="alert" className="p-6">Tautan pasien tidak lengkap. Minta tautan baru kepada dokter.</div>;
+  }
+  return token.startsWith('p_')
+    ? <Suspense fallback={null}><PatientView key={token} token={token} /></Suspense>
+    : <LegacySharedStudy />;
+};
+
+const LegacySharedStudy = () => {
   const { token = '' } = useParams();
   const isSmartphone = useIsSmartphone();
   const [study, setStudy] = useState(null);

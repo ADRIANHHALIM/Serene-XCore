@@ -6,9 +6,15 @@ import { createSourceVolume } from './sourceVolume.mjs';
 
 // Holds the last opened scans so going back and forth does not download them again.
 const KEEP = 2;
+const sourceOrigin = token => token?.startsWith('p_') ? '' : API_BASE_URL;
 const cache = new Map();
 
 async function request(url, signal) {
+  if (new URL(url, window.location.origin).searchParams.has('share_token')) {
+    const response = await fetch(url, { signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (response.ok) return response;
+    throw Object.assign(new Error('Citra tidak tersedia.'), { status: response.status });
+  }
   const token = getAccessToken();
   const response = await fetch(url, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (response.ok) return response;
@@ -38,7 +44,7 @@ async function fetchPicture(studyKey, { seriesUid, instance }, shareToken, signa
   if (instance?.sop_instance_uid) query.set('sop_instance_uid', instance.sop_instance_uid);
   if (instance) query.set('index', instance.image_index);
   if (Number.isInteger(instance?.frame_index)) query.set('frame', instance.frame_index);
-  const response = await request(`${API_BASE_URL}/api/v1/x-core/image-source/${encodeURIComponent(studyKey)}/${encodeURIComponent(seriesUid)}?${query}`, signal);
+  const response = await request(`${sourceOrigin(shareToken)}/api/v1/x-core/image-source/${encodeURIComponent(studyKey)}/${encodeURIComponent(seriesUid)}?${query}`, signal);
   const info = JSON.parse(response.headers.get('X-Image-Info'));
   const total = info.width * info.height * info.bytesPerPixel;
   const picture = createRadiograph(info, await receive(response, total, (done) => onProgress(done, total)));
@@ -63,7 +69,7 @@ export default function useSourceVolume(study, image) {
   useEffect(() => {
     if (!studyKey || !seriesUid) return undefined;
     const key = sourceKey(study, image);
-    if (cache.has(key)) {
+    if (!shareToken && cache.has(key)) {
       // The one used last goes last, so opening a second scan never throws out this one.
       const known = cache.get(key);
       cache.delete(key);
@@ -85,7 +91,7 @@ export default function useSourceVolume(study, image) {
     (async () => {
       const query = new URLSearchParams({ series_uid: seriesUid });
       if (shareToken) query.set('share_token', shareToken);
-      const base = `${API_BASE_URL}/api/v1/x-core/volume-source/${encodeURIComponent(studyKey)}`;
+      const base = `${sourceOrigin(shareToken)}/api/v1/x-core/volume-source/${encodeURIComponent(studyKey)}`;
       const info = await (await request(`${base}?${query}`, controller.signal)).json();
       let lastShown = 0;
       const data = await receive(
@@ -99,7 +105,7 @@ export default function useSourceVolume(study, image) {
         },
       );
       const volume = createSourceVolume(info, new Uint16Array(data));
-      cache.set(key, volume);
+      if (!shareToken && !controller.signal.aborted) cache.set(key, volume);
       while (cache.size > KEEP) cache.delete(cache.keys().next().value);
       setResult({ key, volume, progress: null, error: null });
     })().catch((error) => {

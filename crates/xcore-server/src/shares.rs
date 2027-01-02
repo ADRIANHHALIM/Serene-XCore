@@ -58,6 +58,8 @@ pub struct PublicShareView {
     #[serde(rename = "studyId")]
     pub study_id: i64,
     pub token: String,
+    #[serde(rename = "pinProtected")]
+    pub pin_protected: bool,
     #[serde(rename = "expiresAt")]
     pub expires_at: DateTime<Utc>,
     #[serde(rename = "createdAt")]
@@ -111,6 +113,8 @@ pub struct CaseShareView {
 
 #[derive(Debug, Deserialize)]
 pub struct CreatePublicShareRequest {
+    #[serde(default)]
+    pub patient: bool,
     #[serde(default, alias = "expiresInHours")]
     pub expires_in_hours: Option<i64>,
     #[serde(default, alias = "expiresAt")]
@@ -661,12 +665,96 @@ pub async fn revoke_dentist_share(
     })))
 }
 
+fn require_link_owner(user: &AuthenticatedUser) -> Result<(), ApiError> {
+    user.forbid_embed()?;
+    if !user.has_role("dentist") || user.has_role("student") {
+        return Err(ApiError::forbidden(
+            "dentist_required",
+            "Tautan hanya dapat dikelola dokter pemilik studi.",
+        ));
+    }
+    Ok(())
+}
+
+fn pin_mac(secret: &str, token: &str, pin: &str) -> hmac::Hmac<sha2::Sha256> {
+    use hmac::Mac;
+    let mut mac =
+        hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("valid HMAC key");
+    mac.update(b"xcore-patient-pin-v1:");
+    mac.update(token.as_bytes());
+    mac.update(pin.as_bytes());
+    mac
+}
+
+#[derive(Deserialize)]
+pub struct PatientChallenge {
+    token: String,
+    pin: String,
+}
+
+pub async fn unlock_patient_share(
+    State(state): State<AppState>,
+    Json(body): Json<PatientChallenge>,
+) -> Result<Json<Value>, ApiError> {
+    use hmac::Mac;
+    use sha2::{Digest, Sha256};
+    let invalid = || ApiError::unauthorized("invalid_pin", "PIN salah atau tautan tidak berlaku.");
+    let locked = || ApiError {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        code: "pin_locked",
+        message: "Terlalu banyak percobaan. Coba lagi dalam 15 menit.".into(),
+        details: None,
+    };
+    if !body.token.starts_with("p_")
+        || body.token.len() != 66
+        || body.pin.len() != 6
+        || !body.pin.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let mut tx = state.require_db()?.begin().await?;
+    let (id,expected,until):(i64,Vec<u8>,Option<DateTime<Utc>>)=sqlx::query_as(
+      "SELECT id,patient_pin_mac,pin_locked_until FROM study_shares WHERE token=$1 AND patient_pin_mac IS NOT NULL AND expires_at>now() FOR UPDATE")
+       .bind(&body.token).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
+    if until.is_some_and(|t| t > Utc::now()) {
+        return Err(locked());
+    }
+    if pin_mac(&state.config.jwt_secret, &body.token, &body.pin)
+        .verify_slice(&expected)
+        .is_err()
+    {
+        let limited: bool = sqlx::query_scalar(
+            "UPDATE study_shares SET
+         pin_locked_until=CASE WHEN pin_failures>=4 THEN now()+interval '15 minutes' END,
+         pin_failures=(pin_failures+1)%5 WHERE id=$1 RETURNING pin_locked_until IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Err(if limited { locked() } else { invalid() });
+    }
+    sqlx::query("UPDATE study_shares SET pin_failures=0,pin_locked_until=NULL WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM patient_share_sessions WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await?;
+    let session = format!("p_s{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO patient_share_sessions(digest,share_id,expires_at) VALUES($1,$2,now()+interval '30 minutes')")
+      .bind(Sha256::digest(session.as_bytes()).to_vec()).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"session":session})))
+}
+
 pub async fn create_public_share(
     State(state): State<AppState>,
     user: AuthenticatedUser,
     AxumPath(study_id): AxumPath<i64>,
     Json(payload): Json<CreatePublicShareRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_link_owner(&user)?;
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
 
@@ -687,21 +775,47 @@ pub async fn create_public_share(
         }
     };
 
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    if expires_at > now + Duration::days(30) {
+        return Err(ApiError::bad_request(
+            "invalid_expiration",
+            "Maksimal 30 hari.",
+        ));
+    }
+    // Existing public links never acquire access to findings.
+    let prefix = if payload.patient { "p_" } else { "" };
+    let token = format!(
+        "{prefix}{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
 
+    use hmac::Mac;
+    let pin = payload
+        .patient
+        .then(|| format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000));
+    let mac = pin.as_ref().map(|p| {
+        pin_mac(&state.config.jwt_secret, &token, p)
+            .finalize()
+            .into_bytes()
+            .to_vec()
+    });
     let share = sqlx::query_as::<_, PublicShareView>(
         r#"
-        INSERT INTO study_shares (study_id, token, expires_at)
-        VALUES ($1, $2, $3)
-        RETURNING id, study_id, token, expires_at, created_at
+        INSERT INTO study_shares (study_id, token, expires_at, patient_pin_mac)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, study_id, token, expires_at, created_at, patient_pin_mac IS NOT NULL AS pin_protected
         "#,
     )
     .bind(study_id)
     .bind(&token)
     .bind(expires_at)
+    .bind(mac)
     .fetch_one(pool)
     .await?;
 
+    if let Some(pin) = pin {
+        return Ok((StatusCode::CREATED, Json(json!({"share":share,"pin":pin}))));
+    }
     Ok((StatusCode::CREATED, Json(json!({ "share": share }))))
 }
 
@@ -710,12 +824,13 @@ pub async fn list_public_shares(
     user: AuthenticatedUser,
     AxumPath(study_id): AxumPath<i64>,
 ) -> Result<Json<Value>, ApiError> {
+    require_link_owner(&user)?;
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
 
     let shares = sqlx::query_as::<_, PublicShareView>(
         r#"
-        SELECT id, study_id, token, expires_at, created_at
+        SELECT id, study_id, token, expires_at, created_at, patient_pin_mac IS NOT NULL AS pin_protected
         FROM study_shares
         WHERE study_id = $1
         ORDER BY created_at DESC
@@ -733,6 +848,7 @@ pub async fn revoke_public_share(
     user: AuthenticatedUser,
     AxumPath((study_id, share_id)): AxumPath<(i64, i64)>,
 ) -> Result<Json<Value>, ApiError> {
+    require_link_owner(&user)?;
     let pool = state.require_db()?;
     require_study_access(pool, &user, study_id, StudyAction::ManageShares).await?;
 
@@ -772,6 +888,29 @@ pub async fn get_public_shared_study(
 ) -> Result<Json<Value>, ApiError> {
     let pool = state.require_db()?;
     let share = validate_public_share_token(pool, &token).await?;
+
+    if share.token.starts_with("p_") {
+        // Publish saved marks and their visible labels only. Exclude staff discussions,
+        // reviewer comments, history, report drafts and raw study metadata.
+        let records: Vec<Value> = sqlx::query_scalar(
+            r#"SELECT jsonb_build_object(
+               'id', a.id, 'series_uid', a.series_uid, 'viewer_type', a.viewer_type,
+               'source_instance_key', a.source_instance_key, 'image_index', a.image_index,
+               'slice_axis', a.slice_axis, 'slice_index', a.slice_index,
+               'type', a.type, 'coordinates', a.coordinates, 'label', a.label, 'color', a.color,
+               'metadata', COALESCE((SELECT jsonb_object_agg(key,value) FROM jsonb_each(a.metadata)
+                  WHERE key IN ('record_schema','measurement_kind','measurement_source_id','axis',
+                  'slice_axes','slice_index','source_width','source_height','brush_width_px',
+                  'brush_width_mm','joint','edge_checked','outlines','colour','midline_mm',
+                  'summary','clinical_record_type','finding_type','unit','dimensions','spacing',
+                  'tooth_number','condition_code','pixel_spacing_mm','calibration_method')), '{}'::jsonb))
+             FROM study_annotations a JOIN imaging_studies s ON s.id=a.study_id
+             WHERE a.study_id=$1 AND a.created_by=s.dentist_id AND a.review_status <> 'rejected'
+             ORDER BY a.created_at,a.id"#)
+            .bind(share.study_id).fetch_all(pool).await?;
+        return Ok(Json(json!({"study":{"id":share.study_id,"readOnly":true},
+            "expiresAt":share.expires_at,"patient":true,"records":records})));
+    }
 
     let study = sqlx::query_as::<_, SharedStudyRow>(
         r#"

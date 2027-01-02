@@ -352,6 +352,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::delete(shares::revoke_public_share),
         )
         .route(
+            "/api/v1/x-core/share/unlock",
+            post(shares::unlock_patient_share),
+        )
+        .route(
             "/api/v1/x-core/share/{token}",
             get(shares::get_public_shared_study),
         )
@@ -533,7 +537,15 @@ pub fn build_router(state: AppState) -> Router {
             apply_security_headers,
         ))
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        // Request URIs may contain patient links and imaging credentials.
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &Request| {
+            let route = req
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map(|path| path.as_str())
+                .unwrap_or("static");
+            tracing::debug_span!("request", method = %req.method(), route = %route)
+        }))
         .with_state(state)
 }
 
@@ -546,7 +558,15 @@ async fn apply_security_headers(
     req: Request,
     next: Next,
 ) -> Response {
-    let is_api_path = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let is_api_path = path.starts_with("/api/");
+    let shared = path.starts_with("/share/")
+        || path.starts_with("/api/v1/x-core/share/")
+        || path.contains("/shares/public")
+        || req
+            .uri()
+            .query()
+            .is_some_and(|q| q.contains("share_token="));
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     let csp = format!("frame-ancestors {}", state.config.embed_frame_ancestors);
@@ -565,11 +585,19 @@ async fn apply_security_headers(
         HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
     );
-    if is_api_path && !headers.contains_key(header::CACHE_CONTROL) {
+    if shared {
+        headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
         headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
+            "x-robots-tag",
+            HeaderValue::from_static("noindex, nofollow, noarchive"),
         );
+        headers.insert(
+            "content-security-policy",
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        );
+    }
+    if shared || (is_api_path && !headers.contains_key(header::CACHE_CONTROL)) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
 }
@@ -696,6 +724,31 @@ mod probe_tests {
     use super::*;
     use axum::http::Request as HttpRequest;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn patient_links_never_allow_storage_or_referrers_even_on_failure() {
+        let app = build_router(AppState::new(ServerConfig::from_env(), None));
+        for uri in [
+            "/share/p_view",
+            "/api/v1/x-core/share/p_synthetic",
+            "/api/v1/x-core/volume-source/1/data?share_token=p_synthetic",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let headers = response.headers();
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert_eq!(headers["referrer-policy"], "no-referrer");
+            assert_eq!(headers["content-security-policy"], "frame-ancestors 'none'");
+        }
+    }
 
     #[tokio::test]
     async fn liveness_and_readiness_reflect_shutdown_and_db_state() {

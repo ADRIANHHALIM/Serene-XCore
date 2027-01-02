@@ -301,6 +301,7 @@ pub async fn stream_slice(
         ));
     }
 
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -473,6 +474,7 @@ pub async fn get_volume_preview(
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -508,6 +510,7 @@ pub async fn get_series_thumbnail(
     AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -543,6 +546,7 @@ pub async fn get_density_histogram(
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Json<BoneDensityHistogram>, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -624,7 +628,11 @@ pub async fn get_series_instances(
                 frame_index: inst.frame_index,
                 image_index: inst.image_index,
                 source_kind,
-                source_path: rel,
+                source_path: if patient_view(&query) {
+                    String::new()
+                } else {
+                    rel
+                },
                 source_instance_key: inst.source_instance_key.0,
                 width: inst.columns,
                 height: inst.rows,
@@ -646,6 +654,7 @@ pub async fn get_structured_report(
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Json<StructuredReportResponse>, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (_study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -690,6 +699,15 @@ pub async fn get_study_gallery(
         .series
         .iter()
         .map(|s| {
+            if patient_view(&query) {
+                return json!({
+                    "series_uid": s.series_uid,
+                    "classification": s.classification.as_str(),
+                    "type": s.classification.series_type_label(),
+                    "slice_count": s.instances.len(),
+                    "initial_slice_index": xcore_imaging::vti::initial_slice_index(s),
+                });
+            }
             let has_vti = has_volume_cache(&study_dir, &s.series_uid);
             let series_type = s.classification.series_type_label();
             let thumbnail_url = match s.classification {
@@ -734,6 +752,7 @@ pub async fn get_study_metadata(
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -995,7 +1014,11 @@ pub async fn get_volume_source_data(
     );
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
+        HeaderValue::from_static(if query.share_token.is_some() {
+            "no-store"
+        } else {
+            "private, max-age=3600"
+        }),
     );
     Ok(response)
 }
@@ -1063,6 +1086,7 @@ pub async fn get_volume_vti(
     AxumPath(study_key): AxumPath<String>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -1252,6 +1276,7 @@ pub async fn get_2d_image(
     AxumPath((study_key, series_uid)): AxumPath<(String, String)>,
     Query(query): Query<ImagingQuery>,
 ) -> Result<Response, ApiError> {
+    reject_patient_link(&query)?;
     let pool = state.require_db()?;
     let (_study_id, study_dir) = resolve_authorized_study_dir(
         pool,
@@ -1322,6 +1347,7 @@ pub async fn get_image_source(
     .await?
     .unwrap_or_else(|| json!({}));
 
+    let for_patient = patient_view(&query);
     let (source, mut info, subject) = tokio::task::spawn_blocking(move || {
         let scanned = scan_study_directory(&study_dir)?;
         let index = query.index.or(query.instance);
@@ -1361,6 +1387,24 @@ pub async fn get_image_source(
     .map_err(|e| ApiError::not_found("image_not_found", e.to_string()))?;
     info["mayRemember"] = json!(may_remember(pool, auth_user.as_ref(), study_id).await);
     info["deviceScale"] = json!(find_device_scale(pool, study_id, &subject).await?);
+    if for_patient {
+        // Preserve numeric calibration while keeping device and staff labels private.
+        for field in ["manualCalibration", "borrowedScale", "deviceScale"] {
+            if let Some(scale) = info[field].as_object_mut() {
+                scale.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "mm_per_pixel" | "offered" | "reference_length_mm"
+                    )
+                });
+            }
+        }
+        if let Some(fields) = info.as_object_mut() {
+            for key in ["device", "calibrationKey", "mayRemember"] {
+                fields.remove(key);
+            }
+        }
+    }
     // Header values are ASCII; labels typed by people are escaped as \uXXXX.
     let info: String = info
         .to_string()
@@ -1389,4 +1433,21 @@ pub async fn get_image_source(
         HeaderValue::from_str(&info).map_err(|e| ApiError::internal(e.to_string()))?,
     );
     Ok((StatusCode::OK, headers, source.bytes).into_response())
+}
+
+fn patient_view(query: &ImagingQuery) -> bool {
+    query
+        .share_token
+        .as_deref()
+        .is_some_and(|token| token.trim().starts_with("p_"))
+}
+
+fn reject_patient_link(query: &ImagingQuery) -> Result<(), ApiError> {
+    if patient_view(query) {
+        return Err(ApiError::forbidden(
+            "patient_view_only",
+            "Akses terbatas untuk tampilan pasien.",
+        ));
+    }
+    Ok(())
 }

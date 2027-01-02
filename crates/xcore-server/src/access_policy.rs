@@ -278,6 +278,22 @@ pub async fn validate_public_share_token(
         ));
     }
 
+    // A permanent patient link identifies a challenge, never a viewing session.
+    if trimmed.starts_with("p_") {
+        use sha2::{Digest, Sha256};
+        return sqlx::query_as::<_, PublicShareRecord>(
+            "SELECT s.id,s.study_id,s.token,LEAST(s.expires_at,v.expires_at) AS expires_at
+             FROM patient_share_sessions v JOIN study_shares s ON s.id=v.share_id
+             WHERE v.digest=$1 AND v.expires_at>now() AND s.expires_at>now()
+               AND s.patient_pin_mac IS NOT NULL",
+        )
+        .bind(Sha256::digest(trimmed.as_bytes()).to_vec())
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| {
+            ApiError::unauthorized("pin_required", "Masukkan PIN untuk membuka pemeriksaan.")
+        });
+    }
     let row = sqlx::query_as::<_, PublicShareRecord>(
         r#"
         SELECT id, study_id, token, expires_at

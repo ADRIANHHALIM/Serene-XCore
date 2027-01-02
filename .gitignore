@@ -21,4 +21,4 @@ scratch/
 *.log
 *.tmp
 .DS_Store
-xcore-agent/node_modules/
+crates/xcore-agent/node_modules/

@@ -3,7 +3,9 @@ crates/*/target/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
-xcore-agent/
+xcore-agent
+crates/xcore-agent/
+crates/xcore-reconstruction/
 uploads/
 docs/
 .env

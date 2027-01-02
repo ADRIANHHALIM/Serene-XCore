@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local Copilot session. Use the configured providers of this OS user.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")"
 if [[ "${1:-}" == "admin" ]]; then
   export XCORE_AGENT_ACCESS_FILE="${XCORE_AGENT_ACCESS_FILE:-$HOME/.config/xcore-agent/access.json}"
   export XCORE_SERVICE_CODEX_HOME="${XCORE_SERVICE_CODEX_HOME:-$HOME/.config/xcore-agent/service}"
@@ -25,7 +25,7 @@ case "${1:-jalan}" in
     agent=$!
     trap 'kill "$agent" 2>/dev/null || true' EXIT
     unset DEEPSEEK_API_KEY
-    cd ../frontend
+    cd ../../frontend
     VITE_COPILOT_PROXY="http://127.0.0.1:$PORT" E2E_PROXY="$XCORE_BACKEND_URL" npm run dev -- --host 127.0.0.1 --port "${XCORE_WEB_PORT:-5175}"
     ;;
   *) echo 'Usage: ./draf.sh [jalan|agent|admin]' >&2; exit 2 ;;

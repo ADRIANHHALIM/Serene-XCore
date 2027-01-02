@@ -4,6 +4,10 @@ This local, single-user setup connects X-Core to ACP agents and DeepSeek. Codex 
 
 ## Local startup
 
+To launch Copilot together with XCore, the frontend and reconstruction, run
+`XCORE_AGENT_USER_ID=123 bash tools/start-local.sh` from the repository root.
+Replace 123 with your local XCore account ID.
+
 Use Node.js 22 or later. Start the Rust backend and install the frontend dependencies first. From this directory, run the following with your own numeric X-Core account ID in place of 123.
 
 ```sh

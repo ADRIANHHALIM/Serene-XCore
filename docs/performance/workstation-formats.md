@@ -50,7 +50,7 @@ done
 target/debug/examples/check_source picture "$DATA"/radio/*
 target/debug/examples/check_source study "$DATA"/series "$DATA"/mixed
 cargo test --workspace --locked
-node --test $(find frontend/src xcore-agent/src -name '*.test.mjs')
+node --test $(find frontend/src crates/xcore-agent/src -name '*.test.mjs')
 ```
 
 Untuk pengujian browser, unggah tiap studi ke lingkungan terisolasi, tunggu konversi, lalu buka tautan workstation langsung dalam satu tab. Pantau status HTTP, kanvas dan jumlah permintaan galeri. Periksa setiap tautan seri pada folder campuran, buka JPEG lebih dulu saat cache volume kosong, lalu uji tombol kembali. Jangan menghitung respons unggah saja sebagai keberhasilan render.
